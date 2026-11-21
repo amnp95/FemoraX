@@ -434,6 +434,11 @@ not pushed: the nodes have no GitHub key, the user pushes):
   bit), `0a1a68e` step 2 (`FiberSection3d<NF>`: bit for bit), `6eea3f7` step 3 (both beams with
   the fiber section against OpenSees: dispBeamColumn bit for bit, forceBeamColumn 5.8e-15).
 
+Step 4's first part is done too (the commit after `2c1c881`: the fiber section registered in
+size class 32 and run through the kernels with elastic fibers, CPU and H200); what remains of
+step 4: a yielding member through the kernels against a host recurrence, the team layout over
+the fibers, the classes 128 and 512, `check_supported` for too many fibers.
+
 Next, in order:
 1. Fiber step 4: in memory first (`io::FiberSection3dData` holding its fibers and its uniaxial
    parameter sets, resolved; the schema is step 5), registry entries `FiberSection3dEntry<NF>`
