@@ -28,6 +28,7 @@
 #include "physics/materials/pressure_depend_multi_yield.hpp"
 #include "physics/materials/pressure_independ_multi_yield.hpp"
 #include "physics/sections/elastic_section_3d.hpp"
+#include "physics/sections/fiber_section_3d.hpp"
 
 namespace femorax::registry {
 
@@ -67,6 +68,43 @@ struct ElasticSection3dEntry {
   static Material::Params params(const io::NDMaterial& m) {
     const auto& d = std::get<io::ElasticSection3dData>(m.data);
     return {d.E, d.A, d.Iz, d.Iy, d.G, d.J};
+  }
+};
+
+// `section Fiber` (3D) in size classes: the batch of a section is the smallest class that holds
+// its fibers (docs/design.md, "Fiber sections and uniaxial materials"). Another class is one more
+// line in Materials below (and one more instantiation of every beam kernel).
+inline constexpr int kFiberClasses[] = {32};
+template <int NF>
+struct FiberSection3dEntry {
+  using Material = FiberSection3d<NF>;
+  static constexpr const char* name = "FiberSection3d";
+  static bool matches(const io::NDMaterial& m) {
+    const auto* d = std::get_if<io::FiberSection3dData>(&m.data);
+    if (!d) return false;
+    const int n = static_cast<int>(d->material.size());
+    for (const int c : kFiberClasses)
+      if (n <= c) return c == NF;
+    return false;
+  }
+  static typename Material::Params params(const io::NDMaterial& m) {
+    const auto& d = std::get<io::FiberSection3dData>(m.data);
+    if (d.materials.size() > static_cast<std::size_t>(kFiberMaterials))
+      throw io::UnsupportedComponent("unsupported component: a fiber section with more than " +
+                                     std::to_string(kFiberMaterials) + " uniaxial materials");
+    typename Material::Params p{};
+    p.numFibers = static_cast<int>(d.material.size());
+    p.GJ = d.GJ;
+    for (std::size_t k = 0; k < d.materials.size(); ++k) {
+      p.materials[k].type = d.materials[k].type;
+      for (int j = 0; j < kUniaxialMaxParam; ++j) p.materials[k].v[j] = d.materials[k].v[static_cast<std::size_t>(j)];
+    }
+    for (int i = 0; i < p.numFibers; ++i) {
+      for (int j = 0; j < 3; ++j) p.matData[3 * i + j] = d.fibers[static_cast<std::size_t>(3 * i + j)];
+      p.material[i] = d.material[static_cast<std::size_t>(i)];
+    }
+    if (d.centroid) Material::compute_centroid(p);
+    return p;
   }
 };
 
@@ -289,7 +327,7 @@ struct UniformDampedEntry {
 template <class M>
 inline constexpr bool is_damped_entry = requires { M::filters; };
 
-using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, PressureDependMultiYieldEntry<20>, PressureDependMultiYieldEntry<40>,
+using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSection3dEntry<32>, PressureDependMultiYieldEntry<20>, PressureDependMultiYieldEntry<40>,
                            PressureIndependMultiYieldEntry<20>, PressureIndependMultiYieldEntry<40>,
                            UniformDampedEntry<ElasticIsotropicEntry, 8>, UniformDampedEntry<ElasticIsotropicEntry, 32>,
                            UniformDampedEntry<PressureDependMultiYieldEntry<20>, 8>,

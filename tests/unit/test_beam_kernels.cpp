@@ -1153,11 +1153,24 @@ TEST(BeamKernels, ForceBeamCantileverRunsAsTheDisplacementBeam) {
   for (const int transf : {0, 1}) {
     for (const bool implicit : {false, true}) {
       SCOPED_TRACE(std::string(transf ? "PDelta" : "Linear") + (implicit ? " Newmark" : " CentralDifference"));
-      auto run_it = [&](femorax::io::ElementType type, const std::string& file) {
+      auto run_it = [&](femorax::io::ElementType type, const std::string& file, bool fiber = false) {
         Model m = cantilever(transf);
         for (auto& g : m.elements) {
           g.type = type;
           g.beam.points = type == femorax::io::ElementType::ForceBeamColumn ? 5 : 3;
+        }
+        if (fiber) {
+          // Four elastic fibers of area A / 4 at (+-sqrt(Iz / A), +-sqrt(Iy / A)): the same EA, EIz,
+          // EIy as the elastic section, and GJ its torsion.
+          femorax::io::FiberSection3dData fs;
+          fs.GJ = G * J;
+          fs.materials.push_back({0, {E, E, 0, 0, 0, 0, 0}});
+          for (const double sy : {-1.0, 1.0})
+            for (const double sz : {-1.0, 1.0}) {
+              fs.fibers.insert(fs.fibers.end(), {sy * std::sqrt(Iz / A), sz * std::sqrt(Iy / A), A / 4});
+              fs.material.push_back(0);
+            }
+          m.materials[0].data = fs;
         }
         femorax::io::RayleighRegion rr;
         rr.alphaM = 0.4;
@@ -1226,6 +1239,24 @@ TEST(BeamKernels, ForceBeamCantileverRunsAsTheDisplacementBeam) {
                   transf ? "PDelta" : "Linear", implicit ? "Newmark" : "CentralDifference", err / peak, peak);
       EXPECT_GT(peak, 0.0);
       EXPECT_LE(err, 1e-10 * peak);
+      // The same members with a fiber section of elastic fibers (docs/design.md, "Fiber sections
+      // and uniaxial materials", step 4): the fiber state allocated, updated and committed by the
+      // kernels, the section's parameters on the device.
+      const auto df = run_it(femorax::io::ElementType::DispBeamColumn, "cant_disp_fiber.txt", true);
+      const auto ff = run_it(femorax::io::ElementType::ForceBeamColumn, "cant_force_fiber.txt", true);
+      ASSERT_EQ(d.size(), df.size());
+      ASSERT_EQ(d.size(), ff.size());
+      double err_d = 0.0, err_f = 0.0;
+      for (std::size_t k = 0; k < d.size(); ++k)
+        for (std::size_t col = 1; col < d[k].size(); ++col) {
+          err_d = std::max(err_d, std::abs(d[k][col] - df[k][col]));
+          err_f = std::max(err_f, std::abs(f[k][col] - ff[k][col]));
+        }
+      std::printf("[ fiber-section cantilever (%s, %s) against the elastic section: displacement beam %.2e, force "
+                  "beam %.2e of the peak ]\n",
+                  transf ? "PDelta" : "Linear", implicit ? "Newmark" : "CentralDifference", err_d / peak, err_f / peak);
+      EXPECT_LE(err_d, 1e-9 * peak);
+      EXPECT_LE(err_f, 1e-9 * peak);
     }
   }
 }

@@ -150,6 +150,12 @@ struct FiberSection3d {
     ks[3][3] = p.GJ;
   }
 
+  // The initial state: zeros (every uniaxial material's initial state).
+  FEMORAX_HD static void initial_state(const Params& p, Strided<double> state) {
+    (void)p;
+    for (int k = 0; k < NSTATE; ++k) state[k] = 0.0;
+  }
+
   // The section's geometry for the beam's own mass: the fibers' area and second moments about
   // the centroid; the element's density multiplies them (one density for the member).
   FEMORAX_HD static SectionProperties properties(const Params& p) {

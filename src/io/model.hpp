@@ -72,6 +72,24 @@ struct ElasticSection3dData {
   double E = 0.0, A = 0.0, Iz = 0.0, Iy = 0.0, G = 0.0, J = 0.0;
 };
 
+// A uniaxial material of a fiber: its type (0 Elastic, 1 Steel01, 2 Concrete02: femorax::UniaxialType)
+// and its parameters as the physics packs them (physics/materials/uniaxial/).
+struct UniaxialData {
+  std::int32_t type = 0;
+  std::array<double, 7> v{};
+};
+
+// `section Fiber tag -GJ GJ { ... }` (3D), every patch and layer already a list of fibers, in the
+// section's order. In memory the section holds its uniaxial parameter sets, resolved (the schema,
+// docs/design.md "Fiber sections and uniaxial materials" step 5, will name them by tag).
+struct FiberSection3dData {
+  double GJ = 0.0;
+  bool centroid = true;                 // false: -noCentroid
+  std::vector<double> fibers;           // [3 * n]: y, z, area
+  std::vector<std::int32_t> material;   // [n]: index into materials
+  std::vector<UniaxialData> materials;
+};
+
 // Sections have a tag space of their own (OpenSees, Femora): `section Elastic 1` and
 // `nDMaterial ElasticIsotropic 1` may both exist; look materials up by (kind, tag).
 struct NDMaterial;
@@ -80,7 +98,7 @@ bool is_section(const NDMaterial& m);
 struct NDMaterial {
   std::int32_t tag = 0;
   std::variant<ElasticIsotropicData, PressureDependMultiYieldData, PressureIndependMultiYieldData,
-               ElasticSection3dData>
+               ElasticSection3dData, FiberSection3dData>
       data;
   Metadata meta;
 };

@@ -31,10 +31,13 @@ const char* material_type_name(const NDMaterial& m) {
   if (std::holds_alternative<ElasticIsotropicData>(m.data)) return "ElasticIsotropic";
   if (std::holds_alternative<PressureDependMultiYieldData>(m.data)) return "PressureDependMultiYield";
   if (std::holds_alternative<ElasticSection3dData>(m.data)) return "ElasticSection3d";
+  if (std::holds_alternative<FiberSection3dData>(m.data)) return "FiberSection3d";
   return "PressureIndependMultiYield";
 }
 
-bool is_section(const NDMaterial& m) { return std::holds_alternative<ElasticSection3dData>(m.data); }
+bool is_section(const NDMaterial& m) {
+  return std::holds_alternative<ElasticSection3dData>(m.data) || std::holds_alternative<FiberSection3dData>(m.data);
+}
 
 bool has_material_stage(const NDMaterial& m) {
   return std::holds_alternative<PressureDependMultiYieldData>(m.data) ||

@@ -1397,6 +1397,17 @@ inversions). So the force beam's nonlinear iteration (written with the elastic s
 with yielding fibers here) agrees with OpenSees when both start from a committed state; the
 difference across Newton iterates (OpenSees warm-starts from its last trial state) shows only in
 system runs and is measured at step 6.
+Step 4, first part (2026-11-21): the fiber section through the kernels, in memory
+(`io::FiberSection3dData`: the fibers, each fiber's material index and the section's uniaxial
+parameter sets, resolved; `io::UniaxialData`), the registry's `FiberSection3dEntry<NF>` (the
+smallest size class that holds the fibers; class 32 only so far: each class is one more
+instantiation of the nine beam kernels), the section's `initial_state` (zeros). Test
+(`BeamKernels.ForceBeamCantileverRunsAsTheDisplacementBeam`): the cantilever with a fiber section of
+four elastic fibers placed to give the elastic section's EA, EIz, EIy runs as the elastic-section
+cantilever, CentralDifference within 6.2e-14 and Newmark with Newton within 3.2e-15 of the peak,
+both beams, Linear and PDelta: the fiber state is allocated, updated and committed by the kernels.
+Not yet: a yielding member through the kernels against a host recurrence, the team layout over the
+fibers, the classes 128 and 512, `check_supported` messages (more fibers than the largest class).
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 
