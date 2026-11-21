@@ -1408,6 +1408,11 @@ cantilever, CentralDifference within 6.2e-14 and Newmark with Newton within 3.2e
 both beams, Linear and PDelta: the fiber state is allocated, updated and committed by the kernels.
 Not yet: a yielding member through the kernels against a host recurrence, the team layout over the
 fibers, the classes 128 and 512, `check_supported` messages (more fibers than the largest class).
+Size class 128 and the refusals (2026-11-21): `FiberSection3dEntry<128>` (a section takes the
+smallest class that holds its fibers; the cantilever with 48 fibers, 44 of them without area, runs
+as the elastic section's); `check_supported` refuses a section with more than 128 fibers
+(`io::kMaxFibers`), more than 4 uniaxial materials, no fibers, or a material index or type it does
+not know, each with a message. Class 512 waits for the build-time numbers on nvcc.
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 

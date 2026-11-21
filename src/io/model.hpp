@@ -82,6 +82,10 @@ struct UniaxialData {
 // `section Fiber tag -GJ GJ { ... }` (3D), every patch and layer already a list of fibers, in the
 // section's order. In memory the section holds its uniaxial parameter sets, resolved (the schema,
 // docs/design.md "Fiber sections and uniaxial materials" step 5, will name them by tag).
+// The largest fiber size class and the uniaxial parameter sets a section may hold (the registry
+// asserts both against the physics).
+inline constexpr int kMaxFibers = 128;
+inline constexpr int kMaxFiberMaterials = 4;
 struct FiberSection3dData {
   double GJ = 0.0;
   bool centroid = true;                 // false: -noCentroid

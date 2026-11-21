@@ -26,6 +26,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include "io/support.hpp"
 #include "../common/reference_assembly.hpp"
 #include "../common/synthetic_models.hpp"
 #include "compile/batches.hpp"
@@ -1153,7 +1154,7 @@ TEST(BeamKernels, ForceBeamCantileverRunsAsTheDisplacementBeam) {
   for (const int transf : {0, 1}) {
     for (const bool implicit : {false, true}) {
       SCOPED_TRACE(std::string(transf ? "PDelta" : "Linear") + (implicit ? " Newmark" : " CentralDifference"));
-      auto run_it = [&](femorax::io::ElementType type, const std::string& file, bool fiber = false) {
+      auto run_it = [&](femorax::io::ElementType type, const std::string& file, int fiber = 0) {
         Model m = cantilever(transf);
         for (auto& g : m.elements) {
           g.type = type;
@@ -1170,6 +1171,11 @@ TEST(BeamKernels, ForceBeamCantileverRunsAsTheDisplacementBeam) {
               fs.fibers.insert(fs.fibers.end(), {sy * std::sqrt(Iz / A), sz * std::sqrt(Iy / A), A / 4});
               fs.material.push_back(0);
             }
+          // more fibers than the smallest size class: fibers without area change nothing
+          for (int k = 4; k < fiber; ++k) {
+            fs.fibers.insert(fs.fibers.end(), {0.01 * k, -0.02 * k, 0.0});
+            fs.material.push_back(0);
+          }
           m.materials[0].data = fs;
         }
         femorax::io::RayleighRegion rr;
@@ -1242,8 +1248,18 @@ TEST(BeamKernels, ForceBeamCantileverRunsAsTheDisplacementBeam) {
       // The same members with a fiber section of elastic fibers (docs/design.md, "Fiber sections
       // and uniaxial materials", step 4): the fiber state allocated, updated and committed by the
       // kernels, the section's parameters on the device.
-      const auto df = run_it(femorax::io::ElementType::DispBeamColumn, "cant_disp_fiber.txt", true);
-      const auto ff = run_it(femorax::io::ElementType::ForceBeamColumn, "cant_force_fiber.txt", true);
+      const auto df = run_it(femorax::io::ElementType::DispBeamColumn, "cant_disp_fiber.txt", 4);
+      const auto ff = run_it(femorax::io::ElementType::ForceBeamColumn, "cant_force_fiber.txt", 4);
+      // 48 fibers: the size class 128 (the same four, and 44 without area).
+      const auto d48 = run_it(femorax::io::ElementType::DispBeamColumn, "cant_disp_fiber48.txt", 48);
+      const auto f48 = run_it(femorax::io::ElementType::ForceBeamColumn, "cant_force_fiber48.txt", 48);
+      ASSERT_EQ(d.size(), d48.size());
+      ASSERT_EQ(d.size(), f48.size());
+      for (std::size_t k = 0; k < d.size(); ++k)
+        for (std::size_t col = 1; col < d[k].size(); ++col) {
+          EXPECT_LE(std::abs(d48[k][col] - d[k][col]), 1e-9 * peak);
+          EXPECT_LE(std::abs(f48[k][col] - f[k][col]), 1e-9 * peak);
+        }
       ASSERT_EQ(d.size(), df.size());
       ASSERT_EQ(d.size(), ff.size());
       double err_d = 0.0, err_f = 0.0;
@@ -1259,6 +1275,30 @@ TEST(BeamKernels, ForceBeamCantileverRunsAsTheDisplacementBeam) {
       EXPECT_LE(err_f, 1e-9 * peak);
     }
   }
+}
+
+// A fiber section beyond the largest size class, or with more uniaxial materials than a section
+// holds, is refused with a message (docs/design.md, "Fiber sections and uniaxial materials").
+TEST(BeamKernels, FiberSectionLimitsAreRefused) {
+  auto with = [](int fibers, int materials) {
+    Model m = cantilever(0);
+    femorax::io::FiberSection3dData fs;
+    fs.GJ = 1.0;
+    for (int k = 0; k < materials; ++k) fs.materials.push_back({0, {E, E, 0, 0, 0, 0, 0}});
+    for (int k = 0; k < fibers; ++k) {
+      fs.fibers.insert(fs.fibers.end(), {0.01 * k, 0.0, 0.01});
+      fs.material.push_back(0);
+    }
+    m.materials[0].data = fs;
+    return m;
+  };
+  EXPECT_NO_THROW(femorax::io::check_supported(with(femorax::io::kMaxFibers, 4), femorax::io::Capabilities{}));
+  EXPECT_THROW(femorax::io::check_supported(with(femorax::io::kMaxFibers + 1, 1), femorax::io::Capabilities{}),
+               femorax::io::UnsupportedComponent);
+  EXPECT_THROW(femorax::io::check_supported(with(8, 5), femorax::io::Capabilities{}),
+               femorax::io::UnsupportedComponent);
+  EXPECT_THROW(femorax::io::check_supported(with(0, 1), femorax::io::Capabilities{}),
+               femorax::io::UnsupportedComponent);
 }
 
 // A force-based beam whose element iteration does not converge fails the step (decided with the
