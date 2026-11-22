@@ -130,6 +130,14 @@ void require_1_3(const Model& m, const std::string& what) {
   }
 }
 
+// An item schema 1.4 added (uniaxial materials, fiber sections).
+void require_1_4(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 4)) {
+    invalid(what + " was added in schema 1.4, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
 // An item schema 1.2 added (rigid links, rigid diaphragms, embedded nodes).
 void require_1_2(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 2)) {
@@ -334,12 +342,93 @@ PressureIndependMultiYieldData read_pimy(Group& g) {
   return d;
 }
 
+// /materials/uniaxial/<tag> (schema 1.4): Elastic, Steel01, Concrete02, their parameters packed
+// as the physics takes them (physics/materials/uniaxial/: Concrete02's signs made negative and its
+// short form's defaults filled in, as OpenSees' constructors do).
+void read_uniaxial_materials(Group& mats, Model& m) {
+  auto uni = mats.optional_group("uniaxial");
+  if (!uni) return;
+  require_1_4(m, "/materials/uniaxial");
+  for (const auto& name : uni->children()) {
+    UniaxialMaterial mat;
+    mat.tag = parse_tag(name, uni->path());
+    Group g = uni->group(name);
+    const std::string type = g.attr_string("type");
+    auto value = [&](const char* k) {
+      const double v = g.attr_double(k);
+      require_finite(v, g.attr_item(k));
+      return v;
+    };
+    auto optional = [&](const char* k, double fallback) {
+      const auto v = g.opt_attr_double(k);
+      if (!v) return fallback;
+      require_finite(*v, g.attr_item(k));
+      return *v;
+    };
+    auto positive = [&](const char* k, double v) {
+      if (!(v > 0.0)) invalid(g.attr_item(k) + " must be positive");
+    };
+    auto& v = mat.data.v;
+    if (type == "Elastic") {
+      mat.data.type = 0;
+      v[0] = value("E");
+      positive("E", v[0]);
+      v[1] = optional("Eneg", v[0]);
+      positive("Eneg", v[1]);
+      if (optional("eta", 0.0) != 0.0)
+        unsupported(g.attr_item("eta") + " (the damping tangent of uniaxialMaterial Elastic)", "eta = 0");
+    } else if (type == "Steel01") {
+      mat.data.type = 1;
+      v[0] = value("fy");
+      v[1] = value("E0");
+      v[2] = value("b");
+      positive("fy", v[0]);
+      positive("E0", v[1]);
+      v[3] = optional("a1", 0.0);
+      v[4] = optional("a2", 55.0);
+      v[5] = optional("a3", 0.0);
+      v[6] = optional("a4", 55.0);
+      if (v[4] == 0.0) invalid(g.attr_item("a2") + " must not be zero");
+      if (v[6] == 0.0) invalid(g.attr_item("a4") + " must not be zero");
+    } else if (type == "Concrete02") {
+      mat.data.type = 2;
+      const char* names[4] = {"fc", "epsc0", "fcu", "epscu"};
+      for (int k = 0; k < 4; ++k) {
+        v[static_cast<std::size_t>(k)] = value(names[k]);
+        if (v[static_cast<std::size_t>(k)] > 0.0) v[static_cast<std::size_t>(k)] = -v[static_cast<std::size_t>(k)];
+      }
+      if (v[0] == 0.0) invalid(g.attr_item("fc") + " must not be zero");
+      if (v[1] == 0.0) invalid(g.attr_item("epsc0") + " must not be zero");
+      const int given = int(g.has_attr("rat")) + int(g.has_attr("ft")) + int(g.has_attr("Ets"));
+      if (given != 0 && given != 3) invalid(g.path() + ": 'rat', 'ft' and 'Ets' come together (all three or none)");
+      if (given == 3) {
+        v[4] = value("rat");
+        v[5] = value("ft");
+        v[6] = value("Ets");
+      } else {  // Concrete02's short constructor
+        v[4] = 0.1;
+        v[5] = 0.1 * v[0];
+        if (v[5] < 0.0) v[5] = -v[5];
+        v[6] = 0.1 * v[0] / v[1];
+      }
+    } else {
+      unsupported("uniaxial material type " + quoted(type) + " in " + g.path(), "Elastic, Steel01, Concrete02");
+    }
+    mat.meta = read_meta(g);
+    g.finish();
+    m.uniaxial.push_back(std::move(mat));
+  }
+  uni->finish();
+}
+
 void read_materials(Group& root, Model& m) {
   Group mats = root.group("materials");
   for (const auto& kind : mats.children()) {
-    if (kind != "nd") unsupported(mats.item(kind) + " (material kind " + quoted(kind) + ")",
-                                  "nD materials (/materials/nd)");
+    if (kind != "nd" && kind != "uniaxial")
+      unsupported(mats.item(kind) + " (material kind " + quoted(kind) + ")",
+                  "nD materials (/materials/nd) and uniaxial materials (/materials/uniaxial)");
   }
+  read_uniaxial_materials(mats, m);
   Group nd = mats.group("nd");
   for (const auto& name : nd.children()) {
     NDMaterial mat;
@@ -389,7 +478,47 @@ void read_sections(Group& root, Model& m) {
     sec.tag = parse_tag(name, secs->path());
     Group g = secs->group(name);
     const std::string type = g.attr_string("type");
-    if (type != "Elastic") unsupported("section type " + quoted(type) + " in " + g.path(), "Elastic");
+    if (type == "Fiber") {
+      require_1_4(m, g.path() + " (type \"Fiber\")");
+      FiberSection3dData d;
+      d.GJ = g.attr_double("GJ");
+      if (!(std::isfinite(d.GJ) && d.GJ > 0.0)) invalid(g.attr_item("GJ") + " must be finite and positive");
+      if (const auto cc = g.opt_attr_int("compute_centroid")) {
+        if (*cc != 0 && *cc != 1) invalid(g.attr_item("compute_centroid") + " must be 0 or 1");
+        d.centroid = *cc == 1;
+      }
+      d.fibers = g.dataset_double("fibers", 3).data;
+      const auto tags = g.dataset_int("fiber_materials").data;
+      if (tags.empty()) invalid(g.item("fibers") + " must hold at least one fiber");
+      if (d.fibers.size() != 3 * tags.size())
+        invalid(g.item("fiber_materials") + " must have one entry per row of 'fibers'");
+      for (std::size_t i = 0; i < tags.size(); ++i) {
+        for (int k = 0; k < 3; ++k) require_finite(d.fibers[3 * i + static_cast<std::size_t>(k)], g.item("fibers"));
+        if (!(d.fibers[3 * i + 2] > 0.0)) invalid(g.item("fibers") + ": fiber areas must be positive");
+      }
+      // Each fiber's uniaxial material, resolved: the section holds its own parameter sets.
+      std::vector<std::int32_t> held;
+      for (const auto t : tags) {
+        std::size_t k = 0;
+        while (k < held.size() && held[k] != t) ++k;
+        if (k == held.size()) {
+          const auto it = std::find_if(m.uniaxial.begin(), m.uniaxial.end(),
+                                       [&](const UniaxialMaterial& u) { return u.tag == t; });
+          if (it == m.uniaxial.end())
+            invalid(g.item("fiber_materials") + " names uniaxial material " + std::to_string(t) +
+                    ", which /materials/uniaxial does not have");
+          held.push_back(t);
+          d.materials.push_back(it->data);
+        }
+        d.material.push_back(static_cast<std::int32_t>(k));
+      }
+      sec.data = std::move(d);
+      sec.meta = read_meta(g);
+      g.finish();
+      m.materials.push_back(std::move(sec));
+      continue;
+    }
+    if (type != "Elastic") unsupported("section type " + quoted(type) + " in " + g.path(), "Elastic, Fiber");
     ElasticSection3dData d;
     d.E = g.attr_double("E");
     d.A = g.attr_double("A");

@@ -570,3 +570,28 @@ its peak (tolerance 5e-4). CPU and CUDA builds reproduced the event sequence exa
 - Test: `BeamKernels.EmbeddedPileRunsAsTheEqualDofPile`, `BeamKernels.EmbeddedRotationTieLumpsADominantMass`,
   `LinearConstraints.EmbeddedNodeInABrickReproducesLinearFields`,
   `DrmFreeField.AnEmbeddedNodeInsideTheBoxFollowsItsHost`, `system.constraints_vs_stored_opensees`.
+
+### Force-based beams with yielding sections — each update iterates from the committed state (2026-11-22)
+- OpenSees: `SRC/element/forceBeamColumn/ForceBeamColumn3d.cpp`, commit 955ceb0: `update()` is
+  incremental from the element's last *trial* state (the basic forces, the section deformations
+  and flexibilities of the previous Newton iterate: a warm start).
+- Difference: FemoraX's `ForceBeam3d` iterates from the committed state with the whole increment of
+  the step, at every evaluation (docs/design.md, "Beams: the force-based beam"), with OpenSees'
+  three schemes and its convergence test (`|dW| < tol`).
+- Why: an element's trial state must be a function of its committed state and the trial
+  displacements only, so that every kernel variant, repeated evaluations, substeps and retries give
+  the same bits; a warm start makes the result depend on the path of Newton iterates.
+- Effect on results: none for elastic sections (rounding). With yielding fibers both programs stop
+  their element iteration somewhere inside the tolerance, at different points, so the results
+  differ by about the square root of the tolerance (the test is on an energy), and softening
+  concrete amplifies the difference once a section passes its peak. Measured on an RC pier of two
+  force beams and a two-storey RC / steel frame, both driven to 2-3 % drift (peak displacement
+  differences): `-iter 10 1e-12` (Femora's default) 3.6e-9 before the cover crushes and up to
+  8.0e-5 after on the pier (1.0e-3 in the vertical displacement), 1.3e-8 on the frame;
+  `-iter 30 1e-16`: 6.3e-11 and 1.8e-11; `-iter 30 1e-20`: 1.9e-13 and 1.7e-13. So the two programs
+  converge to the same solution as the tolerance tightens, and neither is the more accurate at a
+  given tolerance. When both start from a committed state (one update per step) they agree within
+  5.8e-15 (`FiberBeam3d.ForceBeamMatchesOpenSeesThroughYieldingCycles`). Displacement-based beams
+  have no element iteration: the same RC column agrees within 6.6e-15.
+- Test: `system.fiber_beams_vs_stored_opensees` (the force-beam cases at `-iter 30 1e-16`, tolerance
+  1e-9 on CPUs).

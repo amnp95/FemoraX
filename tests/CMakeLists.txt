@@ -316,4 +316,16 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
            COMMAND ${PROJECT_SOURCE_DIR}/tests/system/force_beam_frame/frame_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_force_beam_frame
                    ${femorax_pile_tol})
+  # Yielding members with fiber sections (schema 1.4) against stored OpenSees output: an RC
+  # column of displacement beams to rounding; an RC pier and a two-storey frame of force beams
+  # within the element iteration's tolerance (tests/system/fiber_beams/fiber_check.sh).
+  if(femorax_device_build)
+    set(femorax_fiber_force_tol 1e-6)
+  else()
+    set(femorax_fiber_force_tol 1e-9)
+  endif()
+  add_test(NAME system.fiber_beams_vs_stored_opensees
+           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/fiber_beams/fiber_check.sh
+                   $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_fiber_beams
+                   ${femorax_pile_tol} ${femorax_fiber_force_tol})
 endif()

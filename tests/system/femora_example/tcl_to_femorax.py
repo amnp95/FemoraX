@@ -18,6 +18,11 @@ several partitions are kept once (their coordinates must agree). Recognised:
   node tag x y z -ndf 3 (or -ndf 6: beam nodes)
   element stdBrick tag n1 .. n8 mat b1 b2 b3
   section Elastic tag E A Iz Iy G J                                  (schema 1.1)
+  uniaxialMaterial Elastic tag E [eta [Eneg]] | Steel01 tag fy E0 b [a1 a2 a3 a4]
+                   | Concrete02 tag fc epsc0 fcu epscu [rat ft Ets]   (schema 1.4)
+  section Fiber tag -GJ GJ [-noCentroid] { fiber y z A mat; patch rect|quad|circ ...;
+      layer straight|circ ... }                                      (schema 1.4: every patch and
+      layer turned into fibers as OpenSees does: fibers, then patches, then layers)
   geomTransf Linear|PDelta|Corotational tag vx vy vz [-jntOffset dXi dYi dZi dXj dYj dZj]
   element dispBeamColumn tag i j nIP secTag transfTag [-mass m] [-cMass]
   element nonlinearBeamColumn|forceBeamColumn tag i j nIP secTag transfTag [-mass m]
@@ -58,6 +63,7 @@ Femora's helper procedures, progress output and MPI guards are skipped.
 
 from __future__ import annotations
 
+import math
 import re
 import sys
 from pathlib import Path
@@ -148,8 +154,164 @@ def parse_analysis(lines: list[str], i: int) -> tuple[dict, int]:
     return a, i + 1
 
 
+def quad_patch_fibers(mat: int, n_ij: int, n_jk: int, vert: list[tuple[float, float]]) -> list[tuple]:
+    """OpenSees' QuadPatch::getCells with QuadCell's area and centroid (the same operations in the
+    same order, so the fibers agree to the last digit)."""
+    out = []
+    d_xi, d_eta = 2.0 / n_ij, 2.0 / n_jk
+    for j in range(n_jk):
+        for i in range(n_ij):
+            nat = [(-1.0 + d_xi * i, -1.0 + d_eta * j), (-1.0 + d_xi * (i + 1), -1.0 + d_eta * j),
+                   (-1.0 + d_xi * (i + 1), -1.0 + d_eta * (j + 1)), (-1.0 + d_xi * i, -1.0 + d_eta * (j + 1))]
+            v = []
+            for xi, eta in nat:
+                N = [(1.0 - xi) * (1.0 - eta) / 4.0, (1.0 + xi) * (1.0 - eta) / 4.0,
+                     (1.0 + xi) * (1.0 + eta) / 4.0, (1.0 - xi) * (1.0 + eta) / 4.0]
+                y = z = 0.0
+                for k in range(4):
+                    y += N[k] * vert[k][0]
+                    z += N[k] * vert[k][1]
+                v.append((y, z))
+            area = 0.0
+            for k in range(4):
+                k1 = (k + 1) % 4
+                area += (v[k1][1] - v[k][1]) * (v[k1][0] + v[k][0])
+            area /= 2.0
+            cgy = cgz = 0.0
+            for k in range(4):
+                k1 = (k + 1) % 4
+                yi, zi = v[k]
+                dyi, dzi = v[k1][0] - yi, v[k1][1] - zi
+                integ = yi * zi + (yi * dzi + zi * dyi) / 2.0 + dyi * dzi / 3.0
+                cgy -= dyi * integ
+                cgz += dzi * integ
+            out.append((cgy / area, cgz / area, area, mat))
+    return out
+
+
+def circ_patch_fibers(mat: int, n_circ: int, n_rad: int, yc: float, zc: float, r_int: float, r_ext: float,
+                      ang0: float, ang1: float) -> list[tuple]:
+    """OpenSees' CircPatch::getCells with CircSectionCell."""
+    out = []
+    pi = math.acos(-1.0)
+    a0, a1 = pi * ang0 / 180.0, pi * ang1 / 180.0
+    d_rad, d_theta = (r_ext - r_int) / n_rad, (a1 - a0) / n_circ
+    for j in range(n_rad):
+        r1 = r_int + d_rad * j
+        r2 = r1 + d_rad
+        for i in range(n_circ):
+            theta = (a0 + d_theta * i) + d_theta / 2.0
+            a = d_theta / 2.0
+            At, ct = a * r2 * r2, 2.0 * r2 * math.sin(a) / (3.0 * a)
+            A1, c1 = a * r1 * r1, 2.0 * r1 * math.sin(a) / (3.0 * a)
+            A = At - A1
+            c = (At * ct - A1 * c1) / A
+            out.append((math.cos(theta) * c + yc, math.sin(theta) * c + zc, A, mat))
+    return out
+
+
+def layer_fibers(tok: list[str]) -> list[tuple]:
+    """OpenSees' StraightReinfLayer and CircReinfLayer::getReinfBars."""
+    mat, n, area = int(tok[2]), int(tok[3]), float(tok[4])
+    x = [float(t) for t in tok[5:]]
+    if tok[1] == "straight" and len(x) == 4:
+        if n == 1:
+            return [((x[0] + x[2]) / 2, (x[1] + x[3]) / 2, area, mat)]
+        dy, dz = (x[2] - x[0]) / (n - 1), (x[3] - x[1]) / (n - 1)
+        return [(x[0] + dy * i, x[1] + dz * i, area, mat) for i in range(n)]
+    if tok[1] == "circ" and len(x) in (3, 5):
+        yc, zc, rad = x[:3]
+        ang0, ang1 = (x[3], x[4]) if len(x) == 5 else (0.0, 360.0 - 360.0 / n)
+        if len(x) == 5 and ang1 - ang0 >= 360.0 and n > 0:
+            ang1 = ang0 + 360.0 - 360.0 / n
+        pi = math.acos(-1.0)
+        a0, a1 = pi * ang0 / 180.0, pi * ang1 / 180.0
+        d = (a1 - a0) / (n - 1) if n > 1 else 0.0
+        return [(yc + rad * math.cos(a0 + d * i), zc + rad * math.sin(a0 + d * i), area, mat) for i in range(n)]
+    raise Unsupported("layer " + " ".join(tok[1:]))
+
+
+def fiber_section(head: list[str], body: list[str]) -> dict:
+    """`section Fiber tag -GJ GJ [-noCentroid] { body }`: OpenSees' fiber order (the single fibers,
+    then the patches' cells, then the layers' bars; each in the order of its commands)."""
+    opts = head[3:]
+    sec = {"GJ": None, "centroid": True}
+    i = 0
+    while i < len(opts):
+        if opts[i] == "-GJ":
+            sec["GJ"] = float(opts[i + 1])
+            i += 2
+        elif opts[i] == "-noCentroid":
+            sec["centroid"] = False
+            i += 1
+        else:
+            raise Unsupported("section Fiber option " + opts[i])
+    if sec["GJ"] is None:
+        raise Unsupported("section Fiber without -GJ (OpenSees refuses a 3D fiber section without torsion)")
+    single, patches, layers = [], [], []
+    for line in body:
+        tok = line.split(";")[0].split()
+        if not tok:
+            continue
+        if tok[0] == "fiber" and len(tok) == 5:
+            single.append((float(tok[1]), float(tok[2]), float(tok[3]), int(tok[4])))
+        elif tok[0] == "patch" and tok[1] in ("rect", "rectangular") and len(tok) == 9:
+            y1, z1, y2, z2 = (float(t) for t in tok[5:9])
+            patches += quad_patch_fibers(int(tok[2]), int(tok[3]), int(tok[4]), [(y1, z1), (y2, z1), (y2, z2), (y1, z2)])
+        elif tok[0] == "patch" and tok[1] in ("quad", "quadr") and len(tok) == 13:
+            c = [float(t) for t in tok[5:13]]
+            patches += quad_patch_fibers(int(tok[2]), int(tok[3]), int(tok[4]), [(c[2 * k], c[2 * k + 1]) for k in range(4)])
+        elif tok[0] == "patch" and tok[1] == "circ" and len(tok) == 11:
+            patches += circ_patch_fibers(int(tok[2]), int(tok[3]), int(tok[4]), *(float(t) for t in tok[5:11]))
+        elif tok[0] == "layer":
+            layers += layer_fibers(tok)
+        else:
+            raise Unsupported("in section Fiber: " + line)
+    sec["fibers"] = single + patches + layers
+    if not sec["fibers"]:
+        raise Unsupported("section Fiber without fibers")
+    return sec
+
+
+def take_fiber_sections(lines: list[str]) -> tuple[list[str], dict[int, dict]]:
+    """Cut the `section Fiber ... { ... }` blocks out of the lines."""
+    rest, found = [], {}
+    i = 0
+    while i < len(lines):
+        tok = lines[i].split()
+        if tok[:2] == ["section", "Fiber"]:
+            head = lines[i].split("{")[0].split()
+            body = [lines[i].split("{", 1)[1]] if "{" in lines[i] else []
+            while "}" not in body[-1] if body else True:
+                i += 1
+                body.append(lines[i])
+            body[-1] = body[-1].split("}")[0]
+            found[int(head[2])] = fiber_section(head, body)
+        else:
+            rest.append(lines[i])
+        i += 1
+    return rest, found
+
+
+def uniaxial_material(tok: list[str]) -> dict:
+    x = [float(t) for t in tok[3:]]
+    if tok[1] == "Elastic" and len(x) in (1, 2, 3):
+        d = {"type": "Elastic", "E": x[0]}
+        if len(x) >= 2:
+            d["eta"] = x[1]
+        if len(x) == 3:
+            d["Eneg"] = x[2]
+        return d
+    if tok[1] == "Steel01" and len(x) in (3, 7):
+        return {"type": "Steel01", **dict(zip(["fy", "E0", "b", "a1", "a2", "a3", "a4"], x))}
+    if tok[1] == "Concrete02" and len(x) in (4, 7):
+        return {"type": "Concrete02", **dict(zip(["fc", "epsc0", "fcu", "epscu", "rat", "ft", "Ets"], x))}
+    raise Unsupported(" ".join(tok))
+
+
 def convert(tcl: Path) -> dict:
-    lines = logical_lines(tcl.read_text())
+    lines, fiber_sections = take_fiber_sections(logical_lines(tcl.read_text()))
+    uniaxial: dict[int, dict] = {}
     var: dict[str, str] = {}
     materials: dict[int, dict] = {}
     nodes: dict[int, tuple[float, float, float]] = {}
@@ -217,6 +379,8 @@ def convert(tcl: Path) -> dict:
             if nodes.setdefault(int(tok[1]), x) != x:
                 raise Unsupported(f"node {tok[1]} appears with different coordinates")
             node_ndf[int(tok[1])] = int(tok[6])
+        elif head == "uniaxialMaterial":
+            uniaxial[int(tok[2])] = uniaxial_material(tok)
         elif head == "section":
             if tok[1] != "Elastic" or len(tok) != 9:
                 raise Unsupported(s)
@@ -377,7 +541,7 @@ def convert(tcl: Path) -> dict:
         else:
             raise Unsupported(s)
         i += 1
-    return dict(materials=materials, nodes=[(t, *x) for t, x in nodes.items()], node_ndf=node_ndf, sections=sections,
+    return dict(materials=materials, nodes=[(t, *x) for t, x in nodes.items()], node_ndf=node_ndf, sections=sections, fiber_sections=fiber_sections, uniaxial=uniaxial,
                 transfs=transfs, beams=beams, masses=masses, elements=elements, ties=ties,
                 rigid_links=rigid_links, diaphragms=diaphragms, embedded=embedded,
                 fixes=fixes, node_fixes=node_fixes, regions=regions, uniform_defs=uniform_defs, uniform_regions=uniform_regions, series=series, pattern=pattern, drm=drm, recorder=recorder,
@@ -479,6 +643,12 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
                                                            "connectivity": w.i32([c for _, c in els])})
     sections = {str(t): w.node(attrs={"type": "Elastic", **{k: w.f64(v) for k, v in p.items()}})
                 for t, p in sorted(m["sections"].items())}
+    for t, p in sorted(m["fiber_sections"].items()):
+        sections[str(t)] = w.node(
+            attrs={"type": "Fiber", "GJ": w.f64(p["GJ"]), "compute_centroid": w.i32(1 if p["centroid"] else 0)},
+            data={"fibers": w.f64([list(f[:3]) for f in p["fibers"]]), "fiber_materials": w.i32([f[3] for f in p["fibers"]])})
+    uniaxial = {str(t): w.node(attrs={k: (v if k == "type" else w.f64(v)) for k, v in p.items()})
+                for t, p in sorted(m["uniaxial"].items())}
     transfs = {str(t): w.node(attrs={k: (v if k == "type" else w.f64(v)) for k, v in p.items()})
                for t, p in sorted(m["transfs"].items())}
     if m["recorder"] is not None:
@@ -533,7 +703,7 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
                                      "femorax tests/system/femora_example/tcl_to_femorax.py"), groups={
         "nodes": w.node(data={"tags": w.i32([n[0] for n in nodes]), "coords": w.f64([list(n[1:]) for n in nodes]),
                               "ndf": w.i32([m["node_ndf"].get(n[0], 3) for n in nodes])}),
-        "materials": w.node(groups={"nd": w.node(groups=mats)}),
+        "materials": w.node(groups={"nd": w.node(groups=mats), **({"uniaxial": w.node(groups=uniaxial)} if uniaxial else {})}),
         **({"sections": w.node(groups=sections)} if sections else {}),
         **({"transformations": w.node(groups=transfs)} if transfs else {}),
         "elements": w.node(groups=groups),

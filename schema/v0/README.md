@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.3
+# FemoraX model file, schema version 1.4
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 approved 2026-11-22**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -59,6 +59,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.0 | H5DRM: the DRM file is read as it is, its stations and motions in one frame (no flip of the z motion, which OpenSees and FemoraX 0.x applied), and a coordinate transformation turns the motions with the stations; the box description `drmbox_*` is optional. Breaking: an H5DRM pattern in a 0.x file is refused (section 3.9) |
 | 1.1 | beams: optional `/sections/<tag>` (Elastic, section 3.3.1) and `/transformations/<tag>` (Linear, PDelta, Corotational; section 3.3.2), element type `"dispBeamColumn"` (section 3.4.1). Sections have their own tag space (a section and an nD material may share a tag) |
 | 1.3 | element type `"forceBeamColumn"`: the force-based beam (section 3.4.2) |
+| 1.4 | fiber sections: optional `/materials/uniaxial/<tag>` (Elastic, Steel01, Concrete02; section 3.3.3) and section type `"Fiber"` with explicit fibers (section 3.3.1). Uniaxial materials have their own tag space |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -101,6 +102,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 /                                  attrs: schema_version, ndm, generator, model_name, ...
 /nodes/                            tags, coords, ndf
 /materials/nd/<tag>/               one group per nD material
+/materials/uniaxial/<tag>/         (optional, 1.4) one group per uniaxial material
 /elements/<id>/                    one group per Femora element definition
 /mass/                             (optional) nodal masses
 /constraints/sp/fix/               (optional) one row per fixed DOF
@@ -192,8 +194,34 @@ hold Femora's name.
 
 | Attribute | Type | Meaning |
 |---|---|---|
-| `type` | string | `"Elastic"`: `section Elastic <tag> E A Iz Iy G J` (3D). Another type is unsupported |
+| `type` | string | `"Elastic"`: `section Elastic <tag> E A Iz Iy G J` (3D); `"Fiber"` (1.4, below). Another type is unsupported |
 | `E`, `A`, `Iz`, `Iy`, `G`, `J` | float64 | as in the Tcl command; finite and positive |
+
+A **fiber section** *(1.4)*: `section Fiber <tag> -GJ GJ { fiber ...; patch ...; layer ... }` (3D),
+with every `patch` and `layer` already turned into fibers by the writer (as OpenSees discretizes
+them: the same positions and areas, and the same order for agreement to the last digit).
+
+| Item | Shape, type | Meaning |
+|---|---|---|
+| attr `type` | string | `"Fiber"` |
+| attr `GJ` | float64 | elastic torsional stiffness; finite and positive (OpenSees also refuses a 3D fiber section without torsion) |
+| attr `compute_centroid` | int32 *(optional)* | default `1`; `0` is OpenSees' `-noCentroid` (the fibers' y, z are then taken from the origin) |
+| `fibers` | `[n, 3]` float64 | y, z and area of each fiber, in the section's fiber order; n >= 1, areas positive |
+| `fiber_materials` | `[n]` int32 | each fiber's uniaxial material: a tag of `/materials/uniaxial` |
+
+The schema sets no maximum; a build refuses what it cannot run (today: more than 128 fibers or
+more than 4 different uniaxial materials in one section), with a message.
+
+### 3.3.3 `/materials/uniaxial/<tag>` *(optional, 1.4)*
+
+One group per `uniaxialMaterial`; the group name is the OpenSees tag (uniaxial materials have
+their own tag space). All values float64 and finite. Another `type` is unsupported.
+
+| `type` | Attributes | Tcl form |
+|---|---|---|
+| `"Elastic"` | `E` (> 0); optional `Eneg` (> 0, default `E`); optional `eta` (default 0; a non-zero value is unsupported) | `uniaxialMaterial Elastic tag E <eta> <Eneg>` |
+| `"Steel01"` | `fy` (> 0), `E0` (> 0), `b`; optional `a1` (0), `a2` (55), `a3` (0), `a4` (55) | `uniaxialMaterial Steel01 tag fy E0 b <a1 a2 a3 a4>` |
+| `"Concrete02"` | `fc`, `epsc0`, `fcu`, `epscu` (any sign: taken as compression, as OpenSees; `fc` and `epsc0` not zero); optional `rat`, `ft`, `Ets` (all three or none; OpenSees' defaults 0.1, 0.1 \|fc\|, 0.1 fc / epsc0) | `uniaxialMaterial Concrete02 tag fc epsc0 fcu epscu <rat ft Ets>` |
 
 ### 3.3.2 `/transformations/<tag>` *(optional, 1.1)*
 

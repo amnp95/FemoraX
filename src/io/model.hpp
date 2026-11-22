@@ -22,7 +22,7 @@ struct SchemaVersion {
 // with a minor version up to this one, and the 0.x files (up to 0.7) except their H5DRM
 // patterns: 1.0 changed what an H5DRM pattern means (the DRM file is read in its own frame,
 // with no flip of z; schema/v0/README.md).
-inline constexpr SchemaVersion reader_schema_version{1, 3};
+inline constexpr SchemaVersion reader_schema_version{1, 4};
 inline constexpr int last_v0_minor = 7;
 
 // Femora's own identifiers, kept for messages only (never used to resolve references).
@@ -77,6 +77,14 @@ struct ElasticSection3dData {
 struct UniaxialData {
   std::int32_t type = 0;
   std::array<double, 7> v{};
+};
+
+// A uniaxial material as the file names it (/materials/uniaxial/<tag>, schema 1.4); fiber
+// sections hold their own resolved copies.
+struct UniaxialMaterial {
+  std::int32_t tag = 0;
+  UniaxialData data;
+  Metadata meta;
 };
 
 // `section Fiber tag -GJ GJ { ... }` (3D), every patch and layer already a list of fibers, in the
@@ -342,6 +350,7 @@ struct Model {
 
   Nodes nodes;
   std::vector<NDMaterial> materials;
+  std::vector<UniaxialMaterial> uniaxial;  // /materials/uniaxial (schema 1.4), as read
   std::vector<ElementGroup> elements;
   NodalMass mass;
   Fix fix;

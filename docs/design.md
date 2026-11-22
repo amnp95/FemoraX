@@ -1420,6 +1420,28 @@ falls from 1.48e-5 to 1.17e-5; 15,504 to 19,872 fiber-steps on the hardening bra
 CentralDifference through `run_model` against a host recurrence that calls the element's own
 `compute<false>` and commits after every step: within 2.1e-12 of the peak, displacement and force
 beams, Linear and PDelta. Still open in step 4: the team layout over the fibers (needs a gh node).
+Step 5 done (2026-11-22, approved by the user with the text as proposed: explicit fibers in the
+file, the limits the build's): schema 1.4 (`schema/v0/README.md` 3.3.1, 3.3.3):
+`/materials/uniaxial/<tag>` (Elastic, Steel01, Concrete02 with OpenSees' optional arguments and
+defaults; Concrete02's signs and short form as OpenSees' constructors) and `/sections/<tag>` of
+type `Fiber` (`GJ`, `compute_centroid`, `fibers`, `fiber_materials`); the reader (1.4; 1.0 to 1.3
+still read; each section holds its resolved uniaxial parameter sets), 23 fixtures, the writer's
+version. The Tcl converter reads `uniaxialMaterial` and `section Fiber tag -GJ GJ [-noCentroid]
+{ fiber; patch rect|quad|circ; layer straight|circ }` and turns patches and layers into fibers
+with OpenSees' own operations in OpenSees' order (the single fibers, then the patches' cells, then
+the layers' bars: QuadPatch / QuadCell, CircPatch / CircSectionCell, StraightReinfLayer,
+CircReinfLayer), exact to the last digit (the code for Femora's export to copy).
+Step 6 done (2026-11-22, CPU; the H200 run is owed): `system.fiber_beams_vs_stored_opensees`
+(`tests/system/fiber_beams/`, OpenSees 955ceb0 from the Vista build, stored): (i) a 3 m RC column
+of six dispBeamColumn elements (rect patches, straight layers, PDelta) under a base burst to 2 %
+drift: within 6.6e-15 of the peak; (ii) a circular RC pier of two force beams (circ patches, a circ
+layer, a single fiber): 1.1e-10; (iii) a two-storey frame, one force beam per member, RC columns
+and steel I girders (quad patches, Steel01 with isotropic hardening), 0.114 m at the roof
+(1.8 % of its height): 7.3e-11. The
+force-beam cases run at `-iter 30 1e-16`: the difference from OpenSees' warm start is the element
+tolerance's (1e-12: up to 8e-5 after the pier's cover crushes; 1e-20: 1.9e-13; docs/deviations.md,
+"Force-based beams with yielding sections"). The circular section with displacement beams agrees
+within 4.5e-15, so the converter's circular cells and bars are OpenSees'.
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 

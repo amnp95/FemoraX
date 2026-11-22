@@ -157,6 +157,55 @@ def m_force_beam(points=5, beam=None, version=None):
     return m
 
 
+def m_fiber(force=False, section=None, uniaxial=None, fibers=None, fiber_materials=None, version=None,
+            drop=None, extra_uniaxial=None):
+    """The m_beam model with a fiber section (schema 1.4): /materials/uniaxial/3 (Concrete02, the
+    short form), /4 (Steel01), /5 (Elastic) and /sections/1 of type Fiber with a 3 x 2 concrete
+    grid and two bars. `uniaxial`: {tag: {attr: value or None}} changes; `section`: attribute
+    changes; `drop`: a dataset of the section to leave out."""
+    base = (m_force_beam if force else m_beam)(version=version)
+
+    def m(f):
+        base(f)
+        ug = f["materials"].create_group("uniaxial")
+        sets = {"3": {"type": "Concrete02", "fc": 28000.0, "epsc0": 0.002, "fcu": 5600.0, "epscu": 0.006},
+                "4": {"type": "Steel01", "fy": 4.2e5, "E0": 2.0e8, "b": 0.01},
+                "5": {"type": "Elastic", "E": 2.0e8}}
+        for tag, more in (extra_uniaxial or {}).items():
+            sets[tag] = dict(more)
+        for tag, change in (uniaxial or {}).items():
+            for k, v in change.items():
+                if v is None:
+                    del sets[tag][k]
+                else:
+                    sets[tag][k] = v
+        for tag, attrs in sets.items():
+            g = ug.create_group(tag)
+            for k, v in attrs.items():
+                g.attrs[k] = v if isinstance(v, str) else np.float64(v)
+        del f["sections"]["1"]
+        sg = f["sections"].create_group("1")
+        sg.attrs["type"] = "Fiber"
+        sg.attrs["GJ"] = np.float64(3.0e5)
+        for k, v in (section or {}).items():
+            if v is None:
+                del sg.attrs[k]
+            else:
+                sg.attrs[k] = v
+        fb = [[-0.2 + 0.2 * i, -0.1 + 0.2 * j, 0.04] for i in range(3) for j in range(2)]
+        fb += [[-0.25, 0.0, 5e-4], [0.25, 0.0, 5e-4]]
+        fm = [3] * 6 + [4, 4]
+        if (drop or "") != "fibers":
+            sg.create_dataset("fibers", data=np.array(fibers if fibers is not None else fb, dtype=np.float64))
+        if (drop or "") != "fiber_materials":
+            sg.create_dataset("fiber_materials",
+                              data=np.array(fiber_materials if fiber_materials is not None else fm, dtype=np.int32))
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+
+    return m
+
+
 def m_minimal(f):
     for name in ("constraints", "damping", "time_series", "patterns", "recorders"):
         del f[name]
@@ -433,7 +482,7 @@ def m_constraint(kind, ndf=6, version=None, **kw):
 
 
 def m_uniaxial(f):
-    f["materials"].create_group("uniaxial")
+    f["materials"].create_group("plate")
 
 
 def m_modal(f):
@@ -757,7 +806,46 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 4)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 5)),
+    # schema 1.4: uniaxial materials and fiber sections
+    ("fiber_section", "explicit", "valid", "", m_fiber()),
+    ("fiber_section_force_beam", "implicit", "valid", "", m_fiber(force=True)),
+    ("fiber_section_no_centroid", "explicit", "valid", "", m_fiber(section={"compute_centroid": np.int32(0)})),
+    ("fiber_section_all_parameters", "explicit", "valid", "",
+     m_fiber(uniaxial={"3": {"rat": 0.2, "ft": 2800.0, "Ets": 1.4e6},
+                       "4": {"a1": 0.05, "a2": 30.0, "a3": 0.08, "a4": 20.0}, "5": {"Eneg": 1.0e8, "eta": 0.0}})),
+    ("fiber_section_in_1_3_file", "explicit", "invalid", "was added in schema 1.4", m_fiber(version=[1, 3])),
+    ("fiber_section_no_gj", "explicit", "invalid", "GJ", m_fiber(section={"GJ": None})),
+    ("fiber_section_gj_zero", "explicit", "invalid", "'GJ' must be finite and positive",
+     m_fiber(section={"GJ": np.float64(0.0)})),
+    ("fiber_section_centroid_2", "explicit", "invalid", "'compute_centroid' must be 0 or 1",
+     m_fiber(section={"compute_centroid": np.int32(2)})),
+    ("fiber_section_no_fibers", "explicit", "invalid", "fibers", m_fiber(drop="fibers")),
+    ("fiber_section_no_fiber_materials", "explicit", "invalid", "fiber_materials", m_fiber(drop="fiber_materials")),
+    ("fiber_section_lengths_differ", "explicit", "invalid", "one entry per row of 'fibers'",
+     m_fiber(fiber_materials=[3, 3, 4])),
+    ("fiber_section_area_zero", "explicit", "invalid", "fiber areas must be positive",
+     m_fiber(fibers=[[0.0, 0.0, 0.0]], fiber_materials=[3])),
+    ("fiber_section_unknown_material", "explicit", "invalid", "which /materials/uniaxial does not have",
+     m_fiber(fiber_materials=[3, 3, 3, 3, 3, 3, 4, 9])),
+    ("fiber_section_too_many_fibers", "explicit", "unsupported", "at most 128 per section",
+     m_fiber(fibers=[[0.001 * k, 0.0, 0.01] for k in range(129)], fiber_materials=[3] * 129)),
+    ("fiber_section_too_many_materials", "explicit", "unsupported", "at most 4 per section",
+     m_fiber(extra_uniaxial={"6": {"type": "Elastic", "E": 1.0e8}, "7": {"type": "Elastic", "E": 3.0e8}},
+             fiber_materials=[3, 4, 5, 6, 7, 3, 3, 3])),
+    ("uniaxial_unknown_type", "explicit", "unsupported", "uniaxial material type",
+     m_fiber(uniaxial={"5": {"type": "Steel02"}})),
+    ("uniaxial_elastic_eta", "explicit", "unsupported", "damping tangent",
+     m_fiber(uniaxial={"5": {"eta": 0.1}})),
+    ("uniaxial_elastic_e_negative", "explicit", "invalid", "'E' must be positive",
+     m_fiber(uniaxial={"5": {"E": -1.0}})),
+    ("uniaxial_steel01_no_fy", "explicit", "invalid", "fy", m_fiber(uniaxial={"4": {"fy": None}})),
+    ("uniaxial_steel01_a2_zero", "explicit", "invalid", "'a2' must not be zero",
+     m_fiber(uniaxial={"4": {"a2": 0.0}})),
+    ("uniaxial_concrete02_two_of_three", "explicit", "invalid", "all three or none",
+     m_fiber(uniaxial={"3": {"rat": 0.1, "ft": 2800.0}})),
+    ("uniaxial_concrete02_fc_zero", "explicit", "invalid", "'fc' must not be zero",
+     m_fiber(uniaxial={"3": {"fc": 0.0}})),
     # schema 1.1: beams (/sections, /transformations, dispBeamColumn)
     ("beam", "explicit", "valid", "", m_beam()),
     # schema 1.3: forceBeamColumn groups (Lobatto points, the element iteration's settings)
@@ -789,7 +877,7 @@ CASES = [
     ("beam_corotational", "explicit", "unsupported", "Corotational transformation",
      m_beam(transformation={"type": "Corotational"})),
     ("beam_points", "explicit", "unsupported", "use more elements", m_beam(beam={"integration_points": np.int32(7)})),
-    ("beam_section_type", "explicit", "unsupported", "section type", m_beam(section={"type": "Fiber"})),
+    ("beam_section_type", "explicit", "unsupported", "section type", m_beam(section={"type": "WFSection2d"})),
     ("unknown_0_minor", "explicit", "invalid", "and 0.x files up to 0.7", m_version(0, 8)),
     # --- schema 0.3: Static / LoadControl, ModifiedNewton, solver attributes ---------
     ("static_in_0_2_file", "implicit", "invalid", "was added in schema 0.3",
@@ -880,7 +968,7 @@ CASES = [
      m_set_attr("elements/000000", "type", "SSPquad")),
     ("material_type", "explicit", "unsupported", 'nD material type "DruckerPrager"',
      m_set_attr("materials/nd/1", "type", "DruckerPrager")),
-    ("material_kind", "explicit", "unsupported", 'material kind "uniaxial"', m_uniaxial),
+    ("material_kind", "explicit", "unsupported", 'material kind "plate"', m_uniaxial),
     ("ndm_2", "explicit", "unsupported", "ndm = 2", m_set_attr("/", "ndm", np.int32(2))),
     # a root group no schema defines yet (/sections is schema 1.1's)
     ("unknown_root_group", "explicit", "unsupported", "unsupported component: /interfaces",
