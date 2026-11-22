@@ -1465,6 +1465,15 @@ Step 7, first part (2026-11-22, CPU): `explicit_force_fiber_beams/<m>^3/{disp,fo
 element: the displacement beam 148 us (32 fibers) and 373 us (100 fibers), the force beam 643 us
 and 2,129 us; about 20 ns per fiber update and core. The H200 numbers, flat against the team
 layout, come with the team layout on a gh node.
+Schema 1.5 (2026-11-22, approved by the user with the text as proposed): the `/materials/uniaxial`
+types `Steel02` (OpenSees' three constructors: the transition and the isotropic-hardening
+parameters optional in groups; `sigInit` refused when not 0), `Concrete01`, `ElasticPP` (`epsyP`,
+optional `epsyN`, `eps0`), `ENT`, `Hardening` (`E`, `sigmaY`, `H_iso`, `H_kin`); the reader (1.0 to
+1.4 still read), 11 fixtures, the converter. `system.fiber_beams_vs_stored_opensees` gained two
+columns of displacement beams: Concrete01, ENT, Steel02 and ElasticPP in one section, within
+4.9e-15 of OpenSees; a steel box of Hardening fibers, within 1.8e-15 for the first 575 steps, then
+7.5e-5: there OpenSees commits a plastic strain from an earlier Newton iterate (the first
+unloading iterates after the shaking), the deviation of docs/deviations.md seen in a real run.
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 

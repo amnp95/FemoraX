@@ -5,6 +5,9 @@
 #   python make_fiber.py <dir> && cd <dir> && for f in *.tcl; do build/reference-vista/OpenSees.sh $f; done
 # and copy opensees_*.txt and the Tcls' sha256 to tests/reference/data/system/fiber_beams/).
 #   - rc_rect_disp: displacement beams, to rounding;
+#   - tier2_disp: schema 1.5's Concrete01, ENT, Steel02 and ElasticPP in one section, to rounding;
+#   - hardening_disp: Hardening fibers, to rounding until OpenSees' HardeningMaterial commits a
+#     stale plastic strain (docs/deviations.md);
 #   - rc_circ_force, fiber_frame: force beams, within the element iteration's tolerance (their
 #     -iter 30 1e-16; docs/deviations.md, "Force-based beams with yielding sections").
 #   tests/system/fiber_beams/fiber_check.sh <femorax> <python> <work dir> [disp tolerance] [force tolerance]
@@ -19,7 +22,7 @@ if ! sha256sum --quiet -c "$DATA/tcl.sha256"; then
   echo "fiber beams: the stored OpenSees references are out of date (a Tcl changed); regenerate them"
   exit 1
 fi
-for m in rc_rect_disp rc_circ_force fiber_frame; do
+for m in rc_rect_disp rc_circ_force fiber_frame tier2_disp hardening_disp; do
   "$PY" "$HERE/../femora_example/tcl_to_femorax.py" $m.tcl $m.femorax.h5
   OMP_NUM_THREADS=2 "$FX" run $m.femorax.h5 --quiet > $m.log 2>&1 || { cat $m.log; exit 1; }
 done
@@ -29,13 +32,22 @@ import numpy as np
 data, told, tolf = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
 ok = True
 for name, tol in (("rect_tip", told), ("rect_mid", told), ("circ_tip", tolf), ("circ_mid", tolf),
-                  ("frame_floor1", tolf), ("frame_floor2", tolf)):
+                  ("frame_floor1", tolf), ("frame_floor2", tolf), ("tier2_tip", told)):
     o, f = np.loadtxt(f"{data}/opensees_{name}.txt"), np.loadtxt(f"femorax_{name}.txt")
     assert o.shape == f.shape, (name, o.shape, f.shape)
     assert np.abs(o[:, 0] - f[:, 0]).max() < 1e-12
     d = np.abs(o[:, 1:] - f[:, 1:]).max() / np.abs(o[:, 1:]).max()
     print(f"== fiber beams {name}, FemoraX against OpenSees: {d:.2e} of the peak {np.abs(o[:, 1:]).max():.3e}")
     ok &= d <= tol
+# Hardening: OpenSees commits the plastic strain of an earlier Newton iterate when the step's last
+# iterate is elastic (docs/deviations.md, "HardeningMaterial"); in this run that first happens
+# after the shaking, at step 575. Before it the two programs agree to rounding.
+o, f = np.loadtxt(f"{data}/opensees_hardening_tip.txt"), np.loadtxt("femorax_hardening_tip.txt")
+assert o.shape == f.shape
+d = np.abs(o[:, 1:] - f[:, 1:]).max(axis=1) / np.abs(o[:, 1:]).max()
+print(f"== fiber beams hardening_tip, FemoraX against OpenSees: {d[:500].max():.2e} of the peak over the first "
+      f"500 steps, {d.max():.2e} over all {len(d)} (OpenSees' stale plastic strain from step {int(np.argmax(d > 1e-9))})")
+ok &= d[:500].max() <= told and d.max() <= 1e-3
 sys.exit(0 if ok else 1)
 PY
 echo "fiber beams: ok"

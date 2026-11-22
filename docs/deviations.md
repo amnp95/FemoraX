@@ -616,6 +616,10 @@ its peak (tolerance 5e-4). CPU and CUDA builds reproduced the event sequence exa
   path, while FemoraX gives the same values as without the discarded trials. In a converged implicit
   analysis the effect is smaller (the iterates are close to each other), but it is there whenever an
   iterate overshoots into yielding.
+  In a run: a steel box column of Hardening fibers under a base burst (Newmark with Newton) agrees
+  with OpenSees within 1.8e-15 for 575 steps; from the step where an iterate of OpenSees yields and
+  its last iterate does not, the two differ by 7.5e-5 of the peak displacement
+  (`system.fiber_beams_vs_stored_opensees`, `hardening_disp`).
 - Test: `UniaxialReference.HardeningIsOpenSeesWithOneTrialPerCommitAndIgnoresDiscardedTrials`
   (data: `tests/reference/data/uniaxial/HardeningSingle_*`, one trial per commit, and `Hardening_*`,
   with discarded trials).

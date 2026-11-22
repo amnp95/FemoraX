@@ -138,6 +138,14 @@ void require_1_4(const Model& m, const std::string& what) {
   }
 }
 
+// An item schema 1.5 added (the uniaxial materials Steel02, Concrete01, ElasticPP, ENT, Hardening).
+void require_1_5(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 5)) {
+    invalid(what + " was added in schema 1.5, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
 // An item schema 1.2 added (rigid links, rigid diaphragms, embedded nodes).
 void require_1_2(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 2)) {
@@ -411,8 +419,74 @@ void read_uniaxial_materials(Group& mats, Model& m) {
         if (v[5] < 0.0) v[5] = -v[5];
         v[6] = 0.1 * v[0] / v[1];
       }
+    } else if (type == "Steel02") {
+      require_1_5(m, g.path() + " (type \"Steel02\")");
+      mat.data.type = 3;
+      v[0] = value("Fy");
+      v[1] = value("E0");
+      v[2] = value("b");
+      positive("Fy", v[0]);
+      positive("E0", v[1]);
+      const int r = int(g.has_attr("R0")) + int(g.has_attr("cR1")) + int(g.has_attr("cR2"));
+      const int a = int(g.has_attr("a1")) + int(g.has_attr("a2")) + int(g.has_attr("a3")) + int(g.has_attr("a4"));
+      if (r != 0 && r != 3) invalid(g.path() + ": 'R0', 'cR1' and 'cR2' come together (all three or none)");
+      if (a != 0 && a != 4) invalid(g.path() + ": 'a1', 'a2', 'a3' and 'a4' come together (all four or none)");
+      if (a == 4 && r != 3) invalid(g.path() + ": 'a1' to 'a4' need 'R0', 'cR1' and 'cR2'");
+      v[3] = optional("R0", 15.0);
+      v[4] = optional("cR1", 0.925);
+      v[5] = optional("cR2", 0.15);
+      v[6] = optional("a1", 0.0);
+      v[7] = optional("a2", 1.0);
+      v[8] = optional("a3", 0.0);
+      v[9] = optional("a4", 1.0);
+      if (!(v[3] > 0.0)) invalid(g.attr_item("R0") + " must be positive");
+      if (v[7] == 0.0) invalid(g.attr_item("a2") + " must not be zero");
+      if (v[9] == 0.0) invalid(g.attr_item("a4") + " must not be zero");
+      if (v[2] == 1.0) invalid(g.attr_item("b") + " must not be 1");
+      if (optional("sigInit", 0.0) != 0.0)
+        unsupported(g.attr_item("sigInit") + " (the initial stress of uniaxialMaterial Steel02)", "sigInit = 0");
+    } else if (type == "Concrete01") {
+      require_1_5(m, g.path() + " (type \"Concrete01\")");
+      mat.data.type = 4;
+      const char* names[4] = {"fpc", "epsc0", "fpcu", "epscu"};
+      for (int k = 0; k < 4; ++k) {
+        v[static_cast<std::size_t>(k)] = value(names[k]);
+        if (v[static_cast<std::size_t>(k)] > 0.0) v[static_cast<std::size_t>(k)] = -v[static_cast<std::size_t>(k)];
+      }
+      if (v[0] == 0.0) invalid(g.attr_item("fpc") + " must not be zero");
+      if (v[1] == 0.0) invalid(g.attr_item("epsc0") + " must not be zero");
+    } else if (type == "ElasticPP") {
+      require_1_5(m, g.path() + " (type \"ElasticPP\")");
+      mat.data.type = 5;
+      const double E = value("E"), eyp = value("epsyP");
+      positive("E", E);
+      positive("epsyP", eyp);
+      double eyn = optional("epsyN", -eyp);
+      if (eyn > 0.0) eyn = -eyn;
+      v[0] = E;
+      v[1] = E * eyp;  // fyp
+      v[2] = E * eyn;  // fyn
+      v[3] = optional("eps0", 0.0);
+    } else if (type == "ENT") {
+      require_1_5(m, g.path() + " (type \"ENT\")");
+      mat.data.type = 6;
+      v[0] = value("E");
+      positive("E", v[0]);
+      v[1] = optional("a", 0.0);
+      v[2] = optional("b", 1.0);
+    } else if (type == "Hardening") {
+      require_1_5(m, g.path() + " (type \"Hardening\")");
+      mat.data.type = 7;
+      v[0] = value("E");
+      v[1] = value("sigmaY");
+      positive("E", v[0]);
+      positive("sigmaY", v[1]);
+      v[2] = value("H_iso");
+      v[3] = value("H_kin");
+      if (!(v[0] + v[2] + v[3] > 0.0)) invalid(g.path() + ": E + H_iso + H_kin must be positive");
     } else {
-      unsupported("uniaxial material type " + quoted(type) + " in " + g.path(), "Elastic, Steel01, Concrete02");
+      unsupported("uniaxial material type " + quoted(type) + " in " + g.path(),
+                  "Elastic, Steel01, Concrete02, Steel02, Concrete01, ElasticPP, ENT, Hardening");
     }
     mat.meta = read_meta(g);
     g.finish();

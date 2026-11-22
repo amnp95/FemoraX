@@ -23,7 +23,7 @@ done
 "$PY" - <<'PY'
 import h5py
 f = h5py.File("force_implicit.femorax.h5", "r")
-assert tuple(f.attrs["schema_version"]) == (1, 4), f.attrs["schema_version"]
+assert tuple(f.attrs["schema_version"]) == (1, 5), f.attrs["schema_version"]
 g = [f["elements"][k] for k in f["elements"] if f["elements"][k].attrs["type"] == "forceBeamColumn"]
 assert len(g) == 1 and g[0].attrs["integration_points"] == 5 and g[0].attrs["mass_per_length"] == 1.2
 assert g[0].attrs["max_iterations"] == 10 and g[0].attrs["tolerance"] == 1e-12

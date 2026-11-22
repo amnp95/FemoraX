@@ -20,6 +20,9 @@ rc_circ_force.tcl: a 4 m circular pier of two nonlinearBeamColumn elements (5 Lo
 Linear) with a fiber section of `patch circ` core and cover, a `layer circ` of bars and one
 single `fiber` at the centre; a tip mass.
 
+tier2_disp.tcl, hardening_disp.tcl: the rc_rect_disp column with the uniaxial materials of schema
+1.5 (Concrete01, ENT, Steel02, ElasticPP in one section; a steel box of Hardening fibers).
+
 fiber_frame.tcl: the two-storey, one-bay 3D frame of tests/system/force_beam_frame, one
 nonlinearBeamColumn per member: RC columns (the rectangular section, PDelta) and steel girders
 (an I shape of `patch quad` flanges and web, Steel01 with isotropic hardening; Linear, joint
@@ -187,12 +190,69 @@ def fiber_frame(out: Path) -> str:
     return "\n".join(L) + "\n"
 
 
+def column_of(section: list[str], materials: list[str], name: str, out: Path, amp: float) -> str:
+    """The rc_rect_disp column (six dispBeamColumn elements, PDelta) with another section."""
+    H, ne = 3.0, 6
+    L = ["wipe", "model BasicBuilder -ndm 3 -ndf 6"]
+    for k in range(ne + 1):
+        L.append(f"node {k + 1} 0.0 0.0 {H * k / ne} -ndf 6")
+    L.append("fix 1 1 1 1 1 1 1")
+    L += materials + section
+    L.append("geomTransf PDelta 1 0.0 1.0 0.0")
+    for e in range(ne):
+        L.append(f"element dispBeamColumn {e + 1} {e + 1} {e + 2} 3 1 1")
+    for k in range(1, ne):
+        L.append(f"mass {k + 1} 0.24 0.24 0.24 0.01 0.01 0.01")
+    L.append(f"mass {ne + 1} 40.0 40.0 40.0 2.0 2.0 2.0")
+    motion(out, name, 0.002, 601, 2.5, 2.5, amp)
+    L.append(f"timeSeries Path 1 -filePath {name}_accel.txt -fileTime {name}_time.txt -factor 1.0")
+    L.append("pattern UniformExcitation 2 1 -accel 1")
+    L.append(f"recorder Node -file opensees_{name}_tip.txt -precision 16 -time -node {ne + 1} -dof 1 3 5 disp")
+    L += ANALYSIS.format(T=1.2, dt=0.002).splitlines()
+    L.append("exit")
+    return "\n".join(L) + "\n"
+
+
+def tier2_disp(out: Path) -> str:
+    """Schema 1.5's materials in one section: a Concrete01 core, an ENT cover (no tension), Steel02
+    bars with isotropic hardening, and an ElasticPP plate on one face."""
+    h, b, c = 0.5, 0.4, 0.04
+    y, z = h / 2, b / 2
+    mats = ["uniaxialMaterial Concrete01 1 -35000.0 -0.004 -28000.0 -0.014",
+            "uniaxialMaterial ENT 2 2.8e7",
+            "uniaxialMaterial Steel02 3 4.2e5 2.0e8 0.01 18.0 0.925 0.15 0.02 1.0 0.02 1.0",
+            "uniaxialMaterial ElasticPP 4 2.0e8 0.0015 -0.001 0.0"]
+    sec = ["section Fiber 1 -GJ 2.0e5 {",
+           f"    patch rect 1 6 6 {-y + c} {-z + c} {y - c} {z - c}",
+           f"    patch rect 2 1 6 {-y} {-z} {-y + c} {z}",
+           f"    patch rect 2 1 6 {y - c} {-z} {y} {z}",
+           f"    layer straight 3 3 5.1e-4 {-y + c} {-z + c} {-y + c} {z - c}",
+           f"    layer straight 3 3 5.1e-4 {y - c} {-z + c} {y - c} {z - c}",
+           f"    patch rect 4 1 4 {y} {-z} {y + 0.004} {z}",
+           "}"]
+    return column_of(sec, mats, "tier2", out, 7.0)
+
+
+def hardening_disp(out: Path) -> str:
+    """A steel box of Hardening fibers (kinematic and isotropic hardening)."""
+    mats = ["uniaxialMaterial Hardening 1 2.0e8 3.45e5 2.0e6 4.0e6"]
+    sec = ["section Fiber 1 -GJ 4.0e4 {",
+           "    patch rect 1 2 8 0.13 -0.1 0.15 0.1",
+           "    patch rect 1 2 8 -0.15 -0.1 -0.13 0.1",
+           "    patch rect 1 8 1 -0.13 -0.1 0.13 -0.088",
+           "    patch rect 1 8 1 -0.13 0.088 0.13 0.1",
+           "}"]
+    return column_of(sec, mats, "hardening", out, 9.0)
+
+
 def main() -> None:
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
     (out / "rc_rect_disp.tcl").write_text(rc_rect_disp(out))
     (out / "rc_circ_force.tcl").write_text(rc_circ_force(out))
     (out / "fiber_frame.tcl").write_text(fiber_frame(out))
+    (out / "tier2_disp.tcl").write_text(tier2_disp(out))
+    (out / "hardening_disp.tcl").write_text(hardening_disp(out))
 
 
 if __name__ == "__main__":

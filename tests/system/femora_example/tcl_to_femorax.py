@@ -20,6 +20,7 @@ several partitions are kept once (their coordinates must agree). Recognised:
   section Elastic tag E A Iz Iy G J                                  (schema 1.1)
   uniaxialMaterial Elastic tag E [eta [Eneg]] | Steel01 tag fy E0 b [a1 a2 a3 a4]
                    | Concrete02 tag fc epsc0 fcu epscu [rat ft Ets]   (schema 1.4)
+                   | Steel02 | Concrete01 | ElasticPP | ENT | Hardening (schema 1.5)
   section Fiber tag -GJ GJ [-noCentroid] { fiber y z A mat; patch rect|quad|circ ...;
       layer straight|circ ... }                                      (schema 1.4: every patch and
       layer turned into fibers as OpenSees does: fibers, then patches, then layers)
@@ -306,6 +307,16 @@ def uniaxial_material(tok: list[str]) -> dict:
         return {"type": "Steel01", **dict(zip(["fy", "E0", "b", "a1", "a2", "a3", "a4"], x))}
     if tok[1] == "Concrete02" and len(x) in (4, 7):
         return {"type": "Concrete02", **dict(zip(["fc", "epsc0", "fcu", "epscu", "rat", "ft", "Ets"], x))}
+    if tok[1] == "Steel02" and len(x) in (3, 6, 10, 11):
+        return {"type": "Steel02", **dict(zip(["Fy", "E0", "b", "R0", "cR1", "cR2", "a1", "a2", "a3", "a4", "sigInit"], x))}
+    if tok[1] == "Concrete01" and len(x) == 4:
+        return {"type": "Concrete01", **dict(zip(["fpc", "epsc0", "fpcu", "epscu"], x))}
+    if tok[1] == "ElasticPP" and len(x) in (2, 4):
+        return {"type": "ElasticPP", **dict(zip(["E", "epsyP", "epsyN", "eps0"], x))}
+    if tok[1] == "ENT" and len(x) in (1, 3):
+        return {"type": "ENT", **dict(zip(["E", "a", "b"], x))}
+    if tok[1] == "Hardening" and len(x) in (4, 5):  # the fifth (eta) is not used by OpenSees either
+        return {"type": "Hardening", **dict(zip(["E", "sigmaY", "H_iso", "H_kin"], x[:4]))}
     raise Unsupported(" ".join(tok))
 
 

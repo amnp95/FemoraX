@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.4
+# FemoraX model file, schema version 1.5
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 approved 2026-11-22**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 and 1.5 approved 2026-11-22**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -60,6 +60,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.1 | beams: optional `/sections/<tag>` (Elastic, section 3.3.1) and `/transformations/<tag>` (Linear, PDelta, Corotational; section 3.3.2), element type `"dispBeamColumn"` (section 3.4.1). Sections have their own tag space (a section and an nD material may share a tag) |
 | 1.3 | element type `"forceBeamColumn"`: the force-based beam (section 3.4.2) |
 | 1.4 | fiber sections: optional `/materials/uniaxial/<tag>` (Elastic, Steel01, Concrete02; section 3.3.3) and section type `"Fiber"` with explicit fibers (section 3.3.1). Uniaxial materials have their own tag space |
+| 1.5 | uniaxial material types `"Steel02"`, `"Concrete01"`, `"ElasticPP"`, `"ENT"`, `"Hardening"` (section 3.3.3) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -222,6 +223,11 @@ their own tag space). All values float64 and finite. Another `type` is unsupport
 | `"Elastic"` | `E` (> 0); optional `Eneg` (> 0, default `E`); optional `eta` (default 0; a non-zero value is unsupported) | `uniaxialMaterial Elastic tag E <eta> <Eneg>` |
 | `"Steel01"` | `fy` (> 0), `E0` (> 0), `b`; optional `a1` (0), `a2` (55), `a3` (0), `a4` (55) | `uniaxialMaterial Steel01 tag fy E0 b <a1 a2 a3 a4>` |
 | `"Concrete02"` | `fc`, `epsc0`, `fcu`, `epscu` (any sign: taken as compression, as OpenSees; `fc` and `epsc0` not zero); optional `rat`, `ft`, `Ets` (all three or none; OpenSees' defaults 0.1, 0.1 \|fc\|, 0.1 fc / epsc0) | `uniaxialMaterial Concrete02 tag fc epsc0 fcu epscu <rat ft Ets>` |
+| `"Steel02"` *(1.5)* | `Fy` (> 0), `E0` (> 0), `b`; optional `R0`, `cR1`, `cR2` (all three or none; 15, 0.925, 0.15); optional `a1`, `a2`, `a3`, `a4` (all four or none, and only with `R0`, `cR1`, `cR2`; 0, 1, 0, 1); optional `sigInit` (default 0; a non-zero value is unsupported) | `uniaxialMaterial Steel02 tag Fy E0 b <R0 cR1 cR2 <a1 a2 a3 a4 <sigInit>>>` |
+| `"Concrete01"` *(1.5)* | `fpc`, `epsc0`, `fpcu`, `epscu` (any sign: taken as compression, as OpenSees; `fpc` and `epsc0` not zero) | `uniaxialMaterial Concrete01 tag fpc epsc0 fpcu epscu` |
+| `"ElasticPP"` *(1.5)* | `E` (> 0), `epsyP` (> 0); optional `epsyN` (default `-epsyP`; any sign: taken as negative, as OpenSees) and `eps0` (default 0) | `uniaxialMaterial ElasticPP tag E epsyP <epsyN eps0>` |
+| `"ENT"` *(1.5)* | `E` (> 0); optional `a` (default 0) and `b` (default 1) | `uniaxialMaterial ENT tag E <a b>` |
+| `"Hardening"` *(1.5)* | `E` (> 0), `sigmaY` (> 0), `H_iso`, `H_kin` | `uniaxialMaterial Hardening tag E sigmaY H_iso H_kin` |
 
 ### 3.3.2 `/transformations/<tag>` *(optional, 1.1)*
 
