@@ -72,11 +72,14 @@ struct ElasticSection3dData {
   double E = 0.0, A = 0.0, Iz = 0.0, Iy = 0.0, G = 0.0, J = 0.0;
 };
 
-// A uniaxial material of a fiber: its type (0 Elastic, 1 Steel01, 2 Concrete02: femorax::UniaxialType)
+inline constexpr int kUniaxialTypes = 7;    // the physics' kUniaxialTypes (asserted in the registry)
+inline constexpr int kUniaxialParams = 10;  // the physics' kUniaxialMaxParam (asserted in the registry)
+// A uniaxial material of a fiber: its type (femorax::UniaxialType: 0 Elastic, 1 Steel01, 2 Concrete02, 3 Steel02,
+// 4 Concrete01, 5 ElasticPP, 6 ENT)
 // and its parameters as the physics packs them (physics/materials/uniaxial/).
 struct UniaxialData {
   std::int32_t type = 0;
-  std::array<double, 7> v{};
+  std::array<double, kUniaxialParams> v{};
 };
 
 // A uniaxial material as the file names it (/materials/uniaxial/<tag>, schema 1.4); fiber

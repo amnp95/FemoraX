@@ -103,8 +103,8 @@ void check_supported(const Model& m, const Capabilities& caps) {
         if (k < 0 || static_cast<std::size_t>(k) >= fs->materials.size())
           unsupported(where + " names a uniaxial material it does not hold");
       for (const auto& u : fs->materials)
-        if (u.type < 0 || u.type > 2)
-          unsupported(where + " has a uniaxial material of an unknown type (Elastic, Steel01 and Concrete02 are supported)");
+        if (u.type < 0 || u.type >= kUniaxialTypes)
+          unsupported(where + " has a uniaxial material of an unknown type");
     }
     const bool pdmy = std::holds_alternative<PressureDependMultiYieldData>(mat.data);
     const bool pimy = std::holds_alternative<PressureIndependMultiYieldData>(mat.data);

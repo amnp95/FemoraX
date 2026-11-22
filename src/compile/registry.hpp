@@ -76,6 +76,7 @@ struct ElasticSection3dEntry {
 // line in Materials below (and one more instantiation of every beam kernel).
 inline constexpr int kFiberClasses[] = {32, 128};
 static_assert(kFiberClasses[1] == io::kMaxFibers && kFiberMaterials == io::kMaxFiberMaterials);
+static_assert(kUniaxialMaxParam == io::kUniaxialParams && kUniaxialTypes == io::kUniaxialTypes);
 template <int NF>
 struct FiberSection3dEntry {
   using Material = FiberSection3d<NF>;

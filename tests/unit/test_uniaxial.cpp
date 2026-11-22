@@ -20,6 +20,10 @@ using namespace femorax::test;
 static_assert(UniaxialMaterial<ElasticUniaxial>);
 static_assert(UniaxialMaterial<Steel01>);
 static_assert(UniaxialMaterial<Concrete02>);
+static_assert(UniaxialMaterial<Steel02>);
+static_assert(UniaxialMaterial<Concrete01>);
+static_assert(UniaxialMaterial<ElasticPP>);
+static_assert(UniaxialMaterial<ENT>);
 
 UniaxialParams from_reference(const ReferenceFile& ref) {
   const std::string m = ref.header.at("material");
@@ -29,6 +33,18 @@ UniaxialParams from_reference(const ReferenceFile& ref) {
     return uniaxial_params<Steel01>(UniaxialType::Steel01,
                                     {ref.param("fy"), ref.param("E0"), ref.param("b"), ref.param("a1"),
                                      ref.param("a2"), ref.param("a3"), ref.param("a4")});
+  if (m == "Steel02")
+    return uniaxial_params<Steel02>(UniaxialType::Steel02,
+                                    {ref.param("Fy"), ref.param("E0"), ref.param("b"), ref.param("R0"),
+                                     ref.param("cR1"), ref.param("cR2"), ref.param("a1"), ref.param("a2"),
+                                     ref.param("a3"), ref.param("a4")});
+  if (m == "Concrete01")
+    return uniaxial_params<Concrete01>(UniaxialType::Concrete01, {ref.param("fpc"), ref.param("epsc0"),
+                                                                 ref.param("fpcu"), ref.param("epscu")});
+  if (m == "ElasticPP")
+    return uniaxial_params<ElasticPP>(UniaxialType::ElasticPP,
+                                      {ref.param("E"), ref.param("fyp"), ref.param("fyn"), ref.param("ezero")});
+  if (m == "ENT") return uniaxial_params<ENT>(UniaxialType::ENT, {ref.param("E"), ref.param("a"), ref.param("b")});
   return uniaxial_params<Concrete02>(UniaxialType::Concrete02,
                                      {ref.param("fc"), ref.param("epsc0"), ref.param("fcu"), ref.param("epscu"),
                                       ref.param("rat"), ref.param("ft"), ref.param("Ets")});
@@ -39,9 +55,10 @@ UniaxialParams from_reference(const ReferenceFile& ref) {
 // materials are shown to go through the strided views.
 TEST(UniaxialReference, MatchesOpenSeesAlongStrainPaths) {
   long values = 0, bitwise = 0;
-  for (const std::string material : {"Elastic", "Steel01", "Concrete02"}) {
-    const auto files = reference_files("uniaxial", material + "_");
-    const std::size_t cases = material == "Elastic" ? 2u : 3u;
+  for (const std::string material : {"Elastic", "Steel01", "Concrete02", "Steel02", "Concrete01", "ElasticPP", "ENT"}) {
+    // "Elastic_" must not take ElasticPP's files, nor "Concrete0" both concretes'.
+    auto files = reference_files("uniaxial", material + "_");
+    const std::size_t cases = (material == "Elastic" || material == "ElasticPP" || material == "ENT") ? 2u : 3u;
     ASSERT_EQ(files.size(), cases * 6u) << "reference data missing in " << reference_data_dir()
                                         << "; see tests/reference/README.md";
     long mvalues = 0, mbitwise = 0;
@@ -71,6 +88,8 @@ TEST(UniaxialReference, MatchesOpenSeesAlongStrainPaths) {
         mbitwise += (sig == row[c_sig]) + (E == row[c_E]);
         mvalues += 2;
         std::swap(committed, trial);
+        // The committed tangent is the tangent just computed (getTangent after a commit).
+        EXPECT_EQ(uniaxial_committed_tangent(u, {committed, kStride}), E) << "step " << k;
       }
     }
     std::printf("%s: %ld of %ld values bit-identical to OpenSees\n", material.c_str(), mbitwise, mvalues);

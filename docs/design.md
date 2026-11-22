@@ -1442,6 +1442,20 @@ force-beam cases run at `-iter 30 1e-16`: the difference from OpenSees' warm sta
 tolerance's (1e-12: up to 8e-5 after the pier's cover crushes; 1e-20: 1.9e-13; docs/deviations.md,
 "Force-based beams with yielding sections"). The circular section with displacement beams agrees
 within 4.5e-15, so the converter's circular cells and bars are OpenSees'.
+The second tier of uniaxial materials, physics (2026-11-22): `steel02.hpp` (Giuffre-Menegotto-Pinto
+with isotropic hardening; its tangent is not stored: the committed one is the same expression of
+the stored values), `concrete01.hpp` (OpenSees' `setTrial`, the function a fiber section calls,
+which differs from `setTrialStrain` in one comparison), `elastic_pp.hpp` (OpenSees moves the plastic
+strain in commitState: the trial state holds what the commit would give), `ent.hpp`. A fiber now
+has 10 doubles of state per buffer and up to 10 parameters (Steel02's; 8 and 7 before). Against
+OpenSees (the `uniaxial_material` driver, now calling `setTrial` as a fiber section does; the first
+three materials' data unchanged bit for bit): 10 more parameter sets x 6 strain paths, every stress
+and tangent bit for bit (31,680 values for the seven materials), and each committed tangent equal
+to the tangent just computed. Not reachable from a model file until their schema types are added
+(asked first). Not ported: Steel02's initial stress. Hardening waits: OpenSees' HardeningMaterial
+compares the strain with its last trial strain and keeps a plastic strain from an earlier Newton
+iterate when a later iterate is elastic, so its result depends on the path of iterates: to be
+examined (and recorded as a deviation if FemoraX's update from the committed state differs).
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 

@@ -11,13 +11,18 @@
 // order of FemoraX's packed parameters after the adapter's rules (Concrete02: signs made
 // negative, the short form's rat, ft and Ets filled in).
 //
-// Materials: Elastic (ElasticMaterial), Steel01, Concrete02.
+// Materials: Elastic (ElasticMaterial), Steel01, Concrete02, Steel02, Concrete01, ElasticPP, ENT.
+// The material is called as a fiber section calls it: setTrial(strain, stress, tangent).
 
 #include "driver_common.hpp"
 
+#include <Concrete01.h>
 #include <Concrete02.h>
+#include <ENTMaterial.h>
 #include <ElasticMaterial.h>
+#include <ElasticPPMaterial.h>
 #include <Steel01.h>
+#include <Steel02.h>
 #include <UniaxialMaterial.h>
 
 #include <cmath>
@@ -100,11 +105,12 @@ void run(UniaxialMaterial& mat, const Path& path, double scale, const std::strin
       mat.revertToLastCommit();
     }
     if (k % 11 == 10) mat.setTrialStrain(strain);  // the same iterate twice
-    if (mat.setTrialStrain(strain) != 0) {
-      std::fprintf(stderr, "setTrialStrain failed at step %zu\n", k);
+    double stress = 0.0, tangent = 0.0;
+    if (mat.setTrial(strain, stress, tangent) != 0) {
+      std::fprintf(stderr, "setTrial failed at step %zu\n", k);
       std::exit(1);
     }
-    out.row({static_cast<double>(k), strain, mat.getStress(), mat.getTangent()});
+    out.row({static_cast<double>(k), strain, stress, tangent});
     mat.commitState();
   }
 }
@@ -179,6 +185,43 @@ int main(int argc, char** argv) {
                       {"ft", 0.0}, {"Ets", 1.0e6}}),
               [] { return new Concrete02(1, -30000.0, -0.002, 0.0, -0.008, 0.1, 0.0, 1.0e6); });
   }
+  // Steel02: the three constructors (defaults; R0, cR1, cR2; isotropic hardening).
+  all_paths("Steel02", "defaults", 4.2e5 / 2.0e8,
+            params({{"Fy", 4.2e5}, {"E0", 2.0e8}, {"b", 0.01}, {"R0", 15.0}, {"cR1", 0.925}, {"cR2", 0.15},
+                    {"a1", 0.0}, {"a2", 1.0}, {"a3", 0.0}, {"a4", 1.0}}),
+            [] { return new Steel02(1, 4.2e5, 2.0e8, 0.01); });
+  all_paths("Steel02", "transition", 3.45e5 / 2.0e8,
+            params({{"Fy", 3.45e5}, {"E0", 2.0e8}, {"b", 0.02}, {"R0", 18.0}, {"cR1", 0.9}, {"cR2", 0.1},
+                    {"a1", 0.0}, {"a2", 1.0}, {"a3", 0.0}, {"a4", 1.0}}),
+            [] { return new Steel02(1, 3.45e5, 2.0e8, 0.02, 18.0, 0.9, 0.1); });
+  all_paths("Steel02", "isotropic", 4.0e5 / 2.1e8,
+            params({{"Fy", 4.0e5}, {"E0", 2.1e8}, {"b", 0.015}, {"R0", 20.0}, {"cR1", 0.925}, {"cR2", 0.15},
+                    {"a1", 0.04}, {"a2", 1.0}, {"a3", 0.06}, {"a4", 1.0}}),
+            [] { return new Steel02(1, 4.0e5, 2.1e8, 0.015, 20.0, 0.925, 0.15, 0.04, 1.0, 0.06, 1.0); });
+
+  // Concrete01: unconfined (given with positive signs) and confined.
+  all_paths("Concrete01", "unconfined", 1e-3,
+            params({{"fpc", -28000.0}, {"epsc0", -0.002}, {"fpcu", -5600.0}, {"epscu", -0.006}}),
+            [] { return new Concrete01(1, 28000.0, 0.002, 5600.0, 0.006); });
+  all_paths("Concrete01", "confined", 2e-3,
+            params({{"fpc", -35000.0}, {"epsc0", -0.004}, {"fpcu", -28000.0}, {"epscu", -0.014}}),
+            [] { return new Concrete01(1, -35000.0, -0.004, -28000.0, -0.014); });
+  all_paths("Concrete01", "no_residual", 1e-3,
+            params({{"fpc", -30000.0}, {"epsc0", -0.002}, {"fpcu", 0.0}, {"epscu", -0.005}}),
+            [] { return new Concrete01(1, -30000.0, -0.002, 0.0, -0.005); });
+
+  // ElasticPP: symmetric, and different yield strains with an initial strain.
+  all_paths("ElasticPP", "symmetric", 2e-3, params({{"E", 2.0e8}, {"fyp", 2.0e8 * 2e-3}, {"fyn", -(2.0e8 * 2e-3)}, {"ezero", 0.0}}),
+            [] { return new ElasticPPMaterial(1, 2.0e8, 2e-3); });
+  all_paths("ElasticPP", "asymmetric", 1e-3,
+            params({{"E", 3.0e7}, {"fyp", 3.0e7 * 1.5e-3}, {"fyn", 3.0e7 * -4e-3}, {"ezero", 2e-4}}),
+            [] { return new ElasticPPMaterial(1, 3.0e7, 1.5e-3, -4e-3, 2e-4); });
+
+  // ENT: no tension, and the smooth tension branch.
+  all_paths("ENT", "no_tension", 1e-3, params({{"E", 2.5e7}, {"a", 0.0}, {"b", 1.0}}),
+            [] { return new ENTMaterial(1, 2.5e7); });
+  all_paths("ENT", "smooth", 1e-3, params({{"E", 2.5e7}, {"a", 0.05}, {"b", 400.0}}),
+            [] { return new ENTMaterial(1, 2.5e7, 0.05, 400.0); });
   std::printf("wrote %d files to %s\n", files, out.c_str());
   return 0;
 }
