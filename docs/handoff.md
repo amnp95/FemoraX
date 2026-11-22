@@ -494,3 +494,20 @@ Open, in order:
    `tests/system/femora_example/tcl_to_femorax.py` has the fiber discretization to copy), Concrete02
    and the tier-2 materials in Femora.
 The gg CPU baseline (`benchmarks/run_all.sh` on a gg node) is still not recorded: ask the user.
+
+### Later on the same gg node (2026-11-22)
+
+- `0906142`, `2543ea3` timings against OpenSees (docs/design.md, end of "Fiber sections"): implicit
+  frames break even near 650 force beams on one core and win beyond (4,500 beams: 53 s against
+  34 s, 3.6 s on 16 threads); explicit frames are 3 to 6 times faster on one core at every size.
+- The user approved (2026-11-22): the Aggregator and Parallel plan (docs/design.md, "Aggregator and
+  Parallel sections"); dropping Femora's `section RC` and `WFSection2d` (OpenSees rejects both as
+  Femora writes them; Femora builds them as Fiber sections); Femora's force-beam default
+  `-iter 30 1e-16` (Femora's side; N and mm models still to be tried).
+- `31580b6`, `a74027e` Aggregator step 1 (physics; Timoshenko closed form; OpenSees element driver
+  within 3.4e-16). Next: step 2, registry and kernels (the combinations Vy and Vy + Vz on the
+  Elastic and Fiber sections: each is one more instantiation of the force-beam kernels; the
+  displacement beam ignores shear responses, as OpenSees'), then the schema text (ask), the
+  converter (`section Aggregator tag mat code ... -section base`), a system test, then Parallel.
+The list "Open, in order" above still holds; its first item (the H200 check of everything since
+`9eae1b7`) comes before any new kernel work on a gh node.
