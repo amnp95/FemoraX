@@ -5,13 +5,17 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <string>
 #include <vector>
 
 #include "physics/elements/force_beam_3d.hpp"
 #include "physics/sections/elastic_section_3d.hpp"
 #include "physics/sections/fiber_section_3d.hpp"
 #include "physics/sections/section_aggregator.hpp"
+#include "reference_data.hpp"
 
 namespace {
 
@@ -92,6 +96,71 @@ TEST(SectionAggregator, AForceBeamWithShearSpringsIsATimoshenkoCantilever) {
   timoshenko<3>();
   timoshenko<5>();
   timoshenko<7>();
+}
+
+// Against OpenSees' ForceBeamColumn3d with a SectionAggregator (ElasticSection3d, Vy, Vz) in a
+// Domain (tests/reference/drivers/aggregator_beam_column.cpp): the force, the tangent and the
+// initial stiffness for four geometries (joint offsets included), 3, 5, 7 points and two
+// displacement fields, Linear and PDelta.
+double rel_diff(const double* a, const double* b, int n) {
+  double d = 0.0, m = 0.0;
+  for (int k = 0; k < n; ++k) {
+    d = std::max(d, std::fabs(a[k] - b[k]));
+    m = std::max(m, std::fabs(b[k]));
+  }
+  return m > 0.0 ? d / m : d;
+}
+
+template <int NIP>
+void compare_row(const test::ReferenceFile& ref, const std::vector<double>& r, CrdTransfType type, double worst[3]) {
+  using Beam = ForceBeam3d<Shear, NIP>;
+  auto at = [&](const std::string& col) { return r[static_cast<std::size_t>(ref.column(col))]; };
+  auto atk = [&](const std::string& col, int k) { return at(col + std::to_string(k)); };
+  typename Beam::Params p{};
+  p.mat.base = {at("E"), at("A"), at("Iz"), at("Iy"), at("G"), at("J")};
+  p.mat.add[0] = uniaxial_params<ElasticUniaxial>(UniaxialType::Elastic, {at("GAy"), at("GAy")});
+  p.mat.add[1] = uniaxial_params<ElasticUniaxial>(UniaxialType::Elastic, {at("GAz"), at("GAz")});
+  p.transf.type = type;
+  double xe[2][3];
+  for (int i = 0; i < 3; ++i) {
+    xe[0][i] = atk("xi", i);
+    xe[1][i] = atk("xj", i);
+    p.transf.vecxz[i] = atk("vecxz", i);
+    p.transf.nodeIOffset[i] = atk("offi", i);
+    p.transf.nodeJOffset[i] = atk("offj", i);
+  }
+  double ug[12], os_f[12], os_K[144], os_K0[144];
+  for (int k = 0; k < 12; ++k) ug[k] = atk("ug", k), os_f[k] = atk("f", k);
+  for (int k = 0; k < 144; ++k) os_K[k] = atk("K", k), os_K0[k] = atk("K0", k);
+  std::vector<double> sc(Beam::NSTATE, 0.0), st(Beam::NSTATE, 0.0), st0(Beam::NSTATE, 0.0);
+  const PointArray<const double> c{sc.data(), 1, Beam::POINT_STATE};
+  double f[12], K[12][12], f0[12], K0[12][12];
+  Beam::template compute<true>(p, xe, ug, c, {st.data(), 1, Beam::POINT_STATE}, f, K);
+  const double zero[12] = {};
+  Beam::template compute<true>(p, xe, zero, c, {st0.data(), 1, Beam::POINT_STATE}, f0, K0);
+  worst[0] = std::max(worst[0], rel_diff(f, os_f, 12));
+  worst[1] = std::max(worst[1], rel_diff(&K[0][0], os_K, 144));
+  worst[2] = std::max(worst[2], rel_diff(&K0[0][0], os_K0, 144));
+}
+
+TEST(SectionAggregator, AForceBeamWithShearSpringsMatchesOpenSees) {
+  for (const CrdTransfType type : {CrdTransfType::Linear, CrdTransfType::PDelta}) {
+    const std::string name = type == CrdTransfType::Linear ? "Linear" : "PDelta";
+    const auto ref =
+        test::read_reference(std::string(FEMORAX_REFERENCE_DATA) + "/element/AggregatorBeam3d_" + name + ".txt");
+    ASSERT_EQ(ref.header.at("opensees_commit"), test::opensees_pinned_commit);
+    ASSERT_EQ(ref.rows.size(), 24u);
+    double worst[3] = {0, 0, 0};
+    for (const auto& r : ref.rows) {
+      const int nip = static_cast<int>(r[static_cast<std::size_t>(ref.column("nip"))]);
+      if (nip == 3) compare_row<3>(ref, r, type, worst);
+      else if (nip == 5) compare_row<5>(ref, r, type, worst);
+      else compare_row<7>(ref, r, type, worst);
+    }
+    std::printf("[ ForceBeamColumn3d with SectionAggregator (Vy, Vz), %s, against OpenSees: f %.2e, K %.2e, K0 %.2e ]\n",
+                name.c_str(), worst[0], worst[1], worst[2]);
+    for (int k = 0; k < 3; ++k) EXPECT_LE(worst[k], 1e-13) << k;
+  }
 }
 
 }  // namespace

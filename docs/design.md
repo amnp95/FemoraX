@@ -1544,7 +1544,12 @@ Step 1, first part done (2026-11-22): `physics/sections/section_aggregator.hpp`.
 and committed tangent, the additions' state after the base's); one force-based element of a
 cantilever with elastic shear springs Vy and Vz has the Timoshenko tip flexibility
 `L^3 / (3 E I) + L / (G As)` in both planes within 1e-12 for 3, 5 and 7 points, and unchanged axial,
-torsional and rotational flexibilities. Next: the OpenSees element driver.
+torsional and rotational flexibilities.
+Step 1 done (2026-11-22): against OpenSees (reference driver `aggregator_beam_column`:
+ForceBeamColumn3d with a SectionAggregator of an ElasticSection3d and elastic Vy, Vz in a Domain;
+four geometries with joint offsets x 3, 5, 7 points x two displacement fields, Linear and PDelta):
+the force within 3.4e-16, the tangent within 4.0e-17, the initial stiffness within 2.0e-17. Next:
+step 2 (registry and kernels: the combinations Vy and Vy + Vz on the Elastic and Fiber sections).
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 
