@@ -1725,6 +1725,45 @@ toolbox (modes from the host-assembled K and M against OpenSees' `eigen`, gravit
 elastic fibers first, then Steel01; the results kept as a table and the test in the regular check),
 then beam output, Uniform damping on beams and element loads (docs/handoff.md).
 
+## Truss (the braces; agreed with the user, 2026-11-22)
+
+**What Femora writes:** `element trussSection tag i j secTag [-rho rho] [-cMass flag] [-doRayleigh
+flag]` (`../Femora/src/femora/components/element/truss.py`; its braced frames give the braces
+`rho = 0` and put the mass on the nodes). Port of OpenSees 955ceb0 `TrussSection.cpp`.
+
+**What the element is (read in OpenSees):** the axial strain along the bar's initial direction is
+the section's P deformation, every other deformation zero; the force and the stiffness are the
+section's P response along the direction cosines (a fiber section works as an axial spring).
+Small displacements: a brace yields but cannot buckle (that needs a fiber beam with an
+imperfection and Corotational). Mass: rho per length on the translations only, lumped or
+consistent; on 6-DOF nodes the rotations get nothing from the bar.
+
+**Decisions with the user (2026-11-22):**
+- Rayleigh damping follows OpenSees' flag: none unless `-doRayleigh 1` (Femora's `doRayleigh`,
+  default 0), so the same Femora model means the same in both programs; with the flag, stiffness
+  damping is refused in explicit stages as on every beam.
+- Uniform damping: OpenSees' TrussSection has no `setDamping` ("Damping is yet to be
+  implemented": braces run undamped there, as SSPbrick). Whether FemoraX damps braces is decided
+  with Uniform damping on beams.
+
+**Steps (one commit each):** (1) the physics, closed forms, the OpenSees driver; (2) registry,
+kernels (CPU and H200); (3) the schema text (asked), reader, converter; (4) Femora's braced frame
+as the system test ("Aggregator and Parallel sections", the order after Parallel).
+Step 1 done (2026-11-22): `physics/elements/truss_section_3d.hpp`, `TrussSection3d<Sec, NDF>`
+(NDF 3 or 6): the force and tangent, the Rayleigh damping force with `doRayleigh`, the matrix-free
+operator and its stored form (three section stiffnesses per element), the lumped and consistent
+mass, and the stable step from the bar's one frequency with the lumped masses of its ends (its own
+and its share of the nodal masses), `omega^2 = (AE / L) sum_i c_i^2 (1 / m1_i + 1 / m2_i)`, with
+the larger of the initial and the committed section stiffness (a yielded brace unloads
+elastically). Tests (`test_truss_section_3d`): closed forms (a skew elastic bar, rigid motion,
+the frequency with end masses against K phi = omega^2 M phi, each damping term and the operator
+against their matrices, the stored operator bit for bit, a Steel01 fiber section yielding at
+fy A). Against OpenSees (reference driver `truss_section`: TrussSection in a Domain with an
+ElasticSection3d and with four Steel01 fibers; three geometries x 3 and 6 DOFs per node x three
+committed states: elastic, beyond yield, unloading): the force, the tangent and both masses bit
+for bit, the initial stiffness within 8.1e-17, each Rayleigh damping force within 5.4e-14 of the
+peak, and no damping force without `-doRayleigh` in both programs.
+
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 
 Backed by the literature review `docs/research/embedded_and_constraints/` ("eliminate the tie,

@@ -67,6 +67,7 @@ build/reference/drivers/fiber_section tests/reference/data/section
 build/reference/drivers/fiber_beam_column tests/reference/data/element
 build/reference/drivers/aggregator_beam_column tests/reference/data/element
 build/reference/drivers/parallel_beam_column tests/reference/data/element
+build/reference/drivers/truss_section tests/reference/data/element
 .venv/bin/python tests/reference/make_constraint_cases.py tests/reference/data/constraints/cases
 for f in tests/reference/data/constraints/cases/*.txt; do
   build/reference/drivers/dof_numbering $f tests/reference/data/constraints/$(basename $f)
@@ -101,6 +102,7 @@ produced it; a port's tests check that it matches the pinned commit.
 | `fiber_beam_column` | `ForceBeamColumn3d` (5 Lobatto points) and `DispBeamColumn3d` (3 Gauss-Legendre points) with a reinforced-concrete `FiberSection3d` in a Domain, Linear and PDelta: a column through growing lateral cycles to 2.5 % drift, one update and commit per step; force, tangent, initial stiffness | `data/element/FiberBeam3d_<element>_<type>.txt` |
 | `aggregator_beam_column` | `ForceBeamColumn3d` with a `SectionAggregator` (ElasticSection3d plus elastic Vy, Vz) in a Domain, Linear and PDelta: force, tangent, initial stiffness | `data/element/AggregatorBeam3d_<type>.txt` |
 | `parallel_beam_column` | `ForceBeamColumn3d` and `DispBeamColumn3d` with a `ParallelSection` (ElasticSection3d and an RC FiberSection3d) in a Domain, Linear and PDelta, through yielding cycles: force and tangent at every step | `data/element/ParallelBeam3d_<element>_<type>.txt` |
+| `truss_section` | `TrussSection` in a Domain with an ElasticSection3d and with a Steel01 FiberSection3d, 3 and 6 DOFs per node, three committed states: force, tangent, initial stiffness, lumped and consistent mass, each Rayleigh damping force with `-doRayleigh 1`, none without | `data/element/TrussSection3d_<section>.txt` |
 | `nd_material` | nD materials along strain paths (monotonic, cyclic, volumetric load/unload, random reversals), with commit and revert | `data/nd/<Material>_<case>_<path>.txt` |
 | `soil_material` | PressureDependMultiYield and PressureIndependMultiYield (the copy an element gets) along strain paths at the Gauss-point level: elastic-stage consolidation, the switch to the plastic stage (`updateParameter`, as `updateMaterialStage` does), then monotonic and cyclic constant-volume shear at several amplitudes and confinements, random reversals, confinement changes, extension, a switch with sheared stress, switching back and forth; every 7th step a discarded trial; Femora's three soils and a user G/Gmax backbone; for PressureIndependMultiYield Femora's basin clay, a frictional material and user backbones, with a switch at rest (no strain increment). Columns: stage, the discarded trial, strain, stress, tangent | `data/nd/PressureDependMultiYield_<case>_<path>.txt`, `data/nd/PressureIndependMultiYield_<case>_<path>.txt` |
 | `dof_numbering` | OpenSees `TransformationConstraintHandler` + `PlainNumberer` on node/fix/equalDOF cases (`make_constraint_cases.py`): each nodal DOF's equation through the transformation matrix | `data/constraints/<case>.txt` |
