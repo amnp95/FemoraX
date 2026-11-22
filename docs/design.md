@@ -1500,6 +1500,14 @@ from 650 to 4,500 elements (the mass term dominates at this step, as in the soil
 iterative solver overtakes the sparse direct one between 650 and 4,500 elements on one core, and
 threads add about 9x at 4,500. The displacements agree within 1e-11 (16 elements), 2.5e-13 and
 1.0e-13 (fiber), 5.4e-15 (elastic). Every element iteration converged at 1e-16 in both programs.
+The same frames explicit (asked by the user: the structures of an SSI run are explicit):
+ExplicitDifference, 500 steps of 1e-3 s (the stable step 1.1e-3 to 1.6e-3 with these nodal masses),
+OpenSees with `system Diagonal` and `algorithm Linear` on one core against FemoraX: 16 fiber beams
+0.26 s against 0.069 s (1 thread); 650 fiber beams 5.5 s against 1.87 s (1 thread) and 0.20 s
+(16 threads); 4,500 fiber beams 37.5 s against 13.9 s and 1.07 s; 4,500 elastic beams 9.0 s against
+1.56 s and 0.14 s. So an explicit step of force beams costs FemoraX 2.7 to 5.8 times less than
+OpenSees on one core, and 27 to 65 times less on 16 threads of a gg node. The displacements agree
+within 6.9e-12, 1.8e-13, 3.8e-14 (fiber) and 2.5e-15 (elastic). The H200 numbers are owed.
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 
