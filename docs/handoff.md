@@ -459,3 +459,38 @@ Next, in order:
 Then Steel02, Concrete01 and the next tiers; RC, WF, Aggregator, Parallel sections; Truss.
 Building a reference driver in `build/reference-vista` re-runs part of the OpenSees build
 (2-4 minutes): start it in the background.
+
+## 2026-11-22 (Vista gg: CPU presets only)
+
+Commits of this node (each after `scripts/check.sh` on the three Vista CPU presets; **none has run
+on a GPU**: the first thing on the next gh node is `scripts/check.sh` there, since several are
+kernel changes):
+- `fa58675` a yielding Steel01 fiber cantilever through the kernels against a host recurrence.
+- `d75dc03` schema 1.4 (uniaxial materials, fiber sections with explicit fibers; approved by the
+  user), the Tcl converter (patches and layers discretized as OpenSees does, exact),
+  `system.fiber_beams_vs_stored_opensees` (docs/deviations.md: the force beam iterates from the
+  committed state; the difference from OpenSees is the element tolerance's).
+- `2f93744`, `3622c07` Steel02, Concrete01, ElasticPP, ENT, Hardening (bit for bit; Hardening
+  deviates from an OpenSees bug: docs/deviations.md). A fiber has 10 doubles of state now.
+- `7a31bfe` fiber-beam benchmarks (CPU numbers in benchmarks/README.md).
+- `0578d6e` schema 1.5 (the five materials; approved by the user), two more system models.
+- `f679edb` the beams' stored operator (6x on the implicit fiber frame).
+
+Open, in order:
+1. On a gh node: `scripts/check.sh` (H200) of all the above; then the team layout over the fibers
+   (the user's choice for GPUs), bit-identical to the flat one, with `explicit_force_fiber_beams`
+   flat against team; the size class 512 if the nvcc build time allows.
+2. Implicit structural models are slow against OpenSees on small models (2-6x after the stored
+   operator): (a) fuse the force evaluation and `store_tangents` for beams (two state
+   determinations per Newton iterate today); (b) a small-model direct solver behind `LinearSolver`
+   (a plan for the user first: an architectural change).
+3. Asked of the user, not answered yet: Femora's default `-iter 10 1e-12` for force beams leaves
+   1e-9 (up to 1e-4 with crushing concrete) between runs; `-iter 30 1e-16` costs 7 % (FemoraX) /
+   3 % (OpenSees) on the fiber frame and brings the programs within 1e-10. Femora's side.
+4. Next sections Femora writes: RC, WF, Aggregator, Parallel (a plan for the user first); Truss;
+   the third tier of uniaxial materials (Concrete04/06, ReinforcingSteel, Hysteretic, SteelMPF,
+   ConcreteCM, the wrappers) on request; Uniform damping on beams; Corotational.
+5. Femora's side: the FemoraX export for schema 1.2 to 1.5 (the converter
+   `tests/system/femora_example/tcl_to_femorax.py` has the fiber discretization to copy), Concrete02
+   and the tier-2 materials in Femora.
+The gg CPU baseline (`benchmarks/run_all.sh` on a gg node) is still not recorded: ask the user.
