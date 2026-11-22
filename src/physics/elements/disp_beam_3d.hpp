@@ -239,6 +239,19 @@ struct DispBeam3d {
   FEMORAX_HD static void compute(const Params& p, const Rayleigh& damp, const double (*xe)[NDM], const double* ue,
                                  const double* ve, PointArray<const double> committed, PointArray<double> trial,
                                  double* fe, double (*Ke)[NDOF]) {
+    compute_lanes<WantK>(SerialInner{}, nullptr, p, damp, xe, ue, ve, committed, trial, fe, Ke);
+  }
+
+  // The same with the launch layer's inner-loop context: a section that splits its work across
+  // lanes (fibers) gets ctx and work (section_work_size<Sec>() doubles of team scratch); the rest
+  // of this function runs on every lane with the same values (contract rule 3).
+  static constexpr bool LANE_PARALLEL = requires { Sec::NWORK; };
+  static constexpr int NWORK = section_work_size<Sec>();
+  template <bool WantK, class Inner>
+  FEMORAX_HD static void compute_lanes(const Inner& ctx, double* work, const Params& p, const Rayleigh& damp,
+                                       const double (*xe)[NDM], const double* ue, const double* ve,
+                                       PointArray<const double> committed, PointArray<double> trial, double* fe,
+                                       double (*Ke)[NDOF]) {
     CrdTransf3dGeometry g;
     geometry(p, xe, g);
     double v[6];
@@ -248,7 +261,7 @@ struct DispBeam3d {
     basic_response(
         g.L, v,
         [&](int i, const double* e, double* s, double (*ks)[ORDER]) {
-          Sec::update(p.mat, committed.point(i), trial.point(i), e, s, ks);
+          section_update<Sec>(ctx, work, p.mat, committed.point(i), trial.point(i), e, s, ks);
         },
         q, (WantK || stiff_damping) ? kb : nullptr);
     const double p0[5] = {0.0, 0.0, 0.0, 0.0, 0.0};

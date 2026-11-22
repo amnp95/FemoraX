@@ -38,6 +38,7 @@
 #include "physics/sections/elastic_section_3d.hpp"
 #include "exec/explicit_analysis.hpp"
 #include "exec/internal_force.hpp"
+#include "exec/runtime.hpp"
 
 namespace {
 
@@ -1431,6 +1432,66 @@ TEST(BeamKernels, YieldingFiberCantileverFollowsTheHostRecurrence) {
         femorax::io::ElementType::DispBeamColumn, 3, transf, 0.1);
     yielding_cantilever<femorax::ForceBeam3d<Sec, 5>, femorax::registry::ForceBeam3dEntry<5>>(
         femorax::io::ElementType::ForceBeamColumn, 5, transf, 0.1);
+  }
+}
+
+// The lane layout of beams with fiber sections (docs/design.md, "Fiber sections": a team per
+// element, its vector lanes over the fibers; the GPU layout) gives the bits of the flat layout:
+// a yielding fiber cantilever (Steel01 and Concrete02), three force evaluations with commits
+// between them, displacement and force beams. On CPU backends a team has one lane (bit for bit);
+// on GPUs a warp (rounding: nvcc contracts the two kernels differently).
+TEST(BeamKernels, FiberBeamsLaneLayoutGivesTheFlatLayoutsBits) {
+  for (const auto type : {femorax::io::ElementType::DispBeamColumn, femorax::io::ElementType::ForceBeamColumn}) {
+    Model m = cantilever(1);
+    for (auto& g : m.elements) {
+      g.type = type;
+      g.beam.points = type == femorax::io::ElementType::ForceBeamColumn ? 5 : 3;
+    }
+    femorax::io::FiberSection3dData fs;
+    fs.GJ = G * J;
+    fs.materials.push_back({1, {E * 1.0e-7, E, 0.02, 0.0, 55.0, 0.0, 55.0}});
+    fs.materials.push_back({2, {-0.02 * E, -0.002, -0.004 * E, -0.006, 0.1, 0.002 * E, 0.05 * E}});
+    for (int i = 0; i < 5; ++i)
+      for (int j = 0; j < 6; ++j) {
+        fs.fibers.insert(fs.fibers.end(), {-0.25 + (i + 0.5) * 0.1, -0.5 + (j + 0.5) / 6.0, 0.1 / 6.0});
+        fs.material.push_back((i + j) % 2);
+      }
+    m.materials[0].data = fs;
+    const auto c = femorax::compile::compile_model(m, femorax::compile::CompileOptions{});
+    const auto n = static_cast<std::size_t>(c.dofs.num_equations);
+    std::vector<std::vector<double>> forces[2];
+    for (int layout = 0; layout < 2; ++layout) {
+      femorax::exec::InternalForce force(c, femorax::exec::GeometryCache::Auto);
+      femorax::exec::ForceSettings s;
+      ASSERT_TRUE(femorax::exec::parse_settings(layout == 0 ? "flat_gather_fibersflat" : "flat_gather_fiberslanes", s));
+      for (int step = 0; step < 3; ++step) {
+        auto hu = Kokkos::create_mirror_view(force.u);
+        const double amp = step == 1 ? -2.5e-6 : 2.0e-6 * (step + 1);  // loading, reversal, reloading
+        for (std::size_t i = 0; i < n; ++i) hu(i) = amp * std::sin(0.37 * static_cast<double>(i) + 0.1);
+        Kokkos::deep_copy(force.u, hu);
+        Kokkos::deep_copy(force.v, 0.0);
+        force.compute(s);
+        forces[layout].push_back(host(force.f));
+        force.commit_state();
+      }
+    }
+    for (std::size_t step = 0; step < 3; ++step) {
+      double peak = 0.0;
+      for (const double x : forces[0][step]) peak = std::max(peak, std::abs(x));
+      EXPECT_GT(peak, 0.0);
+      if (femorax::simd_width() == 1) {
+        EXPECT_EQ(forces[1][step], forces[0][step]) << "step " << step;
+      } else {
+        // GPUs: the two layouts are different kernels, and nvcc fuses multiply-adds differently in
+        // them (the flat layout's running sums over the fibers become fused multiply-adds, the
+        // lanes' terms are stored first): rounding, not bits (docs/design.md, "Thread layouts").
+        double d = 0.0;
+        for (std::size_t i = 0; i < forces[0][step].size(); ++i)
+          d = std::max(d, std::abs(forces[1][step][i] - forces[0][step][i]));
+        std::printf("[ fiber beams, lanes against flat, step %zu: %.2e of the peak ]\n", step, d / peak);
+        EXPECT_LE(d, 1e-12 * peak) << "step " << step;
+      }
+    }
   }
 }
 

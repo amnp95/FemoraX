@@ -208,6 +208,12 @@ struct TypedBatch final : InternalForce::Batch {
         return;
       }
     }
+    if constexpr (requires { requires Elem::LANE_PARALLEL; }) {
+      if (fiber_lanes<Elem>(s, b.count)) {
+        kernels::launch_lanes<Elem>(lb, coords, N, u, v, none, slots, Out::Slots, 0, n, true, simd_width());
+        return;
+      }
+    }
     if (cached) kernels::launch_flat<Elem, true>(lb, coords, N, u, v, none, slots, Out::Slots, 0, n, true);
     else kernels::launch_flat<Elem, false>(lb, coords, N, u, v, none, slots, Out::Slots, 0, n, true);
   }
@@ -227,12 +233,29 @@ struct TypedBatch final : InternalForce::Batch {
     }
   }
 
+  // Whether a batch of beams with fiber sections runs the lane layout (ForceSettings::fibers).
+  template <class E>
+  static bool fiber_lanes(const ForceSettings& s, Index count) {
+    if (s.fibers == FiberLayout::Lanes) return true;
+    if (s.fibers == FiberLayout::Flat) return false;
+    return simd_width() > 1 && count <= static_cast<Index>(kFiberLanesPerFiber) * (E::NWORK / 2);
+  }
+
   template <class E>
   static void run_kernels(const kernels::DevBatch<E>& b, const ForceSettings& s, Out out, const Vec& coords, Index N,
                           const Vec& u, const Vec& v, const Vec& f, const Vec& slots) {
     // Cached geometry only for elements that have a cache (beams recompute theirs).
     const bool cached = s.geometry == Geometry::Cached && E::GEOMETRY_CACHEABLE;
     auto launch = [&](Index begin, Index end, bool by_color) {
+      if constexpr (requires { requires E::LANE_PARALLEL; }) {
+        // beams with fiber sections: their own layout choice (ForceSettings::fibers)
+        if (fiber_lanes<E>(s, b.count)) {
+          kernels::launch_lanes<E>(b, coords, N, u, v, f, slots, out, begin, end, by_color, simd_width());
+          return;
+        }
+        kernels::launch_flat<E, false>(b, coords, N, u, v, f, slots, out, begin, end, by_color);
+        return;
+      }
       if (s.layout == Layout::Flat) {
         if (cached) kernels::launch_flat<E, true>(b, coords, N, u, v, f, slots, out, begin, end, by_color);
         else kernels::launch_flat<E, false>(b, coords, N, u, v, f, slots, out, begin, end, by_color);

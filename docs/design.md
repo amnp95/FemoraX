@@ -1419,7 +1419,7 @@ the cantilever with a section of 24 Steel01 fibers under a base cycle that yield
 falls from 1.48e-5 to 1.17e-5; 15,504 to 19,872 fiber-steps on the hardening branch),
 CentralDifference through `run_model` against a host recurrence that calls the element's own
 `compute<false>` and commits after every step: within 2.1e-12 of the peak, displacement and force
-beams, Linear and PDelta. Still open in step 4: the team layout over the fibers (needs a gh node).
+beams, Linear and PDelta (2.1e-12 on the H200 too).
 Step 5 done (2026-11-22, approved by the user with the text as proposed: explicit fibers in the
 file, the limits the build's): schema 1.4 (`schema/v0/README.md` 3.3.1, 3.3.3):
 `/materials/uniaxial/<tag>` (Elastic, Steel01, Concrete02 with OpenSees' optional arguments and
@@ -1516,6 +1516,46 @@ presets pass (305 / 310 / 305 / 306 tests). On the H200: the RC column of displa
 7.3e-11 (as on the CPU), the Hardening column 9.3e-15 before OpenSees' stale plastic strain; the
 yielding cantilever through the kernels within 2.4e-12 of the host recurrence; no warning 20013 in
 the fiber, uniaxial or aggregator code.
+
+Step 4 done (2026-11-22, H200): **the lane layout** (the user's choice for GPUs). `section_update`
+(`contracts.hpp`) hands a section the launch layer's inner-loop context and work memory when the
+section takes them (FiberSection3d; every other section its plain update); both beams have
+`compute_lanes` (the old `compute` is its serial case); `launch_lanes` (`element_kernels.hpp`)
+runs one team per element with `simd_width()` vector lanes, the fibers' work array and the
+reductions' terms in team scratch, every lane running the element's own code with the same values
+and one lane emitting. `ForceSettings::fibers` (Auto, Flat, Lanes; `_fibersflat`, `_fiberslanes`
+in the settings' text). Test (`BeamKernels.FiberBeamsLaneLayoutGivesTheFlatLayoutsBits`: a
+yielding cantilever of Steel01 and Concrete02 fibers, loaded, reversed and reloaded with commits,
+both beams): bit for bit on CPU backends (one lane), within 2.5e-16 of the peak on the H200 with
+32 lanes (two different kernels, which nvcc contracts differently, as cached against recomputed
+geometry).
+Step 7 done (2026-11-22, H200; `explicit_force_fiber_beams/<m>^3/{disp,force}_<nf>_{flat,team}`,
+us per force evaluation, flat / lanes):
+
+| beams | disp, 32 fibers | disp, 100 fibers | force, 32 fibers | force, 100 fibers |
+|---|---|---|---|---|
+| 343 | 178 / 44 | 561 / 87 | 1,726 / 492 | 5,305 / 1,030 |
+| 1,000 | 175 / 50 | 550 / 104 | 1,684 / 700 | 5,714 / 1,475 |
+| 2,744 | 179 / 123 | 732 / 311 | 1,825 / 1,670 | 6,497 / 3,637 |
+| 3,375 | 178 / 157 | 748 / 393 | 1,933 / 2,085 | 6,762 / 4,576 |
+| 8,000 | 256 / 311 | 820 / 785 | 2,212 / 4,276 | 7,593 / 9,249 |
+| 27,000 | 424 / 968 | 1,425 / 2,441 | 3,813 / 14,132 | 12,588 / 29,851 |
+
+As expected from how a GPU works: with few beams one thread per element leaves the device idle
+(the flat time hardly changes from 343 to 3,375 beams: it is one thread's time through an
+element), and the lanes use it (4 to 6 times faster at 343 beams, 2.4 to 5 at 1,000); with many
+beams the flat layout already fills the device and the lanes' repeated element code costs (2 to 4
+times slower at 27,000). The crossover is near 3,000 beams with 32 fibers and 8,000 with 100, so
+Auto takes the lanes for a batch of at most 80 elements per fiber of its size class
+(`kFiberLanesPerFiber`: 2,560 for the class 32, 10,240 for the class 128) on devices with
+`simd_width() > 1`.
+What these numbers also say: fiber beams are expensive on the GPU. 8,000 force beams with 100
+fibers take 7.6 ms on the H200 against 2.1 ms on 144 Grace threads (and 1,000 take 1.5 ms with the
+lanes, several times the 0.1 to 0.25 ms of a 64,000-element soil column), so the structure, not
+the soil, would set the cost of an explicit SSI step with fiber beams on a GPU. Candidates, to be
+measured: one pass for the section's nine reductions (each is a lane loop and a synchronization
+today), several elements per team when a section has fewer fibers than lanes, the force beam's
+element iteration (the elastic start costs a full pass), and the team's scratch traffic.
 
 ## Aggregator and Parallel sections (plan approved by the user, 2026-11-22)
 

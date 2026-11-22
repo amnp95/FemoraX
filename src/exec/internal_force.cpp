@@ -31,6 +31,8 @@ std::string to_string(const ForceSettings& s) {
   if (s.layout == Layout::Team) r += "_ept" + std::to_string(s.elements_per_team);
   if (s.geometry == Geometry::Cached) r += "_cached";
   if (s.material == MaterialPath::Compacted) r += "_compacted";
+  if (s.fibers == FiberLayout::Flat) r += "_fibersflat";
+  if (s.fibers == FiberLayout::Lanes) r += "_fiberslanes";
   return r;
 }
 
@@ -55,6 +57,10 @@ bool parse_settings(const std::string& text, ForceSettings& out) {
       s.geometry = Geometry::Cached;
     } else if (part == "compacted") {
       s.material = MaterialPath::Compacted;
+    } else if (part == "fibersflat") {
+      s.fibers = FiberLayout::Flat;
+    } else if (part == "fiberslanes") {
+      s.fibers = FiberLayout::Lanes;
     } else {
       return false;
     }

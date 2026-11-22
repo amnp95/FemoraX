@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "exec/inner_kokkos.hpp"
 #include "exec/assembly.hpp"
 #include "physics/common/element_term.hpp"
 #include "physics/common/inner.hpp"
@@ -231,6 +232,57 @@ void launch_flat(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
         }
         for (int k = 0; k < NDOF; ++k)
           emit(out, f, slots, base + static_cast<std::int64_t>(k) * P + e, eq(k * P + e), fe[k]);
+      });
+}
+
+// One team per element, its vector lanes sharing the work inside the element's sections (the
+// fibers of a fiber section; docs/design.md, "Fiber sections": the layout for GPUs when a model has
+// few beams, which one thread per element would leave most of the device idle). The element's
+// compute_lanes runs on every lane (private locals, the same values); the sections' inner loops
+// split across the lanes with their work memory and the reductions' terms in team scratch; one
+// lane emits. The same bits as launch_flat for every number of lanes.
+template <class Elem>
+void launch_lanes(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec& u, const Vec& v, const Vec& f,
+                  const Vec& slots, Out out, Index begin, Index end, bool by_color, int lanes) {
+  constexpr int NNODE = Elem::NNODE, NDOF = Elem::NDOF, NDM = Elem::NDM;
+  constexpr int NWORK = Elem::NWORK, NRED = Elem::NWORK;  // the reductions run over the fibers too
+  using Policy = Kokkos::TeamPolicy<Space>;
+  using Member = Policy::member_type;
+  using Scratch = Kokkos::View<double*, Space::scratch_memory_space, Kokkos::MemoryUnmanaged>;
+  const Index n = end - begin;
+  if (n <= 0) return;
+  const auto node = b.node, eq = b.eq, param = b.param, colors = b.color_elements;
+  const auto params = b.params;
+  const auto sc = b.state[b.current], st = b.state[1 - b.current];
+  const Index P = b.padded;
+  const std::int64_t base = b.slot_offset;
+  const StepContext step = b.step;
+  const int vl = std::max(1, std::min(lanes, Policy::vector_length_max()));
+  Policy policy(n, 1, vl);
+  policy.set_scratch_size(0, Kokkos::PerTeam(static_cast<std::size_t>(NWORK + NRED) * sizeof(double)));
+  Kokkos::parallel_for(
+      "element_force_lanes", policy, KOKKOS_LAMBDA(const Member& m) {
+        const Index i = begin + m.league_rank();
+        const Index e = by_color ? colors(i) : i;
+        Scratch buf(m.team_scratch(0), NWORK + NRED);
+        const VectorLanes<Member> ctx{m, buf.data() + NWORK, NRED};
+        double ue[NDOF], ve[NDOF], fe[NDOF], xe[NNODE][NDM];
+        for (int k = 0; k < NDOF; ++k) {
+          const Index q = eq(k * P + e);
+          ue[k] = q >= 0 ? u(q) : 0.0;
+          ve[k] = q >= 0 ? v(q) : 0.0;
+        }
+        for (int a = 0; a < NNODE; ++a) {
+          const Index nd = node(a * P + e);
+          for (int d = 0; d < NDM; ++d) xe[a][d] = coords(d * N + nd);
+        }
+        const DevParams<Elem>& pr = params(param(e));
+        Elem::template compute_lanes<false>(ctx, buf.data(), pr.p, with_step(pr.damp, step), xe, ue, ve,
+                                            state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P), fe, nullptr);
+        Kokkos::single(Kokkos::PerThread(m), [&]() {
+          for (int k = 0; k < NDOF; ++k)
+            emit(out, f, slots, base + static_cast<std::int64_t>(k) * P + e, eq(k * P + e), fe[k]);
+        });
       });
 }
 

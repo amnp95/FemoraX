@@ -384,8 +384,9 @@ struct ForceBeam3d {
   // update(): the element state compatible with the basic displacement v, from the committed
   // state s (overwritten with the result). Returns false when no scheme converged (the step
   // fails). The sections' own state goes from committed to trial at every point.
-  FEMORAX_HD static bool update(const Params& p, double L, const double v[NEBD], PointArray<const double> committed,
-                                PointArray<double> trial, State& s) {
+  template <class Inner>
+  FEMORAX_HD static bool update(const Inner& ctx, double* work, const Params& p, double L, const double v[NEBD],
+                                PointArray<const double> committed, PointArray<double> trial, State& s) {
     double dv[NEBD], vin[NEBD];
     for (int a = 0; a < NEBD; ++a) {
       dv[a] = v[a] - s.v[a];
@@ -420,8 +421,8 @@ struct ForceBeam3d {
           }
           for (int a = 0; a < ORDER; ++a) t.vs[i][a] += dvs[a];
           double ks[ORDER][ORDER];
-          Sec::update(p.mat, from(committed.point(i), OFF_SEC), from(trial.point(i), OFF_SEC), t.vs[i], t.Ssr[i],
-                      ks);
+          section_update<Sec>(ctx, work, p.mat, from(committed.point(i), OFF_SEC), from(trial.point(i), OFF_SEC),
+                              t.vs[i], t.Ssr[i], ks);
           force_beam_detail::invert<ORDER>(ks, t.fs[i]);
           for (int a = 0; a < ORDER; ++a) dSs[a] = Ss[a] - t.Ssr[i][a];
           for (int a = 0; a < ORDER; ++a) {
@@ -465,12 +466,19 @@ struct ForceBeam3d {
   FEMORAX_HD static bool trial_state(const Params& p, const CrdTransf3dGeometry& g, const double* ue,
                                      PointArray<const double> committed, PointArray<double> trial, State& s,
                                      double (&kvc)[NEBD][NEBD]) {
+    return trial_state(SerialInner{}, nullptr, p, g, ue, committed, trial, s, kvc);
+  }
+  // With the launch layer's inner-loop context (see compute_lanes).
+  template <class Inner>
+  FEMORAX_HD static bool trial_state(const Inner& ctx, double* work, const Params& p, const CrdTransf3dGeometry& g,
+                                     const double* ue, PointArray<const double> committed, PointArray<double> trial,
+                                     State& s, double (&kvc)[NEBD][NEBD]) {
     double v[NEBD];
     crd_transf_3d_basic_disp(p.transf, g, ue, v);
     load_state(p, g.L, committed, s);
     for (int a = 0; a < NEBD; ++a)
       for (int b = 0; b < NEBD; ++b) kvc[a][b] = s.kv[a][b];
-    const bool ok = update(p, g.L, v, committed, trial, s);
+    const bool ok = update(ctx, work, p, g.L, v, committed, trial, s);
     store_state(s, trial, ok);
     return ok;
   }
@@ -483,11 +491,25 @@ struct ForceBeam3d {
   FEMORAX_HD static void compute(const Params& p, const Rayleigh& damp, const double (*xe)[NDM], const double* ue,
                                  const double* ve, PointArray<const double> committed, PointArray<double> trial,
                                  double* fe, double (*Ke)[NDOF]) {
+    compute_lanes<WantK>(SerialInner{}, nullptr, p, damp, xe, ue, ve, committed, trial, fe, Ke);
+  }
+
+  // The same with the launch layer's inner-loop context: a section that splits its work across
+  // lanes (fibers) gets ctx and work (NWORK doubles of team scratch). The element iteration
+  // itself runs on every lane with the same values: its decisions are functions of the sections'
+  // reduced resultants, which every lane receives (contract rule 3).
+  static constexpr bool LANE_PARALLEL = requires { Sec::NWORK; };
+  static constexpr int NWORK = section_work_size<Sec>();
+  template <bool WantK, class Inner>
+  FEMORAX_HD static void compute_lanes(const Inner& ctx, double* work, const Params& p, const Rayleigh& damp,
+                                       const double (*xe)[NDM], const double* ue, const double* ve,
+                                       PointArray<const double> committed, PointArray<double> trial, double* fe,
+                                       double (*Ke)[NDOF]) {
     CrdTransf3dGeometry g;
     geometry(p, xe, g);
     State s;
     double kvc[NEBD][NEBD];
-    trial_state(p, g, ue, committed, trial, s, kvc);
+    trial_state(ctx, work, p, g, ue, committed, trial, s, kvc);
     const double p0[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
     crd_transf_3d_global_force(p.transf, g, ue, s.Se, p0, fe);
     if (damp.alphaM != 0.0 || damp.betaK != 0.0 || damp.betaKinit != 0.0 || damp.betaKcomm != 0.0) {

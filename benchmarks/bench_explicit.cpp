@@ -45,11 +45,14 @@
 //                                          coordinates (beams recompute their geometry), the
 //                                          gather's slots, and the force beam's point state
 //                                          (committed read, trial written).
-//   explicit_force_fiber_beams/<m>^3/{disp,force}_<nf>
+//   explicit_force_fiber_beams/<m>^3/{disp,force}_<nf>_{flat,team}
 //                                          the same cantilevers with a reinforced-concrete fiber
 //                                          section of nf fibers (Concrete02 and Steel01; nf = 32:
 //                                          the size class 32, nf = 100: the class 128), m = n / 2
-//                                          (m^3 beams: the fiber state is large). Traffic adds the
+//                                          and n / 4 (m^3 beams: the fiber state is large; few
+//                                          beams are the team layout's case), in both layouts:
+//                                          flat (one thread per element) and team (a team per
+//                                          element, its vector lanes over the fibers). Traffic adds the
 //                                          fiber state: 10 doubles per fiber and point, committed
 //                                          read and trial written.
 // Compulsory traffic per call: u, v, the element maps (8 nodes + 24 equations + 1 parameter
@@ -346,10 +349,11 @@ void register_beams(Registry& registry, const Options& options) {
   compile::CompileOptions co;
   co.renumbering = compile::Renumbering::RCM;
   co.simd_width = simd_width();
-  for (const int variant : {0, 1, 2, 3, 4, 5}) {  // elastic section; then 32 and 100 fibers
+  // elastic section at n^3; then 32 and 100 fibers at (n / 2)^3 and (n / 4)^3 beams
+  for (const int variant : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9}) {
     const bool force = variant % 2 == 1;
-    const int fibers = variant < 2 ? 0 : variant < 4 ? 32 : 100;
-    if (fibers > 0) n = options.side() / 2;
+    const int fibers = variant < 2 ? 0 : (variant / 2) % 2 == 1 ? 32 : 100;
+    n = variant < 2 ? options.side() : variant < 6 ? options.side() / 2 : options.side() / 4;
     io::Model m;
     if (fibers == 0) {
       m.materials.push_back({1, io::ElasticSection3dData{2.0e8, 0.05, 4.0e-4, 4.0e-4, 7.7e7, 8.0e-4}, {}});
@@ -407,14 +411,22 @@ void register_beams(Registry& registry, const Options& options) {
     for (const auto& b : compiled->batches) nstate += static_cast<std::int64_t>(b.nstate) * b.count;
     std::int64_t bytes = 2 * neq * 8 + 3 * neq * 8 + nel * 15 * 4 + 3 * N * 8 + 2 * nstate * 8;
     if (v.scatter == exec::Scatter::Gather) bytes += 2 * nel * 12 * 8 + nel * 12 * 8 + neq * 8;
-    registry.add({.name = (fibers ? "explicit_force_fiber_beams/" : "explicit_force_beams/") + std::to_string(n) +
-                          "^3/" + (force ? "force" : "disp") + (fibers ? "_" + std::to_string(fibers) : ""),
-                  .unit = "call",
-                  .bytes = bytes,
-                  .items = nel,
-                  .run = [k, v] { k->compute(v); },
-                  .gated = true,
-                  .bound = "compute"});
+    // Fiber sections: both layouts (flat: one thread per element; team: a team per element, its
+    // vector lanes over the fibers), whatever the default is.
+    for (const int layout : {0, 1}) {
+      if (fibers == 0 && layout == 1) break;
+      exec::ForceSettings vv = v;
+      if (fibers > 0) vv.fibers = layout == 0 ? exec::FiberLayout::Flat : exec::FiberLayout::Lanes;
+      registry.add({.name = (fibers ? "explicit_force_fiber_beams/" : "explicit_force_beams/") + std::to_string(n) +
+                            "^3/" + (force ? "force" : "disp") + (fibers ? "_" + std::to_string(fibers) : "") +
+                            (fibers ? (layout == 0 ? "_flat" : "_team") : ""),
+                    .unit = "call",
+                    .bytes = bytes,
+                    .items = nel,
+                    .run = [k, vv] { k->compute(vv); },
+                    .gated = true,
+                    .bound = "compute"});
+    }
   }
 }
 

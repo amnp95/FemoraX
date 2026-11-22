@@ -38,6 +38,14 @@ enum class Layout { Flat, Team };
 enum class Scatter { Gather, Atomic, Colored };
 enum class Geometry { Recompute, Cached };
 enum class MaterialPath { Fused, Compacted };
+// Beams with fiber sections (docs/design.md, "Fiber sections"): Flat is one thread per element;
+// Lanes a team per element with its vector lanes over the fibers; Auto takes Lanes on a device
+// whose threads run in lockstep (simd_width() > 1) for a batch of at most kFiberLanesPerFiber
+// elements per fiber of its size class, where one thread per element leaves most of the device
+// idle, and Flat otherwise (the H200's crossover: about 3,000 elements with 32 fibers, 8,000 with
+// 100; benchmarks/README.md).
+enum class FiberLayout { Auto, Flat, Lanes };
+inline constexpr int kFiberLanesPerFiber = 80;
 
 const char* to_string(Layout l);
 const char* to_string(Scatter s);
@@ -50,6 +58,7 @@ struct ForceSettings {
   int elements_per_team = 0;  // team layout; 0 = the backend's default
   Geometry geometry = Geometry::Recompute;
   MaterialPath material = MaterialPath::Fused;  // batches without a split material: Fused
+  FiberLayout fibers = FiberLayout::Auto;        // beams with fiber sections
   bool deterministic() const { return scatter != Scatter::Atomic; }
 };
 

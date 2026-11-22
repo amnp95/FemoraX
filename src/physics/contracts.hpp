@@ -177,6 +177,31 @@ concept Section = requires {
   { S::properties(p) } -> std::same_as<SectionProperties>;
 };
 
+// A section's update with the inner-loop context of the launch layer (docs/design.md, "Memory and
+// parallelism contract", rule 3): a section that splits its own work across lanes (the fibers of
+// FiberSection3d) offers update(ctx, p, committed, trial, e, s, ks, work), with NWORK doubles of
+// work memory the caller provides (team scratch); every other section, and a call without work
+// memory, takes the plain update. The same bits either way.
+template <class S>
+FEMORAX_HD constexpr int section_work_size() {
+  if constexpr (requires { S::NWORK; }) return S::NWORK;
+  else return 0;
+}
+
+template <class S, class Inner>
+FEMORAX_HD void section_update(const Inner& ctx, double* work, const typename S::Params& p,
+                               Strided<const double> committed, Strided<double> trial, const double* e, double* s,
+                               double (*ks)[S::NSTRAIN]) {
+  if constexpr (requires { S::update(ctx, p, committed, trial, e, s, ks, work); }) {
+    if (work != nullptr) {
+      S::update(ctx, p, committed, trial, e, s, ks, work);
+      return;
+    }
+  }
+  (void)ctx, (void)work;
+  S::update(p, committed, trial, e, s, ks);
+}
+
 // The material update with the step context: a material whose update takes a StepContext
 // first (a damped-material wrapper) receives it; every other material is called as before.
 template <class M>
