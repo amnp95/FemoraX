@@ -24,6 +24,7 @@ static_assert(UniaxialMaterial<Steel02>);
 static_assert(UniaxialMaterial<Concrete01>);
 static_assert(UniaxialMaterial<ElasticPP>);
 static_assert(UniaxialMaterial<ENT>);
+static_assert(UniaxialMaterial<Hardening>);
 
 UniaxialParams from_reference(const ReferenceFile& ref) {
   const std::string m = ref.header.at("material");
@@ -45,6 +46,9 @@ UniaxialParams from_reference(const ReferenceFile& ref) {
     return uniaxial_params<ElasticPP>(UniaxialType::ElasticPP,
                                       {ref.param("E"), ref.param("fyp"), ref.param("fyn"), ref.param("ezero")});
   if (m == "ENT") return uniaxial_params<ENT>(UniaxialType::ENT, {ref.param("E"), ref.param("a"), ref.param("b")});
+  if (m == "Hardening" || m == "HardeningSingle")
+    return uniaxial_params<Hardening>(UniaxialType::Hardening,
+                                      {ref.param("E"), ref.param("sigmaY"), ref.param("Hiso"), ref.param("Hkin")});
   return uniaxial_params<Concrete02>(UniaxialType::Concrete02,
                                      {ref.param("fc"), ref.param("epsc0"), ref.param("fcu"), ref.param("epscu"),
                                       ref.param("rat"), ref.param("ft"), ref.param("Ets")});
@@ -98,6 +102,60 @@ TEST(UniaxialReference, MatchesOpenSeesAlongStrainPaths) {
   }
   ::testing::Test::RecordProperty("values", std::to_string(values));
   ::testing::Test::RecordProperty("bitwise_equal", std::to_string(bitwise));
+}
+
+// Hardening (docs/deviations.md, "HardeningMaterial"). With one trial per commit FemoraX is
+// OpenSees bit for bit. With thrown-away trials and repeated iterates FemoraX gives the same
+// values again (a thrown-away trial changes nothing), while OpenSees' own results change: it
+// commits the plastic strain of a thrown-away plastic trial when the step itself is elastic.
+TEST(UniaxialReference, HardeningIsOpenSeesWithOneTrialPerCommitAndIgnoresDiscardedTrials) {
+  const auto single = reference_files("uniaxial", "HardeningSingle_");
+  const auto iterates = reference_files("uniaxial", "Hardening_");
+  ASSERT_EQ(single.size(), 18u) << "reference data missing; see tests/reference/README.md";
+  ASSERT_EQ(iterates.size(), 18u);
+  long values = 0, opensees_changed = 0;
+  double worst_opensees = 0.0;
+  for (std::size_t n = 0; n < single.size(); ++n) {
+    SCOPED_TRACE(single[n].filename().string());
+    const ReferenceFile ref = read_reference(single[n]), it = read_reference(iterates[n]);
+    ASSERT_EQ(ref.header.at("case"), it.header.at("case"));
+    ASSERT_EQ(ref.header.at("path"), it.header.at("path"));
+    ASSERT_EQ(ref.header.at("protocol"), "single");
+    ASSERT_EQ(it.header.at("protocol"), "iterates");
+    ASSERT_EQ(ref.rows.size(), it.rows.size());
+    const UniaxialParams u = from_reference(ref);
+    const double scale = ref.values("scale")[0];
+    const int c_eps = ref.column("eps"), c_sig = ref.column("sig"), c_E = ref.column("E");
+    double s_scale = 0.0;
+    for (const auto& row : ref.rows) s_scale = std::max(s_scale, std::fabs(row[c_sig]));
+    for (const bool discard : {false, true}) {
+      double a[kUniaxialState] = {}, b[kUniaxialState] = {};
+      double* committed = a;
+      double* trial = b;
+      for (std::size_t k = 0; k < ref.rows.size(); ++k) {
+        const auto& row = ref.rows[k];
+        const double strain = row[c_eps];
+        double sig = 0.0, E = 0.0;
+        if (discard && k % 7 == 6) uniaxial_update(u, {committed, 1}, {trial, 1}, -2.5 * strain + scale, sig, E);
+        if (discard && k % 11 == 10) uniaxial_update(u, {committed, 1}, {trial, 1}, strain, sig, E);
+        uniaxial_update(u, {committed, 1}, {trial, 1}, strain, sig, E);
+        ASSERT_EQ(sig, row[c_sig]) << "step " << k << (discard ? " (with discarded trials)" : "");
+        ASSERT_EQ(E, row[c_E]) << "step " << k;
+        std::swap(committed, trial);
+        ASSERT_EQ(uniaxial_committed_tangent(u, {committed, 1}), E);
+        values += 2;
+      }
+    }
+    for (std::size_t k = 0; k < ref.rows.size(); ++k) {
+      const double d = std::fabs(it.rows[k][c_sig] - ref.rows[k][c_sig]) / s_scale;
+      opensees_changed += d > 0.0;
+      worst_opensees = std::max(worst_opensees, d);
+    }
+  }
+  std::printf("Hardening: %ld values bit-identical to OpenSees with one trial per commit, and with discarded trials;\n"
+              "  OpenSees' own stress changes with discarded trials in %ld steps, by up to %.2e of the peak\n",
+              values, opensees_changed, worst_opensees);
+  EXPECT_GT(opensees_changed, 0);
 }
 
 // Steel01 without isotropic hardening is the bilinear law: elastic to fy, then fy + b E0 (eps -

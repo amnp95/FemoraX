@@ -5,6 +5,7 @@
 # case short_form
 # path compression_cycles
 # scale 0.001
+# protocol iterates
 # columns step eps sig E
 0 -3.0000000000000001e-05 -833.70000000000005 27580000
 1 -6.0000000000000002e-05 -1654.8 27160000

@@ -5,6 +5,7 @@
 # case no_residual
 # path monotonic_tension
 # scale 0.001
+# protocol iterates
 # columns step eps sig E
 0 0.0001 0 0
 1 0.00020000000000000001 0 0

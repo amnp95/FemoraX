@@ -5,6 +5,7 @@
 # case bimodular
 # path growing_cycles
 # scale 0.001
+# protocol iterates
 # columns step eps sig E
 0 7.8217232520115439e-05 234.65169756034632 3000000
 1 0.00015450849718747371 463.52549156242111 3000000

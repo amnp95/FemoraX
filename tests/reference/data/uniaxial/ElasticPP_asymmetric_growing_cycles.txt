@@ -5,6 +5,7 @@
 # case asymmetric
 # path growing_cycles
 # scale 0.001
+# protocol iterates
 # columns step eps sig E
 0 7.8217232520115439e-05 -3653.4830243965371 30000000
 1 0.00015450849718747371 -1364.745084375789 30000000

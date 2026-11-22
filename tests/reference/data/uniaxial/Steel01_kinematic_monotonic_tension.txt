@@ -5,6 +5,7 @@
 # case kinematic
 # path monotonic_tension
 # scale 0.0020999999999999999
+# protocol iterates
 # columns step eps sig E
 0 0.00021000000000000001 42000 200000000
 1 0.00042000000000000002 84000 200000000

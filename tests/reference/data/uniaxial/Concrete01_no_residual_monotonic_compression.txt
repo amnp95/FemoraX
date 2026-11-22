@@ -5,6 +5,7 @@
 # case no_residual
 # path monotonic_compression
 # scale 0.001
+# protocol iterates
 # columns step eps sig E
 0 -0.0001 -2925 28500000
 1 -0.00020000000000000001 -5700 27000000

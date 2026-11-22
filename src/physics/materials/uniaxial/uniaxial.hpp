@@ -16,6 +16,7 @@
 #include "physics/materials/uniaxial/elastic_pp.hpp"
 #include "physics/materials/uniaxial/elastic_uniaxial.hpp"
 #include "physics/materials/uniaxial/ent.hpp"
+#include "physics/materials/uniaxial/hardening.hpp"
 #include "physics/materials/uniaxial/steel01.hpp"
 #include "physics/materials/uniaxial/steel02.hpp"
 
@@ -28,9 +29,10 @@ enum class UniaxialType : int {
   Steel02 = 3,
   Concrete01 = 4,
   ElasticPP = 5,
-  ENT = 6
+  ENT = 6,
+  Hardening = 7
 };
-inline constexpr int kUniaxialTypes = 7;
+inline constexpr int kUniaxialTypes = 8;
 
 inline constexpr int kUniaxialMaxParam = 10;
 inline constexpr int kUniaxialState = 10;
@@ -42,6 +44,7 @@ static_assert(Steel02::NPARAM <= kUniaxialMaxParam && Steel02::NSTATE <= kUniaxi
 static_assert(Concrete01::NPARAM <= kUniaxialMaxParam && Concrete01::NSTATE <= kUniaxialState);
 static_assert(ElasticPP::NPARAM <= kUniaxialMaxParam && ElasticPP::NSTATE <= kUniaxialState);
 static_assert(ENT::NPARAM <= kUniaxialMaxParam && ENT::NSTATE <= kUniaxialState);
+static_assert(Hardening::NPARAM <= kUniaxialMaxParam && Hardening::NSTATE <= kUniaxialState);
 
 struct UniaxialParams {
   int type = 0;  // UniaxialType
@@ -77,6 +80,9 @@ FEMORAX_HD inline void uniaxial_update(const UniaxialParams& u, Strided<const do
     case UniaxialType::ENT:
       ENT::update(ENT::unpack(u.v), committed, trial, strain, stress, tangent);
       break;
+    case UniaxialType::Hardening:
+      Hardening::update(Hardening::unpack(u.v), committed, trial, strain, stress, tangent);
+      break;
     case UniaxialType::Elastic:
     default:
       ElasticUniaxial::update(ElasticUniaxial::unpack(u.v), committed, trial, strain, stress, tangent);
@@ -98,6 +104,8 @@ FEMORAX_HD inline double uniaxial_initial_tangent(const UniaxialParams& u) {
       return ElasticPP::initial_tangent(ElasticPP::unpack(u.v));
     case UniaxialType::ENT:
       return ENT::initial_tangent(ENT::unpack(u.v));
+    case UniaxialType::Hardening:
+      return Hardening::initial_tangent(Hardening::unpack(u.v));
     case UniaxialType::Elastic:
     default:
       return ElasticUniaxial::initial_tangent(ElasticUniaxial::unpack(u.v));
@@ -119,6 +127,8 @@ FEMORAX_HD inline double uniaxial_committed_tangent(const UniaxialParams& u, Str
       return ElasticPP::committed_tangent(ElasticPP::unpack(u.v), committed);
     case UniaxialType::ENT:
       return ENT::committed_tangent(ENT::unpack(u.v), committed);
+    case UniaxialType::Hardening:
+      return Hardening::committed_tangent(Hardening::unpack(u.v), committed);
     case UniaxialType::Elastic:
     default:
       return ElasticUniaxial::committed_tangent(ElasticUniaxial::unpack(u.v), committed);

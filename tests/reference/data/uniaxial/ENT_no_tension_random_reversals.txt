@@ -5,6 +5,7 @@
 # case no_tension
 # path random_reversals
 # scale 0.001
+# protocol iterates
 # columns step eps sig E
 0 -0.00012766902739045147 -3191.7256847612866 25000000
 1 -0.00029276943655621421 -7319.2359139053551 25000000

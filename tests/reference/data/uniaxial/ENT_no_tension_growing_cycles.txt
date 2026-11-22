@@ -5,6 +5,7 @@
 # case no_tension
 # path growing_cycles
 # scale 0.001
+# protocol iterates
 # columns step eps sig E
 0 7.8217232520115439e-05 0 0
 1 0.00015450849718747371 0 0

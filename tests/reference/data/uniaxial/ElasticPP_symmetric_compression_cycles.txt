@@ -5,6 +5,7 @@
 # case symmetric
 # path compression_cycles
 # scale 0.002
+# protocol iterates
 # columns step eps sig E
 0 -6.0000000000000002e-05 -12000 200000000
 1 -0.00012 -24000 200000000

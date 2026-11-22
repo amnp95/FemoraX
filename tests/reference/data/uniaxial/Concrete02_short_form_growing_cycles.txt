@@ -5,6 +5,7 @@
 # case short_form
 # path growing_cycles
 # scale 0.001
+# protocol iterates
 # columns step eps sig E
 0 7.8217232520115439e-05 2190.0825105632325 28000000
 1 0.00015450849718747371 2723.6881039375367 -1400000

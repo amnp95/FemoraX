@@ -5,6 +5,7 @@
 # case steel
 # path monotonic_tension
 # scale 0.001
+# protocol iterates
 # columns step eps sig E
 0 0.0001 20000 200000000
 1 0.00020000000000000001 40000 200000000

@@ -595,3 +595,27 @@ its peak (tolerance 5e-4). CPU and CUDA builds reproduced the event sequence exa
   have no element iteration: the same RC column agrees within 6.6e-15.
 - Test: `system.fiber_beams_vs_stored_opensees` (the force-beam cases at `-iter 30 1e-16`, tolerance
   1e-9 on CPUs).
+
+### HardeningMaterial — every update starts from the committed state (2026-11-22)
+- OpenSees: `SRC/material/uniaxial/HardeningMaterial.cpp`, commit 955ceb0. `setTrialStrain`
+  writes the trial plastic strain and hardening variable only in a plastic step; an elastic step
+  leaves them as the previous `setTrialStrain` left them. `revertToLastCommit` does nothing, and the
+  "no change" test compares the strain with the last *trial* strain. `commitState` then commits
+  whatever the trial variables hold.
+- Difference: FemoraX's `Hardening` computes the trial state from the committed state at every
+  update (the trial plastic strain and hardening variable start from the committed ones; the "no
+  change" test compares with the committed strain).
+- Why: OpenSees is wrong here. When a Newton iterate (or a discarded trial) of a step is plastic and
+  the step's last iterate is elastic, OpenSees commits the plastic strain of the earlier iterate with
+  the stress of the elastic one: a state that is on no stress-strain path, and that depends on the
+  path of the iterations.
+- Effect on results: with one trial per commit, none (bit for bit: 5,280 stresses and tangents along
+  18 strain paths, kinematic, isotropic and mixed hardening). With the reference driver's discarded
+  trials (every 7th step first tries the strain `-2.5 eps + eps_y` and reverts) OpenSees' own
+  committed stresses change in 1,928 of the 5,280 steps, by up to 7.6 times the peak stress of the
+  path, while FemoraX gives the same values as without the discarded trials. In a converged implicit
+  analysis the effect is smaller (the iterates are close to each other), but it is there whenever an
+  iterate overshoots into yielding.
+- Test: `UniaxialReference.HardeningIsOpenSeesWithOneTrialPerCommitAndIgnoresDiscardedTrials`
+  (data: `tests/reference/data/uniaxial/HardeningSingle_*`, one trial per commit, and `Hardening_*`,
+  with discarded trials).

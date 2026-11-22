@@ -5,6 +5,7 @@
 # case isotropic
 # path compression_cycles
 # scale 0.0019047619047619048
+# protocol iterates
 # columns step eps sig E
 0 -5.7142857142857142e-05 -12000 210000000
 1 -0.00011428571428571428 -24000 210000000

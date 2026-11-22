@@ -19,6 +19,7 @@
 #include <Concrete01.h>
 #include <Concrete02.h>
 #include <ENTMaterial.h>
+#include <HardeningMaterial.h>
 #include <ElasticMaterial.h>
 #include <ElasticPPMaterial.h>
 #include <Steel01.h>
@@ -94,17 +95,18 @@ const std::vector<std::pair<std::string, std::function<Path()>>> paths = {
 };
 
 // --- runner -------------------------------------------------------------------------
+// single: one trial per commit (no thrown-away trial, no repeated iterate).
 void run(UniaxialMaterial& mat, const Path& path, double scale, const std::string& file,
-         const std::vector<std::string>& header) {
+         const std::vector<std::string>& header, bool single = false) {
   refdrv::Writer out(file, header, {"step", "eps", "sig", "E"});
   for (std::size_t k = 0; k < path.size(); ++k) {
     const double strain = scale * path[k];
-    if (k % 7 == 6) {  // a trial that is thrown away
+    if (!single && k % 7 == 6) {  // a trial that is thrown away
       mat.setTrialStrain(-2.5 * strain + scale);
       mat.getStress();
       mat.revertToLastCommit();
     }
-    if (k % 11 == 10) mat.setTrialStrain(strain);  // the same iterate twice
+    if (!single && k % 11 == 10) mat.setTrialStrain(strain);  // the same iterate twice
     double stress = 0.0, tangent = 0.0;
     if (mat.setTrial(strain, stress, tangent) != 0) {
       std::fprintf(stderr, "setTrial failed at step %zu\n", k);
@@ -135,14 +137,16 @@ int main(int argc, char** argv) {
   const std::string out = argv[1];
   int files = 0;
   auto all_paths = [&](const std::string& material, const std::string& name, double scale,
-                       const std::string& par, const std::function<UniaxialMaterial*()>& make) {
+                       const std::string& par, const std::function<UniaxialMaterial*()>& make, bool single = false) {
     for (const auto& [pname, path] : paths) {
       std::unique_ptr<UniaxialMaterial> proto(make());
       std::unique_ptr<UniaxialMaterial> mat(proto->getCopy());  // as a fiber section copies it
       char sc[64];
       std::snprintf(sc, sizeof(sc), "scale %.17g", scale);
       run(*mat, path(), scale, out + "/" + material + "_" + name + "_" + pname + ".txt",
-          {"material " + material, par, "case " + name, "path " + pname, sc});
+          {"material " + material, par, "case " + name, "path " + pname, sc,
+           std::string("protocol ") + (single ? "single" : "iterates")},
+          single);
       ++files;
     }
   };
@@ -222,6 +226,20 @@ int main(int argc, char** argv) {
             [] { return new ENTMaterial(1, 2.5e7); });
   all_paths("ENT", "smooth", 1e-3, params({{"E", 2.5e7}, {"a", 0.05}, {"b", 400.0}}),
             [] { return new ENTMaterial(1, 2.5e7, 0.05, 400.0); });
+  // Hardening: kinematic, isotropic and mixed hardening. Twice: with one trial per commit
+  // ("HardeningSingle"), and with the thrown-away trials and repeated iterates of every other
+  // material here ("Hardening"): OpenSees' HardeningMaterial keeps the plastic strain of an
+  // earlier trial when a later one is elastic, so the two differ (docs/deviations.md).
+  struct H {
+    std::string name;
+    double E, sigmaY, Hiso, Hkin;
+  };
+  for (const H& c : {H{"kinematic", 2.0e8, 4.0e5, 0.0, 4.0e6}, H{"isotropic", 2.0e8, 3.0e5, 6.0e6, 0.0},
+                     H{"mixed", 3.0e7, 3.0e4, 1.0e6, 2.0e6}})
+    for (const bool single : {true, false})
+      all_paths(single ? "HardeningSingle" : "Hardening", c.name, c.sigmaY / c.E,
+                params({{"E", c.E}, {"sigmaY", c.sigmaY}, {"Hiso", c.Hiso}, {"Hkin", c.Hkin}}),
+                [c] { return new HardeningMaterial(1, c.E, c.sigmaY, c.Hiso, c.Hkin); }, single);
   std::printf("wrote %d files to %s\n", files, out.c_str());
   return 0;
 }

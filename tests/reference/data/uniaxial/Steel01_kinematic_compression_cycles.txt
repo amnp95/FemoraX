@@ -5,6 +5,7 @@
 # case kinematic
 # path compression_cycles
 # scale 0.0020999999999999999
+# protocol iterates
 # columns step eps sig E
 0 -6.3e-05 -12600 200000000
 1 -0.000126 -25200 200000000

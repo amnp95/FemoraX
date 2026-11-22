@@ -5,6 +5,7 @@
 # case steel
 # path tiny_steps
 # scale 0.001
+# protocol iterates
 # columns step eps sig E
 0 0.00020000000000000001 40000 200000000
 1 0.00020000000000010003 40000.000000020009 200000000

@@ -5,6 +5,7 @@
 # case bimodular
 # path tiny_steps
 # scale 0.001
+# protocol iterates
 # columns step eps sig E
 0 0.00020000000000000001 600 3000000
 1 0.00020000000000010003 600.00000000030013 3000000

@@ -5,6 +5,7 @@
 # case symmetric
 # path monotonic_compression
 # scale 0.002
+# protocol iterates
 # columns step eps sig E
 0 -0.00020000000000000001 -40000 200000000
 1 -0.00040000000000000002 -80000 200000000

@@ -1452,10 +1452,14 @@ OpenSees (the `uniaxial_material` driver, now calling `setTrial` as a fiber sect
 three materials' data unchanged bit for bit): 10 more parameter sets x 6 strain paths, every stress
 and tangent bit for bit (31,680 values for the seven materials), and each committed tangent equal
 to the tangent just computed. Not reachable from a model file until their schema types are added
-(asked first). Not ported: Steel02's initial stress. Hardening waits: OpenSees' HardeningMaterial
-compares the strain with its last trial strain and keeps a plastic strain from an earlier Newton
-iterate when a later iterate is elastic, so its result depends on the path of iterates: to be
-examined (and recorded as a deviation if FemoraX's update from the committed state differs).
+(asked first). Not ported: Steel02's initial stress.
+Hardening (2026-11-22): `hardening.hpp`, from the committed state. OpenSees' HardeningMaterial keeps
+its trial plastic strain from one setTrialStrain to the next (an elastic trial does not reset it,
+revertToLastCommit does nothing), so a plastic iterate followed by an elastic one commits the
+plastic iterate's plastic strain: wrong, and dependent on the path of iterations. With one trial
+per commit FemoraX is OpenSees bit for bit (18 paths, 5,280 values); with the driver's discarded
+trials OpenSees' own stresses change in 1,928 steps by up to 7.6 times the peak while FemoraX's do
+not change (docs/deviations.md, "HardeningMaterial").
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 

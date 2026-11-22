@@ -5,6 +5,7 @@
 # case perfectly_plastic
 # path compression_cycles
 # scale 0.0011904761904761906
+# protocol iterates
 # columns step eps sig E
 0 -3.5714285714285717e-05 -7500.0000000000009 210000000
 1 -7.1428571428571434e-05 -15000.000000000002 210000000

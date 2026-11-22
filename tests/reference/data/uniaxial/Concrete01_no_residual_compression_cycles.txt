@@ -5,6 +5,7 @@
 # case no_residual
 # path compression_cycles
 # scale 0.001
+# protocol iterates
 # columns step eps sig E
 0 -3.0000000000000001e-05 -893.25 29550000
 1 -6.0000000000000002e-05 -1773 29100000
