@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.5
+# FemoraX model file, schema version 1.6
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 and 1.5 approved 2026-11-22**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4, 1.5 and 1.6 approved 2026-11-22**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -61,6 +61,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.3 | element type `"forceBeamColumn"`: the force-based beam (section 3.4.2) |
 | 1.4 | fiber sections: optional `/materials/uniaxial/<tag>` (Elastic, Steel01, Concrete02; section 3.3.3) and section type `"Fiber"` with explicit fibers (section 3.3.1). Uniaxial materials have their own tag space |
 | 1.5 | uniaxial material types `"Steel02"`, `"Concrete01"`, `"ElasticPP"`, `"ENT"`, `"Hardening"` (section 3.3.3) |
+| 1.6 | section types `"Aggregator"` and `"Parallel"` (section 3.3.1) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -195,7 +196,7 @@ hold Femora's name.
 
 | Attribute | Type | Meaning |
 |---|---|---|
-| `type` | string | `"Elastic"`: `section Elastic <tag> E A Iz Iy G J` (3D); `"Fiber"` (1.4, below). Another type is unsupported |
+| `type` | string | `"Elastic"`: `section Elastic <tag> E A Iz Iy G J` (3D); `"Fiber"` (1.4, below); `"Aggregator"`, `"Parallel"` (1.6, below). Another type is unsupported |
 | `E`, `A`, `Iz`, `Iy`, `G`, `J` | float64 | as in the Tcl command; finite and positive |
 
 A **fiber section** *(1.4)*: `section Fiber <tag> -GJ GJ { fiber ...; patch ...; layer ... }` (3D),
@@ -212,6 +213,29 @@ them: the same positions and areas, and the same order for agreement to the last
 
 The schema sets no maximum; a build refuses what it cannot run (today: more than 128 fibers or
 more than 4 different uniaxial materials in one section), with a message.
+
+An **aggregator section** *(1.6)*: `section Aggregator <tag> mat1 code1 mat2 code2 ... -section base`:
+a base section with uniaxial materials added as further responses (typically the shears Vy and Vz).
+
+| Item | Shape, type | Meaning |
+|---|---|---|
+| attr `type` | string | `"Aggregator"` |
+| attr `section` | int32 | the base section: a tag of `/sections` (an Elastic or a Fiber section) |
+| `materials` | `[n]` int32 | the added uniaxial materials: tags of `/materials/uniaxial`; n >= 1 |
+| `responses` | `[n]` int32 | the response each material adds, by OpenSees' code: 1 Mz, 2 P, 3 Vy, 4 My, 5 Vz, 6 T; each at most once, and none that the base section already has (an Elastic or a Fiber section has P, Mz, My and T) |
+
+A **parallel section** *(1.6)*: `section Parallel <tag> sec1 sec2 ...`: sections acting together on
+the same deformations; their resultants add.
+
+| Item | Shape, type | Meaning |
+|---|---|---|
+| attr `type` | string | `"Parallel"` |
+| `sections` | `[n]` int32 | the sections: tags of `/sections`, n >= 2; a section may not contain itself, directly or through other sections |
+
+The schema sets no limit on the combinations; a build refuses what it cannot run, with a message
+(today: an Aggregator must add Vy and Vz, both, to an Elastic or a Fiber section, and Concrete01
+is not accepted as an added response; Parallel sections are read
+and refused).
 
 ### 3.3.3 `/materials/uniaxial/<tag>` *(optional, 1.4)*
 

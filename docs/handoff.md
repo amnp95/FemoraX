@@ -533,3 +533,35 @@ recorders (ask the schema text); (4) Uniform damping on beams; (5) element loads
 the first version: the nonlinear soil kernel on the H200 and local time stepping's remaining steps
 (the user's target model is soil-dominated: a million nonlinear bricks, 100,000 fiber force beams).
 Not pushed: the nodes have no GitHub key; the user pushes from Stampede3.
+
+## 2026-11-22, a third gh node (H200)
+
+Commits (each after `scripts/check.sh` on the four Vista presets, the H200 included):
+- `12532db` Aggregator step 2: the lanes through the aggregator; explicit and implicit runs with a
+  yielding shear spring against a host recurrence (1.5e-12, 3.1e-13).
+- The next commit: schema 1.6 (approved by the user for both types: `Aggregator`, `Parallel`), the
+  reader, 23 fixtures, the converter; the Aggregator on both fiber classes (17 material entries:
+  `kSplitUnits` 16 -> 20); two Aggregator piers against OpenSees (elastic base 3.9e-15; RC fiber
+  base 4.6e-11 until the concrete softens, then OpenSees' Newton-path dependence:
+  docs/deviations.md); the Parallel section's physics with its OpenSees driver (displacement beam
+  bit for bit, force beam 3.9e-16). One commit for both steps: they share one check.
+
+**The order, changed with the user (2026-11-22):** (1) Parallel in the kernels (registry entries:
+an Elastic with a Fiber section first; lift `check_supported`'s refusal; a host-recurrence run; a
+system test); (2) **Truss** (Femora's braced frame needs it); (3) **Femora's
+SteelConcentricallyBracedFrame3D, fixed base, as the verification model** (`../Femora/src/femora/
+tools/buildings/steel_concentrically_braced_frame_3d.py`: fiber W sections, force or displacement
+beams, truss braces, rigid diaphragms with floor mass nodes): modes (K and M assembled on the host
+in a test, Eigen's eigen solve, against OpenSees' `eigen` and Femora's `estimate_fixed_base_period`:
+FemoraX has no eigen solver), gravity, a load-controlled push, base shaking explicit and implicit;
+elastic fibers first (to rounding), then Steel01 (about 1e-10 at `-iter 30 1e-16`); the results kept
+as a table in the repository and the test in the regular check; (4) beam output for recorders;
+(5) Uniform damping on beams; (6) element loads on beams. Needs a plan and the user's approval
+first: displacement control (pushover past the peak), an eigen solver inside FemoraX, and the
+embedded beam with an interface (the user's EmbeddedBeamContact3D: the user calls it crucial; ask
+where its source is and whether the first version needs slip and gap; it could move ahead of
+items 4 to 6). Not covered by the braced frame: soil, embedded piles, DRM, concrete, brace buckling
+(needs Corotational).
+Estimates given to the user (not measured): milestone 4's remaining items 8 to 13 sessions, most
+of it PML; multi-GPU 8 to 12 sessions; the embedded beam 6 to 10 sessions.
+Not pushed: the nodes have no GitHub key; the user pushes from Stampede3.

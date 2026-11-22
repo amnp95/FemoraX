@@ -23,6 +23,10 @@ single `fiber` at the centre; a tip mass.
 tier2_disp.tcl, hardening_disp.tcl: the rc_rect_disp column with the uniaxial materials of schema
 1.5 (Concrete01, ENT, Steel02, ElasticPP in one section; a steel box of Hardening fibers).
 
+agg_fiber_force.tcl, agg_elastic_force.tcl: a 2 m squat pier of two nonlinearBeamColumn elements
+whose section is `section Aggregator` (schema 1.6): the rectangular RC fiber section, or an elastic
+section, with a Steel01 shear spring Vy that yields and an elastic Vz.
+
 fiber_frame.tcl: the two-storey, one-bay 3D frame of tests/system/force_beam_frame, one
 nonlinearBeamColumn per member: RC columns (the rectangular section, PDelta) and steel girders
 (an I shape of `patch quad` flanges and web, Steel01 with isotropic hardening; Linear, joint
@@ -245,6 +249,33 @@ def hardening_disp(out: Path) -> str:
     return column_of(sec, mats, "hardening", out, 9.0)
 
 
+def aggregator_pier(out: Path, name: str, fiber: bool) -> str:
+    """A 2 m squat pier of two nonlinearBeamColumn elements (PDelta) whose section is an Aggregator
+    (schema 1.6): the base section (the rectangular RC fiber section, or an elastic one) with a
+    Steel01 shear spring Vy (the shaking's direction) that yields and an elastic Vz."""
+    H = 2.0
+    L = ["wipe", "model BasicBuilder -ndm 3 -ndf 6"]
+    for k in range(3):
+        L.append(f"node {k + 1} 0.0 0.0 {H * k / 2} -ndf 6")
+    L.append("fix 1 1 1 1 1 1 1")
+    L += MATERIALS + ["uniaxialMaterial Steel01 6 60.0 2.0e6 0.05", "uniaxialMaterial Elastic 7 1.6e6"]
+    L += rc_rect_section(1) if fiber else ["section Elastic 1 3.0e7 0.2 4.17e-3 2.67e-3 1.25e7 5.5e-3"]
+    L.append("section Aggregator 2 6 Vy 7 Vz -section 1")
+    L.append("geomTransf PDelta 1 0.0 1.0 0.0")
+    for e in range(2):
+        L.append(f"element nonlinearBeamColumn {e + 1} {e + 1} {e + 2} 5 2 1 -iter 30 1e-16")
+    L.append("mass 2 1.0 1.0 1.0 0.05 0.05 0.05")
+    L.append("mass 3 40.0 40.0 40.0 2.0 2.0 2.0")
+    motion(out, name, 0.002, 601, 2.5, 2.5, 5.0)
+    L.append(f"timeSeries Path 1 -filePath {name}_accel.txt -fileTime {name}_time.txt -factor 1.0")
+    L.append("pattern UniformExcitation 2 1 -accel 1")
+    L.append(f"recorder Node -file opensees_{name}_tip.txt -precision 16 -time -node 3 -dof 1 3 5 disp")
+    L.append(f"recorder Node -file opensees_{name}_mid.txt -precision 16 -time -node 2 -dof 1 3 5 disp")
+    L += ANALYSIS.format(T=1.2, dt=0.002).splitlines()
+    L.append("exit")
+    return "\n".join(L) + "\n"
+
+
 def main() -> None:
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
@@ -253,6 +284,8 @@ def main() -> None:
     (out / "fiber_frame.tcl").write_text(fiber_frame(out))
     (out / "tier2_disp.tcl").write_text(tier2_disp(out))
     (out / "hardening_disp.tcl").write_text(hardening_disp(out))
+    (out / "agg_fiber_force.tcl").write_text(aggregator_pier(out, "aggf", True))
+    (out / "agg_elastic_force.tcl").write_text(aggregator_pier(out, "agge", False))
 
 
 if __name__ == "__main__":

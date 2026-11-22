@@ -593,8 +593,19 @@ its peak (tolerance 5e-4). CPU and CUDA builds reproduced the event sequence exa
   given tolerance. When both start from a committed state (one update per step) they agree within
   5.8e-15 (`FiberBeam3d.ForceBeamMatchesOpenSeesThroughYieldingCycles`). Displacement-based beams
   have no element iteration: the same RC column agrees within 6.6e-15.
+- A stronger case (2026-11-22): a 2 m squat RC pier of two force beams whose section is an
+  Aggregator (the RC fiber section with a yielding Steel01 shear spring), `-iter 30 1e-16`. The two
+  programs agree within 3.2e-11 of the peak for 473 steps; at step 474 the concrete starts to
+  soften and they part, by 1.7e-3 of the peak at the end. Which side moves: OpenSees run again with
+  only its Newton test changed (NormDispIncr 1e-9 instead of 1e-12) differs from its own first run
+  by 7.6e-10 before that step and by 2.7e-4 after; with only the element tolerance changed
+  (1e-14) by 2.1e-14. FemoraX with the same change of the Newton test differs from itself by
+  8.5e-10 over the whole run. So once a section softens, OpenSees' answer depends on its path of
+  Newton iterates (the warm start), and FemoraX's does not. The same pier on an elastic base
+  section (the shear spring yields, nothing softens) agrees within 3.9e-15.
 - Test: `system.fiber_beams_vs_stored_opensees` (the force-beam cases at `-iter 30 1e-16`, tolerance
-  1e-9 on CPUs).
+  1e-9 on CPUs; the Aggregator pier on the fiber section over its first 470 steps, and within 1e-2
+  after).
 
 ### HardeningMaterial — every update starts from the committed state (2026-11-22)
 - OpenSees: `SRC/material/uniaxial/HardeningMaterial.cpp`, commit 955ceb0. `setTrialStrain`

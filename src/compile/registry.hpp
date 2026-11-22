@@ -114,7 +114,7 @@ struct FiberSection3dEntry {
 // `section Aggregator` (docs/design.md, "Aggregator and Parallel sections"): a base entry with
 // added responses, compile-time as every section's codes. One entry per combination a model uses
 // (each is one more instantiation of the beam kernels): the shears Vy and Vz, in that order, on the
-// Elastic section and on the fiber class 32 so far; another combination is an unsupported pair.
+// Elastic section and on the fiber classes so far; another combination is an unsupported pair.
 template <class BaseEntry, SectionResponse... Codes>
 struct SectionAggregatorEntry {
   using Material = SectionAggregator<typename BaseEntry::Material, Codes...>;
@@ -125,16 +125,25 @@ struct SectionAggregatorEntry {
     constexpr SectionResponse want[sizeof...(Codes)] = {Codes...};
     if (d->codes.size() != sizeof...(Codes) || d->additions.size() != sizeof...(Codes)) return false;
     for (std::size_t k = 0; k < sizeof...(Codes); ++k)
-      if (d->codes[k] != static_cast<std::int32_t>(want[k])) return false;
+      if (position(*d, want[k]) < 0) return false;
     return true;
+  }
+  // Where the section names a response: the entry takes its responses in any order of the
+  // command (the entry's own order decides the layout; the physics is the same).
+  static int position(const io::AggregatorSectionData& d, SectionResponse code) {
+    for (std::size_t k = 0; k < d.codes.size(); ++k)
+      if (d.codes[k] == static_cast<std::int32_t>(code)) return static_cast<int>(k);
+    return -1;
   }
   static typename Material::Params params(const io::NDMaterial& m) {
     const auto& d = std::get<io::AggregatorSectionData>(m.data);
     typename Material::Params p{};
     p.base = BaseEntry::params(*d.base);
+    constexpr SectionResponse want[sizeof...(Codes)] = {Codes...};
     for (std::size_t k = 0; k < sizeof...(Codes); ++k) {
-      p.add[k].type = d.additions[k].type;
-      for (int j = 0; j < kUniaxialMaxParam; ++j) p.add[k].v[j] = d.additions[k].v[static_cast<std::size_t>(j)];
+      const auto& a = d.additions[static_cast<std::size_t>(position(d, want[k]))];
+      p.add[k].type = a.type;
+      for (int j = 0; j < kUniaxialMaxParam; ++j) p.add[k].v[j] = a.v[static_cast<std::size_t>(j)];
     }
     return p;
   }
@@ -362,6 +371,7 @@ inline constexpr bool is_damped_entry = requires { M::filters; };
 using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSection3dEntry<32>, FiberSection3dEntry<128>, 
                            SectionAggregatorEntry<ElasticSection3dEntry, SectionResponse::VY, SectionResponse::VZ>,
                            SectionAggregatorEntry<FiberSection3dEntry<32>, SectionResponse::VY, SectionResponse::VZ>,
+                           SectionAggregatorEntry<FiberSection3dEntry<128>, SectionResponse::VY, SectionResponse::VZ>,
                            PressureDependMultiYieldEntry<20>, PressureDependMultiYieldEntry<40>,
                            PressureIndependMultiYieldEntry<20>, PressureIndependMultiYieldEntry<40>,
                            UniformDampedEntry<ElasticIsotropicEntry, 8>, UniformDampedEntry<ElasticIsotropicEntry, 32>,

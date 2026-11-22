@@ -33,12 +33,13 @@ const char* material_type_name(const NDMaterial& m) {
   if (std::holds_alternative<ElasticSection3dData>(m.data)) return "ElasticSection3d";
   if (std::holds_alternative<FiberSection3dData>(m.data)) return "FiberSection3d";
   if (std::holds_alternative<AggregatorSectionData>(m.data)) return "SectionAggregator";
+  if (std::holds_alternative<ParallelSectionData>(m.data)) return "ParallelSection";
   return "PressureIndependMultiYield";
 }
 
 bool is_section(const NDMaterial& m) {
   return std::holds_alternative<ElasticSection3dData>(m.data) || std::holds_alternative<FiberSection3dData>(m.data) ||
-         std::holds_alternative<AggregatorSectionData>(m.data);
+         std::holds_alternative<AggregatorSectionData>(m.data) || std::holds_alternative<ParallelSectionData>(m.data);
 }
 
 bool has_material_stage(const NDMaterial& m) {
@@ -144,6 +145,14 @@ void require_1_4(const Model& m, const std::string& what) {
 void require_1_5(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 5)) {
     invalid(what + " was added in schema 1.5, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
+// An item schema 1.6 added (the section types Aggregator and Parallel).
+void require_1_6(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 6)) {
+    invalid(what + " was added in schema 1.6, but the file declares " + std::to_string(m.version.major) + "." +
             std::to_string(m.version.minor));
   }
 }
@@ -549,11 +558,59 @@ void read_sections(Group& root, Model& m) {
   auto secs = root.optional_group("sections");
   if (!secs) return;
   require_1_1(m, "/sections");
+  // Sections made of other sections (Aggregator, Parallel; schema 1.6) are resolved after the
+  // others: each holds copies of its parts, so a part must be complete first.
+  struct Composite {
+    std::int32_t tag;
+    std::string path;
+    bool parallel;
+    std::vector<std::int32_t> parts;  // the section tags it names
+    AggregatorSectionData aggregator;
+    Metadata meta;
+  };
+  std::vector<Composite> composites;
   for (const auto& name : secs->children()) {
     NDMaterial sec;
     sec.tag = parse_tag(name, secs->path());
     Group g = secs->group(name);
     const std::string type = g.attr_string("type");
+    if (type == "Aggregator" || type == "Parallel") {
+      require_1_6(m, g.path() + " (type " + quoted(type) + ")");
+      Composite c;
+      c.tag = sec.tag;
+      c.path = g.path();
+      c.parallel = type == "Parallel";
+      if (c.parallel) {
+        c.parts = g.dataset_int("sections").data;
+        if (c.parts.size() < 2) invalid(g.item("sections") + " must name at least two sections");
+      } else {
+        c.parts = {g.attr_int("section")};
+        const auto mats = g.dataset_int("materials").data;
+        c.aggregator.codes = g.dataset_int("responses").data;
+        if (mats.empty()) invalid(g.item("materials") + " must name at least one uniaxial material");
+        if (mats.size() != c.aggregator.codes.size())
+          invalid(g.item("responses") + " must have one entry per entry of 'materials'");
+        for (std::size_t i = 0; i < mats.size(); ++i) {
+          const auto code = c.aggregator.codes[i];
+          if (code < 1 || code > 6)
+            invalid(g.item("responses") + " holds " + std::to_string(code) +
+                    ": a response is 1 (Mz), 2 (P), 3 (Vy), 4 (My), 5 (Vz) or 6 (T)");
+          for (std::size_t j = 0; j < i; ++j)
+            if (c.aggregator.codes[j] == code)
+              invalid(g.item("responses") + " names response " + std::to_string(code) + " twice");
+          const auto it = std::find_if(m.uniaxial.begin(), m.uniaxial.end(),
+                                       [&](const UniaxialMaterial& u) { return u.tag == mats[i]; });
+          if (it == m.uniaxial.end())
+            invalid(g.item("materials") + " names uniaxial material " + std::to_string(mats[i]) +
+                    ", which /materials/uniaxial does not have");
+          c.aggregator.additions.push_back(it->data);
+        }
+      }
+      c.meta = read_meta(g);
+      g.finish();
+      composites.push_back(std::move(c));
+      continue;
+    }
     if (type == "Fiber") {
       require_1_4(m, g.path() + " (type \"Fiber\")");
       FiberSection3dData d;
@@ -594,7 +651,7 @@ void read_sections(Group& root, Model& m) {
       m.materials.push_back(std::move(sec));
       continue;
     }
-    if (type != "Elastic") unsupported("section type " + quoted(type) + " in " + g.path(), "Elastic, Fiber");
+    if (type != "Elastic") unsupported("section type " + quoted(type) + " in " + g.path(), "Elastic, Fiber, Aggregator, Parallel");
     ElasticSection3dData d;
     d.E = g.attr_double("E");
     d.A = g.attr_double("A");
@@ -610,6 +667,53 @@ void read_sections(Group& root, Model& m) {
     sec.meta = read_meta(g);
     g.finish();
     m.materials.push_back(std::move(sec));
+  }
+  // Resolve the composites: one whose parts are all read becomes a section; repeat until none
+  // is left. What cannot be resolved names a missing section, itself, or a cycle.
+  auto find_section = [&](std::int32_t tag) -> const NDMaterial* {
+    for (const auto& mat : m.materials)
+      if (is_section(mat) && mat.tag == tag) return &mat;
+    return nullptr;
+  };
+  auto is_composite = [&](std::int32_t tag) {
+    return std::any_of(composites.begin(), composites.end(), [&](const Composite& c) { return c.tag == tag; });
+  };
+  for (const auto& c : composites)
+    for (const auto t : c.parts)
+      if (!find_section(t) && !is_composite(t))
+        invalid(c.path + " names section " + std::to_string(t) + ", which /sections does not have");
+  while (!composites.empty()) {
+    bool progress = false;
+    for (std::size_t k = 0; k < composites.size();) {
+      Composite& c = composites[k];
+      if (!std::all_of(c.parts.begin(), c.parts.end(), [&](std::int32_t t) { return find_section(t) != nullptr; })) {
+        ++k;
+        continue;
+      }
+      NDMaterial sec;
+      sec.tag = c.tag;
+      sec.meta = c.meta;
+      if (c.parallel) {
+        ParallelSectionData d;
+        for (const auto t : c.parts) d.sections.push_back(std::make_shared<const NDMaterial>(*find_section(t)));
+        sec.data = std::move(d);
+      } else {
+        const NDMaterial& base = *find_section(c.parts[0]);
+        // An Elastic or a Fiber section already has P, Mz, My and T.
+        if (std::holds_alternative<ElasticSection3dData>(base.data) || std::holds_alternative<FiberSection3dData>(base.data))
+          for (const auto code : c.aggregator.codes)
+            if (code == 1 || code == 2 || code == 4 || code == 6)
+              invalid(c.path + "/responses names response " + std::to_string(code) + ", which its base section " +
+                      std::to_string(base.tag) + " already has");
+        c.aggregator.base = std::make_shared<const NDMaterial>(base);
+        sec.data = std::move(c.aggregator);
+      }
+      m.materials.push_back(std::move(sec));
+      composites.erase(composites.begin() + static_cast<std::ptrdiff_t>(k));
+      progress = true;
+    }
+    if (!progress)
+      invalid(composites.front().path + " is part of a cycle of sections (a section that contains itself)");
   }
   secs->finish();
 }

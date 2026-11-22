@@ -206,6 +206,48 @@ def m_fiber(force=False, section=None, uniaxial=None, fibers=None, fiber_materia
     return m
 
 
+def m_composite(kind="Aggregator", version=None, base=1, materials=(5, 4), responses=(3, 5), sections=(1, 3),
+                drop=None, elastic_base=False, second=None, use=2, uniaxial=None):
+    """The m_fiber force-beam model (schema 1.6) with /sections/3 (Elastic), /sections/2 of type
+    `kind` (an Aggregator of `materials` as `responses` on section `base`, or a Parallel of
+    `sections`), and the beam group on section `use`. `elastic_base`: section 1 Elastic instead of
+    Fiber. `second`: a function adding more sections. `drop`: an item of /sections/2 to leave out."""
+    fiber = m_fiber(force=True, version=version, uniaxial=uniaxial)
+
+    def m(f):
+        fiber(f)
+        for tag in ["3"] + (["1"] if elastic_base else []):
+            if tag in f["sections"]:
+                del f["sections"][tag]
+            eg = f["sections"].create_group(tag)
+            eg.attrs["type"] = "Elastic"
+            for k, v in {"E": 2.0e8, "A": 0.01, "Iz": 3.0e-4, "Iy": 2.0e-4, "G": 7.7e7, "J": 4.0e-4}.items():
+                eg.attrs[k] = np.float64(v)
+        sg = f["sections"].create_group("2")
+        sg.attrs["type"] = kind
+        if kind == "Aggregator":
+            if drop != "section":
+                sg.attrs["section"] = np.int32(base)
+            if drop != "materials":
+                sg.create_dataset("materials", data=np.array(materials, dtype=np.int32))
+            if drop != "responses":
+                sg.create_dataset("responses", data=np.array(responses, dtype=np.int32))
+        elif drop != "sections":
+            sg.create_dataset("sections", data=np.array(sections, dtype=np.int32))
+        if second is not None:
+            second(f)
+        f["elements"]["beam"].attrs["section"] = np.int32(use)
+
+    return m
+
+
+def m_parallel_cycle(f):
+    """/sections/4: a Parallel of sections 2 and 3, while section 2 is a Parallel of 1 and 4."""
+    sg = f["sections"].create_group("4")
+    sg.attrs["type"] = "Parallel"
+    sg.create_dataset("sections", data=np.array([2, 3], dtype=np.int32))
+
+
 def m_minimal(f):
     for name in ("constraints", "damping", "time_series", "patterns", "recorders"):
         del f[name]
@@ -806,7 +848,38 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 6)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 7)),
+    # schema 1.6: the section types Aggregator and Parallel
+    ("aggregator_section", "implicit", "valid", "", m_composite()),
+    ("aggregator_section_elastic_base", "implicit", "valid", "", m_composite(elastic_base=True)),
+    ("aggregator_section_vz_first", "implicit", "valid", "", m_composite(responses=(5, 3))),
+    ("aggregator_section_in_1_5_file", "implicit", "invalid", "was added in schema 1.6", m_composite(version=[1, 5])),
+    ("aggregator_section_no_base", "implicit", "invalid", "section", m_composite(drop="section")),
+    ("aggregator_section_unknown_base", "implicit", "invalid", "which /sections does not have", m_composite(base=9)),
+    ("aggregator_section_no_materials", "implicit", "invalid", "materials", m_composite(drop="materials")),
+    ("aggregator_section_no_responses", "implicit", "invalid", "responses", m_composite(drop="responses")),
+    ("aggregator_section_lengths_differ", "implicit", "invalid", "one entry per entry of 'materials'",
+     m_composite(responses=(3,))),
+    ("aggregator_section_unknown_material", "implicit", "invalid", "which /materials/uniaxial does not have",
+     m_composite(materials=(5, 9))),
+    ("aggregator_section_response_7", "implicit", "invalid", "a response is 1 (Mz)", m_composite(responses=(3, 7))),
+    ("aggregator_section_response_twice", "implicit", "invalid", "twice", m_composite(responses=(3, 3))),
+    ("aggregator_section_response_in_base", "implicit", "invalid", "already has", m_composite(responses=(3, 6))),
+    ("aggregator_section_vy_only", "implicit", "unsupported", "must be Vy and Vz, both",
+     m_composite(materials=(5,), responses=(3,))),
+    ("aggregator_section_concrete01", "implicit", "unsupported", "Concrete01 as an added response",
+     m_composite(materials=(5, 3),
+                 uniaxial={"3": {"type": "Concrete01", "fc": None, "fcu": None, "fpc": 28000.0, "fpcu": 5600.0}})),
+    ("parallel_section", "implicit", "unsupported", "section Parallel 2 is not available yet", m_composite(kind="Parallel")),
+    ("parallel_section_in_1_5_file", "implicit", "invalid", "was added in schema 1.6",
+     m_composite(kind="Parallel", version=[1, 5])),
+    ("parallel_section_one", "implicit", "invalid", "at least two sections", m_composite(kind="Parallel", sections=(1,))),
+    ("parallel_section_no_sections", "implicit", "invalid", "sections", m_composite(kind="Parallel", drop="sections")),
+    ("parallel_section_unknown", "implicit", "invalid", "which /sections does not have",
+     m_composite(kind="Parallel", sections=(1, 9))),
+    ("parallel_section_itself", "implicit", "invalid", "cycle of sections", m_composite(kind="Parallel", sections=(1, 2))),
+    ("parallel_section_cycle", "implicit", "invalid", "cycle of sections",
+     m_composite(kind="Parallel", sections=(1, 4), second=m_parallel_cycle)),
     # schema 1.5: the uniaxial materials Steel02, Concrete01, ElasticPP, ENT, Hardening
     ("uniaxial_tier2", "explicit", "valid", "",
      m_fiber(extra_uniaxial={"6": {"type": "Steel02", "Fy": 4.2e5, "E0": 2.0e8, "b": 0.01}},

@@ -21,6 +21,7 @@ several partitions are kept once (their coordinates must agree). Recognised:
   uniaxialMaterial Elastic tag E [eta [Eneg]] | Steel01 tag fy E0 b [a1 a2 a3 a4]
                    | Concrete02 tag fc epsc0 fcu epscu [rat ft Ets]   (schema 1.4)
                    | Steel02 | Concrete01 | ElasticPP | ENT | Hardening (schema 1.5)
+  section Aggregator tag mat1 code1 ... -section base; section Parallel tag sec1 sec2 ...  (schema 1.6)
   section Fiber tag -GJ GJ [-noCentroid] { fiber y z A mat; patch rect|quad|circ ...;
       layer straight|circ ... }                                      (schema 1.4: every patch and
       layer turned into fibers as OpenSees does: fibers, then patches, then layers)
@@ -322,6 +323,7 @@ def uniaxial_material(tok: list[str]) -> dict:
 
 def convert(tcl: Path) -> dict:
     lines, fiber_sections = take_fiber_sections(logical_lines(tcl.read_text()))
+    composite_sections = {}
     uniaxial: dict[int, dict] = {}
     var: dict[str, str] = {}
     materials: dict[int, dict] = {}
@@ -392,6 +394,22 @@ def convert(tcl: Path) -> dict:
             node_ndf[int(tok[1])] = int(tok[6])
         elif head == "uniaxialMaterial":
             uniaxial[int(tok[2])] = uniaxial_material(tok)
+        elif head == "section" and tok[1] == "Aggregator":
+            # section Aggregator tag mat1 code1 ... -section base (schema 1.6)
+            if "-section" not in tok or tok.index("-section") != len(tok) - 2 or (len(tok) - 5) % 2 or len(tok) < 7:
+                raise Unsupported(s + " (an Aggregator needs `-section base`)")
+            pairs = tok[3:-2]
+            codes = {"Mz": 1, "P": 2, "Vy": 3, "My": 4, "Vz": 5, "T": 6}
+            if any(c not in codes for c in pairs[1::2]):
+                raise Unsupported(s)
+            composite_sections[int(tok[2])] = {"type": "Aggregator", "section": int(tok[-1]),
+                                               "materials": [int(t) for t in pairs[0::2]],
+                                               "responses": [codes[c] for c in pairs[1::2]]}
+        elif head == "section" and tok[1] == "Parallel":
+            # section Parallel tag sec1 sec2 ... (schema 1.6)
+            if len(tok) < 5:
+                raise Unsupported(s)
+            composite_sections[int(tok[2])] = {"type": "Parallel", "sections": [int(t) for t in tok[3:]]}
         elif head == "section":
             if tok[1] != "Elastic" or len(tok) != 9:
                 raise Unsupported(s)
@@ -552,7 +570,7 @@ def convert(tcl: Path) -> dict:
         else:
             raise Unsupported(s)
         i += 1
-    return dict(materials=materials, nodes=[(t, *x) for t, x in nodes.items()], node_ndf=node_ndf, sections=sections, fiber_sections=fiber_sections, uniaxial=uniaxial,
+    return dict(materials=materials, nodes=[(t, *x) for t, x in nodes.items()], node_ndf=node_ndf, sections=sections, fiber_sections=fiber_sections, composite_sections=composite_sections, uniaxial=uniaxial,
                 transfs=transfs, beams=beams, masses=masses, elements=elements, ties=ties,
                 rigid_links=rigid_links, diaphragms=diaphragms, embedded=embedded,
                 fixes=fixes, node_fixes=node_fixes, regions=regions, uniform_defs=uniform_defs, uniform_regions=uniform_regions, series=series, pattern=pattern, drm=drm, recorder=recorder,
@@ -658,6 +676,12 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
         sections[str(t)] = w.node(
             attrs={"type": "Fiber", "GJ": w.f64(p["GJ"]), "compute_centroid": w.i32(1 if p["centroid"] else 0)},
             data={"fibers": w.f64([list(f[:3]) for f in p["fibers"]]), "fiber_materials": w.i32([f[3] for f in p["fibers"]])})
+    for t, p in sorted(m["composite_sections"].items()):
+        if p["type"] == "Aggregator":
+            sections[str(t)] = w.node(attrs={"type": "Aggregator", "section": w.i32(p["section"])},
+                                      data={"materials": w.i32(p["materials"]), "responses": w.i32(p["responses"])})
+        else:
+            sections[str(t)] = w.node(attrs={"type": "Parallel"}, data={"sections": w.i32(p["sections"])})
     uniaxial = {str(t): w.node(attrs={k: (v if k == "type" else w.f64(v)) for k, v in p.items()})
                 for t, p in sorted(m["uniaxial"].items())}
     transfs = {str(t): w.node(attrs={k: (v if k == "type" else w.f64(v)) for k, v in p.items()})

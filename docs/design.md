@@ -1684,6 +1684,38 @@ test: at four times that step Newton cycles between the two branches of a biline
 in the host reference at the same step as in the run (the material's corner, not a kernel matter;
 Femora's retry and substeps are the answer in a model). Still open: the displacement beam running
 an aggregated section as its base section (build time on nvcc).
+Steps 3 and 4 done (2026-11-22; schema 1.6 approved by the user for both section types, with the
+text as proposed): `/sections/<tag>` of type `Aggregator` (attr `section`, datasets `materials`,
+`responses` in OpenSees' codes) and of type `Parallel` (dataset `sections`); the reader resolves
+sections made of sections after the others (a missing part, a section inside itself or a cycle is
+invalid), 23 fixtures; the converter reads `section Aggregator tag mat code ... -section base` and
+`section Parallel tag sec ...`. The registry's Aggregator entries take Vy and Vz in either order
+of the command, on the Elastic section and on both fiber classes (the class 128 added: a real RC
+section has more than 32 fibers; 17 material entries now, so the kernels' generated translation
+units went from 16 to 20); `check_supported` names what is refused (another combination of
+responses, Concrete01 as an addition, every Parallel section until its kernels). Against OpenSees
+(`system.fiber_beams_vs_stored_opensees`, two more models: a 2 m squat pier of two force beams with
+a Steel01 shear spring Vy that yields and an elastic Vz): on an elastic base section within 3.9e-15
+of the peak; on the RC fiber section (68 fibers) within 4.6e-11 for the 473 steps before its
+concrete softens, 2.0e-3 after: from that step OpenSees' own result changes by 2.7e-4 when only its
+Newton tolerance changes, FemoraX's by 8.5e-10 (docs/deviations.md, "Force-based beams with
+yielding sections").
+Parallel, step 1 done (2026-11-22): `physics/sections/parallel_section.hpp`,
+`ParallelSection<Secs...>` (sections of the same responses; the resultants and tangents added from
+zero in the command's order, as OpenSees; the sections' states one after the other; the lanes and
+work memory handed to each section with an inner loop; the mass properties added). Tests
+(`test_parallel_section`): two elastic sections are the elastic section of the summed stiffnesses;
+against OpenSees (reference driver `parallel_beam_column`: an ElasticSection3d, a steel jacket,
+acting with the 32-fiber RC section in ForceBeamColumn3d and DispBeamColumn3d, the column of
+`fiber_beam_column` through the same yielding cycles, Linear and PDelta): the displacement beam's
+force and tangent bit for bit (18,864 values per file), the force beam's within 3.0e-16 and
+3.9e-16 of the peak. Next: the registry entries (which combinations: each is one more
+instantiation of the nine beam kernels), `check_supported`, a system test.
+The order after Parallel, changed with the user (2026-11-22): Truss, then Femora's
+SteelConcentricallyBracedFrame3D on a fixed base as the verification model of the structural
+toolbox (modes from the host-assembled K and M against OpenSees' `eigen`, gravity, a push, shaking;
+elastic fibers first, then Steel01; the results kept as a table and the test in the regular check),
+then beam output, Uniform damping on beams and element loads (docs/handoff.md).
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 

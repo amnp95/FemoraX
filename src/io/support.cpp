@@ -106,6 +106,32 @@ void check_supported(const Model& m, const Capabilities& caps) {
         if (u.type < 0 || u.type >= kUniaxialTypes)
           unsupported(where + " has a uniaxial material of an unknown type");
     }
+    // Aggregator and Parallel sections (schema 1.6): what the build has kernels for
+    // (docs/design.md, "Aggregator and Parallel sections").
+    if (const auto* ag = std::get_if<AggregatorSectionData>(&mat.data)) {
+      const std::string where = "section Aggregator " + std::to_string(mat.tag);
+      const auto* fb = ag->base ? std::get_if<FiberSection3dData>(&ag->base->data) : nullptr;
+      if (!ag->base || !(std::holds_alternative<ElasticSection3dData>(ag->base->data) || fb))
+        unsupported(where + ": its base section must be an Elastic or a Fiber section");
+      if (fb && fb->material.size() > static_cast<std::size_t>(kMaxFibers))
+        unsupported(where + ": its Fiber base section has " + std::to_string(fb->material.size()) +
+                    " fibers: at most " + std::to_string(kMaxFibers) + " per section are supported");
+      if (fb && fb->materials.size() > static_cast<std::size_t>(kMaxFiberMaterials))
+        unsupported(where + ": its Fiber base section uses " + std::to_string(fb->materials.size()) +
+                    " uniaxial materials: at most " + std::to_string(kMaxFiberMaterials) + " per section are supported");
+      const bool vy = std::find(ag->codes.begin(), ag->codes.end(), 3) != ag->codes.end();
+      const bool vz = std::find(ag->codes.begin(), ag->codes.end(), 5) != ag->codes.end();
+      if (ag->codes.size() != 2 || !vy || !vz)
+        unsupported(where + ": the added responses must be Vy and Vz, both (another combination is not available "
+                            "yet; an elastic material with a large stiffness makes a direction rigid in shear)");
+      for (const auto& u : ag->additions) {
+        if (u.type < 0 || u.type >= kUniaxialTypes) unsupported(where + " has a uniaxial material of an unknown type");
+        // OpenSees calls an addition's setTrialStrain, a fiber's setTrial: they differ for Concrete01.
+        if (u.type == 4) unsupported(where + ": Concrete01 as an added response is not supported");
+      }
+    }
+    if (std::holds_alternative<ParallelSectionData>(mat.data))
+      unsupported("section Parallel " + std::to_string(mat.tag) + " is not available yet");
     const bool pdmy = std::holds_alternative<PressureDependMultiYieldData>(mat.data);
     const bool pimy = std::holds_alternative<PressureIndependMultiYieldData>(mat.data);
     if ((pdmy && !caps.pressure_depend_multi_yield) || (pimy && !caps.pressure_independ_multi_yield)) {
