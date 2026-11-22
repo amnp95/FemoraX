@@ -1509,6 +1509,43 @@ OpenSees with `system Diagonal` and `algorithm Linear` on one core against Femor
 OpenSees on one core, and 27 to 65 times less on 16 threads of a gg node. The displacements agree
 within 6.9e-12, 1.8e-13, 3.8e-14 (fiber) and 2.5e-15 (elastic). The H200 numbers are owed.
 
+## Aggregator and Parallel sections (plan approved by the user, 2026-11-22)
+
+**Decisions with the user (2026-11-22):**
+- `section Aggregator` (a base section plus uniaxial materials as further responses, typically the
+  shears Vy and Vz) and `section Parallel` (sections acting together) are ported. Each with its
+  OpenSees comparison, one commit per step; the schema text asked first.
+- Femora's `section RC` and `section WFSection2d` are dropped from FemoraX's target: OpenSees
+  (955ceb0) rejects both as Femora writes them ("could not create section RC"; WFSection2d's
+  material tag comes first), and both are 2D sections. Femora builds RC and wide-flange sections as
+  `section Fiber` (rect or quad patches, bar layers), which both programs run in 3D
+  (`tests/system/fiber_beams/make_fiber.py` has examples). Femora's side.
+- Femora's force-beam default becomes `-iter 30 1e-16` (Femora's side): 7 % (FemoraX) and 3 %
+  (OpenSees) slower on the fiber frame than `-iter 10 1e-12`, and the two programs then agree within
+  1e-10 instead of 1e-9 to 1e-4 (docs/deviations.md). Tested in kN and m only: the test is an
+  absolute energy, so N and mm models are to be tried before relying on it.
+
+**Design.** `SectionAggregator<Base, Codes...>`: the added responses are compile-time, as every
+section's `code(j)` (one instantiation per combination a model uses: Vy; Vy and Vz first); each
+addition is a uniaxial material chosen at run time by the fiber dispatcher; state: the base's, then
+`kUniaxialState` per addition. The force-based beam already integrates every response by its code
+(a Timoshenko member with shear springs); the displacement-based beam ignores shear responses, as
+OpenSees' DispBeamColumn3d does. OpenSees calls an addition's `setTrialStrain`, a fiber section
+`setTrial`: they differ for Concrete01 only (one comparison), which is refused as an addition.
+Parallel: restricted at first to Elastic and Fiber sections of the same responses, the rest
+refused with a message.
+
+**Steps (one commit each):** (1) the Aggregator's physics; closed forms; an OpenSees element driver
+(ForceBeamColumn3d with a SectionAggregator); (2) registry, kernels (CPU and H200); (3) schema
+(asked with the exact text), reader, converter; (4) a system test against OpenSees; then the same
+for Parallel.
+Step 1, first part done (2026-11-22): `physics/sections/section_aggregator.hpp`. Tests
+(`test_section_aggregator`): the base's block with the additions on the diagonal (update, initial
+and committed tangent, the additions' state after the base's); one force-based element of a
+cantilever with elastic shear springs Vy and Vz has the Timoshenko tip flexibility
+`L^3 / (3 E I) + L / (G As)` in both planes within 1e-12 for 3, 5 and 7 points, and unchanged axial,
+torsional and rotational flexibilities. Next: the OpenSees element driver.
+
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 
 Backed by the literature review `docs/research/embedded_and_constraints/` ("eliminate the tie,
@@ -2102,7 +2139,8 @@ Correctness is checked against physics first and OpenSees second.
 - nD materials: ElasticIsotropic, DruckerPrager, J2CyclicBoundingSurface,
   LinearElasticGGmax, PressureDependMultiYield, PressureIndependMultiYield.
 - Uniaxial materials: Elastic, Steel01.
-- Sections: Elastic, Uniaxial, WFSection2d, Fiber, RC, Aggregator, Parallel,
+- Sections: Elastic, Uniaxial, Fiber, Aggregator, Parallel (WFSection2d and RC dropped 2026-11-22:
+  "Aggregator and Parallel sections"),
   ElasticMembranePlate, PlateFiber, Bidirectional, Isolator2Spring.
 - Constraints: fix, equalDOF, laminar boundary, rigidDiaphragm, rigidLink.
 - Damping: Rayleigh, frequency Rayleigh, modal, secant stiffness proportional, uniform.
