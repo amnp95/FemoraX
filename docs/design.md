@@ -1580,6 +1580,21 @@ one thread per element at the start of the day), 8,000 beams 4,425 us, against 3
 on this node's 72 Grace threads. Still open: several elements per team for small sections, the
 force beam's element iteration, the single lane's ordered sums (900 additions per section update
 with 100 fibers).
+(c) Two experiments (H200, 1,000 beams, 100 fibers) that say where a force beam's time goes after
+(a) and (b): with elastic fibers the lanes take 290 us (flat 305 us; Concrete02 and Steel01: 730
+and 5,138 us), and with one pass forced (an infinite element tolerance) 351 us (flat 1,339 us). So
+in the lane layout the fibers' materials are no longer the cost; what remains is the number of
+passes (about 3.8 from a fresh state) and what each evaluation repeats on every lane. One such
+item removed: `update()` formed the sections' initial flexibility at every evaluation (a serial
+pass over all the fibers, on each lane) though only the second and third schemes use it; it is now
+formed when the first scheme has not converged (the same values when used: the same bits).
+The benchmark changed with it: `explicit_force_beams` and `explicit_force_fiber_beams` now time a
+step from a committed state at a new displacement (before: a fresh state at every call, which costs
+a force beam its initial stiffness and more passes, once in a real run), so their numbers are not
+comparable with the earlier ones. H200, the new benchmark, eager -> lazy: 1,000 force beams, lanes:
+393 -> 374 us (32 fibers), 488 -> 447 us (100 fibers); 8,000 beams: 2,620 -> 2,508 us and 2,909 ->
+2,676 us: 5 to 8 %. The new benchmark's other numbers (H200): 1,000 displacement beams 37 / 84 us
+(lanes), 8,000: 217 / 548 us; one thread per element, 1,000 force beams: 1,081 / 3,088 us.
 
 ## Aggregator and Parallel sections (plan approved by the user, 2026-11-22)
 

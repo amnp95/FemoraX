@@ -395,10 +395,13 @@ struct ForceBeam3d {
     const double oneOverL = 1.0 / L;
     double xi[NGP], wt[NGP];
     LobattoBeamIntegration<NGP>::points(xi, wt);
-    double fs0[ORDER][ORDER];
-    initial_flexibility(p.mat, fs0);
+    // The sections' initial flexibility: used by the second and third schemes only, so it is
+    // formed when the first (Newton) has not converged. With a fiber section it is a pass over
+    // every fiber on each lane, which the usual, converging update does not need.
+    double fs0[ORDER][ORDER] = {};
     const State start = s;
     for (int l = 0; l < 3; l++) {
+      if (l == 1) initial_flexibility(p.mat, fs0);
       State t = start;  // SeTrial = Se; kvTrial = kv; vsSubdivide = vs; ...
       double dSe[NEBD];
       for (int a = 0; a < NEBD; ++a) {

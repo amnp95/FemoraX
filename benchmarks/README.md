@@ -174,6 +174,9 @@ Current:
   100 fibers) and 486 / 729 us (force beam); 8,000 beams: 217 / 548 us and 2,977 / 4,425 us. This
   gh node's 72 Grace threads, flat: 1,000 beams 40 / 79 us and 142 / 349 us; 8,000 beams 358 / 869 us
   and 1,103 / 3,288 us.
+  Since 2026-11-22 the beam benchmarks time a step from a committed state at a new displacement
+  (before: a fresh state at every call), so later numbers are not comparable with those above:
+  H200, team, 1,000 force beams 374 / 447 us (32 / 100 fibers), 8,000: 2,508 / 2,676 us.
 
 Planned: the explicit step (time per step and DOFs per second) and the recorders' per-step
 cost.

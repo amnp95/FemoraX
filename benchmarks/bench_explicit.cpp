@@ -77,6 +77,7 @@
 #include <vector>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 
@@ -405,6 +406,12 @@ void register_beams(Registry& registry, const Options& options) {
     const auto compiled = std::make_shared<compile::Compiled>(compile::compile_model(m, co));
     auto k = std::make_shared<exec::InternalForce>(*compiled, exec::GeometryCache::Off);
     k->fill(1e-4, 1e-3);
+    // A committed state first, then another displacement: every timed call is an ordinary step
+    // from a committed state (a fresh state costs the force beam its initial stiffness, formed
+    // once in a run, and the same displacement again would take the materials' no-change exits).
+    k->compute(k->resolve(exec::default_force_settings()));
+    k->commit_state();
+    k->fill(1.3e-4, 1e-3);
     const std::int64_t neq = compiled->dofs.num_equations, nel = k->num_elements(), N = compiled->dofs.num_nodes();
     const auto v = k->resolve(exec::default_force_settings());
     std::int64_t nstate = 0;
