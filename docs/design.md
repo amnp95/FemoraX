@@ -1508,6 +1508,14 @@ OpenSees with `system Diagonal` and `algorithm Linear` on one core against Femor
 1.56 s and 0.14 s. So an explicit step of force beams costs FemoraX 2.7 to 5.8 times less than
 OpenSees on one core, and 27 to 65 times less on 16 threads of a gg node. The displacements agree
 within 6.9e-12, 1.8e-13, 3.8e-14 (fiber) and 2.5e-15 (elastic). The H200 numbers are owed.
+The H200 check of the gg node's work (2026-11-22, Vista gh): one nvcc problem, in the beams' stored
+operator: a device lambda may not first-capture a variable inside `if constexpr` (the host compilers
+accept it); the stored form is now a helper function (`element_operator_stored`). Then all four
+presets pass (305 / 310 / 305 / 306 tests). On the H200: the RC column of displacement beams within
+3.9e-15 of OpenSees, the tier-2 column 2.6e-15, the pier and the frame of force beams 1.1e-10 and
+7.3e-11 (as on the CPU), the Hardening column 9.3e-15 before OpenSees' stale plastic strain; the
+yielding cantilever through the kernels within 2.4e-12 of the host recurrence; no warning 20013 in
+the fiber, uniaxial or aggregator code.
 
 ## Aggregator and Parallel sections (plan approved by the user, 2026-11-22)
 
