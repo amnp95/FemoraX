@@ -1490,6 +1490,16 @@ remains against OpenSees on such small models: two state determinations per Newt
 force, then the stored tangent: to be fused), and the Krylov iterations of a 48-equation system
 that a direct solve does at once (a small-model direct solver behind `LinearSolver` is the
 candidate: to be planned with the user).
+Larger frames (2026-11-22, Vista gg, asked by the user; orientation, not a baseline): regular 3D
+frames, one force beam per member (5 points, `-iter 30 1e-16`), 100 Newmark steps with Newton under
+a base motion, OpenSees with UmfPack on one core against FemoraX (GMRES or CG with Jacobi):
+16 elements (fiber sections) 0.12 s against 0.19 s (1 thread); 650 elements 4.7 s against 4.8 s
+(1 thread) and 1.25 s (16 threads); 4,500 elements 53.1 s against 33.8 s and 3.6 s; 4,500 elements
+with elastic sections 34.6 s against 27.7 s and 2.9 s. The Krylov iterations per step stay near 25
+from 650 to 4,500 elements (the mass term dominates at this step, as in the soil columns), so the
+iterative solver overtakes the sparse direct one between 650 and 4,500 elements on one core, and
+threads add about 9x at 4,500. The displacements agree within 1e-11 (16 elements), 2.5e-13 and
+1.0e-13 (fiber), 5.4e-15 (elastic). Every element iteration converged at 1e-16 in both programs.
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 
