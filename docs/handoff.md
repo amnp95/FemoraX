@@ -577,3 +577,15 @@ Not pushed: the nodes have no GitHub key; the user pushes from Stampede3.
   Femora gets only from OpenSees today (`get_modes`: an eigen solver; displacement-controlled
   pushover) is later work, each with a plan first. For large models the proposal would be a
   matrix-free LOBPCG on the existing operator (with multigrid for big soil models); not scheduled.
+- The Truss, first part, committed on the next node (2026-11-22): `physics/elements/
+  truss_section_3d.hpp` (`TrussSection3d<Sec, NDF>`, NDF 3 or 6: force, tangent, lumped and
+  consistent mass, the bar's frequency with end masses) and `test_truss_section_3d` (closed forms;
+  a Steel01 fiber section yields at fy A). Still to do: an OpenSees driver (TrussSection in a
+  Domain), the Rayleigh terms (only with `-doRayleigh 1`: Femora's `doRayleigh`, default 0; the
+  user agreed the default stays off; stiffness damping on a truss refused in explicit stages as on
+  beams), the operator, the stable step with nodal masses, the registry and kernels, the schema
+  text (ask; an optional `do_rayleigh`), the converter (`element trussSection`). To read then:
+  whether OpenSees applies Uniform damping to a truss.
+- The check rule changed with the user (2026-11-22, CLAUDE.md "Workflow"): a light check for
+  changes no kernel uses yet, the full check for kernel, reader and registry changes and once at
+  the end of every node.

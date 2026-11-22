@@ -218,7 +218,8 @@ Performance is the top priority after correctness. These rules apply to every ke
      every state layout and every lane split.
 
 Correctness before every commit; performance on TACC:
-- `scripts/check.sh` before every commit: builds every preset and runs the correctness
+- `scripts/check.sh` before every commit that touches kernels, the reader or the registry, and
+  once at the end of every node ("Workflow"): builds every preset and runs the correctness
   tests (unit tests, OpenSees comparisons, small models such as the 10x10x40 column). It
   runs no benchmarks; benchmarks never block a commit.
 - Performance is measured on TACC only (Vista, Stampede3), with `benchmarks/run_all.sh` in
@@ -254,9 +255,17 @@ Correctness before every commit; performance on TACC:
 
 - For a new module or any architectural change: propose a plan first and wait for approval.
 - One element or material per change, together with its tests and benchmarks.
-- One commit per finished step. Before each commit run `scripts/check.sh`: it builds every
-  preset (stopping at the first failed build, so stale test binaries cannot hide it) and
-  runs each correctness suite. No benchmarks.
+- One commit per finished step. The check before a commit depends on what changed (decided with
+  the user, 2026-11-22: the full check takes about 20 minutes on a gh node):
+  - docs only: none;
+  - a new physics header, unit tests, reference drivers, the Tcl converter or fixtures that no
+    kernel uses yet: build one CPU preset and run the affected tests and `physics_purity.*`;
+  - the reader, the schema, the registry, anything in `src/exec` or `src/solvers`, or a physics
+    file that kernels already include: `scripts/check.sh` (every preset, stopping at the first
+    failed build so stale test binaries cannot hide it; each correctness suite; the H200 on gh
+    nodes; no benchmarks);
+  - at the end of every node: one full `scripts/check.sh`, whatever was committed. The commit
+    message says which check ran.
 - Never mark a port finished with skipped or loosened tests. If a tolerance must change,
   explain why in `docs/deviations.md`.
 - When a component becomes supported, update `docs/support-table.md`.

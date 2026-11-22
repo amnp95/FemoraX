@@ -50,6 +50,7 @@ add_executable(femorax_unit_tests
   unit/test_fiber_beam_3d.cpp
   unit/test_section_aggregator.cpp
   unit/test_parallel_section.cpp
+  unit/test_truss_section_3d.cpp
   unit/test_beam_kernels.cpp
   unit/test_linear_constraints.cpp)
 target_link_libraries(femorax_unit_tests PRIVATE femorax::exec femorax::solvers femorax::compile GTest::gtest
