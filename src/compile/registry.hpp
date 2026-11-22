@@ -29,6 +29,7 @@
 #include "physics/materials/pressure_independ_multi_yield.hpp"
 #include "physics/sections/elastic_section_3d.hpp"
 #include "physics/sections/fiber_section_3d.hpp"
+#include "physics/sections/section_aggregator.hpp"
 
 namespace femorax::registry {
 
@@ -106,6 +107,35 @@ struct FiberSection3dEntry {
       p.material[i] = d.material[static_cast<std::size_t>(i)];
     }
     if (d.centroid) Material::compute_centroid(p);
+    return p;
+  }
+};
+
+// `section Aggregator` (docs/design.md, "Aggregator and Parallel sections"): a base entry with
+// added responses, compile-time as every section's codes. One entry per combination a model uses
+// (each is one more instantiation of the beam kernels): the shears Vy and Vz, in that order, on the
+// Elastic section and on the fiber class 32 so far; another combination is an unsupported pair.
+template <class BaseEntry, SectionResponse... Codes>
+struct SectionAggregatorEntry {
+  using Material = SectionAggregator<typename BaseEntry::Material, Codes...>;
+  static constexpr const char* name = "SectionAggregator";
+  static bool matches(const io::NDMaterial& m) {
+    const auto* d = std::get_if<io::AggregatorSectionData>(&m.data);
+    if (!d || !d->base || !BaseEntry::matches(*d->base)) return false;
+    constexpr SectionResponse want[sizeof...(Codes)] = {Codes...};
+    if (d->codes.size() != sizeof...(Codes) || d->additions.size() != sizeof...(Codes)) return false;
+    for (std::size_t k = 0; k < sizeof...(Codes); ++k)
+      if (d->codes[k] != static_cast<std::int32_t>(want[k])) return false;
+    return true;
+  }
+  static typename Material::Params params(const io::NDMaterial& m) {
+    const auto& d = std::get<io::AggregatorSectionData>(m.data);
+    typename Material::Params p{};
+    p.base = BaseEntry::params(*d.base);
+    for (std::size_t k = 0; k < sizeof...(Codes); ++k) {
+      p.add[k].type = d.additions[k].type;
+      for (int j = 0; j < kUniaxialMaxParam; ++j) p.add[k].v[j] = d.additions[k].v[static_cast<std::size_t>(j)];
+    }
     return p;
   }
 };
@@ -329,7 +359,10 @@ struct UniformDampedEntry {
 template <class M>
 inline constexpr bool is_damped_entry = requires { M::filters; };
 
-using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSection3dEntry<32>, FiberSection3dEntry<128>, PressureDependMultiYieldEntry<20>, PressureDependMultiYieldEntry<40>,
+using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSection3dEntry<32>, FiberSection3dEntry<128>, 
+                           SectionAggregatorEntry<ElasticSection3dEntry, SectionResponse::VY, SectionResponse::VZ>,
+                           SectionAggregatorEntry<FiberSection3dEntry<32>, SectionResponse::VY, SectionResponse::VZ>,
+                           PressureDependMultiYieldEntry<20>, PressureDependMultiYieldEntry<40>,
                            PressureIndependMultiYieldEntry<20>, PressureIndependMultiYieldEntry<40>,
                            UniformDampedEntry<ElasticIsotropicEntry, 8>, UniformDampedEntry<ElasticIsotropicEntry, 32>,
                            UniformDampedEntry<PressureDependMultiYieldEntry<20>, 8>,

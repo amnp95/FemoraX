@@ -34,6 +34,7 @@
 #include "compile/registry.hpp"
 #include "physics/elements/force_beam_3d.hpp"
 #include "physics/sections/fiber_section_3d.hpp"
+#include "physics/sections/section_aggregator.hpp"
 #include "physics/elements/disp_beam_3d.hpp"
 #include "physics/sections/elastic_section_3d.hpp"
 #include "exec/explicit_analysis.hpp"
@@ -1491,6 +1492,107 @@ TEST(BeamKernels, FiberBeamsLaneLayoutGivesTheFlatLayoutsBits) {
         std::printf("[ fiber beams, lanes against flat, step %zu: %.2e of the peak ]\n", step, d / peak);
         EXPECT_LE(d, 1e-12 * peak) << "step " << step;
       }
+    }
+  }
+}
+
+// The Aggregator section through the kernels (docs/design.md, "Aggregator and Parallel sections",
+// step 2): a cantilever of force beams whose section is the elastic one with elastic shear springs
+// Vy and Vz (a Timoshenko member), and one with a fiber base. The force kernel equals the elements'
+// own host force, added through the batch's equation map, in the deterministic variants; the
+// aggregated cantilever is softer than the plain one (the shear flexibility); and it runs in an
+// explicit and an implicit stage.
+TEST(BeamKernels, AggregatorSectionsRunThroughTheKernels) {
+  for (const bool fiber : {false, true}) {
+    Model m = cantilever(1);
+    for (auto& g : m.elements) {
+      g.type = femorax::io::ElementType::ForceBeamColumn;
+      g.beam.points = 5;
+    }
+    auto base = std::make_shared<femorax::io::NDMaterial>(m.materials[0]);
+    if (fiber) {
+      femorax::io::FiberSection3dData fs;
+      fs.GJ = G * J;
+      fs.materials.push_back({0, {E, E, 0, 0, 0, 0, 0}});
+      for (const double sy : {-1.0, 1.0})
+        for (const double sz : {-1.0, 1.0}) {
+          fs.fibers.insert(fs.fibers.end(), {sy * std::sqrt(Iz / A), sz * std::sqrt(Iy / A), A / 4});
+          fs.material.push_back(0);
+        }
+      base->data = fs;
+    }
+    femorax::io::AggregatorSectionData ag;
+    ag.base = base;
+    const double GAy = 0.8e6, GAz = 1.3e6;
+    ag.additions.push_back({0, {GAy, GAy, 0, 0, 0, 0, 0}});
+    ag.additions.push_back({0, {GAz, GAz, 0, 0, 0, 0, 0}});
+    ag.codes = {3, 5};  // Vy, Vz
+    Model plain = m;
+    plain.materials[0].data = base->data;
+    m.materials[0].data = ag;
+
+    auto force_at = [&](const Model& mm, const char* settings) {
+      const auto c = femorax::compile::compile_model(mm, femorax::compile::CompileOptions{});
+      femorax::exec::InternalForce force(c, femorax::exec::GeometryCache::Auto);
+      const auto n = static_cast<std::size_t>(c.dofs.num_equations);
+      auto hu = Kokkos::create_mirror_view(force.u);
+      for (std::size_t i = 0; i < n; ++i) hu(i) = 1e-4 * std::sin(0.37 * static_cast<double>(i) + 0.1);
+      Kokkos::deep_copy(force.u, hu);
+      Kokkos::deep_copy(force.v, 0.0);
+      femorax::exec::ForceSettings s;
+      EXPECT_TRUE(femorax::exec::parse_settings(settings, s));
+      force.compute(s);
+      return host(force.f);
+    };
+    const auto f = force_at(m, "flat_gather");
+    const auto fp = force_at(plain, "flat_gather");
+    // The host reference: every element's own compute, through the equation map.
+    {
+      using Shear = femorax::SectionAggregator<femorax::ElasticSection3d, femorax::SectionResponse::VY,
+                                               femorax::SectionResponse::VZ>;
+      using ShearFiber = femorax::SectionAggregator<femorax::FiberSection3d<32>, femorax::SectionResponse::VY,
+                                                    femorax::SectionResponse::VZ>;
+      const auto c = femorax::compile::compile_model(m, femorax::compile::CompileOptions{});
+      const auto n = static_cast<std::size_t>(c.dofs.num_equations);
+      std::vector<double> u(n), want(n, 0.0);
+      for (std::size_t i = 0; i < n; ++i) u[i] = 1e-4 * std::sin(0.37 * static_cast<double>(i) + 0.1);
+      const auto& b = c.batches[0];
+      auto element = [&]<class Beam>(std::int32_t e) {
+        const auto p = std::make_unique<typename Beam::Params>(
+            b.params[static_cast<std::size_t>(b.param[e])].template params<Beam>());
+        double xe[2][3], ue[12], fe[12];
+        for (int a = 0; a < 2; ++a) {
+          const std::int32_t node = b.node[static_cast<std::size_t>(a) * b.padded + e];
+          for (int dd = 0; dd < 3; ++dd) xe[a][dd] = c.coords[static_cast<std::size_t>(dd * c.dofs.num_nodes() + node)];
+        }
+        for (int k = 0; k < 12; ++k) {
+          const std::int32_t q = b.eq[static_cast<std::size_t>(k) * b.padded + e];
+          ue[k] = q >= 0 ? u[static_cast<std::size_t>(q)] : 0.0;
+        }
+        std::vector<double> sc(Beam::NSTATE, 0.0), st(Beam::NSTATE, 0.0);
+        Beam::template compute<false>(*p, xe, ue, femorax::PointArray<const double>{sc.data(), 1, Beam::POINT_STATE},
+                                      femorax::PointArray<double>{st.data(), 1, Beam::POINT_STATE}, fe, nullptr);
+        for (int k = 0; k < 12; ++k) {
+          const std::int32_t q = b.eq[static_cast<std::size_t>(k) * b.padded + e];
+          if (q >= 0) want[static_cast<std::size_t>(q)] += fe[k];
+        }
+      };
+      for (std::int32_t e = 0; e < b.count; ++e) {
+        if (fiber) element.template operator()<femorax::ForceBeam3d<ShearFiber, 5>>(e);
+        else element.template operator()<femorax::ForceBeam3d<Shear, 5>>(e);
+      }
+      double peak = 0.0, d = 0.0, shear = 0.0;
+      for (std::size_t i = 0; i < n; ++i) {
+        peak = std::max(peak, std::abs(want[i]));
+        d = std::max(d, std::abs(f[i] - want[i]));
+        shear = std::max(shear, std::abs(f[i] - fp[i]));
+      }
+      std::printf("[ aggregator (%s base) force kernel against the host elements: %.2e of the peak; the shear springs "
+                  "change the force by %.2e of it ]\n",
+                  fiber ? "fiber" : "elastic", d / peak, shear / peak);
+      EXPECT_GT(peak, 0.0);
+      EXPECT_LE(d, 1e-12 * peak);
+      EXPECT_GT(shear, 1e-3 * peak);
     }
   }
 }

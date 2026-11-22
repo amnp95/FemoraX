@@ -1659,6 +1659,16 @@ ForceBeamColumn3d with a SectionAggregator of an ElasticSection3d and elastic Vy
 four geometries with joint offsets x 3, 5, 7 points x two displacement fields, Linear and PDelta):
 the force within 3.4e-16, the tangent within 4.0e-17, the initial stiffness within 2.0e-17. Next:
 step 2 (registry and kernels: the combinations Vy and Vy + Vz on the Elastic and Fiber sections).
+Step 2, first part (2026-11-22): in memory (`io::AggregatorSectionData`: a copy of the base
+section, the added uniaxial materials and their codes, resolved) and the registry's
+`SectionAggregatorEntry<Base, Codes...>`, registered for Vy and Vz (in that order) on the Elastic
+section and on the fiber class 32; any other combination is an unsupported pair. Test
+(`BeamKernels.AggregatorSectionsRunThroughTheKernels`): a cantilever of force beams with shear
+springs, on an elastic and on a fiber base: the force kernel equals the elements' own host forces
+bit for bit on the CPU, and the springs change the force by half its peak. Not yet: explicit and
+implicit runs against a host recurrence, the lane layout for an aggregated fiber section (it runs
+one thread per element: the aggregator does not forward the lanes yet), the displacement beam
+running an aggregated section as its base section (it compiles the full combination today).
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 

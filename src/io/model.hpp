@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <memory>
 #include <variant>
 #include <vector>
 
@@ -110,10 +111,20 @@ struct FiberSection3dData {
 struct NDMaterial;
 bool is_section(const NDMaterial& m);
 
+// `section Aggregator tag mat1 code1 ... -section base` (docs/design.md, "Aggregator and Parallel
+// sections"): the base section (a copy: Elastic or Fiber) and the added uniaxial materials with
+// their response codes (OpenSees' SECTION_RESPONSE values: 3 Vy, 5 Vz, 6 T, ...), in the
+// command's order. In memory the section holds its base and its materials, resolved.
+struct AggregatorSectionData {
+  std::shared_ptr<const NDMaterial> base;
+  std::vector<UniaxialData> additions;
+  std::vector<std::int32_t> codes;
+};
+
 struct NDMaterial {
   std::int32_t tag = 0;
   std::variant<ElasticIsotropicData, PressureDependMultiYieldData, PressureIndependMultiYieldData,
-               ElasticSection3dData, FiberSection3dData>
+               ElasticSection3dData, FiberSection3dData, AggregatorSectionData>
       data;
   Metadata meta;
 };
