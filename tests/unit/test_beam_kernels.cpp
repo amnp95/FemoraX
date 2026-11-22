@@ -1442,7 +1442,10 @@ TEST(BeamKernels, YieldingFiberCantileverFollowsTheHostRecurrence) {
 // between them, displacement and force beams. On CPU backends a team has one lane (bit for bit);
 // on GPUs a warp (rounding: nvcc contracts the two kernels differently).
 TEST(BeamKernels, FiberBeamsLaneLayoutGivesTheFlatLayoutsBits) {
-  for (const auto type : {femorax::io::ElementType::DispBeamColumn, femorax::io::ElementType::ForceBeamColumn}) {
+  // The third case: the fiber section inside an Aggregator with a yielding and an elastic shear
+  // spring (the aggregator hands the lanes to its base section).
+  for (const int which : {0, 1, 2}) {
+    const auto type = which == 0 ? femorax::io::ElementType::DispBeamColumn : femorax::io::ElementType::ForceBeamColumn;
     Model m = cantilever(1);
     for (auto& g : m.elements) {
       g.type = type;
@@ -1458,6 +1461,14 @@ TEST(BeamKernels, FiberBeamsLaneLayoutGivesTheFlatLayoutsBits) {
         fs.material.push_back((i + j) % 2);
       }
     m.materials[0].data = fs;
+    if (which == 2) {
+      femorax::io::AggregatorSectionData ag;
+      ag.base = std::make_shared<femorax::io::NDMaterial>(m.materials[0]);
+      ag.additions.push_back({1, {0.8e6 * 1.0e-7, 0.8e6, 0.1, 0.0, 55.0, 0.0, 55.0}});
+      ag.additions.push_back({0, {1.3e6, 1.3e6, 0, 0, 0, 0, 0}});
+      ag.codes = {3, 5};
+      m.materials[0].data = ag;
+    }
     const auto c = femorax::compile::compile_model(m, femorax::compile::CompileOptions{});
     const auto n = static_cast<std::size_t>(c.dofs.num_equations);
     std::vector<std::vector<double>> forces[2];
@@ -1489,7 +1500,7 @@ TEST(BeamKernels, FiberBeamsLaneLayoutGivesTheFlatLayoutsBits) {
         double d = 0.0;
         for (std::size_t i = 0; i < forces[0][step].size(); ++i)
           d = std::max(d, std::abs(forces[1][step][i] - forces[0][step][i]));
-        std::printf("[ fiber beams, lanes against flat, step %zu: %.2e of the peak ]\n", step, d / peak);
+        std::printf("[ fiber beams (case %d), lanes against flat, step %zu: %.2e of the peak ]\n", which, step, d / peak);
         EXPECT_LE(d, 1e-12 * peak) << "step " << step;
       }
     }
@@ -1500,8 +1511,8 @@ TEST(BeamKernels, FiberBeamsLaneLayoutGivesTheFlatLayoutsBits) {
 // step 2): a cantilever of force beams whose section is the elastic one with elastic shear springs
 // Vy and Vz (a Timoshenko member), and one with a fiber base. The force kernel equals the elements'
 // own host force, added through the batch's equation map, in the deterministic variants; the
-// aggregated cantilever is softer than the plain one (the shear flexibility); and it runs in an
-// explicit and an implicit stage.
+// aggregated cantilever is softer than the plain one (the shear flexibility). The runs: the next
+// test but one.
 TEST(BeamKernels, AggregatorSectionsRunThroughTheKernels) {
   for (const bool fiber : {false, true}) {
     Model m = cantilever(1);
@@ -1593,6 +1604,221 @@ TEST(BeamKernels, AggregatorSectionsRunThroughTheKernels) {
       EXPECT_GT(peak, 0.0);
       EXPECT_LE(d, 1e-12 * peak);
       EXPECT_GT(shear, 1e-3 * peak);
+    }
+  }
+}
+
+// The Aggregator section in explicit and implicit stages (docs/design.md, "Aggregator and Parallel
+// sections", step 2): the cantilever of force beams (PDelta) whose section has an elastic shear
+// spring Vy and a Steel01 spring Vz that yields, on the elastic and on a fiber base, under a base cycle.
+// CentralDifference through run_model against the host recurrence with the elements' own
+// compute<false>, and Newmark with Newton against host Newmark with Newton on the elements' own
+// force and tangent (compute<true>, a dense solve), both committing after every step: the
+// additions' state is allocated, updated and committed by the kernels.
+template <class Sec>
+void aggregator_run(Model m, const char* label, bool implicit) {
+  using Beam = femorax::ForceBeam3d<Sec, 5>;
+  femorax::compile::CompileOptions co;
+  co.renumbering = femorax::compile::Renumbering::Off;
+  const auto c = femorax::compile::compile_model(m, co);
+  double dt;
+  {
+    femorax::exec::InternalForce force(c, femorax::exec::GeometryCache::Auto);
+    dt = 0.5 * force.min_critical_dt(femorax::ExplicitScheme::CentralDifference);
+  }
+  // Newmark at the explicit run's step (the mass term then dominates the tangent: at four times
+  // this step Newton cycles between the two branches of a Steel01 fiber, in the host reference too).
+  const int cycle = 120, steps = implicit ? 200 : 400;
+  femorax::io::PathSeries ps;
+  ps.tag = 1;
+  ps.dt = dt;
+  for (int k = 0; k <= steps + 2; ++k) {
+    const double t = k * dt, T = cycle * dt;
+    ps.values.push_back(t < T ? std::sin(2 * M_PI * t / T) * std::sin(M_PI * t / T) : 0.0);
+  }
+  m.time_series.push_back(ps);
+  m.patterns.push_back({2, 1, 1, 0.0, 1.0, {}});
+  femorax::io::NodeRecorder nr;
+  nr.file = temp_file(implicit ? "aggregator_newmark.txt" : "aggregator_cd.txt");
+  nr.response = femorax::io::NodeResponse::Disp;
+  nr.time = true;
+  nr.precision = 17;
+  nr.nodes = m.nodes.tags;
+  nr.dofs = {1, 2, 3, 4, 5, 6};
+  m.recorders.push_back({"d", nr, {}});
+  m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
+  m.process.push_back({"1", "", femorax::io::PatternStep{2}});
+  femorax::io::AnalysisStep a;
+  a.name = "shake";
+  a.dt = dt;
+  a.num_steps = steps;
+  a.integrator = femorax::io::Integrator::CentralDifference;
+  if (implicit) {
+    a.type = femorax::io::AnalysisType::Transient;
+    a.integrator = femorax::io::Integrator::Newmark;
+    a.gamma = 0.5;
+    a.beta = 0.25;
+    a.algorithm = femorax::io::Algorithm::Newton;
+    a.numberer = "Plain";
+    a.system = "BandGeneral";
+    a.test_type = femorax::io::TestType::NormDispIncr;
+    a.test_tol = 1e-16;
+    a.test_max_iter = 20;
+  }
+  m.process.push_back({"2", "", a});
+  femorax::exec::RunOptions o;
+  o.verbose = false;
+  o.renumbering = femorax::compile::Renumbering::Off;
+  femorax::exec::run_model(m, o);
+  const auto rows = read_rows(nr.file);
+  ASSERT_EQ(rows.size(), static_cast<std::size_t>(steps));
+
+  // The host side: the elements' own physics through the batch's maps.
+  const auto& b = c.batches[0];
+  const auto p = std::make_unique<typename Beam::Params>(b.params[static_cast<std::size_t>(b.param[0])].template params<Beam>());
+  const int ps_size = Beam::POINT_STATE;
+  const auto nq = static_cast<std::size_t>(c.dofs.num_equations);
+  const auto ne = static_cast<std::size_t>(b.count);
+  std::vector<std::vector<double>> sc(ne, std::vector<double>(Beam::NSTATE, 0.0)), st(sc);
+  // The elements' force (and tangent) at u from the committed state, into the trial state.
+  auto assemble = [&](const std::vector<double>& u, std::vector<double>& f, Eigen::MatrixXd* K) {
+    std::fill(f.begin(), f.end(), 0.0);
+    if (K) K->setZero();
+    for (std::size_t e = 0; e < ne; ++e) {
+      double xe[2][3], ue[12], fe[12], Ke[12][12];
+      std::int32_t eq[12];
+      for (int a2 = 0; a2 < 2; ++a2) {
+        const std::int32_t node = b.node[static_cast<std::size_t>(a2) * b.padded + e];
+        for (int dd = 0; dd < 3; ++dd) xe[a2][dd] = c.coords[static_cast<std::size_t>(dd * c.dofs.num_nodes() + node)];
+      }
+      for (int k = 0; k < 12; ++k) {
+        eq[k] = b.eq[static_cast<std::size_t>(k) * b.padded + e];
+        ue[k] = eq[k] >= 0 ? u[static_cast<std::size_t>(eq[k])] : 0.0;
+      }
+      const femorax::PointArray<const double> cs{sc[e].data(), 1, ps_size};
+      const femorax::PointArray<double> ts{st[e].data(), 1, ps_size};
+      if (K) Beam::template compute<true>(*p, xe, ue, cs, ts, fe, Ke);
+      else Beam::template compute<false>(*p, xe, ue, cs, ts, fe, nullptr);
+      for (int i = 0; i < 12; ++i) {
+        if (eq[i] < 0) continue;
+        f[static_cast<std::size_t>(eq[i])] += fe[i];
+        if (K)
+          for (int j = 0; j < 12; ++j)
+            if (eq[j] >= 0) (*K)(eq[i], eq[j]) += Ke[i][j];
+      }
+    }
+  };
+  int yielded = 0;
+  auto commit = [&] {
+    for (std::size_t e = 0; e < ne; ++e) {
+      std::swap(sc[e], st[e]);
+      // Steel01's state value 7 is 1 on the hardening branch: the Vz spring of each point (the
+      // shaking is along x, the section's z).
+      for (int gp = 0; gp < Beam::NGP; ++gp)
+        yielded += sc[e][static_cast<std::size_t>(gp * ps_size + Beam::OFF_SEC + Sec::NSTATE -
+                                                  femorax::kUniaxialState + 7)] != 0.0;
+    }
+  };
+  std::vector<double> u(nq, 0.0), um(nq, 0.0), v(nq, 0.0), acc(nq, 0.0), f(nq, 0.0);
+  double peak = 0.0, err = 0.0;
+  const double g = 0.5, bt = 0.25;
+  const double a0 = 1.0 / (bt * dt * dt), a2 = 1.0 / (bt * dt), a3 = 1.0 / (2 * bt) - 1.0;
+  for (int k = 0; k < steps; ++k) {
+    if (!implicit) {
+      assemble(u, f, nullptr);
+      commit();
+      std::vector<double> next(nq);
+      for (std::size_t q = 0; q < nq; ++q) {
+        const double mq = c.lumped_mass[q];
+        double R = -f[q];
+        if (c.eq_dof[q] == 0) R -= mq * ps.values[static_cast<std::size_t>(k)];
+        next[q] = 2.0 * u[q] - um[q] + dt * dt * R / mq;
+      }
+      um = u;
+      u = next;
+    } else {
+      std::vector<double> un = u;
+      Eigen::MatrixXd K(static_cast<Eigen::Index>(nq), static_cast<Eigen::Index>(nq));
+      for (int it = 0; it < 30; ++it) {
+        assemble(un, f, &K);
+        Eigen::VectorXd R(static_cast<Eigen::Index>(nq));
+        for (std::size_t q = 0; q < nq; ++q) {
+          const double mq = c.lumped_mass[q];
+          const double an = a0 * (un[q] - u[q]) - a2 * v[q] - a3 * acc[q];
+          double r = -f[q] - mq * an;
+          if (c.eq_dof[q] == 0) r -= mq * ps.values[static_cast<std::size_t>(k + 1)];
+          R[static_cast<Eigen::Index>(q)] = r;
+          K(static_cast<Eigen::Index>(q), static_cast<Eigen::Index>(q)) += a0 * mq;
+        }
+        const Eigen::VectorXd du = K.partialPivLu().solve(R);
+        double norm = 0.0;
+        for (std::size_t q = 0; q < nq; ++q) {
+          un[q] += du[static_cast<Eigen::Index>(q)];
+          norm = std::max(norm, std::abs(du[static_cast<Eigen::Index>(q)]));
+        }
+        if (norm < 1e-18) break;
+      }
+      assemble(un, f, nullptr);  // the converged state, committed
+      commit();
+      for (std::size_t q = 0; q < nq; ++q) {
+        const double an = a0 * (un[q] - u[q]) - a2 * v[q] - a3 * acc[q];
+        v[q] += dt * ((1.0 - g) * acc[q] + g * an);
+        acc[q] = an;
+        u[q] = un[q];
+      }
+    }
+    for (std::int32_t node = 0; node < c.dofs.num_nodes(); ++node)
+      for (int d = 0; d < 6; ++d) {
+        const std::int32_t q = c.dofs.equation(node, d);
+        if (q < 0) continue;
+        const double run = rows[static_cast<std::size_t>(k)][static_cast<std::size_t>(1 + 6 * node + d)];
+        peak = std::max(peak, std::abs(u[static_cast<std::size_t>(q)]));
+        err = std::max(err, std::abs(run - u[static_cast<std::size_t>(q)]));
+      }
+  }
+  std::printf("[ aggregator cantilever (%s base), %s, against the host recurrence: %.2e of the peak %.3e; %d "
+              "spring-steps on the hardening branch ]\n",
+              label, implicit ? "Newmark with Newton" : "CentralDifference", err / peak, peak, yielded);
+  EXPECT_GT(yielded, 50);
+  EXPECT_GT(peak, 0.0);
+  EXPECT_LE(err, 1e-9 * peak);
+}
+
+TEST(BeamKernels, AggregatorCantileverFollowsTheHostRecurrence) {
+  using femorax::SectionResponse;
+  for (const bool fiber : {false, true}) {
+    Model m = cantilever(1);
+    for (auto& grp : m.elements) {
+      grp.type = femorax::io::ElementType::ForceBeamColumn;
+      grp.beam.points = 5;
+    }
+    auto base = std::make_shared<femorax::io::NDMaterial>(m.materials[0]);
+    if (fiber) {
+      // A 0.5 x 1.0 rectangle of 4 x 6 Steel01 fibers that yield.
+      femorax::io::FiberSection3dData fs;
+      fs.GJ = G * J;
+      fs.materials.push_back({1, {E * 1.0e-7, E, 0.02, 0.0, 55.0, 0.0, 55.0}});
+      for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 6; ++j) {
+          fs.fibers.insert(fs.fibers.end(), {-0.25 + (i + 0.5) * 0.125, -0.5 + (j + 0.5) / 6.0, 0.125 / 6.0});
+          fs.material.push_back(0);
+        }
+      base->data = fs;
+    }
+    femorax::io::AggregatorSectionData ag;
+    ag.base = base;
+    const double GAy = 0.8e6, GAz = 1.3e6;
+    ag.additions.push_back({0, {GAy, GAy, 0, 0, 0, 0, 0}});
+    ag.additions.push_back({1, {GAz * 1.0e-8, GAz, 0.2, 0.0, 55.0, 0.0, 55.0}});  // Steel01 in shear
+    ag.codes = {3, 5};  // Vy, Vz
+    m.materials[0].data = ag;
+    for (const bool implicit : {false, true}) {
+      if (fiber)
+        aggregator_run<femorax::SectionAggregator<femorax::FiberSection3d<32>, SectionResponse::VY, SectionResponse::VZ>>(
+            m, "fiber", implicit);
+      else
+        aggregator_run<femorax::SectionAggregator<femorax::ElasticSection3d, SectionResponse::VY, SectionResponse::VZ>>(
+            m, "elastic", implicit);
     }
   }
 }

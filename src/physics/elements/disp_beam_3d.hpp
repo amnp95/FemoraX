@@ -245,7 +245,7 @@ struct DispBeam3d {
   // The same with the launch layer's inner-loop context: a section that splits its work across
   // lanes (fibers) gets ctx and work (section_work_size<Sec>() doubles of team scratch); the rest
   // of this function runs on every lane with the same values (contract rule 3).
-  static constexpr bool LANE_PARALLEL = requires { Sec::NWORK; };
+  static constexpr bool LANE_PARALLEL = section_work_size<Sec>() > 0;
   static constexpr int NWORK = section_work_size<Sec>();
   static constexpr int LANE_ITEMS = section_lane_items<Sec>();  // the fibers of the size class
   template <bool WantK, class Inner>

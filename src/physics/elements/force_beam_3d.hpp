@@ -501,7 +501,7 @@ struct ForceBeam3d {
   // lanes (fibers) gets ctx and work (NWORK doubles of team scratch). The element iteration
   // itself runs on every lane with the same values: its decisions are functions of the sections'
   // reduced resultants, which every lane receives (contract rule 3).
-  static constexpr bool LANE_PARALLEL = requires { Sec::NWORK; };
+  static constexpr bool LANE_PARALLEL = section_work_size<Sec>() > 0;
   static constexpr int NWORK = section_work_size<Sec>();
   static constexpr int LANE_ITEMS = section_lane_items<Sec>();  // the fibers of the size class
   template <bool WantK, class Inner>

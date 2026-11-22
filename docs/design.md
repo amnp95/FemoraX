@@ -1669,6 +1669,21 @@ bit for bit on the CPU, and the springs change the force by half its peak. Not y
 implicit runs against a host recurrence, the lane layout for an aggregated fiber section (it runs
 one thread per element: the aggregator does not forward the lanes yet), the displacement beam
 running an aggregated section as its base section (it compiles the full combination today).
+Step 2 done (2026-11-22, H200): the runs and the lanes. The aggregator hands the launch layer's
+lanes and work memory to its base section (`NWORK`, `MAX_FIBERS` from the base; a beam is
+lane-parallel when its section has work memory), its additions running on every lane with the same
+values. Tests: `BeamKernels.AggregatorCantileverFollowsTheHostRecurrence` (the PDelta cantilever of
+force beams with an elastic Vy spring and a Steel01 Vz spring that yields, on the elastic base and
+on a base of 24 yielding Steel01 fibers): CentralDifference through `run_model` against the host
+recurrence with the elements' own `compute<false>` within 7.7e-13 and 1.3e-12 of the peak, Newmark
+with Newton against host Newmark with Newton on the elements' own force and tangent within 8.0e-14
+and 3.1e-13 (CPU; the H200: 7.6e-13, 1.5e-12, 8.0e-14, 3.1e-13); the lane layout of an aggregated
+fiber section against the flat one, bit for bit on CPUs and within 1.5e-16 of the peak on the H200
+(`FiberBeamsLaneLayoutGivesTheFlatLayoutsBits`, its third case). Seen while writing the
+test: at four times that step Newton cycles between the two branches of a bilinear Steel01 fiber,
+in the host reference at the same step as in the run (the material's corner, not a kernel matter;
+Femora's retry and substeps are the answer in a model). Still open: the displacement beam running
+an aggregated section as its base section (build time on nvcc).
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 

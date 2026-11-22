@@ -16,6 +16,7 @@
 // (physics/materials/uniaxial/uniaxial.hpp). State: the base's, then kUniaxialState per addition.
 // Not ported: an aggregator without a base section, sensitivities.
 
+#include "physics/common/inner.hpp"
 #include "physics/common/strided.hpp"
 #include "physics/contracts.hpp"
 #include "physics/macros.hpp"
@@ -60,11 +61,20 @@ struct SectionAggregator {
     for (int i = 0; i < NADD; ++i) ks[NBASE + i][NBASE + i] = add_tangent(i);
   }
 
-  // setTrialSectionDeformation(e), then getStressResultant() and getSectionTangent().
-  FEMORAX_HD static void update(const Params& p, Strided<const double> committed, Strided<double> trial,
-                                const double e[NSTRAIN], double s[NSTRAIN], double (*ks)[NSTRAIN]) {
+  // The lane layout (docs/design.md, "Fiber sections": a team per element, its lanes over the
+  // fibers): the base section's inner loop is the aggregator's, with the base's work memory.
+  static constexpr int NWORK = section_work_size<Base>();
+  static constexpr int MAX_FIBERS = section_lane_items<Base>();
+
+  // setTrialSectionDeformation(e), then getStressResultant() and getSectionTangent(). work: NWORK
+  // doubles for the base's lanes, or nullptr (the base's plain update). The additions run on every
+  // lane with the same values (pure functions of the inputs).
+  template <class Inner>
+  FEMORAX_HD static void update(const Inner& ctx, const Params& p, Strided<const double> committed,
+                                Strided<double> trial, const double e[NSTRAIN], double s[NSTRAIN],
+                                double (*ks)[NSTRAIN], double* work) {
     double sb[NBASE], kb[NBASE][NBASE];
-    Base::update(p.base, committed, trial, e, sb, kb);
+    section_update<Base>(ctx, work, p.base, committed, trial, e, sb, kb);
     for (int i = 0; i < NSTRAIN; ++i)
       for (int j = 0; j < NSTRAIN; ++j) ks[i][j] = (i < NBASE && j < NBASE) ? kb[i][j] : 0.0;
     for (int i = 0; i < NBASE; ++i) s[i] = sb[i];
@@ -74,6 +84,10 @@ struct SectionAggregator {
       s[NBASE + i] = stress;
       ks[NBASE + i][NBASE + i] = tangent;
     }
+  }
+  FEMORAX_HD static void update(const Params& p, Strided<const double> committed, Strided<double> trial,
+                                const double e[NSTRAIN], double s[NSTRAIN], double (*ks)[NSTRAIN]) {
+    update(SerialInner{}, p, committed, trial, e, s, ks, nullptr);
   }
 
   FEMORAX_HD static void initial_tangent(const Params& p, double (*ks)[NSTRAIN]) {
