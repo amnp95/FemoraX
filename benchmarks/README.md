@@ -156,6 +156,15 @@ Current:
   (CPU) to 19 (GPU) displacement beams: its update from the committed state forms and
   inverts the 6 x 6 flexibility and reads and writes 5 points' state, the first candidate if
   a model with many force beams shows it.
+- `explicit_force_fiber_beams/<m>^3/{disp,force}_<nf>` (m = n / 2): the same cantilevers with a
+  reinforced-concrete fiber section of `nf` fibers (Concrete02 and eight Steel01 bars; 32: the
+  size class 32, 100: the class 128); `bound` = compute. Traffic adds the fiber state (10 doubles
+  per fiber and point; committed read, trial written). Vista gg, 144 Grace threads, 2026-11-22,
+  20^3 = 8,000 beams, one thread per element (not a baseline; the H200 numbers and the team
+  layout over the fibers are owed): displacement beam (3 points) 148 us with 32 fibers and 373 us
+  with 100; force beam (5 points) 643 us and 2,129 us. Per beam and core: 2.7 / 6.7 us and 11.6 /
+  38 us; the elastic-section beams of the same run cost 0.25 us (displacement) and 1.2 us (force)
+  per beam and core, so a fiber costs about 20 ns per update on a Grace core.
 
 Planned: the explicit step (time per step and DOFs per second) and the recorders' per-step
 cost.

@@ -45,6 +45,13 @@
 //                                          coordinates (beams recompute their geometry), the
 //                                          gather's slots, and the force beam's point state
 //                                          (committed read, trial written).
+//   explicit_force_fiber_beams/<m>^3/{disp,force}_<nf>
+//                                          the same cantilevers with a reinforced-concrete fiber
+//                                          section of nf fibers (Concrete02 and Steel01; nf = 32:
+//                                          the size class 32, nf = 100: the class 128), m = n / 2
+//                                          (m^3 beams: the fiber state is large). Traffic adds the
+//                                          fiber state: 10 doubles per fiber and point, committed
+//                                          read and trial written.
 // Compulsory traffic per call: u, v, the element maps (8 nodes + 24 equations + 1 parameter
 // index, int32), f (zeroed, then read-modify-written once per equation), and either the
 // coordinates (recompute) or the geometry cache (cached); the gather scatter adds its slots
@@ -335,13 +342,35 @@ void register_constraints(Registry& registry, const Options& options) {
 
 // n x n vertical cantilevers of n beams each (see the header).
 void register_beams(Registry& registry, const Options& options) {
-  const int n = options.side();
+  int n = options.side();
   compile::CompileOptions co;
   co.renumbering = compile::Renumbering::RCM;
   co.simd_width = simd_width();
-  for (const bool force : {false, true}) {
+  for (const int variant : {0, 1, 2, 3, 4, 5}) {  // elastic section; then 32 and 100 fibers
+    const bool force = variant % 2 == 1;
+    const int fibers = variant < 2 ? 0 : variant < 4 ? 32 : 100;
+    if (fibers > 0) n = options.side() / 2;
     io::Model m;
-    m.materials.push_back({1, io::ElasticSection3dData{2.0e8, 0.05, 4.0e-4, 4.0e-4, 7.7e7, 8.0e-4}, {}});
+    if (fibers == 0) {
+      m.materials.push_back({1, io::ElasticSection3dData{2.0e8, 0.05, 4.0e-4, 4.0e-4, 7.7e7, 8.0e-4}, {}});
+    } else {
+      // A 0.5 x 0.4 section: a grid of concrete fibers and, in the last eight, steel bars.
+      io::FiberSection3dData fs;
+      fs.GJ = 2.0e5;
+      fs.materials.push_back({2, {-28000.0, -0.002, -5600.0, -0.006, 0.1, 2800.0, 1.4e6}});
+      fs.materials.push_back({1, {4.2e5, 2.0e8, 0.01, 0.0, 55.0, 0.0, 55.0}});
+      const int nc = fibers - 8, ny = nc / 4, nz = 4;
+      for (int k = 0; k < nc; ++k) {
+        fs.fibers.insert(fs.fibers.end(), {-0.25 + (k / nz % ny + 0.5) * 0.5 / ny, -0.2 + (k % nz + 0.5) * 0.4 / nz,
+                                           0.2 / (ny * nz)});
+        fs.material.push_back(0);
+      }
+      for (int k = 0; k < 8; ++k) {
+        fs.fibers.insert(fs.fibers.end(), {(k < 4 ? -0.21 : 0.21), -0.16 + 0.32 * (k % 4) / 3.0, 5.0e-4});
+        fs.material.push_back(1);
+      }
+      m.materials.push_back({1, fs, {}});
+    }
     io::ElementGroup g;
     g.id = "beams";
     g.type = force ? io::ElementType::ForceBeamColumn : io::ElementType::DispBeamColumn;
@@ -378,7 +407,8 @@ void register_beams(Registry& registry, const Options& options) {
     for (const auto& b : compiled->batches) nstate += static_cast<std::int64_t>(b.nstate) * b.count;
     std::int64_t bytes = 2 * neq * 8 + 3 * neq * 8 + nel * 15 * 4 + 3 * N * 8 + 2 * nstate * 8;
     if (v.scatter == exec::Scatter::Gather) bytes += 2 * nel * 12 * 8 + nel * 12 * 8 + neq * 8;
-    registry.add({.name = "explicit_force_beams/" + std::to_string(n) + "^3/" + (force ? "force" : "disp"),
+    registry.add({.name = (fibers ? "explicit_force_fiber_beams/" : "explicit_force_beams/") + std::to_string(n) +
+                          "^3/" + (force ? "force" : "disp") + (fibers ? "_" + std::to_string(fibers) : ""),
                   .unit = "call",
                   .bytes = bytes,
                   .items = nel,

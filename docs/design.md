@@ -1460,6 +1460,11 @@ plastic iterate's plastic strain: wrong, and dependent on the path of iterations
 per commit FemoraX is OpenSees bit for bit (18 paths, 5,280 values); with the driver's discarded
 trials OpenSees' own stresses change in 1,928 steps by up to 7.6 times the peak while FemoraX's do
 not change (docs/deviations.md, "HardeningMaterial").
+Step 7, first part (2026-11-22, CPU): `explicit_force_fiber_beams/<m>^3/{disp,force}_<nf>`
+(benchmarks/README.md): 8,000 beams with an RC fiber section on 144 Grace threads, one thread per
+element: the displacement beam 148 us (32 fibers) and 373 us (100 fibers), the force beam 643 us
+and 2,129 us; about 20 ns per fiber update and core. The H200 numbers, flat against the team
+layout, come with the team layout on a gh node.
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 
