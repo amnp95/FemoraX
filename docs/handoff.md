@@ -511,3 +511,25 @@ The gg CPU baseline (`benchmarks/run_all.sh` on a gg node) is still not recorded
   converter (`section Aggregator tag mat code ... -section base`), a system test, then Parallel.
 The list "Open, in order" above still holds; its first item (the H200 check of everything since
 `9eae1b7`) comes before any new kernel work on a gh node.
+
+## 2026-11-22, two gh nodes (H200)
+
+Commits (each after `scripts/check.sh` on the four Vista presets, the H200 included):
+- `7aa6bb7`, `5b91ebd` the H200 check of the gg node's work; one nvcc fix (a device lambda may not
+  first-capture inside `if constexpr`: the stored operator's branch is a helper).
+- `8d09ad9` fiber steps 4 and 7: the lane layout (a team per element, its vector lanes over the
+  fibers: the user's choice), `ForceSettings::fibers` (Auto picks it for small beam batches on
+  devices), the H200 table flat against lanes.
+- `d07f298` one pass over the fibers (`inner_reduce_n`); the fiber state contiguous per point on
+  devices (`state_of`, `kDeviceSpace`; CPUs keep the structure of arrays: mixed results there).
+- `9d07370` the force beam's initial flexibility formed only when its first scheme fails; the beam
+  benchmarks now time a step from a committed state (not comparable with earlier numbers).
+
+Decided with the user (docs/design.md, end of "Fiber sections"): **the first version before any
+more optimization.** Next, in order: (1) Aggregator step 2 (registry and kernels: watch the nvcc
+build time; a displacement beam can run an aggregated section as its base section), step 3 (schema
+text: ask), step 4 (an OpenSees system test); (2) the Parallel section; (3) beam output for
+recorders (ask the schema text); (4) Uniform damping on beams; (5) element loads on beams. After
+the first version: the nonlinear soil kernel on the H200 and local time stepping's remaining steps
+(the user's target model is soil-dominated: a million nonlinear bricks, 100,000 fiber force beams).
+Not pushed: the nodes have no GitHub key; the user pushes from Stampede3.

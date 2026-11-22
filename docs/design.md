@@ -1595,6 +1595,28 @@ comparable with the earlier ones. H200, the new benchmark, eager -> lazy: 1,000 
 393 -> 374 us (32 fibers), 488 -> 447 us (100 fibers); 8,000 beams: 2,620 -> 2,508 us and 2,909 ->
 2,676 us: 5 to 8 %. The new benchmark's other numbers (H200): 1,000 displacement beams 37 / 84 us
 (lanes), 8,000: 217 / 548 us; one thread per element, 1,000 force beams: 1,081 / 3,088 us.
+H200 against this gh node's 72 Grace threads, the new benchmark, force beams (us, the H200's better
+layout / CPU): 1,000 beams 374 / 124 (32 fibers) and 447 / 242 (100 fibers); 8,000 beams 1,267 /
+1,071 and 2,676 / 2,437; displacement beams with 100 fibers, 1,000: 84 / 78. So fiber force beams
+on the H200 are level with 72 CPU cores at 8,000 beams and 2 to 3 times slower at 1,000.
+
+**Decided with the user (2026-11-22): the first version before optimization.** The user's target
+is a million nonlinear soil bricks with 100,000 nonlinear fiber force beams over 30 s of shaking,
+explicit. Scaled from the separate benchmarks (not a combined run): the soil 80 to 210 ms per step
+(PDMY in stdBrick), the beams 15 to 45 ms, so 4 to 10 hours at the soil's step of 2e-4 s and 17 to
+42 hours at the 5e-5 s the structure imposed on the user's basin; local time stepping (soil at its
+own step) would bring the second to about 6 to 16 hours once it takes damping and material state.
+The soil is 70 to 90 % of a step there, so the fiber-beam fixes stop here, and optimization as a
+whole (the nonlinear soil kernel on the H200, local time stepping's remaining steps, the force
+beam's repeated element work) waits for the first version: the model must run end to end before
+its real profile is measured. The order for completing the beams: (1) the Aggregator section's
+kernels, schema and OpenSees system test; (2) the Parallel section; (3) beam output for recorders
+(element output is refused for beams today: section forces, fiber stress and strain); (4) Uniform
+damping on beams (on the basic forces); (5) element loads on beams; then (6) Corotational, (7)
+Truss, (8) more uniaxial materials as models ask. Items 1 to 5 are the structural first version.
+To watch at (1): every Aggregator combination is one more section entry times the nine beam
+kernels in the nvcc build; the displacement beam ignores shear responses, so an aggregated section
+there can run as its base section (no new instantiation), which leaves the five force beams.
 
 ## Aggregator and Parallel sections (plan approved by the user, 2026-11-22)
 
