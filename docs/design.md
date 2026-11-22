@@ -1413,6 +1413,13 @@ smallest class that holds its fibers; the cantilever with 48 fibers, 44 of them 
 as the elastic section's); `check_supported` refuses a section with more than 128 fibers
 (`io::kMaxFibers`), more than 4 uniaxial materials, no fibers, or a material index or type it does
 not know, each with a message. Class 512 waits for the build-time numbers on nvcc.
+A yielding member through the kernels (2026-11-22, gg node: CPU presets only; the H200 run of this
+test is owed on the next gh node): `BeamKernels.YieldingFiberCantileverFollowsTheHostRecurrence`:
+the cantilever with a section of 24 Steel01 fibers under a base cycle that yields it (the peak
+falls from 1.48e-5 to 1.17e-5; 15,504 to 19,872 fiber-steps on the hardening branch),
+CentralDifference through `run_model` against a host recurrence that calls the element's own
+`compute<false>` and commits after every step: within 2.1e-12 of the peak, displacement and force
+beams, Linear and PDelta. Still open in step 4: the team layout over the fibers (needs a gh node).
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 

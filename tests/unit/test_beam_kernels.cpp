@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <memory>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -30,6 +31,9 @@
 #include "../common/reference_assembly.hpp"
 #include "../common/synthetic_models.hpp"
 #include "compile/batches.hpp"
+#include "compile/registry.hpp"
+#include "physics/elements/force_beam_3d.hpp"
+#include "physics/sections/fiber_section_3d.hpp"
 #include "physics/elements/disp_beam_3d.hpp"
 #include "physics/sections/elastic_section_3d.hpp"
 #include "exec/explicit_analysis.hpp"
@@ -1274,6 +1278,146 @@ TEST(BeamKernels, ForceBeamCantileverRunsAsTheDisplacementBeam) {
       EXPECT_LE(err_d, 1e-9 * peak);
       EXPECT_LE(err_f, 1e-9 * peak);
     }
+  }
+}
+
+// A yielding member through the kernels (docs/design.md, "Fiber sections and uniaxial materials",
+// step 4): the cantilever with a Steel01 fiber section under a base pulse strong enough to yield
+// it, CentralDifference through run_model, against a host recurrence that calls the element's own
+// physics (compute<false> from its committed state, committed after every step). Both beams,
+// Linear and PDelta.
+template <class Beam, class Entry>
+void yielding_cantilever(femorax::io::ElementType type, int points, int transf, double fy_fraction) {
+  using Sec = femorax::FiberSection3d<32>;
+  Model m = cantilever(transf);
+  for (auto& g : m.elements) {
+    g.type = type;
+    g.beam.points = points;
+  }
+  // A 0.5 x 1.0 rectangle of 4 x 6 Steel01 fibers (yield strain set below).
+  femorax::io::FiberSection3dData fs;
+  fs.GJ = G * J;
+  const double ey = 1.0e-6 * fy_fraction;
+  fs.materials.push_back({1, {E * ey, E, 0.02, 0.0, 55.0, 0.0, 55.0}});
+  for (int i = 0; i < 4; ++i)
+    for (int j = 0; j < 6; ++j) {
+      fs.fibers.insert(fs.fibers.end(), {-0.25 + (i + 0.5) * 0.125, -0.5 + (j + 0.5) / 6.0, 0.125 / 6.0});
+      fs.material.push_back(0);
+    }
+  m.materials[0].data = fs;
+  femorax::compile::CompileOptions co;
+  co.renumbering = femorax::compile::Renumbering::Off;
+  const auto c = femorax::compile::compile_model(m, co);
+  double dt;
+  {
+    femorax::exec::InternalForce force(c, femorax::exec::GeometryCache::Auto);
+    dt = 0.5 * force.min_critical_dt(femorax::ExplicitScheme::CentralDifference);
+  }
+  const int steps = 400;
+  femorax::io::PathSeries ps;
+  ps.tag = 1;
+  ps.dt = dt;
+  for (int k = 0; k <= steps + 2; ++k) {
+    const double t = k * dt, T = 120 * dt;
+    ps.values.push_back(t < T ? std::sin(2 * M_PI * t / T) * std::sin(M_PI * t / T) : 0.0);  // a full cycle
+  }
+  m.time_series.push_back(ps);
+  m.patterns.push_back({2, 1, 1, 0.0, 1.0, {}});
+  femorax::io::NodeRecorder nr;
+  nr.file = temp_file("yield_disp.txt");
+  nr.response = femorax::io::NodeResponse::Disp;
+  nr.time = true;
+  nr.precision = 17;
+  nr.nodes = m.nodes.tags;
+  nr.dofs = {1, 2, 3, 4, 5, 6};
+  m.recorders.push_back({"d", nr, {}});
+  m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
+  m.process.push_back({"1", "", femorax::io::PatternStep{2}});
+  femorax::io::AnalysisStep a;
+  a.name = "shake";
+  a.dt = dt;
+  a.num_steps = steps;
+  a.integrator = femorax::io::Integrator::CentralDifference;
+  m.process.push_back({"2", "", a});
+  femorax::exec::RunOptions o;
+  o.verbose = false;
+  o.renumbering = femorax::compile::Renumbering::Off;
+  femorax::exec::run_model(m, o);
+  const auto rows = read_rows(nr.file);
+  ASSERT_EQ(rows.size(), static_cast<std::size_t>(steps));
+
+  // The host recurrence with the element's own physics.
+  const auto p = std::make_unique<typename Beam::Params>(
+      Entry::template params<Sec>(m.elements[0], femorax::registry::FiberSection3dEntry<32>::params(m.materials[0])));
+  const int ps_size = femorax::point_state_size<Beam>();
+  int sec_off = 0;  // where the section's state starts in a point's state
+  if constexpr (requires { Beam::OFF_SEC; }) sec_off = Beam::OFF_SEC;
+  const auto nstate = static_cast<std::size_t>(Beam::NGP * ps_size);
+  std::vector<std::vector<double>> sc(kElems, std::vector<double>(nstate, 0.0)), st(sc);
+  const auto nq = static_cast<std::size_t>(c.dofs.num_equations);
+  std::vector<double> u(nq, 0.0), um(nq, 0.0);
+  double peak = 0.0, err = 0.0;
+  int yielded = 0;
+  for (int k = 0; k < steps; ++k) {
+    std::vector<double> f(nq, 0.0);
+    for (int e = 0; e < kElems; ++e) {
+      const double xe[2][3] = {{1.0, 2.0, kH * e / kElems}, {1.0, 2.0, kH * (e + 1) / kElems}};
+      double ue[12] = {}, fe[12];
+      std::int32_t eq[12];
+      for (int a2 = 0; a2 < 2; ++a2)
+        for (int d = 0; d < 6; ++d) {
+          eq[6 * a2 + d] = c.dofs.equation(e + a2, d);
+          if (eq[6 * a2 + d] >= 0) ue[6 * a2 + d] = u[static_cast<std::size_t>(eq[6 * a2 + d])];
+        }
+      auto& cs = sc[static_cast<std::size_t>(e)];
+      auto& ts = st[static_cast<std::size_t>(e)];
+      Beam::template compute<false>(*p, xe, ue, femorax::PointArray<const double>{cs.data(), 1, ps_size},
+                                    femorax::PointArray<double>{ts.data(), 1, ps_size}, fe, nullptr);
+      for (int i = 0; i < 12; ++i)
+        if (eq[i] >= 0) f[static_cast<std::size_t>(eq[i])] += fe[i];
+      std::swap(cs, ts);  // commit
+      // Steel01's state value 7 is 1 on the hardening branch: a fiber that has yielded.
+      for (int gp = 0; gp < Beam::NGP; ++gp)
+        for (int fb = 0; fb < 24; ++fb) {
+          const std::size_t at = static_cast<std::size_t>(gp * ps_size + sec_off +
+                                                          fb * femorax::kUniaxialState + 7);
+          yielded += cs[at] != 0.0;
+        }
+    }
+    std::vector<double> next(nq);
+    for (std::size_t q = 0; q < nq; ++q) {
+      const double mq = c.lumped_mass[q];
+      double R = -f[q];
+      if (c.eq_dof[q] == 0) R -= mq * ps.values[static_cast<std::size_t>(k)];
+      next[q] = 2.0 * u[q] - um[q] + dt * dt * R / mq;
+    }
+    um = u;
+    u = next;
+    for (std::int32_t node = 0; node < c.dofs.num_nodes(); ++node)
+      for (int d = 0; d < 6; ++d) {
+        const std::int32_t q = c.dofs.equation(node, d);
+        if (q < 0) continue;
+        const double run = rows[static_cast<std::size_t>(k)][static_cast<std::size_t>(1 + 6 * node + d)];
+        peak = std::max(peak, std::abs(u[static_cast<std::size_t>(q)]));
+        err = std::max(err, std::abs(run - u[static_cast<std::size_t>(q)]));
+      }
+  }
+  std::printf("[ yielding %s cantilever (%s) against the host recurrence: %.2e of the peak %.3e; %d fiber-steps on "
+              "the hardening branch ]\n",
+              type == femorax::io::ElementType::ForceBeamColumn ? "force-beam" : "displacement-beam",
+              transf ? "PDelta" : "Linear", err / peak, peak, yielded);
+  EXPECT_GT(yielded, 100);
+  EXPECT_GT(peak, 0.0);
+  EXPECT_LE(err, 1e-9 * peak);
+}
+
+TEST(BeamKernels, YieldingFiberCantileverFollowsTheHostRecurrence) {
+  using Sec = femorax::FiberSection3d<32>;
+  for (const int transf : {0, 1}) {
+    yielding_cantilever<femorax::DispBeam3d<Sec, 3>, femorax::registry::DispBeam3dEntry<3>>(
+        femorax::io::ElementType::DispBeamColumn, 3, transf, 0.1);
+    yielding_cantilever<femorax::ForceBeam3d<Sec, 5>, femorax::registry::ForceBeam3dEntry<5>>(
+        femorax::io::ElementType::ForceBeamColumn, 5, transf, 0.1);
   }
 }
 
