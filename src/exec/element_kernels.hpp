@@ -234,6 +234,23 @@ void launch_flat(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
       });
 }
 
+// The stored form of an element's own operator (Elem::NTANGENT, operator_apply_stored); false
+// for elements without one.
+template <class Elem>
+KOKKOS_INLINE_FUNCTION bool element_operator_stored(const DevParams<Elem>& pr, const StepContext& step,
+                                                    const OperatorCoefficients& k,
+                                                    const double (*xel)[Elem::NDM], const Vec& stored, Index e,
+                                                    Index P, const double* xv, bool diagonal, double* ye) {
+  if constexpr (requires { Elem::NTANGENT; }) {
+    Elem::operator_apply_stored(pr.p, with_step(pr.damp, step), k, xel,
+                                Strided<const double>{stored.data() + e, static_cast<int>(P)}, xv, diagonal, ye);
+    return true;
+  } else {
+    (void)pr, (void)step, (void)k, (void)xel, (void)stored, (void)e, (void)P, (void)xv, (void)diagonal, (void)ye;
+    return false;
+  }
+}
+
 // The matrix-free operator of elements that apply it themselves (operator_apply: beams), one
 // thread per element: gather u and x (or the rigid unit translation in unit_dir at every
 // element DOF, fixed ones included: the UniformExcitation load), apply or take the diagonal,
@@ -276,15 +293,9 @@ void launch_element_operator(const DevBatch<Elem>& b, const Vec& coords, Index N
           const Index n = node(a * P + e);
           for (int d = 0; d < NDM; ++d) xel[a][d] = coords(d * N + n);
         }
-        bool done = false;
-        if constexpr (requires { Elem::NTANGENT; }) {
-          if (use_stored) {
-            Elem::operator_apply_stored(pr.p, with_step(pr.damp, step), k, xel,
-                                        Strided<const double>{stored.data() + e, static_cast<int>(P)}, xv, Diagonal,
-                                        ye);
-            done = true;
-          }
-        }
+        // nvcc: a device lambda cannot first-capture inside if constexpr, so the stored form is a
+        // helper (found on the H200, 2026-11-22: the host compilers accept the direct form).
+        const bool done = use_stored && element_operator_stored<Elem>(pr, step, k, xel, stored, e, P, xv, Diagonal, ye);
         if (!done)
           Elem::operator_apply(pr.p, with_step(pr.damp, step), k, xel, ue, xv, state_of<Elem>(sc, e, P),
                                state_of<Elem>(st, e, P), Diagonal, ye);
