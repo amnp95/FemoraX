@@ -29,6 +29,7 @@
 #include "physics/materials/pressure_independ_multi_yield.hpp"
 #include "physics/sections/elastic_section_3d.hpp"
 #include "physics/sections/fiber_section_3d.hpp"
+#include "physics/sections/parallel_section.hpp"
 #include "physics/sections/section_aggregator.hpp"
 
 namespace femorax::registry {
@@ -145,6 +146,33 @@ struct SectionAggregatorEntry {
       p.add[k].type = a.type;
       for (int j = 0; j < kUniaxialMaxParam; ++j) p.add[k].v[j] = a.v[static_cast<std::size_t>(j)];
     }
+    return p;
+  }
+};
+
+// `section Parallel` of two sections (docs/design.md, "Aggregator and Parallel sections"): one
+// entry per pair of section entries a model uses (each is one more instantiation of the beam
+// kernels). The command's order does not matter to the match; the entry's order is the order of
+// the sum (OpenSees adds in the command's order: the last bits may differ).
+template <class EntryA, class EntryB>
+struct ParallelSectionEntry {
+  using Material = ParallelSection<typename EntryA::Material, typename EntryB::Material>;
+  static constexpr const char* name = "ParallelSection";
+  // Which of the two sections is EntryA's: 0, 1, or -1 when the pair does not match.
+  static int first(const io::NDMaterial& m) {
+    const auto* d = std::get_if<io::ParallelSectionData>(&m.data);
+    if (!d || d->sections.size() != 2 || !d->sections[0] || !d->sections[1]) return -1;
+    if (EntryA::matches(*d->sections[0]) && EntryB::matches(*d->sections[1])) return 0;
+    if (EntryA::matches(*d->sections[1]) && EntryB::matches(*d->sections[0])) return 1;
+    return -1;
+  }
+  static bool matches(const io::NDMaterial& m) { return first(m) >= 0; }
+  static typename Material::Params params(const io::NDMaterial& m) {
+    const auto& d = std::get<io::ParallelSectionData>(m.data);
+    const auto a = static_cast<std::size_t>(first(m));
+    typename Material::Params p{};
+    Material::template section_params<0>(p) = EntryA::params(*d.sections[a]);
+    Material::template section_params<1>(p) = EntryB::params(*d.sections[1 - a]);
     return p;
   }
 };
@@ -372,6 +400,8 @@ using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSe
                            SectionAggregatorEntry<ElasticSection3dEntry, SectionResponse::VY, SectionResponse::VZ>,
                            SectionAggregatorEntry<FiberSection3dEntry<32>, SectionResponse::VY, SectionResponse::VZ>,
                            SectionAggregatorEntry<FiberSection3dEntry<128>, SectionResponse::VY, SectionResponse::VZ>,
+                           ParallelSectionEntry<ElasticSection3dEntry, FiberSection3dEntry<32>>,
+                           ParallelSectionEntry<ElasticSection3dEntry, FiberSection3dEntry<128>>,
                            PressureDependMultiYieldEntry<20>, PressureDependMultiYieldEntry<40>,
                            PressureIndependMultiYieldEntry<20>, PressureIndependMultiYieldEntry<40>,
                            UniformDampedEntry<ElasticIsotropicEntry, 8>, UniformDampedEntry<ElasticIsotropicEntry, 32>,

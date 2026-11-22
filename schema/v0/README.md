@@ -234,8 +234,8 @@ the same deformations; their resultants add.
 
 The schema sets no limit on the combinations; a build refuses what it cannot run, with a message
 (today: an Aggregator must add Vy and Vz, both, to an Elastic or a Fiber section, and Concrete01
-is not accepted as an added response; Parallel sections are read
-and refused).
+is not accepted as an added response; a Parallel section must be an Elastic section acting with a
+Fiber section).
 
 ### 3.3.3 `/materials/uniaxial/<tag>` *(optional, 1.4)*
 

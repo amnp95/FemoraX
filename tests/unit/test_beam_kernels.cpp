@@ -34,6 +34,7 @@
 #include "compile/registry.hpp"
 #include "physics/elements/force_beam_3d.hpp"
 #include "physics/sections/fiber_section_3d.hpp"
+#include "physics/sections/parallel_section.hpp"
 #include "physics/sections/section_aggregator.hpp"
 #include "physics/elements/disp_beam_3d.hpp"
 #include "physics/sections/elastic_section_3d.hpp"
@@ -1820,6 +1821,87 @@ TEST(BeamKernels, AggregatorCantileverFollowsTheHostRecurrence) {
         aggregator_run<femorax::SectionAggregator<femorax::ElasticSection3d, SectionResponse::VY, SectionResponse::VZ>>(
             m, "elastic", implicit);
     }
+  }
+}
+
+// The Parallel section through the kernels (docs/design.md, "Aggregator and Parallel sections"):
+// a cantilever of force beams whose section is an elastic section acting with a yielding Steel01
+// fiber section (named in either order). The force kernel equals the elements' own host force,
+// through three evaluations with commits (loading, reversal, reloading).
+TEST(BeamKernels, ParallelSectionsRunThroughTheKernels) {
+  using Par = femorax::ParallelSection<femorax::ElasticSection3d, femorax::FiberSection3d<32>>;
+  using Beam = femorax::ForceBeam3d<Par, 5>;
+  for (const bool fiber_first : {false, true}) {
+    Model m = cantilever(1);
+    for (auto& g : m.elements) {
+      g.type = femorax::io::ElementType::ForceBeamColumn;
+      g.beam.points = 5;
+    }
+    auto elastic = std::make_shared<femorax::io::NDMaterial>(m.materials[0]);
+    auto fibers = std::make_shared<femorax::io::NDMaterial>(m.materials[0]);
+    femorax::io::FiberSection3dData fs;
+    fs.GJ = G * J;
+    fs.materials.push_back({1, {E * 1.0e-7, E, 0.02, 0.0, 55.0, 0.0, 55.0}});
+    for (int i = 0; i < 4; ++i)
+      for (int j = 0; j < 6; ++j) {
+        fs.fibers.insert(fs.fibers.end(), {-0.25 + (i + 0.5) * 0.125, -0.5 + (j + 0.5) / 6.0, 0.125 / 6.0});
+        fs.material.push_back(0);
+      }
+    fibers->data = fs;
+    femorax::io::ParallelSectionData par;
+    if (fiber_first) par.sections = {fibers, elastic};
+    else par.sections = {elastic, fibers};
+    m.materials[0].data = par;
+    const auto c = femorax::compile::compile_model(m, femorax::compile::CompileOptions{});
+    const auto n = static_cast<std::size_t>(c.dofs.num_equations);
+    const auto& b = c.batches[0];
+    const auto p = std::make_unique<Beam::Params>(b.params[static_cast<std::size_t>(b.param[0])].template params<Beam>());
+    femorax::exec::InternalForce force(c, femorax::exec::GeometryCache::Auto);
+    femorax::exec::ForceSettings s;
+    ASSERT_TRUE(femorax::exec::parse_settings("flat_gather", s));
+    const auto ne = static_cast<std::size_t>(b.count);
+    std::vector<std::vector<double>> sc(ne, std::vector<double>(Beam::NSTATE, 0.0)), st(sc);
+    double worst = 0.0;
+    for (int step = 0; step < 3; ++step) {
+      std::vector<double> u(n), want(n, 0.0);
+      const double amp = step == 1 ? -2.5e-6 : 2.0e-6 * (step + 1);
+      for (std::size_t i = 0; i < n; ++i) u[i] = amp * std::sin(0.37 * static_cast<double>(i) + 0.1);
+      auto hu = Kokkos::create_mirror_view(force.u);
+      for (std::size_t i = 0; i < n; ++i) hu(i) = u[i];
+      Kokkos::deep_copy(force.u, hu);
+      Kokkos::deep_copy(force.v, 0.0);
+      force.compute(s);
+      const auto f = host(force.f);
+      force.commit_state();
+      for (std::size_t e = 0; e < ne; ++e) {
+        double xe[2][3], ue[12], fe[12];
+        for (int a = 0; a < 2; ++a) {
+          const std::int32_t node = b.node[static_cast<std::size_t>(a) * b.padded + e];
+          for (int dd = 0; dd < 3; ++dd) xe[a][dd] = c.coords[static_cast<std::size_t>(dd * c.dofs.num_nodes() + node)];
+        }
+        for (int k = 0; k < 12; ++k) {
+          const std::int32_t q = b.eq[static_cast<std::size_t>(k) * b.padded + e];
+          ue[k] = q >= 0 ? u[static_cast<std::size_t>(q)] : 0.0;
+        }
+        Beam::compute<false>(*p, xe, ue, femorax::PointArray<const double>{sc[e].data(), 1, Beam::POINT_STATE},
+                             femorax::PointArray<double>{st[e].data(), 1, Beam::POINT_STATE}, fe, nullptr);
+        for (int k = 0; k < 12; ++k) {
+          const std::int32_t q = b.eq[static_cast<std::size_t>(k) * b.padded + e];
+          if (q >= 0) want[static_cast<std::size_t>(q)] += fe[k];
+        }
+        std::swap(sc[e], st[e]);
+      }
+      double peak = 0.0, d = 0.0;
+      for (std::size_t i = 0; i < n; ++i) {
+        peak = std::max(peak, std::abs(want[i]));
+        d = std::max(d, std::abs(f[i] - want[i]));
+      }
+      EXPECT_GT(peak, 0.0);
+      EXPECT_LE(d, 1e-12 * peak) << "step " << step;
+      worst = std::max(worst, d / peak);
+    }
+    std::printf("[ parallel section (%s first) force kernel against the host elements over three committed steps: "
+                "%.2e of the peak ]\n", fiber_first ? "fiber" : "elastic", worst);
   }
 }
 

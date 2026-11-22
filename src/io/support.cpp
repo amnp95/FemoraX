@@ -130,8 +130,23 @@ void check_supported(const Model& m, const Capabilities& caps) {
         if (u.type == 4) unsupported(where + ": Concrete01 as an added response is not supported");
       }
     }
-    if (std::holds_alternative<ParallelSectionData>(mat.data))
-      unsupported("section Parallel " + std::to_string(mat.tag) + " is not available yet");
+    if (const auto* par = std::get_if<ParallelSectionData>(&mat.data)) {
+      const std::string where = "section Parallel " + std::to_string(mat.tag);
+      int elastic = 0, fiber = 0;
+      for (const auto& part : par->sections) {
+        if (!part) continue;
+        elastic += std::holds_alternative<ElasticSection3dData>(part->data);
+        if (const auto* fb = std::get_if<FiberSection3dData>(&part->data)) {
+          ++fiber;
+          if (fb->material.size() > static_cast<std::size_t>(kMaxFibers) ||
+              fb->materials.size() > static_cast<std::size_t>(kMaxFiberMaterials))
+            unsupported(where + ": its Fiber section has more than " + std::to_string(kMaxFibers) + " fibers or " +
+                        std::to_string(kMaxFiberMaterials) + " uniaxial materials");
+        }
+      }
+      if (par->sections.size() != 2 || elastic != 1 || fiber != 1)
+        unsupported(where + ": only an Elastic section acting with a Fiber section is available so far");
+    }
     const bool pdmy = std::holds_alternative<PressureDependMultiYieldData>(mat.data);
     const bool pimy = std::holds_alternative<PressureIndependMultiYieldData>(mat.data);
     if ((pdmy && !caps.pressure_depend_multi_yield) || (pimy && !caps.pressure_independ_multi_yield)) {

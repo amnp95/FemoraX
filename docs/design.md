@@ -1711,6 +1711,14 @@ acting with the 32-fiber RC section in ForceBeamColumn3d and DispBeamColumn3d, t
 force and tangent bit for bit (18,864 values per file), the force beam's within 3.0e-16 and
 3.9e-16 of the peak. Next: the registry entries (which combinations: each is one more
 instantiation of the nine beam kernels), `check_supported`, a system test.
+Parallel, step 2, first part (2026-11-22): the registry's `ParallelSectionEntry<A, B>`, registered
+for an Elastic section with a Fiber section of either class, named in either order (19 material
+entries); `check_supported` refuses other Parallel sections with a message. Test
+(`BeamKernels.ParallelSectionsRunThroughTheKernels`): a cantilever of force beams with an elastic
+section acting with 24 yielding Steel01 fibers, three force evaluations with commits: the kernel
+equals the elements' own host force bit for bit on the CPU and within 9.0e-17 of the peak on the
+H200. Not yet: runs against a host
+recurrence, a system test against OpenSees.
 The order after Parallel, changed with the user (2026-11-22): Truss, then Femora's
 SteelConcentricallyBracedFrame3D on a fixed base as the verification model of the structural
 toolbox (modes from the host-assembled K and M against OpenSees' `eigen`, gravity, a push, shaking;

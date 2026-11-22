@@ -565,3 +565,15 @@ items 4 to 6). Not covered by the braced frame: soil, embedded piles, DRM, concr
 Estimates given to the user (not measured): milestone 4's remaining items 8 to 13 sessions, most
 of it PML; multi-GPU 8 to 12 sessions; the embedded beam 6 to 10 sessions.
 Not pushed: the nodes have no GitHub key; the user pushes from Stampede3.
+- The commit after it: Parallel in the kernels (`ParallelSectionEntry`: an Elastic with a Fiber
+  section of either class, either order; 19 material entries of 20 units; the force kernel against
+  the host elements bit for bit on the CPU, 9.0e-17 on the H200). Still open for Parallel: runs
+  against a host recurrence, a system test against OpenSees.
+- Read for the Truss (OpenSees `TrussSection.cpp`, what Femora writes: `element trussSection tag i j
+  secTag [-rho rho] [-cMass flag] [-doRayleigh flag]`): only the section's P response is used;
+  Rayleigh damping is off unless `-doRayleigh 1`; the mass is translational (rho per length, lumped
+  or consistent); small displacements (a brace yields but cannot buckle).
+- The user (2026-11-22): Femora should stop depending on OpenSees in the future, not now. What
+  Femora gets only from OpenSees today (`get_modes`: an eigen solver; displacement-controlled
+  pushover) is later work, each with a plan first. For large models the proposal would be a
+  matrix-free LOBPCG on the existing operator (with multigrid for big soil models); not scheduled.
