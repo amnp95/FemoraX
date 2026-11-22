@@ -238,10 +238,14 @@ void launch_flat(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
 // thread per element: gather u and x (or the rigid unit translation in unit_dir at every
 // element DOF, fixed ones included: the UniformExcitation load), apply or take the diagonal,
 // emit through the same scatter as the force.
+// stored: the element's stored operator data (Elem::NTANGENT doubles per element, value k of
+// element e at stored[k * padded + e], written by launch_element_store_tangent) is applied instead
+// of updating the element's state again.
 template <class Elem, bool Diagonal>
 void launch_element_operator(const DevBatch<Elem>& b, const Vec& coords, Index N, const OperatorCoefficients& k,
                              const Vec& u, const Vec& x, const Vec& y, const Vec& slots, Out out, Index begin,
-                             Index end, bool by_color, int unit_dir) {
+                             Index end, bool by_color, int unit_dir, const Vec& stored = Vec(),
+                             bool use_stored = false) {
   constexpr int NNODE = Elem::NNODE, NDOF = Elem::NDOF, NDM = Elem::NDM;
   const auto node = b.node, eq = b.eq, param = b.param, colors = b.color_elements;
   const auto params = b.params;
@@ -272,10 +276,52 @@ void launch_element_operator(const DevBatch<Elem>& b, const Vec& coords, Index N
           const Index n = node(a * P + e);
           for (int d = 0; d < NDM; ++d) xel[a][d] = coords(d * N + n);
         }
-        Elem::operator_apply(pr.p, with_step(pr.damp, step), k, xel, ue, xv, state_of<Elem>(sc, e, P),
-                             state_of<Elem>(st, e, P), Diagonal, ye);
+        bool done = false;
+        if constexpr (requires { Elem::NTANGENT; }) {
+          if (use_stored) {
+            Elem::operator_apply_stored(pr.p, with_step(pr.damp, step), k, xel,
+                                        Strided<const double>{stored.data() + e, static_cast<int>(P)}, xv, Diagonal,
+                                        ye);
+            done = true;
+          }
+        }
+        if (!done)
+          Elem::operator_apply(pr.p, with_step(pr.damp, step), k, xel, ue, xv, state_of<Elem>(sc, e, P),
+                               state_of<Elem>(st, e, P), Diagonal, ye);
         for (int kk = 0; kk < NDOF; ++kk)
           emit(out, y, slots, base + static_cast<std::int64_t>(kk) * P + e, eq(kk * P + e), ye[kk]);
+      });
+}
+
+// The state determination of elements that store their operator data (beams; Elem::NTANGENT): one
+// thread per element, the element's state updated from committed into trial at u.
+template <class Elem>
+void launch_element_store_tangent(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec& u,
+                                  const Vec& stored) {
+  constexpr int NNODE = Elem::NNODE, NDOF = Elem::NDOF, NDM = Elem::NDM;
+  const auto node = b.node, eq = b.eq, param = b.param;
+  const auto params = b.params;
+  const auto sc = b.state[b.current], st = b.state[1 - b.current];
+  const Index P = b.padded;
+  const StepContext step = b.step;
+  int ndf[NNODE];
+  for (int a = 0; a < NNODE; ++a) ndf[a] = Elem::NODE_NDF[static_cast<std::size_t>(a)];
+  Kokkos::parallel_for(
+      "element_store_tangent_own", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
+      KOKKOS_LAMBDA(const Index e) {
+        const DevParams<Elem>& pr = params(param(e));
+        double ue[NDOF], xel[NNODE][NDM];
+        for (int a = 0, kk = 0; a < NNODE; ++a)
+          for (int d = 0; d < ndf[a]; ++d, ++kk) {
+            const Index q = eq(kk * P + e);
+            ue[kk] = q >= 0 ? u(q) : 0.0;
+          }
+        for (int a = 0; a < NNODE; ++a) {
+          const Index n = node(a * P + e);
+          for (int d = 0; d < NDM; ++d) xel[a][d] = coords(d * N + n);
+        }
+        Elem::store_tangent(pr.p, with_step(pr.damp, step), xel, ue, state_of<Elem>(sc, e, P),
+                            state_of<Elem>(st, e, P), Strided<double>{stored.data() + e, static_cast<int>(P)});
       });
 }
 

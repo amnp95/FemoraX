@@ -353,6 +353,19 @@ TEST(BeamKernels, OperatorEqualsTheReferenceAssembly) {
           dm = std::max(dm, std::abs(want));
         }
         EXPECT_LE(dd, 1e-12 * dm) << "diagonal: transf " << transf << " consistent " << consistent;
+        // The stored form (the beams' operator data kept from one state determination): the same
+        // bits as the form that updates the element at every application.
+        femorax::exec::OperatorSettings st;
+        st.tangent = femorax::exec::TangentSource::Stored;
+        force.enable_stored_tangents();
+        force.store_tangents(du, st);
+        const Vec ds("ys", n);
+        force.apply_operator(k, st, du, dx, ds);
+        const auto ys = host(ds);
+        for (std::size_t i = 0; i < n; ++i) ASSERT_EQ(ys[i], y[i]) << "stored operator, equation " << i;
+        force.operator_diagonal(k, st, du, ds);
+        const auto dgs = host(ds);
+        for (std::size_t i = 0; i < n; ++i) ASSERT_EQ(dgs[i], dg[i]) << "stored diagonal, equation " << i;
       }
       // M r_d, the UniformExcitation load (the base's DOFs included in r).
       for (int dir = 0; dir < 3; ++dir) {

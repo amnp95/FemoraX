@@ -12,12 +12,39 @@
 #include <cmath>
 
 #include "physics/common/sym_eigen.hpp"
+#include "physics/common/strided.hpp"
 #include "physics/contracts.hpp"
 #include "physics/macros.hpp"
 #include "physics/operators/element_operator.hpp"
 #include "physics/transformations/crd_transf_3d.hpp"
 
 namespace femorax::beam3d {
+
+// The stored operator data of a beam (TangentSource::Stored): the basic force q (6) and the basic
+// stiffnesses, current, initial and committed (36 each, row major).
+inline constexpr int kStoredTangent = 6 + 3 * 36;
+
+FEMORAX_HD inline void pack_tangents(const double q[6], const double (&kbt)[6][6], const double (&kb0)[6][6],
+                                     const double (&kbc)[6][6], Strided<double> T) {
+  for (int a = 0; a < 6; ++a) T[a] = q[a];
+  for (int a = 0; a < 6; ++a)
+    for (int b = 0; b < 6; ++b) {
+      T[6 + 6 * a + b] = kbt[a][b];
+      T[42 + 6 * a + b] = kb0[a][b];
+      T[78 + 6 * a + b] = kbc[a][b];
+    }
+}
+
+FEMORAX_HD inline void unpack_tangents(Strided<const double> T, double q[6], double (&kbt)[6][6], double (&kb0)[6][6],
+                                       double (&kbc)[6][6]) {
+  for (int a = 0; a < 6; ++a) q[a] = T[a];
+  for (int a = 0; a < 6; ++a)
+    for (int b = 0; b < 6; ++b) {
+      kbt[a][b] = T[6 + 6 * a + b];
+      kb0[a][b] = T[42 + 6 * a + b];
+      kbc[a][b] = T[78 + 6 * a + b];
+    }
+}
 
 // The lumped mass per DOF (12 values, node I then node J).
 template <class P>

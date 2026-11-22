@@ -1474,6 +1474,22 @@ columns of displacement beams: Concrete01, ENT, Steel02 and ElasticPP in one sec
 4.9e-15 of OpenSees; a steel box of Hardening fibers, within 1.8e-15 for the first 575 steps, then
 7.5e-5: there OpenSees commits a plastic strain from an earlier Newton iterate (the first
 unloading iterates after the shaking), the deviation of docs/deviations.md seen in a real run.
+The beams' stored operator (2026-11-22, CPU; the H200 run is owed). Found by timing the fiber
+system models: every Krylov iteration updated every section of every beam again (the beams'
+`operator_apply` recomputed the element state at each application: the full element iteration of a
+force beam over all its fibers), 13 to 27 times per Newton iterate. Now a beam declares `NTANGENT`
+(114 doubles per element: the basic force and the current, initial and committed basic
+stiffnesses), `store_tangent` (one state determination) and `operator_apply_stored`; with
+`TangentSource::Stored` (what a stage with history state uses) the batch keeps these per element
+(`launch_element_store_tangent`) and the operator and its diagonal apply them. The same numbers as
+before, so the same bits (`BeamKernels.OperatorEqualsTheReferenceAssembly`: stored against
+recomputed, bit for bit; the system results unchanged to the last digit). One Grace core, the whole
+run: the two-storey fiber frame 7.17 s -> 1.21 s (OpenSees 0.65 s), the RC pier of force beams
+0.60 s -> 0.24 s, the RC column of six displacement beams 2.10 s -> 0.78 s (OpenSees 0.13 s). What
+remains against OpenSees on such small models: two state determinations per Newton iterate (the
+force, then the stored tangent: to be fused), and the Krylov iterations of a 48-equation system
+that a direct solve does at once (a small-model direct solver behind `LinearSolver` is the
+candidate: to be planned with the user).
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 

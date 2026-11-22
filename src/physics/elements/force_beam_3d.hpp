@@ -522,6 +522,31 @@ struct ForceBeam3d {
     beam3d::operator_apply(p, damp, k, g, s.Se, s.kv, kv0, kvc, x, diagonal, y);
   }
 
+  // The stored form of the operator (see DispBeam3d): the trial Se and kv, kv0 and the committed
+  // kv of one state determination; a Krylov iteration then does not run the element iteration.
+  static constexpr int NTANGENT = beam3d::kStoredTangent;
+  FEMORAX_HD static void store_tangent(const Params& p, const Rayleigh& damp, const double (*xe)[NDM],
+                                       const double* ue, PointArray<const double> committed,
+                                       PointArray<double> trial, Strided<double> T) {
+    (void)damp;
+    CrdTransf3dGeometry g;
+    geometry(p, xe, g);
+    State s;
+    double kvc[NEBD][NEBD], kv0[NEBD][NEBD];
+    trial_state(p, g, ue, committed, trial, s, kvc);
+    initial_basic_stiffness(p, g.L, kv0);
+    beam3d::pack_tangents(s.Se, s.kv, kv0, kvc, T);
+  }
+  FEMORAX_HD static void operator_apply_stored(const Params& p, const Rayleigh& damp, const OperatorCoefficients& k,
+                                               const double (*xe)[NDM], Strided<const double> T, const double* x,
+                                               bool diagonal, double* y) {
+    CrdTransf3dGeometry g;
+    geometry(p, xe, g);
+    double q[6], kbt[6][6], kb0[6][6], kbc[6][6];
+    beam3d::unpack_tangents(T, q, kbt, kb0, kbc);
+    beam3d::operator_apply(p, damp, k, g, q, kbt, kb0, kbc, x, diagonal, y);
+  }
+
   // The mass (beam_common_3d.hpp: lumped with the rotary inertia, or consistent with cMass).
   FEMORAX_HD static void consistent_mass(const Params& p, const CrdTransf3dGeometry& g, double (*M)[12]) {
     beam3d::consistent_mass(p, g, M);

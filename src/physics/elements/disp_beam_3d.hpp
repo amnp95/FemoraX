@@ -302,15 +302,16 @@ struct DispBeam3d {
   // trial displacements ue (the sections updated from committed into trial), K_c from the
   // sections' committed tangent (no geometric term, as the damping force). With diagonal, y[a]
   // is the operator's diagonal entry a (the same function applied to unit vectors).
-  FEMORAX_HD static void operator_apply(const Params& p, const Rayleigh& damp, const OperatorCoefficients& k,
-                                        const double (*xe)[NDM], const double* ue, const double* x,
-                                        PointArray<const double> committed, PointArray<double> trial, bool diagonal,
-                                        double* y) {
-    CrdTransf3dGeometry g;
-    geometry(p, xe, g);
+  // The basic force and tangents the operator needs: current (q, kbt, the state updated from
+  // committed into trial), initial (kb0, when asked) and committed (kbc, with betaKcomm).
+  FEMORAX_HD static void basic_tangents(const Params& p, const Rayleigh& damp, bool want_initial,
+                                        const CrdTransf3dGeometry& g, const double* ue,
+                                        PointArray<const double> committed, PointArray<double> trial, double q[6],
+                                        double (&kbt)[6][6], double (&kb0)[6][6], double (&kbc)[6][6]) {
     const double zero_q[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-    // The basic tangents: current (with q), initial, committed.
-    double v[6], q[6], kbt[6][6], kb0[6][6], kbc[6][6], qq[6];
+    double v[6], qq[6];
+    for (int a = 0; a < 6; ++a)
+      for (int b = 0; b < 6; ++b) kb0[a][b] = kbc[a][b] = 0.0;
     crd_transf_3d_basic_disp(p.transf, g, ue, v);
     basic_response(
         g.L, v,
@@ -318,7 +319,7 @@ struct DispBeam3d {
           Sec::update(p.mat, committed.point(i), trial.point(i), e, s, ks);
         },
         q, kbt);
-    if (k.initial || damp.betaKinit != 0.0)
+    if (want_initial || damp.betaKinit != 0.0)
       basic_response(
           g.L, zero_q,
           [&](int, const double*, double* s, double (*ks)[ORDER]) {
@@ -334,6 +335,40 @@ struct DispBeam3d {
             for (int j = 0; j < ORDER; ++j) s[j] = 0.0;
           },
           qq, kbc);
+  }
+
+  FEMORAX_HD static void operator_apply(const Params& p, const Rayleigh& damp, const OperatorCoefficients& k,
+                                        const double (*xe)[NDM], const double* ue, const double* x,
+                                        PointArray<const double> committed, PointArray<double> trial, bool diagonal,
+                                        double* y) {
+    CrdTransf3dGeometry g;
+    geometry(p, xe, g);
+    double q[6], kbt[6][6], kb0[6][6], kbc[6][6];
+    basic_tangents(p, damp, k.initial, g, ue, committed, trial, q, kbt, kb0, kbc);
+    beam3d::operator_apply(p, damp, k, g, q, kbt, kb0, kbc, x, diagonal, y);
+  }
+
+  // The stored form of the operator (TangentSource::Stored): store_tangent keeps the basic force
+  // and the three basic stiffnesses of one state determination (NTANGENT doubles per element), and
+  // operator_apply_stored applies the operator from them, so a Krylov iteration does not update the
+  // sections again. The same numbers as operator_apply at the same displacements: the same bits.
+  static constexpr int NTANGENT = beam3d::kStoredTangent;
+  FEMORAX_HD static void store_tangent(const Params& p, const Rayleigh& damp, const double (*xe)[NDM],
+                                       const double* ue, PointArray<const double> committed,
+                                       PointArray<double> trial, Strided<double> T) {
+    CrdTransf3dGeometry g;
+    geometry(p, xe, g);
+    double q[6], kbt[6][6], kb0[6][6], kbc[6][6];
+    basic_tangents(p, damp, true, g, ue, committed, trial, q, kbt, kb0, kbc);
+    beam3d::pack_tangents(q, kbt, kb0, kbc, T);
+  }
+  FEMORAX_HD static void operator_apply_stored(const Params& p, const Rayleigh& damp, const OperatorCoefficients& k,
+                                               const double (*xe)[NDM], Strided<const double> T, const double* x,
+                                               bool diagonal, double* y) {
+    CrdTransf3dGeometry g;
+    geometry(p, xe, g);
+    double q[6], kbt[6][6], kb0[6][6], kbc[6][6];
+    beam3d::unpack_tangents(T, q, kbt, kb0, kbc);
     beam3d::operator_apply(p, damp, k, g, q, kbt, kb0, kbc, x, diagonal, y);
   }
 

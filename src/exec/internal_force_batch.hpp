@@ -311,12 +311,14 @@ struct TypedBatch final : InternalForce::Batch {
     } else if constexpr (requires { &Elem::operator_apply; }) {
       // Elements that apply their operator themselves (beams): the tangent from u, any source.
       auto launch = [&](Index begin, Index end, bool by_color) {
+        // Stored: the operator data of the last store_tangents (elements with NTANGENT).
+        const bool use_stored = s.tangent == TangentSource::Stored && t.stored.extent(0) > 0;
         if (diagonal)
           kernels::launch_element_operator<Elem, true>(b, coords, N, k, u, x, y, slots, out, begin, end, by_color,
-                                                       unit_dir);
+                                                       unit_dir, t.stored, use_stored);
         else
           kernels::launch_element_operator<Elem, false>(b, coords, N, k, u, x, y, slots, out, begin, end, by_color,
-                                                        unit_dir);
+                                                        unit_dir, t.stored, use_stored);
       };
       if (s.scatter == Scatter::Colored) {
         for (std::size_t col = 0; col + 1 < b.color_start.size(); ++col)
@@ -361,13 +363,25 @@ struct TypedBatch final : InternalForce::Batch {
     if constexpr (MatrixFreeElement<Elem>) {
       if (s.geometry == Geometry::Cached) kernels::launch_store_tangents<Elem, true>(b, t, coords, N, u);
       else kernels::launch_store_tangents<Elem, false>(b, t, coords, N, u);
+    } else if constexpr (requires { Elem::NTANGENT; }) {
+      (void)s;
+      kernels::launch_element_store_tangent<Elem>(b, coords, N, u, t.stored);
     }
   }
   std::int64_t enable_stored_tangents() override {
     if (t.stored.extent(0) > 0) return 0;
-    const auto n = static_cast<std::size_t>(kernels::Storage<Elem>::SIZE) * Elem::NGP * b.padded;
-    t.stored = Vec("batch_stored_tangent", n);
-    return static_cast<std::int64_t>(n) * 8;
+    if constexpr (MatrixFreeElement<Elem>) {
+      const auto n = static_cast<std::size_t>(kernels::Storage<Elem>::SIZE) * Elem::NGP * b.padded;
+      t.stored = Vec("batch_stored_tangent", n);
+      return static_cast<std::int64_t>(n) * 8;
+    } else if constexpr (requires { Elem::NTANGENT; }) {
+      // per-element layout: value k of element e at [k * padded + e]
+      const auto n = static_cast<std::size_t>(Elem::NTANGENT) * b.padded;
+      t.stored = Vec("batch_stored_element_tangent", n);
+      return static_cast<std::int64_t>(n) * 8;
+    } else {
+      return 0;
+    }
   }
   TangentSymmetry tangent_symmetry() const override { return Elem::TANGENT; }
   bool has_state() const override { return point_state_size<Elem>() > 0; }
