@@ -169,6 +169,11 @@ Current:
   which is what `FiberLayout::Auto` takes. Vista gg, 144 Grace threads, 8,000 beams, one thread
   per element: displacement beam 148 us and 373 us, force beam 643 us and 2,129 us: faster than
   the H200 for fiber beams at this size (docs/design.md lists the candidates).
+  After the first two GPU fixes (one pass over the fibers; the fiber state contiguous per
+  point on devices; docs/design.md), H200, team: 1,000 beams: 37 / 84 us (displacement beam, 32 /
+  100 fibers) and 486 / 729 us (force beam); 8,000 beams: 217 / 548 us and 2,977 / 4,425 us. This
+  gh node's 72 Grace threads, flat: 1,000 beams 40 / 79 us and 142 / 349 us; 8,000 beams 358 / 869 us
+  and 1,103 / 3,288 us.
 
 Planned: the explicit step (time per step and DOFs per second) and the recorders' per-step
 cost.

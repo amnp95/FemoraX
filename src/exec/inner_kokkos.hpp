@@ -47,4 +47,27 @@ KOKKOS_INLINE_FUNCTION auto inner_reduce(const VectorLanes<Member>& c, int n, F&
   return acc;
 }
 
+// N sums in one pass (physics/common/inner.hpp): the lanes compute their indices' terms into buf,
+// one lane adds each of the N sums in index order, and every lane receives them: one lane loop and
+// one synchronization, whatever N.
+template <int N>
+struct LaneSums {
+  double v[N];
+};
+
+template <int N, class Member, class F>
+KOKKOS_INLINE_FUNCTION void inner_reduce_n(const VectorLanes<Member>& c, int n, F&& f, double* buf, double out[N]) {
+  Kokkos::parallel_for(Kokkos::ThreadVectorRange(c.member, n), [&](int i) { f(i, buf + i * N); });
+  LaneSums<N> acc;
+  Kokkos::single(
+      Kokkos::PerThread(c.member),
+      [&](LaneSums<N>& a) {
+        for (int k = 0; k < N; ++k) a.v[k] = 0.0;
+        for (int i = 0; i < n; ++i)
+          for (int k = 0; k < N; ++k) a.v[k] += buf[i * N + k];
+      },
+      acc);
+  for (int k = 0; k < N; ++k) out[k] = acc.v[k];
+}
+
 }  // namespace femorax::exec

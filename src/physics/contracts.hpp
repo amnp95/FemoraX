@@ -188,6 +188,14 @@ FEMORAX_HD constexpr int section_work_size() {
   else return 0;
 }
 
+// The items a section's inner loop runs over (the fibers of its size class), for the launch
+// layer's choice of layout.
+template <class S>
+FEMORAX_HD constexpr int section_lane_items() {
+  if constexpr (requires { S::MAX_FIBERS; }) return S::MAX_FIBERS;
+  else return 1;
+}
+
 template <class S, class Inner>
 FEMORAX_HD void section_update(const Inner& ctx, double* work, const typename S::Params& p,
                                Strided<const double> committed, Strided<double> trial, const double* e, double* s,

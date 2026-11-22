@@ -91,10 +91,29 @@ KOKKOS_INLINE_FUNCTION PointArray<const double> cache_of(const Vec& g, Index e, 
   return {g.data() + static_cast<std::ptrdiff_t>(e) * Elem::NGP, Elem::NGP * padded, 1};
 }
 
-// Element e's points in a state buffer (the per-point layout of the geometry cache).
+// Element e's points in a state buffer. Two layouts (memory contract, rule 1: the launch layer
+// picks the stride, physics code is the same):
+// - the per-point layout of the geometry cache, value[k * nPoints + e * NGP + gp] (structure of
+//   arrays): neighbouring threads, one per element or point, read neighbouring memory;
+// - on devices, for elements whose sections run their fibers on vector lanes (LANE_PARALLEL), each point's
+//   state contiguous, value[(e * NGP + gp) * POINT_STATE + k]: a team works on one element, and
+//   its lanes then read neighbouring fibers' state (the structure of arrays put every value of
+//   every fiber nPoints doubles apart: one cache line and page per value).
+// Devices only: on CPU backends (one thread per element, no lanes) the contiguous layout was
+// measured faster for some sections and slower for others (72 Grace threads, 8,000 displacement
+// beams: 32 fibers 357 -> 154 us, 100 fibers 856 -> 1,290 us; force beams and 1,000 beams within
+// 10 %), so they keep the structure of arrays until that is understood.
+inline constexpr bool kDeviceSpace = !Kokkos::SpaceAccessibility<Kokkos::HostSpace, Space::memory_space>::accessible;
+
 template <class Elem>
 KOKKOS_INLINE_FUNCTION PointArray<double> state_of(const Vec& s, Index e, Index padded) {
-  return {s.data() + static_cast<std::ptrdiff_t>(e) * Elem::NGP, Elem::NGP * padded, 1};
+  if constexpr (kDeviceSpace && requires { requires Elem::LANE_PARALLEL; }) {
+    (void)padded;
+    const int ps = point_state_size<Elem>();
+    return {s.data() + static_cast<std::ptrdiff_t>(e) * Elem::NGP * ps, 1, ps};
+  } else {
+    return {s.data() + static_cast<std::ptrdiff_t>(e) * Elem::NGP, Elem::NGP * padded, 1};
+  }
 }
 
 KOKKOS_INLINE_FUNCTION Strided<const double> constants_of(const Vec& c, Index e, Index padded) {
@@ -245,7 +264,7 @@ template <class Elem>
 void launch_lanes(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec& u, const Vec& v, const Vec& f,
                   const Vec& slots, Out out, Index begin, Index end, bool by_color, int lanes) {
   constexpr int NNODE = Elem::NNODE, NDOF = Elem::NDOF, NDM = Elem::NDM;
-  constexpr int NWORK = Elem::NWORK, NRED = Elem::NWORK;  // the reductions run over the fibers too
+  constexpr int NWORK = Elem::NWORK, NRED = 1;  // the section's sums use its work memory
   using Policy = Kokkos::TeamPolicy<Space>;
   using Member = Policy::member_type;
   using Scratch = Kokkos::View<double*, Space::scratch_memory_space, Kokkos::MemoryUnmanaged>;

@@ -1556,6 +1556,30 @@ the soil, would set the cost of an explicit SSI step with fiber beams on a GPU. 
 measured: one pass for the section's nine reductions (each is a lane loop and a synchronization
 today), several elements per team when a section has fewer fibers than lanes, the force beam's
 element iteration (the elastic start costs a full pass), and the team's scratch traffic.
+GPU fiber kernels, first two fixes (2026-11-22, H200; decided with the user: one fix at a time,
+each measured, kept only if it helps, nothing made slower):
+(a) One pass over the fibers. `inner_reduce_n` (`physics/common/inner.hpp`, `exec/inner_kokkos.hpp`):
+N sums in one lane loop and one synchronization; FiberSection3d's update is one such pass (each
+fiber's material update and its nine terms), where it was ten lane loops and nine
+synchronizations. The same sums in the same order: CPU results unchanged bit for bit (the OpenSees
+comparisons included). H200, 1,000 beams, lanes: displacement beam 50 -> 43 us (32 fibers),
+104 -> 96 us (100); force beam 700 -> 664 us and 1,475 -> 1,494 us; the flat layout gained 10 to
+14 %. A small gain: the reductions were not the cost.
+(b) The fiber state contiguous per section point, on devices. `state_of` gives elements with
+lane-parallel sections `value[(e NGP + gp) POINT_STATE + k]` (stride 1) instead of the structure of
+arrays `value[k nPoints + e NGP + gp]`, which put every value of every fiber nPoints doubles apart
+(one cache line and page per value, for a team working on one element). No physics change (the
+strided views). H200, lanes, after (a): 1,000 beams: displacement beam 43 -> 37 us and 96 -> 84 us,
+force beam 664 -> 486 us and 1,494 -> 729 us; 8,000 beams: force beam with 100 fibers 9,400 ->
+4,425 us (now below the flat layout's 5,405 us), with 32 fibers 4,069 -> 2,977 us (flat 1,743 us).
+On CPU backends the same layout was mixed (72 Grace threads, 8,000 displacement beams: 32 fibers
+357 -> 154 us, 100 fibers 856 -> 1,290 us; the rest within 10 %), so CPUs keep the structure of
+arrays (`kDeviceSpace`) until that is understood.
+Where fiber force beams stand on the H200 after both (100 fibers): 1,000 beams 729 us (5,714 us with
+one thread per element at the start of the day), 8,000 beams 4,425 us, against 327 us and 3,236 us
+on this node's 72 Grace threads. Still open: several elements per team for small sections, the
+force beam's element iteration, the single lane's ordered sums (900 additions per section update
+with 100 fibers).
 
 ## Aggregator and Parallel sections (plan approved by the user, 2026-11-22)
 

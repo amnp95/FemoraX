@@ -238,7 +238,7 @@ struct TypedBatch final : InternalForce::Batch {
   static bool fiber_lanes(const ForceSettings& s, Index count) {
     if (s.fibers == FiberLayout::Lanes) return true;
     if (s.fibers == FiberLayout::Flat) return false;
-    return simd_width() > 1 && count <= static_cast<Index>(kFiberLanesPerFiber) * (E::NWORK / 2);
+    return simd_width() > 1 && count <= static_cast<Index>(kFiberLanesPerFiber) * E::LANE_ITEMS;
   }
 
   template <class E>

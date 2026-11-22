@@ -7,6 +7,7 @@
 //
 //   inner_for(ctx, n, [&](int i) { ... });             // independent iterations
 //   T s = inner_reduce(ctx, n, [&](int i) { return term(i); });   // sum
+//   inner_reduce_n<N>(ctx, n, [&](int i, double* t) { ... }, buf, out);  // N sums in one pass
 //
 // called unqualified, so argument-dependent lookup picks the overload for the context
 // type. SerialInner (here) runs plain loops; the launch layer's context
@@ -40,6 +41,21 @@ FEMORAX_HD inline auto inner_reduce(const SerialInner&, int n, F&& f) -> decltyp
   decltype(f(0)) acc = 0;
   for (int i = 0; i < n; ++i) acc += f(i);
   return acc;
+}
+
+// N sums in one pass: f(i, t) computes the N terms of index i (and may do the index's other
+// work: an update of its own state), and out[k] becomes the sum of t[k] over i in index order,
+// for every lane split. buf: n * N doubles of memory the caller provides for the lane-parallel
+// mappings (the terms; unused by plain loops, so it may be null there).
+template <int N, class F>
+FEMORAX_HD inline void inner_reduce_n(const SerialInner&, int n, F&& f, double* buf, double out[N]) {
+  (void)buf;
+  for (int k = 0; k < N; ++k) out[k] = 0.0;
+  for (int i = 0; i < n; ++i) {
+    double t[N];
+    f(i, t);
+    for (int k = 0; k < N; ++k) out[k] += t[k];
+  }
 }
 
 }  // namespace femorax

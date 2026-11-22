@@ -60,6 +60,16 @@ auto inner_reduce(const ReversedInner&, int n, F&& f) -> decltype(f(0)) {
   return acc;
 }
 
+// The one-pass form: the lanes' terms into the caller's buffer in reverse order, then the sums in
+// index order.
+template <int NT, class F>
+void inner_reduce_n(const ReversedInner&, int n, F&& f, double* buf, double out[NT]) {
+  for (int i = n - 1; i >= 0; --i) f(i, buf + i * NT);
+  for (int k = 0; k < NT; ++k) out[k] = 0.0;
+  for (int i = 0; i < n; ++i)
+    for (int k = 0; k < NT; ++k) out[k] += buf[i * NT + k];
+}
+
 TEST(FiberSection3dReference, MatchesOpenSeesAlongDeformationPaths) {
   const auto files = reference_files("section", "FiberSection3d_");
   ASSERT_EQ(files.size(), 12u) << "reference data missing in " << reference_data_dir()

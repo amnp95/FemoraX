@@ -17,10 +17,10 @@
 // i's kUniaxialState doubles at i * kUniaxialState.
 //
 // The fiber loop is an inner loop (docs/design.md, "Memory and parallelism contract", rule 3):
-// one inner_for updates the fibers (each reads and writes its own state and its two work
-// values), then inner_reduce adds each resultant and tangent entry in fiber order, so every
-// lane split gives the same bits. The caller provides the work array (2 NF doubles; team
-// scratch in lane-parallel layouts).
+// one inner_reduce_n updates the fibers (each reads and writes its own state) and adds their
+// nine terms (the tangent's six entries, the three resultants) in fiber order, so every lane
+// split gives the same bits. The caller provides the work array of the lane layout (9 NF doubles
+// of team scratch).
 // Not ported: section integrations (SectionIntegration), a uniaxial torsion material other than
 // elastic (-torsion), sensitivities, the energy.
 
@@ -40,7 +40,8 @@ struct FiberSection3d {
   static constexpr int NSTRAIN = 4;
   static constexpr int MAX_FIBERS = NF;
   static constexpr int NSTATE = NF * kUniaxialState;
-  static constexpr int NWORK = 2 * NF;
+  static constexpr int NTERM = 9;          // the terms each fiber adds to the section
+  static constexpr int NWORK = NTERM * NF;  // work memory of the lane layout
   FEMORAX_HD static constexpr SectionResponse code(int j) {
     constexpr SectionResponse c[NSTRAIN] = {SectionResponse::P, SectionResponse::MZ, SectionResponse::MY,
                                             SectionResponse::T};
@@ -79,69 +80,100 @@ struct FiberSection3d {
     return {s.base + static_cast<std::ptrdiff_t>(i) * kUniaxialState * s.stride, s.stride};
   }
 
-  // Sums the section tangent from each fiber's tangent * area (value(i)) in fiber order.
-  template <class Inner, class Value>
-  FEMORAX_HD static void sum_tangent(const Inner& ctx, const Params& p, const Value& value, double (*ks)[NSTRAIN]) {
-    const int n = p.numFibers;
-    auto y = [&](int i) { return p.matData[3 * i] - p.yBar; };
-    auto z = [&](int i) { return p.matData[3 * i + 1] - p.zBar; };
+  // Sums the section tangent from each fiber's tangent * area (value(i)) in fiber order (plain
+  // loops: the initial and the committed tangent; nvcc warned (20013) about the lambdas of the
+  // inner_reduce form this replaces).
+  template <class Value>
+  FEMORAX_HD static void sum_tangent(const Params& p, const Value& value, double (*ks)[NSTRAIN]) {
     for (int a = 0; a < NSTRAIN; ++a)
       for (int b = 0; b < NSTRAIN; ++b) ks[a][b] = 0.0;
-    ks[0][0] = inner_reduce(ctx, n, [&](int i) { return value(i); });
-    ks[0][1] = inner_reduce(ctx, n, [&](int i) { return -y(i) * value(i); });                 // vas1
-    ks[0][2] = inner_reduce(ctx, n, [&](int i) { return z(i) * value(i); });                  // vas2
-    ks[1][1] = inner_reduce(ctx, n, [&](int i) { return (-y(i) * value(i)) * -y(i); });       // vas1 * -y
-    ks[1][2] = inner_reduce(ctx, n, [&](int i) { return (-y(i) * value(i)) * z(i); });        // vas1as2
-    ks[2][2] = inner_reduce(ctx, n, [&](int i) { return (z(i) * value(i)) * z(i); });         // vas2 * z
+    for (int i = 0; i < p.numFibers; ++i) {
+      const double y = p.matData[3 * i] - p.yBar;
+      const double z = p.matData[3 * i + 1] - p.zBar;
+      const double v = value(i);
+      const double vas1 = -y * v;
+      const double vas2 = z * v;
+      ks[0][0] += v;
+      ks[0][1] += vas1;
+      ks[0][2] += vas2;
+      ks[1][1] += vas1 * -y;
+      ks[1][2] += vas1 * z;
+      ks[2][2] += vas2 * z;
+    }
     ks[1][0] = ks[0][1];
     ks[2][0] = ks[0][2];
     ks[2][1] = ks[1][2];
   }
 
-  // setTrialSectionDeformation(e), then getStressResultant() and getSectionTangent().
-  // work: NWORK doubles the caller provides (each fiber's stress * area and tangent * area).
+  // setTrialSectionDeformation(e), then getStressResultant() and getSectionTangent(), in one pass
+  // over the fibers: each fiber's material update and its nine terms (the six tangent entries,
+  // the three resultants), summed in fiber order (inner_reduce_n: one lane loop and one
+  // synchronization in the lane layout; before 2026-11-22 ten loops and nine synchronizations).
+  // work: NWORK doubles the caller provides for the lane layout (the fibers' terms); unused, and
+  // may be null, with plain loops.
   template <class Inner>
   FEMORAX_HD static void update(const Inner& ctx, const Params& p, Strided<const double> committed,
                                 Strided<double> trial, const double e[NSTRAIN], double s[NSTRAIN],
                                 double (*ks)[NSTRAIN], double* work) {
     const int n = p.numFibers;
     const double d0 = e[0], d1 = e[1], d2 = e[2], d3 = e[3];
-    inner_for(ctx, n, [&](int i) {
-      const double y = p.matData[3 * i] - p.yBar;
-      const double z = p.matData[3 * i + 1] - p.zBar;
-      const double A = p.matData[3 * i + 2];
-      // determine material strain and set it
-      const double strain = d0 - y * d1 + z * d2;
-      double stress, tangent;
-      uniaxial_update(p.materials[p.material[i]], fiber(committed, i), fiber(trial, i), strain, stress, tangent);
-      work[2 * i] = stress * A;       // fs0
-      work[2 * i + 1] = tangent * A;  // value
-    });
-    sum_tangent(ctx, p, [&](int i) { return work[2 * i + 1]; }, ks);
-    s[0] = inner_reduce(ctx, n, [&](int i) { return work[2 * i]; });
-    s[1] = inner_reduce(ctx, n, [&](int i) { return work[2 * i] * -(p.matData[3 * i] - p.yBar); });
-    s[2] = inner_reduce(ctx, n, [&](int i) { return work[2 * i] * (p.matData[3 * i + 1] - p.zBar); });
+    double sum[NTERM];
+    inner_reduce_n<NTERM>(
+        ctx, n,
+        [&](int i, double* t) {
+          const double y = p.matData[3 * i] - p.yBar;
+          const double z = p.matData[3 * i + 1] - p.zBar;
+          const double A = p.matData[3 * i + 2];
+          // determine material strain and set it
+          const double strain = d0 - y * d1 + z * d2;
+          double stress, tangent;
+          uniaxial_update(p.materials[p.material[i]], fiber(committed, i), fiber(trial, i), strain, stress, tangent);
+          const double value = tangent * A;
+          const double vas1 = -y * value;
+          const double vas2 = z * value;
+          const double fs0 = stress * A;
+          t[0] = value;
+          t[1] = vas1;
+          t[2] = vas2;
+          t[3] = vas1 * -y;
+          t[4] = vas1 * z;  // vas1as2
+          t[5] = vas2 * z;
+          t[6] = fs0;
+          t[7] = fs0 * -y;
+          t[8] = fs0 * z;
+        },
+        work, sum);
+    for (int a = 0; a < NSTRAIN; ++a)
+      for (int b = 0; b < NSTRAIN; ++b) ks[a][b] = 0.0;
+    ks[0][0] = sum[0];
+    ks[0][1] = ks[1][0] = sum[1];
+    ks[0][2] = ks[2][0] = sum[2];
+    ks[1][1] = sum[3];
+    ks[1][2] = ks[2][1] = sum[4];
+    ks[2][2] = sum[5];
+    s[0] = sum[6];
+    s[1] = sum[7];
+    s[2] = sum[8];
     s[3] = p.GJ * d3;
     ks[3][3] = p.GJ;
   }
 
-  // The Section contract's form: plain loops, the work array on the stack.
+  // The Section contract's form: plain loops (no work memory).
   FEMORAX_HD static void update(const Params& p, Strided<const double> committed, Strided<double> trial,
                                 const double e[NSTRAIN], double s[NSTRAIN], double (*ks)[NSTRAIN]) {
-    double work[NWORK];
-    update(SerialInner{}, p, committed, trial, e, s, ks, work);
+    update(SerialInner{}, p, committed, trial, e, s, ks, nullptr);
   }
 
   // getInitialTangent().
   FEMORAX_HD static void initial_tangent(const Params& p, double (*ks)[NSTRAIN]) {
-    sum_tangent(SerialInner{}, p,
+    sum_tangent(p,
                 [&](int i) { return uniaxial_initial_tangent(p.materials[p.material[i]]) * p.matData[3 * i + 2]; }, ks);
     ks[3][3] = p.GJ;
   }
 
   // The tangent at the committed state (each fiber's committed tangent).
   FEMORAX_HD static void committed_tangent(const Params& p, Strided<const double> committed, double (*ks)[NSTRAIN]) {
-    sum_tangent(SerialInner{}, p,
+    sum_tangent(p,
                 [&](int i) {
                   return uniaxial_committed_tangent(p.materials[p.material[i]], fiber(committed, i)) *
                          p.matData[3 * i + 2];

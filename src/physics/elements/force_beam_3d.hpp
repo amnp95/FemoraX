@@ -500,6 +500,7 @@ struct ForceBeam3d {
   // reduced resultants, which every lane receives (contract rule 3).
   static constexpr bool LANE_PARALLEL = requires { Sec::NWORK; };
   static constexpr int NWORK = section_work_size<Sec>();
+  static constexpr int LANE_ITEMS = section_lane_items<Sec>();  // the fibers of the size class
   template <bool WantK, class Inner>
   FEMORAX_HD static void compute_lanes(const Inner& ctx, double* work, const Params& p, const Rayleigh& damp,
                                        const double (*xe)[NDM], const double* ue, const double* ve,
