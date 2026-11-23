@@ -36,6 +36,7 @@ namespace femorax {
 template <class Sec, int NDF_ = 6>
 struct TrussSection3d {
   static_assert(NDF_ == 3 || NDF_ == 6, "TrussSection3d: nodes with 3 or 6 DOFs");
+  using Material = Sec;
   static constexpr int NDM = 3, NNODE = 2, NEXTRA = 0, NGP = 1, NDF = NDF_, NDOF = 2 * NDF_;
   static constexpr std::array<int, NNODE> NODE_NDF = {NDF_, NDF_};
   static constexpr int NSTATE = Sec::NSTATE;

@@ -206,6 +206,16 @@ void check_supported(const Model& m, const Capabilities& caps) {
         unsupported("dispBeamColumn with " + std::to_string(g.beam.points) + " integration points (element group " +
                     g.id + "): 2 to 5 are supported; for more accuracy use more elements");
     }
+    if (g.type == ElementType::TrussSection) {
+      if (g.truss.node_ndf != 3 && g.truss.node_ndf != 6)
+        unsupported("trussSection on nodes with " + std::to_string(g.truss.node_ndf) + " DOFs (element group " + g.id +
+                    "): 3 or 6 are supported");
+      for (const auto& mat : m.materials)
+        if (is_section(mat) && mat.tag == g.material &&
+            !(std::holds_alternative<ElasticSection3dData>(mat.data) || std::holds_alternative<FiberSection3dData>(mat.data)))
+          unsupported("trussSection with section " + std::to_string(g.material) + " (element group " + g.id +
+                      "): an Elastic or a Fiber section is supported (a truss uses the axial response only)");
+    }
     if (g.type == ElementType::ForceBeamColumn) {
       if (g.beam.transf == 2)
         unsupported("the Corotational transformation (element group " + g.id +
@@ -241,7 +251,9 @@ void check_supported(const Model& m, const Capabilities& caps) {
                        " requires the Linear algorithm, as in OpenSees");
     }
     for (const auto& g : m.elements) {
-      const bool lumped = is_beam(g.type) ? !g.beam.consistent_mass : g.lumped;
+      const bool lumped = is_beam(g.type)                         ? !g.beam.consistent_mass
+                          : g.type == ElementType::TrussSection ? !g.truss.consistent_mass
+                                                                : g.lumped;
       if (!lumped) {
         unsupported(std::string(to_string(a->integrator)) + " (" + where + ") with element group /elements/" +
                     g.id + ", which uses a consistent mass matrix: explicit stages need lumped "

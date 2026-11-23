@@ -23,6 +23,7 @@ const char* to_string(ElementType t) {
     case ElementType::SSPbrick: return "SSPbrick";
     case ElementType::DispBeamColumn: return "dispBeamColumn";
     case ElementType::ForceBeamColumn: return "forceBeamColumn";
+    case ElementType::TrussSection: return "trussSection";
   }
   return "?";
 }
@@ -52,7 +53,8 @@ int node_count(ElementType t) {
     case ElementType::StdBrick:
     case ElementType::SSPbrick: return 8;
     case ElementType::DispBeamColumn:
-    case ElementType::ForceBeamColumn: return 2;
+    case ElementType::ForceBeamColumn:
+    case ElementType::TrussSection: return 2;
   }
   return 0;
 }
@@ -1449,11 +1451,11 @@ void validate(Model& m) {
   std::unordered_set<std::int32_t> element_tags;
   for (const auto& g : m.elements) {
     const std::string where = "/elements/" + g.id;
-    const bool beam = is_beam(g.type);
+    const bool beam = uses_section(g.type);
     if (!(beam ? sections : materials).count(g.material)) {
       invalid(where + (beam ? ": section " : ": material ") + std::to_string(g.material) + " does not exist");
     }
-    const int need_ndf = beam ? 6 : 3;
+    const int need_ndf = g.type == ElementType::TrussSection ? g.truss.node_ndf : beam ? 6 : 3;
     const int nn = node_count(g.type);
     for (std::size_t e = 0; e < g.size(); ++e) {
       const auto tag = g.tags[e];

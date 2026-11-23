@@ -140,9 +140,11 @@ const char* material_type_name(const NDMaterial& m);
 bool has_material_stage(const NDMaterial& m);
 
 // ---------------------------------------------------------------------------
-enum class ElementType { StdBrick, SSPbrick, DispBeamColumn, ForceBeamColumn };
+enum class ElementType { StdBrick, SSPbrick, DispBeamColumn, ForceBeamColumn, TrussSection };
 // The beam-column elements (two 6-DOF nodes, a section and a transformation).
 inline bool is_beam(ElementType t) { return t == ElementType::DispBeamColumn || t == ElementType::ForceBeamColumn; }
+// The elements whose "material" is a section (the sections' tag space).
+inline bool uses_section(ElementType t) { return is_beam(t) || t == ElementType::TrussSection; }
 
 const char* to_string(ElementType t);
 int node_count(ElementType t);
@@ -169,6 +171,15 @@ struct ElementGroup {
     int max_iterations = 10;  // forceBeamColumn: -iter maxIters tol (Femora's defaults)
     double tolerance = 1.0e-12;
   } beam;
+  // trussSection (docs/design.md, "Truss"): `element trussSection tag i j secTag [-rho rho]
+  // [-cMass flag] [-doRayleigh flag]`. node_ndf: the DOFs of its nodes (3 or 6, the same for
+  // every node of the group).
+  struct Truss {
+    double rho = 0.0;  // mass per length
+    bool consistent_mass = false;
+    bool do_rayleigh = false;
+    int node_ndf = 6;
+  } truss;
   std::vector<std::int32_t> tags;       // [M]
   std::vector<std::int32_t> connectivity;  // [M * node_count(type)], node tags
   Metadata meta;

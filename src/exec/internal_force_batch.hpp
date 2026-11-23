@@ -514,7 +514,8 @@ void register_batches(BatchFactory* table) {
       (
           [&] {
             using ElemEntry = typename registry::TypeAt<static_cast<int>(I), registry::Elements>::type;
-            if constexpr (ElemEntry::kind == MatEntry::Material::KIND) {  // never form a mismatched pair
+            if constexpr (ElemEntry::kind == MatEntry::Material::KIND &&
+                          registry::entry_takes<ElemEntry, MatEntry>()) {  // never form a mismatched pair
               using Elem = typename ElemEntry::template Element<typename MatEntry::Material>;
               if constexpr (CompatiblePair<Elem, typename MatEntry::Material>)
                 table[static_cast<int>(I) * registry::num_materials + M] = &make_typed_batch<Elem>;

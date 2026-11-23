@@ -22,6 +22,7 @@
 #include "physics/damping/uniform_damped.hpp"
 #include "physics/elements/disp_beam_3d.hpp"
 #include "physics/elements/force_beam_3d.hpp"
+#include "physics/elements/truss_section_3d.hpp"
 #include "physics/elements/ssp_brick.hpp"
 #include "physics/elements/std_brick.hpp"
 #include "physics/materials/elastic_isotropic.hpp"
@@ -425,9 +426,41 @@ bool PressureIndependMultiYieldEntry<NS>::matches(const io::NDMaterial& m) {
   if constexpr (NS == 20) return n <= 20;
   else return n > 20 && n <= NS;
 }
+// trussSection on nodes with NDF DOFs (docs/design.md, "Truss"): the group's node DOFs pick the
+// entry. Paired with the plain sections only (takes: a truss uses the axial response, so a section
+// made of sections or with added responses gains nothing and would cost its kernels).
+template <int NDF>
+struct TrussSection3dEntry {
+  template <class Sec>
+  using Element = TrussSection3d<Sec, NDF>;
+  static constexpr io::ElementType type = io::ElementType::TrussSection;
+  static constexpr MaterialKind kind = MaterialKind::Section3d;
+  static constexpr const char* name = NDF == 3 ? "trussSection3" : "trussSection6";
+  template <class Sec>
+  static constexpr bool takes = !requires { Sec::NADD; } && !requires { Sec::NSEC; };
+  static bool accepts(const io::ElementGroup& g) { return g.truss.node_ndf == NDF; }
+  template <class Sec>
+  static typename Element<Sec>::Params params(const io::ElementGroup& g, const typename Sec::Params& sp) {
+    typename Element<Sec>::Params p{};
+    p.mat = sp;
+    p.rho = g.truss.rho;
+    p.cMass = g.truss.consistent_mass ? 1 : 0;
+    p.doRayleigh = g.truss.do_rayleigh ? 1 : 0;
+    return p;
+  }
+};
+
 using Elements = TypeList<StdBrickEntry, SSPbrickEntry, DispBeam3dEntry<2>, DispBeam3dEntry<3>, DispBeam3dEntry<4>,
                           DispBeam3dEntry<5>, ForceBeam3dEntry<3>, ForceBeam3dEntry<4>, ForceBeam3dEntry<5>,
-                          ForceBeam3dEntry<6>, ForceBeam3dEntry<7>>;
+                          ForceBeam3dEntry<6>, ForceBeam3dEntry<7>, TrussSection3dEntry<3>, TrussSection3dEntry<6>>;
+
+// Whether an element entry is paired with a material entry at all (an entry may narrow its
+// materials with `takes`; every other pair of matching kinds is formed).
+template <class E, class M>
+constexpr bool entry_takes() {
+  if constexpr (requires { E::template takes<typename M::Material>; }) return E::template takes<typename M::Material>;
+  else return true;
+}
 
 // --- Dispatch ------------------------------------------------------------------------------
 // Pair index: element entry index * number of materials + material entry index.
@@ -448,7 +481,7 @@ void for_materials(F& f, int e_index, TypeList<Ms...>, std::index_sequence<I...>
       [&] {
         using M = Ms;
         // The kinds first: an element is never formed with a material of another kind.
-        if constexpr (E::kind == M::Material::KIND) {
+        if constexpr (E::kind == M::Material::KIND && entry_takes<E, M>()) {
           if constexpr (CompatiblePair<typename E::template Element<typename M::Material>, typename M::Material>)
             f.template operator()<E, M>(e_index * num_materials + static_cast<int>(I));
         }

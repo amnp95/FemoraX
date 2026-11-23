@@ -1763,6 +1763,19 @@ ElasticSection3d and with four Steel01 fibers; three geometries x 3 and 6 DOFs p
 committed states: elastic, beyond yield, unloading): the force, the tangent and both masses bit
 for bit, the initial stiffness within 8.1e-17, each Rayleigh damping force within 5.4e-14 of the
 peak, and no damping force without `-doRayleigh` in both programs.
+Step 2 done (2026-11-22): the truss through the kernels. In memory (the schema is step 3):
+`io::ElementType::TrussSection`, the group's `truss` data (rho, consistent mass, `do_rayleigh`,
+the DOFs of its nodes), `io::uses_section` (the sections' tag space); the registry's
+`TrussSection3dEntry<3>` and `<6>` (picked by the nodes' DOFs), paired with the Elastic and Fiber
+sections only (a new optional hook, an entry's `takes<Material>`: a truss uses the axial response,
+so aggregated and parallel sections would cost their kernels for nothing; `check_supported`
+refuses them with a message); no kernel change (the beams' flat force kernel and their
+element-operator path are generic). An explicit stage refuses Rayleigh stiffness damping on a
+truss only with `do_rayleigh` (without it the truss adds no damping force). Test
+(`BeamKernels.TrussBraceFollowsTheHostRecurrence`): the cantilever of displacement beams with a
+brace from its tip to a fixed node (elastic, and four Steel01 fibers that yield; its own mass per
+length): the force kernel equals the elements' own host forces; CentralDifference through
+`run_model` within 1.7e-12 of the host recurrence and Newmark with Newton within 4.0e-14 (CPU).
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 

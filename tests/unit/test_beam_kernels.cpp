@@ -33,6 +33,7 @@
 #include "compile/batches.hpp"
 #include "compile/registry.hpp"
 #include "physics/elements/force_beam_3d.hpp"
+#include "physics/elements/truss_section_3d.hpp"
 #include "physics/sections/fiber_section_3d.hpp"
 #include "physics/sections/parallel_section.hpp"
 #include "physics/sections/section_aggregator.hpp"
@@ -1902,6 +1903,254 @@ TEST(BeamKernels, ParallelSectionsRunThroughTheKernels) {
     }
     std::printf("[ parallel section (%s first) force kernel against the host elements over three committed steps: "
                 "%.2e of the peak ]\n", fiber_first ? "fiber" : "elastic", worst);
+  }
+}
+
+// The truss through the kernels (docs/design.md, "Truss", step 2): the cantilever of displacement
+// beams with a brace (a trussSection with a section of four Steel01 fibers that yields, its own
+// mass per length) from the tip to a fixed node. The force kernel equals the elements' own host
+// forces; CentralDifference through run_model follows the host recurrence with the elements' own
+// compute<false>, and Newmark with Newton host Newmark with Newton on the elements' own force and
+// tangent (a dense solve), both committing after every step.
+Model braced_cantilever(bool fiber) {
+  Model m = cantilever(0);
+  m.nodes.tags.push_back(100);
+  m.nodes.ndf.push_back(6);
+  m.nodes.coords.insert(m.nodes.coords.end(), {5.0, 2.0, 0.0});
+  for (int d = 1; d <= 6; ++d) {
+    m.fix.node.push_back(100);
+    m.fix.dof.push_back(d);
+  }
+  const double Ab = 2.0e-3;
+  if (fiber) {
+    femorax::io::FiberSection3dData fs;
+    fs.GJ = 1.0;
+    fs.materials.push_back({1, {E * 2.0e-8, E, 0.05, 0.0, 55.0, 0.0, 55.0}});  // Steel01, a small yield strain
+    for (const double y : {-0.05, 0.05})
+      for (const double z : {-0.03, 0.03}) {
+        fs.fibers.insert(fs.fibers.end(), {y, z, Ab / 4});
+        fs.material.push_back(0);
+      }
+    m.materials.push_back({2, fs, {}});
+  } else {
+    m.materials.push_back({2, femorax::io::ElasticSection3dData{E, Ab, 1e-6, 1e-6, G, 1e-6}, {}});
+  }
+  femorax::io::ElementGroup g;
+  g.id = "brace";
+  g.type = femorax::io::ElementType::TrussSection;
+  g.material = 2;
+  g.truss.rho = 0.3;
+  g.truss.node_ndf = 6;
+  g.tags = {50};
+  g.connectivity = {100, 1 + kElems};
+  m.elements.push_back(g);
+  return m;
+}
+
+template <class Sec>
+void braced_run(Model m, const char* label, bool implicit) {
+  using Beam = femorax::DispBeam3d<femorax::ElasticSection3d, 3>;
+  using Bar = femorax::TrussSection3d<Sec, 6>;
+  femorax::compile::CompileOptions co;
+  co.renumbering = femorax::compile::Renumbering::Off;
+  const auto c = femorax::compile::compile_model(m, co);
+  ASSERT_EQ(c.batches.size(), 2u);
+  const auto nq = static_cast<std::size_t>(c.dofs.num_equations);
+  // The host side: every element's own physics through its batch's maps.
+  const femorax::compile::Batch* bb = nullptr;
+  const femorax::compile::Batch* bt = nullptr;
+  for (const auto& b : c.batches) (b.element == femorax::io::ElementType::TrussSection ? bt : bb) = &b;
+  ASSERT_TRUE(bb && bt);
+  const auto pb = std::make_unique<Beam::Params>(bb->params[0].template params<Beam>());
+  const auto pt = std::make_unique<typename Bar::Params>(bt->params[0].template params<Bar>());
+  std::vector<double> tc(static_cast<std::size_t>(Bar::NSTATE) + 1, 0.0), tt(tc);
+  std::vector<double> none(1, 0.0);
+  auto element = [&](const femorax::compile::Batch& b, std::size_t e, const std::vector<double>& u, double (*xe)[3],
+                     double* ue, std::int32_t* eq) {
+    for (int a2 = 0; a2 < 2; ++a2) {
+      const std::int32_t node = b.node[static_cast<std::size_t>(a2) * b.padded + e];
+      for (int dd = 0; dd < 3; ++dd) xe[a2][dd] = c.coords[static_cast<std::size_t>(dd * c.dofs.num_nodes() + node)];
+    }
+    for (int k = 0; k < 12; ++k) {
+      eq[k] = b.eq[static_cast<std::size_t>(k) * b.padded + e];
+      ue[k] = eq[k] >= 0 ? u[static_cast<std::size_t>(eq[k])] : 0.0;
+    }
+  };
+  auto assemble = [&](const std::vector<double>& u, std::vector<double>& f, Eigen::MatrixXd* K) {
+    std::fill(f.begin(), f.end(), 0.0);
+    if (K) K->setZero();
+    auto add = [&](const std::int32_t* eq, const double* fe, const double (*Ke)[12]) {
+      for (int i = 0; i < 12; ++i) {
+        if (eq[i] < 0) continue;
+        f[static_cast<std::size_t>(eq[i])] += fe[i];
+        if (K)
+          for (int j = 0; j < 12; ++j)
+            if (eq[j] >= 0) (*K)(eq[i], eq[j]) += Ke[i][j];
+      }
+    };
+    double xe[2][3], ue[12], fe[12], Ke[12][12];
+    std::int32_t eq[12];
+    for (std::size_t e = 0; e < static_cast<std::size_t>(bb->count); ++e) {
+      element(*bb, e, u, xe, ue, eq);
+      Beam::compute<true>(*pb, xe, ue, femorax::PointArray<const double>{none.data(), 1, 0},
+                          femorax::PointArray<double>{none.data(), 1, 0}, fe, Ke);
+      add(eq, fe, Ke);
+    }
+    element(*bt, 0, u, xe, ue, eq);
+    Bar::template compute<true>(*pt, xe, ue, femorax::PointArray<const double>{tc.data(), 1, Bar::NSTATE},
+                                femorax::PointArray<double>{tt.data(), 1, Bar::NSTATE}, fe, Ke);
+    add(eq, fe, Ke);
+  };
+  // The force kernel at a displaced state equals the host assembly.
+  {
+    femorax::exec::InternalForce force(c, femorax::exec::GeometryCache::Auto);
+    std::vector<double> u(nq), want(nq);
+    for (std::size_t i = 0; i < nq; ++i) u[i] = 1e-5 * std::sin(0.37 * static_cast<double>(i) + 0.1);
+    auto hu = Kokkos::create_mirror_view(force.u);
+    for (std::size_t i = 0; i < nq; ++i) hu(i) = u[i];
+    Kokkos::deep_copy(force.u, hu);
+    Kokkos::deep_copy(force.v, 0.0);
+    femorax::exec::ForceSettings s;
+    ASSERT_TRUE(femorax::exec::parse_settings("flat_gather", s));
+    force.compute(s);
+    const auto f = host(force.f);
+    assemble(u, want, nullptr);
+    double peak = 0.0, d = 0.0;
+    for (std::size_t i = 0; i < nq; ++i) {
+      peak = std::max(peak, std::abs(want[i]));
+      d = std::max(d, std::abs(f[i] - want[i]));
+    }
+    EXPECT_GT(peak, 0.0);
+    EXPECT_LE(d, 1e-12 * peak);
+    std::fill(tt.begin(), tt.end(), 0.0);
+  }
+  double dt;
+  {
+    femorax::exec::InternalForce force(c, femorax::exec::GeometryCache::Auto);
+    dt = 0.5 * force.min_critical_dt(femorax::ExplicitScheme::CentralDifference);
+  }
+  const int cycle = 120, steps = implicit ? 200 : 400;
+  femorax::io::PathSeries ps;
+  ps.tag = 1;
+  ps.dt = dt;
+  for (int k = 0; k <= steps + 2; ++k) {
+    const double t = k * dt, T = cycle * dt;
+    ps.values.push_back(t < T ? std::sin(2 * M_PI * t / T) * std::sin(M_PI * t / T) : 0.0);
+  }
+  m.time_series.push_back(ps);
+  m.patterns.push_back({2, 1, 1, 0.0, 1.0, {}});
+  femorax::io::NodeRecorder nr;
+  nr.file = temp_file(implicit ? "braced_newmark.txt" : "braced_cd.txt");
+  nr.response = femorax::io::NodeResponse::Disp;
+  nr.time = true;
+  nr.precision = 17;
+  nr.nodes = m.nodes.tags;
+  nr.dofs = {1, 2, 3, 4, 5, 6};
+  m.recorders.push_back({"d", nr, {}});
+  m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
+  m.process.push_back({"1", "", femorax::io::PatternStep{2}});
+  femorax::io::AnalysisStep a;
+  a.name = "shake";
+  a.dt = dt;
+  a.num_steps = steps;
+  a.integrator = femorax::io::Integrator::CentralDifference;
+  if (implicit) {
+    a.type = femorax::io::AnalysisType::Transient;
+    a.integrator = femorax::io::Integrator::Newmark;
+    a.gamma = 0.5;
+    a.beta = 0.25;
+    a.algorithm = femorax::io::Algorithm::Newton;
+    a.numberer = "Plain";
+    a.system = "BandGeneral";
+    a.test_type = femorax::io::TestType::NormDispIncr;
+    a.test_tol = 1e-16;
+    a.test_max_iter = 20;
+  }
+  m.process.push_back({"2", "", a});
+  femorax::exec::RunOptions o;
+  o.verbose = false;
+  o.renumbering = femorax::compile::Renumbering::Off;
+  femorax::exec::run_model(m, o);
+  const auto rows = read_rows(nr.file);
+  ASSERT_EQ(rows.size(), static_cast<std::size_t>(steps));
+
+  int yielded = 0;
+  auto commit = [&] {
+    std::swap(tc, tt);
+    // Steel01's state value 7 is 1 on the hardening branch (the fiber section's first fiber).
+    if (Bar::NSTATE > 7) yielded += tc[7] != 0.0;
+  };
+  std::vector<double> u(nq, 0.0), um(nq, 0.0), v(nq, 0.0), acc(nq, 0.0), f(nq, 0.0);
+  double peak = 0.0, err = 0.0;
+  const double gm = 0.5, bt2 = 0.25;
+  const double a0 = 1.0 / (bt2 * dt * dt), a2 = 1.0 / (bt2 * dt), a3 = 1.0 / (2 * bt2) - 1.0;
+  for (int k = 0; k < steps; ++k) {
+    if (!implicit) {
+      assemble(u, f, nullptr);
+      commit();
+      std::vector<double> next(nq);
+      for (std::size_t q = 0; q < nq; ++q) {
+        const double mq = c.lumped_mass[q];
+        double R = -f[q];
+        if (c.eq_dof[q] == 0) R -= mq * ps.values[static_cast<std::size_t>(k)];
+        next[q] = 2.0 * u[q] - um[q] + dt * dt * R / mq;
+      }
+      um = u;
+      u = next;
+    } else {
+      std::vector<double> un = u;
+      Eigen::MatrixXd K(static_cast<Eigen::Index>(nq), static_cast<Eigen::Index>(nq));
+      for (int it = 0; it < 30; ++it) {
+        assemble(un, f, &K);
+        Eigen::VectorXd R(static_cast<Eigen::Index>(nq));
+        for (std::size_t q = 0; q < nq; ++q) {
+          const double mq = c.lumped_mass[q];
+          const double an = a0 * (un[q] - u[q]) - a2 * v[q] - a3 * acc[q];
+          double r = -f[q] - mq * an;
+          if (c.eq_dof[q] == 0) r -= mq * ps.values[static_cast<std::size_t>(k + 1)];
+          R[static_cast<Eigen::Index>(q)] = r;
+          K(static_cast<Eigen::Index>(q), static_cast<Eigen::Index>(q)) += a0 * mq;
+        }
+        const Eigen::VectorXd du = K.partialPivLu().solve(R);
+        double norm = 0.0;
+        for (std::size_t q = 0; q < nq; ++q) {
+          un[q] += du[static_cast<Eigen::Index>(q)];
+          norm = std::max(norm, std::abs(du[static_cast<Eigen::Index>(q)]));
+        }
+        if (norm < 1e-18) break;
+      }
+      assemble(un, f, nullptr);  // the converged state, committed
+      commit();
+      for (std::size_t q = 0; q < nq; ++q) {
+        const double an = a0 * (un[q] - u[q]) - a2 * v[q] - a3 * acc[q];
+        v[q] += dt * ((1.0 - gm) * acc[q] + gm * an);
+        acc[q] = an;
+        u[q] = un[q];
+      }
+    }
+    for (std::int32_t node = 0; node < c.dofs.num_nodes(); ++node)
+      for (int d = 0; d < 6; ++d) {
+        const std::int32_t q = c.dofs.equation(node, d);
+        if (q < 0) continue;
+        const double run = rows[static_cast<std::size_t>(k)][static_cast<std::size_t>(1 + 6 * node + d)];
+        peak = std::max(peak, std::abs(u[static_cast<std::size_t>(q)]));
+        err = std::max(err, std::abs(run - u[static_cast<std::size_t>(q)]));
+      }
+  }
+  std::printf("[ braced cantilever (%s brace), %s, against the host recurrence: %.2e of the peak %.3e; %d steps with "
+              "the brace on its hardening branch ]\n",
+              label, implicit ? "Newmark with Newton" : "CentralDifference", err / peak, peak, yielded);
+  EXPECT_GT(peak, 0.0);
+  EXPECT_LE(err, 1e-9 * peak);
+  if (Bar::NSTATE > 7) {
+    EXPECT_GT(yielded, 20);
+  }
+}
+
+TEST(BeamKernels, TrussBraceFollowsTheHostRecurrence) {
+  for (const bool implicit : {false, true}) {
+    braced_run<femorax::ElasticSection3d>(braced_cantilever(false), "elastic", implicit);
+    braced_run<femorax::FiberSection3d<32>>(braced_cantilever(true), "Steel01 fiber", implicit);
   }
 }
 

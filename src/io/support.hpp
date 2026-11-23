@@ -11,7 +11,7 @@ namespace femorax::io {
 // milestone (schema v0 covers 1a and 1b).
 struct Capabilities {
   std::vector<ElementType> elements = {ElementType::StdBrick, ElementType::SSPbrick, ElementType::DispBeamColumn,
-                                       ElementType::ForceBeamColumn};
+                                       ElementType::ForceBeamColumn, ElementType::TrussSection};
   bool implicit = true;  // Newmark, LoadControl, Newton, ModifiedNewton, load_const (1b)
   // Milestone 2 (schema 0.4), switched on as each part is ported and verified:
   bool pressure_depend_multi_yield = true;

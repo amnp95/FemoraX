@@ -339,9 +339,11 @@ void ed_lts_finish(const Vec& z, const Vec& un, const Vec& u, const Vec& vh, con
 void check_beams(const io::Model& model, const compile::Compiled& c, const io::AnalysisStep& an) {
   if (!io::is_explicit(an.integrator)) return;
   for (const auto& b : c.batches) {
-    if (!io::is_beam(b.element)) continue;
+    if (!io::uses_section(b.element)) continue;
     for (const auto& ps : b.params) {
       const auto& g = model.elements[static_cast<std::size_t>(ps.group)];
+      // A truss without -doRayleigh adds no damping force at all (OpenSees' default).
+      if (b.element == io::ElementType::TrussSection && !g.truss.do_rayleigh) continue;
       if (ps.damping.betaK != 0.0 || ps.damping.betaKinit != 0.0 || ps.damping.betaKcomm != 0.0)
         throw io::ModelError("stage \"" + an.name + "\": element group \"" + g.id +
                              "\" (" + io::to_string(g.type) + ") has Rayleigh stiffness damping, which FemoraX refuses on beams in "
