@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# A two-storey 3D frame with trussSection braces (make_braced.py: elastic braces, and Steel01
-# fiber braces that yield) through the converter (schema 1.7) and FemoraX, against the stored
+# A two-storey 3D frame with trussSection braces (make_braced.py: elastic braces, Steel01 fiber
+# braces that yield, and the same after a gravity stage of nodal loads, schema 1.8) through the converter (schema 1.7) and FemoraX, against the stored
 # output of OpenSees (955ceb0; regenerate with
 #   python make_braced.py <dir> && cd <dir> && for f in braced_*.tcl; do <OpenSees.sh> $f; done
 # and copy opensees_*.txt and the Tcls' sha256 to tests/reference/data/system/braced_frame/).
@@ -16,7 +16,7 @@ if ! sha256sum --quiet -c "$DATA/tcl.sha256"; then
   echo "braced frame: the stored OpenSees references are out of date (a Tcl changed); regenerate them"
   exit 1
 fi
-for m in braced_elastic braced_steel; do
+for m in braced_elastic braced_steel braced_gravity; do
   "$PY" "$HERE/../femora_example/tcl_to_femorax.py" $m.tcl $m.femorax.h5
   OMP_NUM_THREADS=2 "$FX" run $m.femorax.h5 --quiet > $m.log 2>&1 || { cat $m.log; exit 1; }
 done
@@ -25,7 +25,7 @@ import sys
 import numpy as np
 data, tol = sys.argv[1], float(sys.argv[2])
 ok = True
-for name in ("bel_floor1", "bel_floor2", "bst_floor1", "bst_floor2"):
+for name in ("bel_floor1", "bel_floor2", "bst_floor1", "bst_floor2", "bgr_floor1", "bgr_floor2"):
     o, f = np.loadtxt(f"{data}/opensees_{name}.txt"), np.loadtxt(f"femorax_{name}.txt")
     assert o.shape == f.shape, (name, o.shape, f.shape)
     assert np.abs(o[:, 0] - f[:, 0]).max() < 1e-12

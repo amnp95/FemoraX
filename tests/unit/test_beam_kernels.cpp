@@ -2154,6 +2154,85 @@ TEST(BeamKernels, TrussBraceFollowsTheHostRecurrence) {
   }
 }
 
+// Nodal loads (schema 1.8: the Plain pattern with a Linear series): the elastic cantilever under
+// a tip force in x and a tip moment about x (torsion), applied in four LoadControl steps, has the
+// Euler-Bernoulli tip deflection P L^3 / (3 E Iy), the rotation P L^2 / (2 E Iy) and the twist
+// T L / (G J) at every load level (the displacement beam is exact for end loads); a load on a
+// fixed DOF changes nothing; after loadConst and setTime 0 the load is held, so a Newmark stage
+// without excitation stays at the static solution (released, the Linear series would give no
+// load at t = 0 and the beam would swing through zero).
+TEST(BeamKernels, NodalLoadsOnACantilever) {
+  Model m = cantilever(0);
+  const double P = 1000.0, T = 300.0;
+  m.simple_series.push_back({5, true, 2.0, {}});  // Linear, factor 2
+  femorax::io::PlainPattern pl;
+  pl.tag = 9;
+  pl.series = 5;
+  pl.factor = 0.5;  // times the series' 2: the load factor is the time
+  pl.node = {1 + kElems, 1 + kElems, 1};
+  pl.dof = {1, 6, 2};  // the tip's x force and twist; a load on the fixed base
+  pl.value = {P, T, 5.0e6};
+  m.plain_patterns.push_back(pl);
+  femorax::io::NodeRecorder nr;
+  nr.file = temp_file("nodal_loads.txt");
+  nr.response = femorax::io::NodeResponse::Disp;
+  nr.time = true;
+  nr.precision = 17;
+  nr.nodes = {1 + kElems};
+  nr.dofs = {1, 2, 3, 4, 5, 6};
+  m.recorders.push_back({"d", nr, {}});
+  m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
+  m.process.push_back({"1", "", femorax::io::PatternStep{9}});
+  femorax::io::AnalysisStep st;
+  st.name = "push";
+  st.type = femorax::io::AnalysisType::Static;
+  st.num_steps = 4;
+  st.integrator = femorax::io::Integrator::LoadControl;
+  st.load_increment = 0.25;
+  st.algorithm = femorax::io::Algorithm::Newton;
+  st.numberer = "Plain";
+  st.system = "BandGeneral";
+  st.test_type = femorax::io::TestType::NormDispIncr;
+  st.test_tol = 1e-14;
+  st.test_max_iter = 10;
+  m.process.push_back({"2", "", st});
+  m.process.push_back({"3", "", femorax::io::LoadConstStep{}});
+  m.process.push_back({"4", "", femorax::io::SetTimeStep{0.0}});
+  femorax::io::AnalysisStep dyn;
+  dyn.name = "hold";
+  dyn.type = femorax::io::AnalysisType::Transient;
+  dyn.dt = 1e-3;
+  dyn.num_steps = 20;
+  dyn.integrator = femorax::io::Integrator::Newmark;
+  dyn.gamma = 0.5;
+  dyn.beta = 0.25;
+  dyn.algorithm = femorax::io::Algorithm::Newton;
+  dyn.numberer = "Plain";
+  dyn.system = "BandGeneral";
+  dyn.test_type = femorax::io::TestType::NormDispIncr;
+  dyn.test_tol = 1e-14;
+  dyn.test_max_iter = 10;
+  m.process.push_back({"5", "", dyn});
+  femorax::exec::RunOptions o;
+  o.verbose = false;
+  femorax::exec::run_model(m, o);
+  const auto rows = read_rows(nr.file);
+  ASSERT_EQ(rows.size(), 24u);
+  const double ux = P * kH * kH * kH / (3.0 * E * Iy), ry = P * kH * kH / (2.0 * E * Iy), rz = T * kH / (G * J);
+  double worst = 0.0, hold = 0.0;
+  for (std::size_t k = 0; k < rows.size(); ++k) {
+    const double lambda = k < 4 ? 0.25 * static_cast<double>(k + 1) : 1.0;
+    const auto& r = rows[k];
+    const double d = std::max({std::abs(r[1] - lambda * ux) / ux, std::abs(std::abs(r[5]) - lambda * ry) / ry,
+                               std::abs(r[6] - lambda * rz) / rz, std::abs(r[2]) / ux, std::abs(r[3]) / ux});
+    (k < 4 ? worst : hold) = std::max(k < 4 ? worst : hold, d);
+  }
+  std::printf("[ nodal loads on the cantilever: the tip within %.2e of Euler-Bernoulli over four load levels; held "
+              "by loadConst through 20 Newmark steps within %.2e ]\n", worst, hold);
+  EXPECT_LE(worst, 1e-9);
+  EXPECT_LE(hold, 1e-9);
+}
+
 // A fiber section beyond the largest size class, or with more uniaxial materials than a section
 // holds, is refused with a message (docs/design.md, "Fiber sections and uniaxial materials").
 TEST(BeamKernels, FiberSectionLimitsAreRefused) {

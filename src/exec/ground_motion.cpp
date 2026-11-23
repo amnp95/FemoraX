@@ -95,7 +95,40 @@ GroundMotions::GroundMotions(const io::Model& m) {
   }
 }
 
+void GroundMotions::set_plain_loads(const io::Model& m, const std::vector<std::vector<double>>& loads) {
+  for (std::size_t k = 0; k < m.plain_patterns.size(); ++k) {
+    const auto& p = m.plain_patterns[k];
+    Plain pl{p.tag, false, 1.0, p.factor, upload("plain_load", loads[k])};
+    for (const auto& c : m.simple_series)
+      if (c.tag == p.series) {
+        pl.linear = c.linear;
+        pl.series_factor = c.factor;
+      }
+    plain_.push_back(pl);
+  }
+}
+
+double GroundMotions::plain_factor(std::size_t k, double t) const {
+  const Plain& p = plain_[static_cast<std::size_t>(active_plain_[k])];
+  if (p.constant) return p.held;
+  return p.fact * p.series_factor * (p.linear ? t : 1.0);
+}
+
+void GroundMotions::load_const(double t) {
+  for (std::size_t k = 0; k < active_plain_.size(); ++k) {
+    Plain& p = plain_[static_cast<std::size_t>(active_plain_[k])];
+    if (p.constant) continue;
+    p.held = plain_factor(k, t);
+    p.constant = true;
+  }
+}
+
 bool GroundMotions::activate(std::int32_t tag) {
+  for (std::size_t i = 0; i < plain_.size(); ++i)
+    if (plain_[i].tag == tag) {
+      active_plain_.push_back(static_cast<int>(i));
+      return true;
+    }
   for (std::size_t i = 0; i < patterns_.size(); ++i) {
     if (patterns_[i].tag != tag) continue;
     active_.push_back(static_cast<int>(i));
@@ -148,6 +181,14 @@ void GroundMotions::evaluate(double t) {
 
 void GroundMotions::apply_drm(double t, const Kokkos::View<double*, Space>& f) const {
   for (auto* d : drm_) d->apply(t, f);
+  for (std::size_t k = 0; k < active_plain_.size(); ++k) {
+    const double lambda = plain_factor(k, t);
+    if (lambda == 0.0) continue;
+    const auto load = plain_[static_cast<std::size_t>(active_plain_[k])].load;
+    Kokkos::parallel_for(
+        "plain_load", Kokkos::RangePolicy<Space>(0, load.extent(0)),
+        KOKKOS_LAMBDA(const std::size_t q) { f(q) -= lambda * load(q); });
+  }
 }
 
 void GroundMotions::commit_drm() const {

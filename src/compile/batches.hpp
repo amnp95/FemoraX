@@ -85,6 +85,10 @@ struct Compiled {
   std::vector<std::int8_t> eq_dof;  // [num_slots]: the nodal DOF (0-based) of each equation and slot
   std::vector<Batch> batches;
   std::vector<double> lumped_mass;  // [num_equations]: element lumped mass + nodal mass
+  // The Plain patterns' reference loads, one vector per io::Model::plain_patterns entry
+  // ([num_equations] each): a load on a fixed DOF dropped, one on a constrained DOF on its
+  // retained equations with the constraint's weights (T^T P, OpenSees' Transformation handler).
+  std::vector<std::vector<double>> plain_loads;
   // [num_equations]: sum over elements of alphaM_e * lumped mass (mass-proportional
   // damping coefficient per equation, for CentralDifference's diagonal system).
   std::vector<double> lumped_alpha_mass;

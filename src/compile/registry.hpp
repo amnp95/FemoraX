@@ -77,8 +77,9 @@ struct ElasticSection3dEntry {
 // `section Fiber` (3D) in size classes: the batch of a section is the smallest class that holds
 // its fibers (docs/design.md, "Fiber sections and uniaxial materials"). Another class is one more
 // line in Materials below (and one more instantiation of every beam kernel).
-inline constexpr int kFiberClasses[] = {32, 128};
-static_assert(kFiberClasses[1] == io::kMaxFibers && kFiberMaterials == io::kMaxFiberMaterials);
+inline constexpr int kFiberClasses[] = {32, 128, 256};
+static_assert(kFiberClasses[2] == io::kMaxFibers && kFiberClasses[1] == io::kMaxCompositeFibers &&
+              kFiberMaterials == io::kMaxFiberMaterials);
 static_assert(kUniaxialMaxParam == io::kUniaxialParams && kUniaxialTypes == io::kUniaxialTypes);
 template <int NF>
 struct FiberSection3dEntry {
@@ -397,7 +398,7 @@ struct UniformDampedEntry {
 template <class M>
 inline constexpr bool is_damped_entry = requires { M::filters; };
 
-using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSection3dEntry<32>, FiberSection3dEntry<128>, 
+using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSection3dEntry<32>, FiberSection3dEntry<128>, FiberSection3dEntry<256>,
                            SectionAggregatorEntry<ElasticSection3dEntry, SectionResponse::VY, SectionResponse::VZ>,
                            SectionAggregatorEntry<FiberSection3dEntry<32>, SectionResponse::VY, SectionResponse::VZ>,
                            SectionAggregatorEntry<FiberSection3dEntry<128>, SectionResponse::VY, SectionResponse::VZ>,

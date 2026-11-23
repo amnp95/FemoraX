@@ -286,6 +286,46 @@ def m_truss_mixed_ndf(f):
     g.create_dataset("connectivity", data=np.array([[f["nodes"]["tags"][0], 9001]], dtype=np.int32))
 
 
+def m_plain(version=None, series_type="Constant", series=None, pattern=None, node=None, dof=(3, 1), value=(-10.0, 2.5),
+            drop=None, series_tag="7", ts=7, activate=True):
+    """Nodal loads (schema 1.8): /time_series/7 (Constant or Linear) and /patterns/9 of type Plain
+    loading the first two nodes, activated by a process step put first. `series`, `pattern`:
+    attribute changes; `drop`: a dataset of the pattern to leave out."""
+    def m(f):
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+        tg = f.require_group("time_series").create_group(series_tag)
+        tg.attrs["type"] = series_type
+        if series_type == "Path":
+            tg.attrs["dt"] = np.float64(0.1)
+            tg.create_dataset("values", data=np.array([0.0, 1.0, 0.0]))
+        for k, v in (series or {}).items():
+            tg.attrs[k] = v
+        g = f.require_group("patterns").create_group("9")
+        g.attrs["type"] = "Plain"
+        g.attrs["time_series"] = np.int32(ts)
+        for k, v in (pattern or {}).items():
+            if v is None:
+                del g.attrs[k]
+            else:
+                g.attrs[k] = v
+        tags = f["nodes"]["tags"][...]
+        data = {"node": np.array(node if node is not None else [tags[0], tags[1]], dtype=np.int32),
+                "dof": np.array(dof, dtype=np.int32), "value": np.array(value, dtype=np.float64)}
+        for k, v in data.items():
+            if k != drop:
+                g.create_dataset(k, data=v)
+        if activate:
+            names = sorted(f["process"])
+            for name in reversed(names):  # make room at the front
+                f["process"].move(name, f"{int(name) + 1:06d}")
+            st = f["process"].create_group(f"{int(names[0]):06d}")
+            st.attrs["kind"] = "pattern"
+            st.attrs["tag"] = np.int32(9)
+
+    return m
+
+
 def m_minimal(f):
     for name in ("constraints", "damping", "time_series", "patterns", "recorders"):
         del f[name]
@@ -886,7 +926,22 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 8)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 9)),
+    # schema 1.8: nodal loads (the Plain pattern; Constant and Linear time series)
+    ("plain_pattern", "implicit", "valid", "", m_plain()),
+    ("plain_pattern_linear", "implicit", "valid", "",
+     m_plain(series_type="Linear", series={"factor": np.float64(2.0)}, pattern={"factor": np.float64(0.5)})),
+    ("plain_pattern_explicit", "explicit", "valid", "", m_plain()),
+    ("plain_pattern_in_1_7_file", "implicit", "invalid", "was added in schema 1.8", m_plain(version=[1, 7])),
+    ("plain_pattern_no_series", "implicit", "invalid", "time_series", m_plain(pattern={"time_series": None})),
+    ("plain_pattern_unknown_series", "implicit", "invalid", "time series 8 does not exist", m_plain(ts=8)),
+    ("plain_pattern_path_series", "implicit", "unsupported", "a Plain pattern with the Path time series",
+     m_plain(series_type="Path")),
+    ("plain_pattern_no_value", "implicit", "invalid", "value", m_plain(drop="value")),
+    ("plain_pattern_lengths_differ", "implicit", "invalid", "must have the same length", m_plain(dof=(3,))),
+    ("plain_pattern_unknown_node", "implicit", "invalid", "node", m_plain(node=[987654, 987655])),
+    ("plain_pattern_dof_4", "implicit", "invalid", "is out of range (1 to 3)", m_plain(dof=(4, 1))),
+    ("plain_pattern_value_nan", "implicit", "invalid", "value", m_plain(value=(float("nan"), 1.0))),
     # schema 1.7: the element type trussSection
     ("truss_section", "explicit", "valid", "", m_truss()),
     ("truss_section_options", "implicit", "valid", "",
@@ -989,8 +1044,8 @@ CASES = [
      m_fiber(fibers=[[0.0, 0.0, 0.0]], fiber_materials=[3])),
     ("fiber_section_unknown_material", "explicit", "invalid", "which /materials/uniaxial does not have",
      m_fiber(fiber_materials=[3, 3, 3, 3, 3, 3, 4, 9])),
-    ("fiber_section_too_many_fibers", "explicit", "unsupported", "at most 128 per section",
-     m_fiber(fibers=[[0.001 * k, 0.0, 0.01] for k in range(129)], fiber_materials=[3] * 129)),
+    ("fiber_section_too_many_fibers", "explicit", "unsupported", "at most 256 per section",
+     m_fiber(fibers=[[0.001 * k, 0.0, 0.01] for k in range(257)], fiber_materials=[3] * 257)),
     ("fiber_section_too_many_materials", "explicit", "unsupported", "at most 4 per section",
      m_fiber(extra_uniaxial={"6": {"type": "Elastic", "E": 1.0e8}, "7": {"type": "Elastic", "E": 3.0e8}},
              fiber_materials=[3, 4, 5, 6, 7, 3, 3, 3])),
@@ -1175,10 +1230,10 @@ CASES = [
     ("embedded_node_beam_host", "explicit", "unsupported", "the host must be an 8-node brick",
      lambda f: (m_beam()(f), m_constraint("embedded", host=[9001])(f))),
     ("modal_damping", "explicit", "unsupported", 'damping type "modal"', m_modal),
-    ("linear_series", "explicit", "unsupported", 'time series type "Linear"',
-     m_set_attr("time_series/1", "type", "Linear")),
-    ("plain_pattern", "explicit", "unsupported", 'pattern type "Plain"',
-     m_set_attr("patterns/2", "type", "Plain")),
+    ("trig_series", "explicit", "unsupported", 'time series type "Trig"',
+     m_set_attr("time_series/1", "type", "Trig")),
+    ("multiple_support_pattern", "explicit", "unsupported", 'pattern type "MultipleSupport"',
+     m_set_attr("patterns/2", "type", "MultipleSupport")),
     ("node_response", "explicit", "unsupported", 'Node recorder response "reaction"',
      m_set_attr("recorders/surface_accel", "response", "reaction")),
     ("vtkhdf_region", "explicit", "unsupported", "VTKHDF recorder -region", m_vtkhdf_region),

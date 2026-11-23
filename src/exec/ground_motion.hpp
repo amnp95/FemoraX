@@ -40,8 +40,18 @@ class GroundMotions {
   // Initial velocities (vel0) of the active patterns, host side.
   std::vector<std::pair<int, double>> initial_velocities() const;
 
-  // Active H5DRM patterns (exec/drm_load.hpp, owned elsewhere): apply_drm subtracts their
-  // forces at time t from f, where the integrator applies loads.
+  // The Plain patterns' nodal loads (schema 1.8): their reference load vectors from the compile
+  // step ([num_equations] each, in the model's plain_patterns order). activate() takes their tags
+  // too. load_const(t) holds every active one at its load factor of time t from then on
+  // (OpenSees' loadConst).
+  void set_plain_loads(const io::Model& model, const std::vector<std::vector<double>>& loads);
+  void load_const(double t);
+  // The load factor of active Plain pattern k at time t: fact x series(t), or its held value.
+  double plain_factor(std::size_t k, double t) const;
+
+  // External loads: apply_drm subtracts the active H5DRM patterns' forces (exec/drm_load.hpp,
+  // owned elsewhere) and the active Plain patterns' nodal loads at time t from f, where the
+  // integrator applies loads.
   void activate_drm(DrmLoad* d) { drm_.push_back(d); }
   void apply_drm(double t, const Kokkos::View<double*, Space>& f) const;
   // With the model's commit (the DRM elements' own states).
@@ -68,6 +78,16 @@ class GroundMotions {
   Kokkos::View<int*, Space> dof_;
   Kokkos::View<int*, Space> time_loc_;  // PathTimeSeries::currentTimeLoc, per active pattern
   std::vector<DrmLoad*> drm_;
+  struct Plain {
+    std::int32_t tag;
+    bool linear;
+    double series_factor, fact;
+    Kokkos::View<double*, Space> load;  // [num_equations]
+    bool constant = false;
+    double held = 0.0;
+  };
+  std::vector<Plain> plain_;
+  std::vector<int> active_plain_;  // indices into plain_
 };
 
 }  // namespace femorax::exec

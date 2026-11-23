@@ -42,7 +42,10 @@ several partitions are kept once (their coordinates must agree). Recognised:
   region tag -ele ... -rayleigh alphaM betaK betaKinit betaKcomm    (inside eval "...")
   damping Uniform tag ratio freq1 freq2 [-activateTime Ta] [-deactivateTime Td] [-fact ts]
   region tag -ele ... -damp dampingTag                               (inside eval "...")
-  timeSeries Path tag -filePath f -fileTime f -factor x
+  timeSeries Path tag -filePath f -fileTime f -factor x | -values {..} -time {..} | -dt dt
+  timeSeries Constant|Linear tag [-factor f]; pattern Plain tag ts [-fact f] { load ... };
+  loadConst [-time t]                                                (schema 1.8)
+  rayleigh aM bK bK0 bKc (the global command: a region of every element)
   pattern UniformExcitation tag dof -accel series
   pattern H5DRM tag "file" factor crdScale distanceTolerance doTransform T00..T22 x0 x1 x2
   recorder vtkhdf file -dT dt responses...
@@ -350,6 +353,9 @@ def convert(tcl: Path) -> dict:
     drm = None
     series = None
     pattern = None
+    simple_series: dict[int, tuple[str, float]] = {}     # tag -> (Constant | Linear, factor), schema 1.8
+    plain_patterns: dict[int, dict] = {}                 # tag -> series, factor, rows (schema 1.8)
+    global_rayleigh: list[list[float]] = []              # `rayleigh aM bK bK0 bKc`: every element
     recorder = None
     process: list[tuple[str, dict, dict]] = []
     node_recorders: dict[str, tuple] = {}
@@ -357,6 +363,10 @@ def convert(tcl: Path) -> dict:
     i = 0
     while i < len(lines):
         s = lines[i].split(";")[0].strip()
+        # Femora's one-line guards, `if {($pid == 0)} { command }`: the command itself.
+        g1 = re.match(r"if \{\(?\$pid == \d+\)?\} \{ (.*) \}$", s)
+        if g1:
+            s = g1.group(1).strip()
         tok = s.split()
         # Femora's helper procedures (getFemoraMax): skipped whole.
         if s.startswith("proc getFemoraMax"):
@@ -533,11 +543,62 @@ def convert(tcl: Path) -> dict:
             if not m:
                 raise Unsupported(s)
             uniform_regions.append(([int(x) for x in m.group(2).split()], int(m.group(3))))
+        elif head == "eval" and "region" in s and "-rayleigh" not in s:
+            # A region of elements without damping (Femora's recorder regions): nothing to convert.
+            if not re.search(r"region (\d+) -ele ([\d ]+)\"", s):
+                raise Unsupported(s)
         elif head == "eval" and "region" in s:
             m = re.search(r"region (\d+) -ele ([\d ]+) -rayleigh ([^\"]+)\"", s)
             if not m:
                 raise Unsupported(s)
             regions.append(([int(x) for x in m.group(2).split()], [float(x) for x in m.group(3).split()]))
+        elif head == "rayleigh" and len(tok) == 5:
+            # The global command: every element (and, through them, every nodal mass) from here on.
+            # FemoraX's regions hold for the whole run; static stages have no velocity, so a
+            # gravity stage before the command is unaffected.
+            global_rayleigh.append([float(x) for x in tok[1:5]])
+        elif head == "loadConst":
+            a = {}
+            if len(tok) == 3 and tok[1] == "-time":
+                a["time"] = w.f64(float(tok[2]))
+            elif len(tok) != 1:
+                raise Unsupported(s)
+            process.append(("load_const", a, {}))
+        elif head == "timeSeries" and tok[1] in ("Constant", "Linear"):
+            o = dict(zip(tok[3::2], tok[4::2]))
+            if set(o) - {"-factor"}:
+                raise Unsupported(s)
+            simple_series[int(tok[2])] = (tok[1], float(o.get("-factor", 1.0)))
+        elif head == "timeSeries" and tok[1] == "Path" and "-values" in tok:
+            # timeSeries Path tag -values {v ...} -time {t ...} | -dt dt [-factor f]
+            if series is not None:
+                raise Unsupported(s)
+            lists = dict(re.findall(r"-(values|time) \{([^}]*)\}", s))
+            rest = re.sub(r"-(values|time) \{[^}]*\}", "", s).split()[3:]
+            o = dict(zip(rest[0::2], rest[1::2]))
+            if set(o) - {"-factor", "-dt"} or "values" not in lists or ("time" in lists) == ("-dt" in o):
+                raise Unsupported(s[:200])
+            vals = np.array([float(x) for x in lists["values"].split()])
+            times = (np.array([float(x) for x in lists["time"].split()]) if "time" in lists
+                     else float(o["-dt"]) * np.arange(len(vals)))
+            series = (int(tok[2]), times, vals, float(o.get("-factor", 1.0)))
+        elif head == "pattern" and tok[1] == "Plain":
+            # pattern Plain tag tsTag [-fact f] { load node v1 v2 ... } (schema 1.8)
+            if tok[-1] != "{" or len(tok) not in (5, 7) or (len(tok) == 7 and tok[4] != "-fact"):
+                raise Unsupported(s)
+            rows = []
+            i += 1
+            while lines[i].split(";")[0].strip() != "}":
+                ls = lines[i].split(";")[0].strip()
+                g2 = re.match(r"if \{\(?\$pid == \d+\)?\} \{ (.*) \}$", ls)
+                lt = (g2.group(1) if g2 else ls).split()
+                if not lt or lt[0] != "load":
+                    raise Unsupported("in pattern Plain: " + ls)
+                rows += [(int(lt[1]), d, float(v)) for d, v in enumerate(lt[2:], start=1) if float(v) != 0.0]
+                i += 1
+            plain_patterns[int(tok[2])] = {"series": int(tok[3]), "factor": float(tok[5]) if len(tok) == 7 else 1.0,
+                                           "rows": rows}
+            process.append(("pattern", {"tag": w.i32(int(tok[2]))}, {}))
         elif head == "timeSeries":
             if tok[1] != "Path" or series is not None:
                 raise Unsupported(s)
@@ -583,6 +644,8 @@ def convert(tcl: Path) -> dict:
                 process.append(("update_material_stage", {"stage": stage}, {"materials": [mat]}))
         elif head == "setTime":
             process.append(("set_time", {"time": w.f64(float(tok[1]))}, {}))
+        elif s in ("remove recorders", "record"):
+            pass  # the end of a recording: FemoraX's recorders close with the run
         elif head in ("wipe", "model", "if", "}", "exit", "wipeAnalysis", "puts", "flush") or head.startswith("set"):
             pass
         else:
@@ -591,7 +654,7 @@ def convert(tcl: Path) -> dict:
     return dict(materials=materials, nodes=[(t, *x) for t, x in nodes.items()], node_ndf=node_ndf, sections=sections, fiber_sections=fiber_sections, composite_sections=composite_sections, uniaxial=uniaxial,
                 transfs=transfs, beams=beams, trusses=trusses, masses=masses, elements=elements, ties=ties,
                 rigid_links=rigid_links, diaphragms=diaphragms, embedded=embedded,
-                fixes=fixes, node_fixes=node_fixes, regions=regions, uniform_defs=uniform_defs, uniform_regions=uniform_regions, series=series, pattern=pattern, drm=drm, recorder=recorder,
+                fixes=fixes, node_fixes=node_fixes, regions=regions, global_rayleigh=global_rayleigh, simple_series=simple_series, plain_patterns=plain_patterns, uniform_defs=uniform_defs, uniform_regions=uniform_regions, series=series, pattern=pattern, drm=drm, recorder=recorder,
                 node_recorders=node_recorders, process=process)
 
 
@@ -740,11 +803,21 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
                 out[k] = v
         return out
 
+    all_elements = sorted([e[0] for e in m["elements"]] + [b[0] for b in m["beams"]] + [t[0] for t in m["trusses"]])
+    for ray in m["global_rayleigh"]:
+        m["regions"].append((all_elements, ray))
     series_groups, patterns = {}, {}
     if m["series"] is not None:
         stag, times, vals, factor = m["series"]
         series_groups[str(stag)] = w.node(attrs={"type": "Path", "factor": w.f64(factor)},
                                           data={"time": w.f64(times), "values": w.f64(vals)})
+    for stag, (stype, sfactor) in sorted(m["simple_series"].items()):
+        series_groups[str(stag)] = w.node(attrs={"type": stype, "factor": w.f64(sfactor)})
+    for ptag, pl in sorted(m["plain_patterns"].items()):
+        patterns[str(ptag)] = w.node(
+            attrs={"type": "Plain", "time_series": w.i32(pl["series"]), "factor": w.f64(pl["factor"])},
+            data={"node": w.i32([r[0] for r in pl["rows"]]), "dof": w.i32([r[1] for r in pl["rows"]]),
+                  "value": w.f64([r[2] for r in pl["rows"]])})
     if m["pattern"] is not None:
         ptag, pdof, pseries = m["pattern"]
         patterns[str(ptag)] = w.node(attrs={"type": "UniformExcitation", "dof": w.i32(pdof), "accel": w.i32(pseries)})

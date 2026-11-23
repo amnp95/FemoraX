@@ -11,6 +11,9 @@ braces), on the frame's 6-DOF nodes. A sin^2 base pulse in x, Newmark with Newto
 braced_elastic.tcl: the braces with an elastic section; half of them with their own mass (-rho)
 and two of those with -cMass.
 braced_steel.tcl: the braces with a fiber section of four Steel01 fibers; the pulse yields them.
+braced_gravity.tcl: braced_steel with a gravity stage first (schema 1.8): floor weights as nodal
+loads of a Plain pattern with a Linear series, four LoadControl steps, loadConst and setTime 0,
+then the same pulse. The recorders start before the gravity stage.
 The frame's members stay elastic and a truss has no element iteration, so the two programs
 should agree to rounding in both models.
 """
@@ -21,7 +24,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "force_beam_fram
 import make_frame as mf  # noqa: E402
 
 
-def braced(steel: bool, name: str, factor: float) -> str:
+GRAVITY = """pattern Plain 5 4 -fact 0.5 {{
+{loads}
+}}
+puts "Starting analysis : gravity"
+constraints Transformation
+numberer Plain
+system BandGeneral
+test NormDispIncr 1e-12 30
+algorithm Newton
+integrator LoadControl 0.25 1 0.25 0.25
+analysis Static
+set FemoraAnalysisStep 0
+set FemoraAnalysisTotal 4
+while {{$FemoraAnalysisStep < $FemoraAnalysisTotal}} {{
+	set Ok [analyze 1]
+	if {{$Ok != 0}} {{
+		error "analysis failed"
+	}}
+	incr FemoraAnalysisStep
+}}
+wipeAnalysis
+loadConst
+setTime 0"""
+
+
+def braced(steel: bool, name: str, factor: float, gravity: bool = False) -> str:
     a, b, h = 6.0, 4.0, 3.2
     xy = [(0.0, 0.0), (a, 0.0), (a, b), (0.0, b)]
     node = lambda c, k: 10 * (c + 1) + k  # column line c (0..3), level k (0 base, 1, 2)
@@ -67,10 +95,24 @@ def braced(steel: bool, name: str, factor: float) -> str:
         for c, f in enumerate((1.0, 1.6, 0.7, 1.2)):
             m = m0 * f
             L.append(f"mass {node(c, k)} {m} {m} {m} {0.02 * m} {0.02 * m} {0.03 * m}")
-    L.append(f"timeSeries Path 1 -filePath accel.txt -fileTime time.txt -factor {factor}")
-    L.append("pattern UniformExcitation 2 1 -accel 1")
+    shaking = [f"timeSeries Path 1 -filePath accel.txt -fileTime time.txt -factor {factor}",
+               "pattern UniformExcitation 2 1 -accel 1"]
+    if not gravity:
+        L += shaking
     L.append(f"recorder Node -file opensees_{name}_floor1.txt -precision 16 -time -node {node(1, 1)} -dof 1 2 3 4 5 6 disp")
     L.append(f"recorder Node -file opensees_{name}_floor2.txt -precision 16 -time -node {node(2, 2)} -dof 1 2 3 4 5 6 disp")
+    if gravity:
+        # Floor weights as nodal loads (a Linear series with factor 2 and -fact 0.5: the load
+        # factor is LoadControl's), with a horizontal part so the braces carry load; four steps,
+        # then loadConst and setTime 0, as Femora writes a gravity stage.
+        L.append("timeSeries Linear 4 -factor 2.0")
+        loads = []
+        for k, m0 in ((1, 8.0), (2, 6.0)):
+            for c, f in enumerate((1.0, 1.6, 0.7, 1.2)):
+                w = 9.81 * m0 * f
+                loads.append(f"\tload {node(c, k)} {0.2 * w} 0.0 {-w} 0.0 0.0 0.0")
+        L += GRAVITY.format(loads="\n".join(loads)).splitlines()
+        L += shaking
     L += mf.ANALYSIS.format(T=0.3, dt=0.001).splitlines()
     L.append("exit")
     return "\n".join(L) + "\n"
@@ -82,6 +124,7 @@ def main() -> None:
     mf.motion(out)
     (out / "braced_elastic.tcl").write_text(braced(False, "bel", 3.0))
     (out / "braced_steel.tcl").write_text(braced(True, "bst", 90.0))
+    (out / "braced_gravity.tcl").write_text(braced(True, "bgr", 90.0, gravity=True))
 
 
 if __name__ == "__main__":

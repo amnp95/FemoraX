@@ -1791,6 +1791,33 @@ SteelConcentricallyBracedFrame3D example (its export runs: 200 force beams, 40 b
 sections, 80 diaphragm ties): the earthquake stage first (the converter must map the global
 `rayleigh` command), then its gravity stage with nodal loads (schema 1.8, approved: the pattern
 type `Plain` with `node`, `dof`, `value` rows and the time-series types `Constant` and `Linear`).
+Nodal loads done (2026-11-22, Lonestar6; schema 1.8 approved by the user with the text as
+proposed): `/patterns/<tag>` of type `Plain` (`time_series`, optional `factor`, rows `node`,
+`dof`, `value` as `/mass`) and the time-series types `Constant` and `Linear`
+(`schema/v0/README.md` 3.8, 3.9); the reader (1.8; 1.0 to 1.7 still read) and 12 fixtures. The
+compile step contracts each pattern's loads onto the equations (`Compiled::plain_loads`: a fixed
+DOF dropped, a constrained DOF through its row's weights, T^T P); `GroundMotions` holds them on
+the device and subtracts `factor x series(t) x P` from the force wherever the DRM forces are
+applied (every implicit attempt, both explicit schemes), and `load_const` holds each active
+pattern at its factor of that moment. A Plain pattern with a Path series is refused for now.
+Tests: `BeamKernels.NodalLoadsOnACantilever` (a tip force and a twisting moment in four
+LoadControl steps: Euler-Bernoulli's deflection, rotation and twist within 5.8e-16 at every load
+level; a load on a fixed DOF changes nothing; held by loadConst through 20 Newmark steps within
+7.2e-16); `system.braced_frame_vs_stored_opensees` gained a third model, the yielding braced frame
+after a gravity stage (floor weights with a horizontal part, a Linear series, four LoadControl
+steps, loadConst, setTime 0), within 2.6e-15 of OpenSees.
+The fiber class 256 (2026-11-22): Femora's AISC W shapes have 160 fibers per section (two
+flanges of 12 x 4 and a web), above the class 128: `FiberSection3dEntry<256>` (20 material entries,
+the limit of the kernels' generated translation units), `io::kMaxFibers` 256; inside an Aggregator
+or a Parallel section the limit stays 128 (`io::kMaxCompositeFibers`). Its GPU build and check are
+owed (set up on a CPU node).
+The converter for Femora's frame (2026-11-22): several time series (`Constant`, `Linear`, a Path
+with `-values {..} -time {..}`), `pattern Plain` with Femora's one-line guards
+(`if {($pid == 0)} { load ... }`), `loadConst`, the global `rayleigh` command (a region of every
+element), regions without damping (ignored), `remove recorders`. With these Femora's
+SteelConcentricallyBracedFrame3D example (earthquake, nonlinear) converts and validates; its
+recorder's member-end forces (`force3D`, `localForce3D`) are not supported yet, so it is converted
+with `--responses "disp accel"`.
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 

@@ -23,7 +23,7 @@ struct SchemaVersion {
 // with a minor version up to this one, and the 0.x files (up to 0.7) except their H5DRM
 // patterns: 1.0 changed what an H5DRM pattern means (the DRM file is read in its own frame,
 // with no flip of z; schema/v0/README.md).
-inline constexpr SchemaVersion reader_schema_version{1, 7};
+inline constexpr SchemaVersion reader_schema_version{1, 8};
 inline constexpr int last_v0_minor = 7;
 
 // Femora's own identifiers, kept for messages only (never used to resolve references).
@@ -96,7 +96,10 @@ struct UniaxialMaterial {
 // docs/design.md "Fiber sections and uniaxial materials" step 5, will name them by tag).
 // The largest fiber size class and the uniaxial parameter sets a section may hold (the registry
 // asserts both against the physics).
-inline constexpr int kMaxFibers = 128;
+inline constexpr int kMaxFibers = 256;
+// The largest Fiber section inside an Aggregator or a Parallel section (fewer size classes are
+// registered for those: each is one more instantiation of the beam kernels).
+inline constexpr int kMaxCompositeFibers = 128;
 inline constexpr int kMaxFiberMaterials = 4;
 struct FiberSection3dData {
   double GJ = 0.0;
@@ -254,6 +257,27 @@ struct PathSeries {
   Metadata meta;
 };
 
+// `timeSeries Constant tag [-factor f]` (value f) and `timeSeries Linear tag [-factor f]` (value
+// f t), schema 1.8: the series of Plain patterns.
+struct SimpleSeries {
+  std::int32_t tag = 0;
+  bool linear = false;
+  double factor = 1.0;
+  Metadata meta;
+};
+
+// `pattern Plain tag tsTag [-fact f] { load node v1 v2 ... }` (schema 1.8): nodal loads, one row
+// per loaded DOF as /mass. The applied force is factor x series(t) x value; `load_const` holds
+// it at its value of that moment (OpenSees' loadConst).
+struct PlainPattern {
+  std::int32_t tag = 0;
+  std::int32_t series = 0;  // a SimpleSeries tag
+  double factor = 1.0;
+  std::vector<std::int32_t> node, dof;  // dof 1-based
+  std::vector<double> value;
+  Metadata meta;
+};
+
 struct UniformExcitation {
   std::int32_t tag = 0;
   std::int32_t dof = 1;     // 1-based direction
@@ -392,7 +416,9 @@ struct Model {
   std::vector<RayleighRegion> rayleigh;
   std::vector<UniformDampingRegion> uniform;  // the last region of an element wins
   std::vector<PathSeries> time_series;
+  std::vector<SimpleSeries> simple_series;  // schema 1.8
   std::vector<UniformExcitation> patterns;
+  std::vector<PlainPattern> plain_patterns;  // schema 1.8
   std::vector<H5DrmPattern> drm_patterns;  // schema 0.6
   std::vector<Recorder> recorders;
   std::vector<ProcessStep> process;

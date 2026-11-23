@@ -167,6 +167,14 @@ void require_1_7(const Model& m, const std::string& what) {
   }
 }
 
+// An item schema 1.8 added (the Plain pattern with nodal loads; Constant and Linear time series).
+void require_1_8(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 8)) {
+    invalid(what + " was added in schema 1.8, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
 // An item schema 1.2 added (rigid links, rigid diaphragms, embedded nodes).
 void require_1_2(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 2)) {
@@ -1076,7 +1084,19 @@ void read_time_series(Group& root, Model& m) {
     const std::int32_t tag = parse_tag(name, ts->path());
     Group g = ts->group(name);
     const std::string type = g.attr_string("type");
-    if (type != "Path") unsupported("time series type " + quoted(type) + " in " + g.path(), "Path");
+    if (type == "Constant" || type == "Linear") {
+      require_1_8(m, g.path() + " (type " + quoted(type) + ")");
+      SimpleSeries c;
+      c.tag = tag;
+      c.linear = type == "Linear";
+      c.factor = g.opt_attr_double("factor").value_or(1.0);
+      require_finite(c.factor, g.attr_item("factor"));
+      c.meta = read_meta(g);
+      g.finish();
+      m.simple_series.push_back(std::move(c));
+      continue;
+    }
+    if (type != "Path") unsupported("time series type " + quoted(type) + " in " + g.path(), "Path, Constant, Linear");
     PathSeries p;
     p.tag = tag;
     p.factor = g.opt_attr_double("factor").value_or(1.0);
@@ -1179,8 +1199,26 @@ void read_patterns(Group& root, Model& m, const std::string& model_file) {
       g.finish();
       continue;
     }
+    if (type == "Plain") {
+      require_1_8(m, g.path() + " (type \"Plain\")");
+      PlainPattern pl;
+      pl.tag = tag;
+      pl.series = g.attr_int("time_series");
+      pl.factor = g.opt_attr_double("factor").value_or(1.0);
+      require_finite(pl.factor, g.attr_item("factor"));
+      pl.node = g.dataset_int("node").data;
+      pl.dof = g.dataset_int("dof").data;
+      pl.value = g.dataset_double("value").data;
+      if (pl.node.size() != pl.dof.size() || pl.node.size() != pl.value.size())
+        invalid(g.path() + ": node, dof and value must have the same length");
+      require_finite(pl.value, g.item("value"));
+      pl.meta = read_meta(g);
+      g.finish();
+      m.plain_patterns.push_back(std::move(pl));
+      continue;
+    }
     if (type != "UniformExcitation") {
-      unsupported("pattern type " + quoted(type) + " in " + g.path(), "UniformExcitation, H5DRM");
+      unsupported("pattern type " + quoted(type) + " in " + g.path(), "UniformExcitation, H5DRM, Plain");
     }
     UniformExcitation u;
     u.tag = tag;
@@ -1747,6 +1785,30 @@ void validate(Model& m) {
         if (!element_tags.count(e)) invalid(where + ": element " + std::to_string(e) + " does not exist");
         if (!seen.insert(e).second) invalid(dup_message(where + ": element", e));
       }
+    }
+  }
+
+  std::unordered_set<std::int32_t> simple;
+  for (const auto& c : m.simple_series) {
+    if (series.count(c.tag) || !simple.insert(c.tag).second) invalid(dup_message("/time_series: time series", c.tag));
+  }
+  for (const auto& p : m.patterns)
+    if (simple.count(p.accel))
+      unsupported("a UniformExcitation with the Constant or Linear time series " + std::to_string(p.accel) +
+                      " in /patterns/" + std::to_string(p.tag),
+                  "a Path time series");
+  for (const auto& p : m.plain_patterns) {
+    const std::string where = "/patterns/" + std::to_string(p.tag);
+    patterns.insert(p.tag);
+    if (series.count(p.series))
+      unsupported("a Plain pattern with the Path time series " + std::to_string(p.series) + " in " + where,
+                  "Constant and Linear time series");
+    if (!simple.count(p.series)) invalid(where + ": time series " + std::to_string(p.series) + " does not exist");
+    for (std::size_t r = 0; r < p.node.size(); ++r) {
+      const int ndf = ndf_of(p.node[r], where + "/node");
+      if (p.dof[r] < 1 || p.dof[r] > ndf)
+        invalid(where + ": dof " + std::to_string(p.dof[r]) + " of node " + std::to_string(p.node[r]) +
+                " is out of range (1 to " + std::to_string(ndf) + ")");
     }
   }
 

@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.7
+# FemoraX model file, schema version 1.8
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4, 1.5, 1.6 and 1.7 approved 2026-11-22**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4, 1.5, 1.6, 1.7 and 1.8 approved 2026-11-22**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -63,6 +63,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.5 | uniaxial material types `"Steel02"`, `"Concrete01"`, `"ElasticPP"`, `"ENT"`, `"Hardening"` (section 3.3.3) |
 | 1.6 | section types `"Aggregator"` and `"Parallel"` (section 3.3.1) |
 | 1.7 | element type `"trussSection"`: an axial bar with a section (section 3.4.3) |
+| 1.8 | nodal loads: pattern type `"Plain"` (section 3.9) and the time-series types `"Constant"` and `"Linear"` (section 3.8) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -212,7 +213,7 @@ them: the same positions and areas, and the same order for agreement to the last
 | `fibers` | `[n, 3]` float64 | y, z and area of each fiber, in the section's fiber order; n >= 1, areas positive |
 | `fiber_materials` | `[n]` int32 | each fiber's uniaxial material: a tag of `/materials/uniaxial` |
 
-The schema sets no maximum; a build refuses what it cannot run (today: more than 128 fibers or
+The schema sets no maximum; a build refuses what it cannot run (today: more than 256 fibers or
 more than 4 different uniaxial materials in one section), with a message.
 
 An **aggregator section** *(1.6)*: `section Aggregator <tag> mat1 code1 mat2 code2 ... -section base`:
@@ -465,6 +466,11 @@ undamped: docs/deviations.md).
 OpenSees uses two classes here: `PathSeries` (uniform `dt`) and `PathTimeSeries` (`time`
 array). FemoraX ports both, with their interpolation and end-of-record behaviour.
 
+**Constant and Linear** *(1.8)*: `timeSeries Constant <tag> [-factor f]` (the value `f` at every
+time) and `timeSeries Linear <tag> [-factor f]` (the value `f t`): attr `type` = `"Constant"` or
+`"Linear"`, attr `factor` float64 *(optional, default 1)*, no datasets. They are the series of
+Plain patterns; a UniformExcitation needs a Path series.
+
 ### 3.9 `/patterns/<tag>` *(optional)*
 
 Defining a pattern here does not activate it; a `pattern` step in `/process` does, at that
@@ -481,6 +487,25 @@ point in the timeline (Femora's `process.add_step(pattern)`).
 Effective load `-M * r * factor * a_g(t)` through each element's mass, as OpenSees'
 `addInertiaLoadToUnbalance`, plus nodal masses from `/mass`. Responses are relative to the
 ground, as in OpenSees.
+
+**Plain** *(1.8)*: `pattern Plain <tag> <tsTag> [-fact f] { load <node> v1 v2 ... }`: nodal loads.
+
+| Item | Shape, type | Meaning |
+|---|---|---|
+| attr `type` | string | `"Plain"` |
+| attr `time_series` | int32 | a Constant or Linear time series (a Path series is unsupported for now) |
+| attr `factor` | float64 *(optional, default 1)* | `-fact` |
+| `node` | `[K]` int32 | the loaded node of each row |
+| `dof` | `[K]` int32 | its DOF, 1-based, within the node's `ndf` |
+| `value` | `[K]` float64 | the reference load at that DOF |
+
+One row per loaded DOF, the layout of `/mass`: a `load` command becomes one row per non-zero
+component; a DOF may appear more than once and the values add. The applied force is
+`factor x series(t) x value` (in a Static stage `t` is LoadControl's load factor). A `load_const`
+step holds every active Plain pattern at its load factor of that moment from then on, as
+OpenSees' `loadConst`. A load on a fixed DOF is ignored; a load on a constrained DOF acts on its
+retained DOFs with the constraint's weights (OpenSees' Transformation handler). Element loads
+(`eleLoad`) are not part of the schema yet.
 
 **H5DRM** *(since 0.6; its meaning changed in 1.0)*: `pattern H5DRM <tag> "<file>" <factor> <crdScale> <distanceTolerance>
 <doCoordinateTransformation> <T00> ... <T22> <x00> <x01> <x02>`, Femora's

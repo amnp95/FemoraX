@@ -113,9 +113,9 @@ void check_supported(const Model& m, const Capabilities& caps) {
       const auto* fb = ag->base ? std::get_if<FiberSection3dData>(&ag->base->data) : nullptr;
       if (!ag->base || !(std::holds_alternative<ElasticSection3dData>(ag->base->data) || fb))
         unsupported(where + ": its base section must be an Elastic or a Fiber section");
-      if (fb && fb->material.size() > static_cast<std::size_t>(kMaxFibers))
+      if (fb && fb->material.size() > static_cast<std::size_t>(kMaxCompositeFibers))
         unsupported(where + ": its Fiber base section has " + std::to_string(fb->material.size()) +
-                    " fibers: at most " + std::to_string(kMaxFibers) + " per section are supported");
+                    " fibers: at most " + std::to_string(kMaxCompositeFibers) + " are supported inside an Aggregator");
       if (fb && fb->materials.size() > static_cast<std::size_t>(kMaxFiberMaterials))
         unsupported(where + ": its Fiber base section uses " + std::to_string(fb->materials.size()) +
                     " uniaxial materials: at most " + std::to_string(kMaxFiberMaterials) + " per section are supported");
@@ -138,9 +138,9 @@ void check_supported(const Model& m, const Capabilities& caps) {
         elastic += std::holds_alternative<ElasticSection3dData>(part->data);
         if (const auto* fb = std::get_if<FiberSection3dData>(&part->data)) {
           ++fiber;
-          if (fb->material.size() > static_cast<std::size_t>(kMaxFibers) ||
+          if (fb->material.size() > static_cast<std::size_t>(kMaxCompositeFibers) ||
               fb->materials.size() > static_cast<std::size_t>(kMaxFiberMaterials))
-            unsupported(where + ": its Fiber section has more than " + std::to_string(kMaxFibers) + " fibers or " +
+            unsupported(where + ": its Fiber section has more than " + std::to_string(kMaxCompositeFibers) + " fibers or " +
                         std::to_string(kMaxFiberMaterials) + " uniaxial materials");
         }
       }

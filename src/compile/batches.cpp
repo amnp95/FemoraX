@@ -246,6 +246,23 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
         for (std::size_t a = 0; a < nn; ++a) node_region[grp.connectivity[e * nn + a]] = static_cast<std::int32_t>(r);
       }
   }
+  // Nodal loads of the Plain patterns (schema 1.8), contracted onto the equations.
+  for (const auto& p : m.plain_patterns) {
+    std::vector<double> P(static_cast<std::size_t>(n.num_equations), 0.0);
+    for (std::size_t r = 0; r < p.node.size(); ++r) {
+      const std::int32_t q = n.equation(internal_of_tag.at(p.node[r]), p.dof[r] - 1);
+      if (q < 0) continue;  // a fixed DOF takes no load
+      if (q < n.num_equations) {
+        P[static_cast<std::size_t>(q)] += p.value[r];
+      } else {
+        const auto k = static_cast<std::size_t>(q - n.num_equations);
+        for (std::int64_t t = n.con_start[k]; t < n.con_start[k + 1]; ++t)
+          P[static_cast<std::size_t>(n.con_eq[static_cast<std::size_t>(t)])] +=
+              n.con_weight[static_cast<std::size_t>(t)] * p.value[r];
+      }
+    }
+    c.plain_loads.push_back(std::move(P));
+  }
   for (std::size_t r = 0; r < m.mass.node.size(); ++r) {
     const std::int32_t q = n.equation(internal_of_tag.at(m.mass.node[r]), m.mass.dof[r] - 1);
     if (q >= 0) {

@@ -483,6 +483,7 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
   }
   Kokkos::deep_copy(u, 0.0);
   GroundMotions motions(model);
+  motions.set_plain_loads(model, c.plain_loads);
   std::vector<std::unique_ptr<DrmLoad>> drm;
   for (const auto& p : model.drm_patterns)
     drm.push_back(std::make_unique<DrmLoad>(p, c, force, opt.drm_window_samples));
@@ -547,8 +548,10 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
         for (std::size_t i = 0; i < model.materials.size(); ++i)
           if (model.materials[i].tag == tag) force.set_material_stage(static_cast<std::int32_t>(i), ms->stage);
     } else if (const auto* lc = std::get_if<io::LoadConstStep>(&step.step)) {
-      // loadConst [-time t]: the supported patterns (UniformExcitation) have no load
-      // factor to freeze; the body force is constant anyway. Only the time changes.
+      // loadConst [-time t]: UniformExcitation has no load factor to freeze and the body force
+      // is constant anyway; the Plain patterns' loads stay at their value of this moment (the
+      // time before -time). Then the time changes.
+      motions.load_const(time);
       if (lc->time) time = *lc->time;
     } else if (const auto* ia = std::get_if<io::AnalysisStep>(&step.step); ia && !io::is_explicit(ia->integrator)) {
       const auto* an = ia;

@@ -615,4 +615,27 @@ Not pushed: the nodes have no GitHub key; the user pushes from Stampede3.
   output (member-end forces), displacement control (its pushover variant).
 - Owed on the next GPU node: the GPU check of schema 1.7's reader work is not needed (no kernel
   change), but the end-of-node full check there should confirm it.
+- `e9fa682` the Lonestar6 setup, schema 1.7, the braced frame against OpenSees (2.6e-15).
+- The commit after it: nodal loads (schema 1.8), the fiber class 256, the converter for Femora's
+  frame (docs/design.md, "Truss", the last paragraphs). **Owed on the next GPU node:** the full
+  check there (the class 256 is a new kernel instantiation, and `plain_load` a new device loop).
+- Femora's braced-frame example: its Tcl and OpenSees' VTKHDF output (56 s serial on Lonestar6)
+  are in `/work/08189/amnp95/femorax_logs/cbf_reference/` (223 MB: not in the repository; a test
+  would store a few node histories extracted from it). Next: compare FemoraX's run of the
+  converted model with it (roof and floor displacements), elastic fibers first, then Steel01;
+  then modes (K and M assembled in a test against OpenSees' `eigen`), the pushover with load
+  control, beam output (member-end forces), and the remaining items of the structural list.
+- **Femora's braced frame in FemoraX (2026-11-23, Lonestar6, CPU):** the converted example
+  (schema 1.8, `--responses "disp accel"`) runs its gravity stage and 4,201 Newmark steps in
+  132 s on 16 threads (OpenSees: 56 s serial; 2.2 Newton and 64 GMRES iterations per step on 255
+  equations: the small-model direct solver would help here). Against OpenSees' run of Femora's
+  own Tcl it differs by 31 % of the peak: Femora writes the global `rayleigh a 0 0 0`, which in
+  OpenSees damps every node's mass, the five floor-mass nodes (250 t each, on no element)
+  included; the converter's region of every element damps the elements' nodes only. Shown by an
+  OpenSees run with `region -ele <all> -rayleigh a 0 0 0` in its place: FemoraX then agrees within
+  1.2e-7 of the peak displacement and 8.7e-6 of the peak acceleration over the whole run (below
+  1e-10 until the first yielding at step 447; after it the force beams' `-iter 10 1e-12`
+  tolerance, docs/deviations.md). **Asked the user (schema 1.9, not answered yet: they asked for a
+  simpler explanation):** an optional `nodes` dataset in `/damping/rayleigh/<index>` (OpenSees'
+  `region -node`; the global command = every element and every node).
 
