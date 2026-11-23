@@ -175,6 +175,14 @@ void require_1_8(const Model& m, const std::string& what) {
   }
 }
 
+// An item schema 1.9 added (the nodes of a Rayleigh region).
+void require_1_9(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 9)) {
+    invalid(what + " was added in schema 1.9, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
 // An item schema 1.2 added (rigid links, rigid diaphragms, embedded nodes).
 void require_1_2(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 2)) {
@@ -1033,6 +1041,10 @@ void read_damping(Group& root, Model& m) {
         require_finite(v, g.path() + " coefficients");
       }
       reg.elements = g.dataset_int("elements").data;
+      if (auto nodes = g.opt_dataset_int("nodes")) {
+        require_1_9(m, g.item("nodes"));
+        reg.nodes = std::move(nodes->data);
+      }
       reg.meta = read_meta(g);
       g.finish();
       m.rayleigh.push_back(std::move(reg));
@@ -1656,6 +1668,11 @@ void validate(Model& m) {
     std::map<std::pair<std::size_t, std::size_t>, std::size_t> overlaps;
     for (std::size_t r = 0; r < m.rayleigh.size(); ++r) {
       const std::string where = "/damping/rayleigh/" + m.rayleigh[r].id;
+      std::unordered_set<std::int32_t> region_nodes;
+      for (const auto node : m.rayleigh[r].nodes) {
+        ndf_of(node, where + "/nodes");
+        if (!region_nodes.insert(node).second) invalid(dup_message(where + "/nodes: node", node));
+      }
       std::unordered_set<std::int32_t> in_region;
       for (const auto e : m.rayleigh[r].elements) {
         if (!element_tags.count(e)) {
@@ -1686,7 +1703,7 @@ void validate(Model& m) {
     for (std::size_t g = 0; g < m.elements.size(); ++g)
       for (std::size_t e = 0; e < m.elements[g].size(); ++e) element_at[m.elements[g].tags[e]] = {g, e};
     std::map<std::int32_t, std::set<double>> alphas;
-    for (const auto& r : m.rayleigh)
+    for (const auto& r : m.rayleigh) {
       for (const auto tag : r.elements) {
         const auto [g, e] = element_at.at(tag);
         const auto& grp = m.elements[g];
@@ -1696,6 +1713,9 @@ void validate(Model& m) {
           if (mass_nodes.count(node)) alphas[node].insert(r.alphaM);
         }
       }
+      for (const auto node : r.nodes)
+        if (mass_nodes.count(node)) alphas[node].insert(r.alphaM);
+    }
     std::size_t count = 0;
     std::int32_t first = 0;
     double mass = 0.0;

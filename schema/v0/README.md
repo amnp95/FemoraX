@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.8
+# FemoraX model file, schema version 1.9
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4, 1.5, 1.6, 1.7 and 1.8 approved 2026-11-22**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -64,6 +64,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.6 | section types `"Aggregator"` and `"Parallel"` (section 3.3.1) |
 | 1.7 | element type `"trussSection"`: an axial bar with a section (section 3.4.3) |
 | 1.8 | nodal loads: pattern type `"Plain"` (section 3.9) and the time-series types `"Constant"` and `"Linear"` (section 3.8) |
+| 1.9 | optional `nodes` in a Rayleigh region: nodal masses damped on nodes that no element of the region touches (section 3.7) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -411,6 +412,7 @@ the other two. Femora's region tag and the damping's `user_name` may be kept as
 |---|---|---|
 | attr `alphaM`, `betaK`, `betaKinit`, `betaKcomm` | float64 | coefficients |
 | `elements` | `[M]` int32 | element tags in the region |
+| `nodes` | `[K]` int32 *(optional, 1.9)* | node tags whose nodal masses take the region's `alphaM` too (below) |
 
 Element damping force, as OpenSees `Element::getRayleighDampingForces`:
 `alphaM*M*v + (betaK*K_current + betaKinit*K_initial + betaKcomm*K_committed)*v`, with the
@@ -423,8 +425,14 @@ An element in several regions takes the coefficients of the last region in file 
 matching OpenSees, where the last `region` command wins. The reader prints a warning that
 names the regions and the number of elements affected.
 
-Not in v0: node regions (`-node`, nodal Rayleigh), the global `rayleigh` command, and
-damping types other than Rayleigh and Uniform (3.7.1).
+**Nodes of a region** *(1.9)*: the optional `nodes` dataset names nodes whose nodal masses are
+damped by the region's `alphaM` besides the nodes of its elements (OpenSees' `region -node`). It
+is for masses on nodes that no element touches: a floor mass on a rigid diaphragm's master node.
+OpenSees' global `rayleigh alphaM betaK betaKinit betaKcomm` command is one region with every
+element and every node. A node named here takes this region's `alphaM` as if one of the region's
+elements held it (the last region in file order wins); each tag exists and appears once.
+
+Not in v0: damping types other than Rayleigh and Uniform (3.7.1).
 
 ### 3.7.1 `/damping/uniform/<index>` *(optional, 0.7)*
 

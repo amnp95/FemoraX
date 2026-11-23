@@ -238,13 +238,16 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
     std::unordered_map<std::int32_t, std::pair<std::size_t, std::size_t>> element_at;  // tag -> (group, index)
     for (std::size_t g = 0; g < m.elements.size(); ++g)
       for (std::size_t e = 0; e < m.elements[g].size(); ++e) element_at[m.elements[g].tags[e]] = {g, e};
-    for (std::size_t r = 0; r < m.rayleigh.size(); ++r)
+    for (std::size_t r = 0; r < m.rayleigh.size(); ++r) {
       for (const auto tag : m.rayleigh[r].elements) {
         const auto [g, e] = element_at.at(tag);
         const auto& grp = m.elements[g];
         const std::size_t nn = grp.connectivity.size() / grp.size();
         for (std::size_t a = 0; a < nn; ++a) node_region[grp.connectivity[e * nn + a]] = static_cast<std::int32_t>(r);
       }
+      // The region's own nodes (schema 1.9): masses on nodes that no element of it touches.
+      for (const auto node : m.rayleigh[r].nodes) node_region[node] = static_cast<std::int32_t>(r);
+    }
   }
   // Nodal loads of the Plain patterns (schema 1.8), contracted onto the equations.
   for (const auto& p : m.plain_patterns) {

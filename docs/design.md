@@ -1818,6 +1818,30 @@ element), regions without damping (ignored), `remove recorders`. With these Femo
 SteelConcentricallyBracedFrame3D example (earthquake, nonlinear) converts and validates; its
 recorder's member-end forces (`force3D`, `localForce3D`) are not supported yet, so it is converted
 with `--responses "disp accel"`.
+The nodes of a Rayleigh region (2026-11-23; schema 1.9 approved by the user): the first comparison
+of Femora's frame with OpenSees was off by 31 % of the peak. Femora writes the global
+`rayleigh a 0 0 0`, which in OpenSees damps every node's mass; a FemoraX region named elements
+only, so a nodal mass was damped only on a node of one of those elements, and the five floor
+masses (250 t each, on the diaphragms' master nodes, which no element touches) were not. Shown by
+an OpenSees run with `region -ele <all> -rayleigh` in its place: FemoraX then agreed within 1.2e-7.
+Now a region has an optional `nodes` dataset (`io::RayleighRegion::nodes`: those nodes' masses
+take the region's alphaM as if one of its elements held them; OpenSees' `region -node`), the
+converter writes the global command as one region with every element and every node, and
+`BeamKernels.RayleighRegionNodesDampMassesOffTheElements` checks a mass on a node off the
+elements (damped only when named).
+**Femora's SteelConcentricallyBracedFrame3D example against OpenSees (2026-11-23, Lonestar6,
+CPU):** the earthquake, nonlinear case as Femora exports it (5 storeys, 3 x 3 bays: 200
+nonlinearBeamColumn with W-shape fiber sections of 160 Steel01 fibers, 40 trussSection braces, 80
+rigid-diaphragm ties to five floor-mass nodes, a gravity stage of nodal loads with loadConst, the
+global `rayleigh` (alphaM only), the Kobe record, Newmark with Newton and Femora's retries),
+converted (`--responses "disp accel"`) and run by FemoraX, against OpenSees 955ceb0's run of
+Femora's own Tcl: over all 96 recorded nodes and 4,201 steps the displacements within 1.2e-8 of
+the peak (7.4 cm) and the accelerations within 9.5e-7 (43.7 m/s^2); below 1e-10 until the first
+yielding (step 543), then the force beams' element tolerance (Femora's `-iter 10 1e-12`;
+docs/deviations.md). Run times: OpenSees 56 s on one core, FemoraX 130 s on 16 threads (255
+equations, 2.1 Newton and 66 GMRES iterations per step: the small-model direct solver's case).
+Not yet a test in the repository: OpenSees' output is 223 MB (`/work/08189/amnp95/femorax_logs/
+cbf_reference/`); a stored test would keep a few node histories and the model's Tcl.
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 

@@ -45,7 +45,7 @@ several partitions are kept once (their coordinates must agree). Recognised:
   timeSeries Path tag -filePath f -fileTime f -factor x | -values {..} -time {..} | -dt dt
   timeSeries Constant|Linear tag [-factor f]; pattern Plain tag ts [-fact f] { load ... };
   loadConst [-time t]                                                (schema 1.8)
-  rayleigh aM bK bK0 bKc (the global command: a region of every element)
+  rayleigh aM bK bK0 bKc (the global command: a region of every element and every node, schema 1.9)
   pattern UniformExcitation tag dof -accel series
   pattern H5DRM tag "file" factor crdScale distanceTolerance doTransform T00..T22 x0 x1 x2
   recorder vtkhdf file -dT dt responses...
@@ -804,7 +804,9 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
         return out
 
     all_elements = sorted([e[0] for e in m["elements"]] + [b[0] for b in m["beams"]] + [t[0] for t in m["trusses"]])
+    region_nodes = {}  # region index -> every node (the global command damps every nodal mass)
     for ray in m["global_rayleigh"]:
+        region_nodes[len(m["regions"])] = sorted(n[0] for n in m["nodes"])
         m["regions"].append((all_elements, ray))
     series_groups, patterns = {}, {}
     if m["series"] is not None:
@@ -858,7 +860,8 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
                                  **mp_constraints(m)})}),
         "damping": w.node(groups={"rayleigh": w.node(groups={f"{k:06d}": w.node(
             attrs={"alphaM": w.f64(ray[0]), "betaK": w.f64(ray[1]), "betaKinit": w.f64(ray[2]),
-                   "betaKcomm": w.f64(ray[3])}, data={"elements": w.i32(els)})
+                   "betaKcomm": w.f64(ray[3])},
+            data={"elements": w.i32(els), **({"nodes": w.i32(region_nodes[k])} if k in region_nodes else {})})
             for k, (els, ray) in enumerate(m["regions"])}), **uniform_group(m)}),
         "time_series": w.node(groups=series_groups),
         "patterns": w.node(groups=patterns),

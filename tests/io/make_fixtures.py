@@ -409,6 +409,19 @@ def m_rayleigh_missing(f):
     replace(g, "elements", e)
 
 
+def m_rayleigh_nodes(nodes=None, version=None):
+    """The first Rayleigh region with a `nodes` dataset (schema 1.9): the first two node tags, or
+    `nodes`."""
+    def m(f):
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+        t = f["nodes"]["tags"][...]
+        f["damping"]["rayleigh"]["000000"].create_dataset(
+            "nodes", data=np.array(nodes if nodes is not None else [t[0], t[1]], dtype=np.int32))
+
+    return m
+
+
 def m_rayleigh_name(f):
     r = f["damping"]["rayleigh"]
     r.move("000000", "first")
@@ -926,7 +939,12 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 9)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 10)),
+    # schema 1.9: the nodes of a Rayleigh region
+    ("rayleigh_nodes", "explicit", "valid", "", m_rayleigh_nodes()),
+    ("rayleigh_nodes_in_1_8_file", "explicit", "invalid", "was added in schema 1.9", m_rayleigh_nodes(version=[1, 8])),
+    ("rayleigh_nodes_unknown", "explicit", "invalid", "nodes", m_rayleigh_nodes(nodes=[987654])),
+    ("rayleigh_nodes_twice", "explicit", "invalid", "nodes: node", m_rayleigh_nodes(nodes=[1, 1])),
     # schema 1.8: nodal loads (the Plain pattern; Constant and Linear time series)
     ("plain_pattern", "implicit", "valid", "", m_plain()),
     ("plain_pattern_linear", "implicit", "valid", "",

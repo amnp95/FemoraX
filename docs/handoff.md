@@ -635,7 +635,17 @@ Not pushed: the nodes have no GitHub key; the user pushes from Stampede3.
   OpenSees run with `region -ele <all> -rayleigh a 0 0 0` in its place: FemoraX then agrees within
   1.2e-7 of the peak displacement and 8.7e-6 of the peak acceleration over the whole run (below
   1e-10 until the first yielding at step 447; after it the force beams' `-iter 10 1e-12`
-  tolerance, docs/deviations.md). **Asked the user (schema 1.9, not answered yet: they asked for a
-  simpler explanation):** an optional `nodes` dataset in `/damping/rayleigh/<index>` (OpenSees'
-  `region -node`; the global command = every element and every node).
+  tolerance, docs/deviations.md). Schema 1.9 (approved 2026-11-23, after an explanation with the floor-mass example): an optional
+  `nodes` dataset in `/damping/rayleigh/<index>` (OpenSees' `region -node`; the global command =
+  every element and every node); done in the next commit.
+- With schema 1.9, Femora's braced frame agrees with OpenSees' run of Femora's own Tcl within
+  1.2e-8 (displacement) and 9.5e-7 (acceleration) over the whole run (docs/design.md, "Truss").
+  To make it a stored test: keep a few node histories and the Tcl (not the 223 MB file).
+- The user's question on damping (2026-11-23, an opinion asked, nothing to change): only
+  Rayleigh's stiffness part cuts the explicit step; mass damping does not, but it acts on the
+  mass's own velocity (a spurious force on a building riding on soil) and falls with frequency;
+  modal damping needs modes and couples everything. My recommendation given: Uniform damping on
+  beams, braces and soil for soil-structure runs (2 to 3 % for steel), no betaK; so "Uniform
+  damping on beams (and trusses: OpenSees applies none there, a deliberate difference)" would
+  move ahead of beam recorders and element loads if the user agrees (not yet answered).
 

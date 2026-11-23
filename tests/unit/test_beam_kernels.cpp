@@ -2233,6 +2233,41 @@ TEST(BeamKernels, NodalLoadsOnACantilever) {
   EXPECT_LE(hold, 1e-9);
 }
 
+// The nodes of a Rayleigh region (schema 1.9): a mass on a node that no element touches (a floor
+// mass on a diaphragm's master node; here a node on a rigid link off the cantilever's tip) takes the
+// region's alphaM only when the region names the node, as OpenSees' `region -node` and its global
+// `rayleigh` command do. Without it the mass is undamped.
+TEST(BeamKernels, RayleighRegionNodesDampMassesOffTheElements) {
+  for (const bool named : {false, true}) {
+    Model m = cantilever(0);
+    m.nodes.tags.push_back(300);
+    m.nodes.ndf.push_back(6);
+    m.nodes.coords.insert(m.nodes.coords.end(), {1.5, 2.0, kH});
+    m.rigid_links.push_back({"beam", 1 + kElems, 300});
+    const double mass = 250.0, alphaM = 0.4545;
+    for (int d = 1; d <= 3; ++d) {
+      m.mass.node.push_back(300);
+      m.mass.dof.push_back(d);
+      m.mass.value.push_back(mass);
+    }
+    femorax::io::RayleighRegion r;
+    r.alphaM = alphaM;
+    r.elements = m.elements[0].tags;
+    if (named) r.nodes = {300};
+    m.rayleigh.push_back(r);
+    femorax::compile::CompileOptions co;
+    co.renumbering = femorax::compile::Renumbering::Off;
+    const auto c = femorax::compile::compile_model(m, co);
+    const std::int32_t node = c.dofs.num_nodes() - 1;  // node 300, the last one
+    for (int d = 0; d < 3; ++d) {
+      const auto q = static_cast<std::size_t>(c.dofs.equation(node, d));
+      ASSERT_GE(c.dofs.equation(node, d), c.dofs.num_equations);  // constrained: on its slot
+      EXPECT_DOUBLE_EQ(c.nodal_mass[q], mass);
+      EXPECT_DOUBLE_EQ(c.nodal_alpha_mass[q], named ? alphaM * mass : 0.0) << named;
+    }
+  }
+}
+
 // A fiber section beyond the largest size class, or with more uniaxial materials than a section
 // holds, is refused with a message (docs/design.md, "Fiber sections and uniaxial materials").
 TEST(BeamKernels, FiberSectionLimitsAreRefused) {
