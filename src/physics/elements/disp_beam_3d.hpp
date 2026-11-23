@@ -271,6 +271,39 @@ struct DispBeam3d {
     if constexpr (WantK) crd_transf_3d_global_stiff(p.transf, g, kb, q, true, Ke);
   }
 
+  // What a recorder reads (docs/design.md, "Beam output for recorders"): the basic forces q at
+  // the displacement ue from the sections' own resultants at the committed state (no state
+  // changes, no damping force), then OpenSees' "force" (getResistingForce: the 12 global end
+  // forces) and "localForce" (the end forces in local axes).
+  FEMORAX_HD static void recorded_basic_force(const Params& p, const CrdTransf3dGeometry& g, const double* ue,
+                                              PointArray<const double> committed, double q[6]) {
+    double v[6];
+    crd_transf_3d_basic_disp(p.transf, g, ue, v);
+    basic_response(
+        g.L, v,
+        [&](int i, const double* e, double* s, double (*)[ORDER]) {
+          section_recorded_resultant<Sec>(p.mat, committed.point(i), e, s);
+        },
+        q, nullptr);
+  }
+  FEMORAX_HD static void recorded_force(const Params& p, const double (*xe)[NDM], const double* ue,
+                                        PointArray<const double> committed, double out[12]) {
+    CrdTransf3dGeometry g;
+    geometry(p, xe, g);
+    double q[6];
+    recorded_basic_force(p, g, ue, committed, q);
+    const double p0[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+    crd_transf_3d_global_force(p.transf, g, ue, q, p0, out);
+  }
+  FEMORAX_HD static void recorded_local_force(const Params& p, const double (*xe)[NDM], const double* ue,
+                                              PointArray<const double> committed, double out[12]) {
+    CrdTransf3dGeometry g;
+    geometry(p, xe, g);
+    double q[6];
+    recorded_basic_force(p, g, ue, committed, q);
+    beam3d::local_force(q, g.L, out);
+  }
+
   // The undamped force and tangent (no velocities).
   template <bool WantK>
   FEMORAX_HD static void compute(const Params& p, const double (*xe)[NDM], const double* ue,

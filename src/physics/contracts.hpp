@@ -225,6 +225,16 @@ FEMORAX_HD void section_update(const StepContext& step, const Inner& ctx, double
   }
 }
 
+// What a recorder reads from a section (docs/design.md, "Beam output for recorders"): its own
+// resultants s at the deformations e and the committed state, without changing any state (as
+// OpenSees' getStressResultant after a commit). A damped section gives the wrapped section's,
+// without the damping (OpenSees' element forces leave the damping force out).
+template <class S>
+FEMORAX_HD void section_recorded_resultant(const typename S::Params& p, Strided<const double> committed,
+                                           const double* e, double* s) {
+  S::recorded_resultant(p, committed, e, s);
+}
+
 // What a section multiplies the stable step's stiffness by: 1, or a damped section's largest
 // stiffness multiplier.
 template <class S>

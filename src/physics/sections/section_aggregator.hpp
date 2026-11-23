@@ -69,6 +69,18 @@ struct SectionAggregator {
   // setTrialSectionDeformation(e), then getStressResultant() and getSectionTangent(). work: NWORK
   // doubles for the base's lanes, or nullptr (the base's plain update). The additions run on every
   // lane with the same values (pure functions of the inputs).
+  // What a recorder reads: the base's resultants and the additions' stresses at the committed
+  // state (each addition updated into a scratch state that is thrown away).
+  FEMORAX_HD static void recorded_resultant(const Params& p, Strided<const double> committed, const double* e,
+                                            double* s) {
+    section_recorded_resultant<Base>(p.base, committed, e, s);
+    for (int i = 0; i < NADD; ++i) {
+      double scratch[kUniaxialState], stress, tangent;
+      uniaxial_update(p.add[i], addition(committed, i), Strided<double>{scratch, 1}, e[NBASE + i], stress, tangent);
+      s[NBASE + i] = stress;
+    }
+  }
+
   template <class Inner>
   FEMORAX_HD static void update(const Inner& ctx, const Params& p, Strided<const double> committed,
                                 Strided<double> trial, const double e[NSTRAIN], double s[NSTRAIN],

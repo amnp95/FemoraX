@@ -92,6 +92,44 @@ struct TrussSection3d {
     return dLength / L;
   }
 
+  // What a recorder reads (docs/design.md, "Beam output for recorders"; OpenSees 955ceb0,
+  // TrussSection::getResponse): the section's own axial force P at the displacement ue and the
+  // committed state; "force" (getResistingForce: -P cosX at node i, P cosX at node j) and
+  // "localForce" (-P and P along the bar), each as the recorder's 12 values (three forces and
+  // three moments per end, the moments zero), for 3-DOF and 6-DOF nodes alike.
+  FEMORAX_HD static double recorded_axial_force(const Params& p, const double* ue, double L, const double cosX[3],
+                                                PointArray<const double> committed) {
+    double e[ORDER], s[ORDER];
+    const double eps = strain(ue, L, cosX);
+    for (int i = 0; i < ORDER; ++i) e[i] = Sec::code(i) == SectionResponse::P ? eps : 0.0;
+    section_recorded_resultant<Sec>(p.mat, committed.point(0), e, s);
+    double force = 0.0;
+    for (int i = 0; i < ORDER; ++i)
+      if (Sec::code(i) == SectionResponse::P) force += s[i];
+    return force;
+  }
+  FEMORAX_HD static void recorded_force(const Params& p, const double (*xe)[NDM], const double* ue,
+                                        PointArray<const double> committed, double out[12]) {
+    for (int i = 0; i < 12; ++i) out[i] = 0.0;
+    double L, cosX[3];
+    if (!geometry(xe, L, cosX)) return;
+    const double force = recorded_axial_force(p, ue, L, cosX, committed);
+    for (int i = 0; i < 3; ++i) {
+      const double temp = cosX[i] * force;
+      out[i] = -temp;
+      out[6 + i] = temp;
+    }
+  }
+  FEMORAX_HD static void recorded_local_force(const Params& p, const double (*xe)[NDM], const double* ue,
+                                              PointArray<const double> committed, double out[12]) {
+    for (int i = 0; i < 12; ++i) out[i] = 0.0;
+    double L, cosX[3];
+    if (!geometry(xe, L, cosX)) return;
+    const double force = recorded_axial_force(p, ue, L, cosX, committed);
+    out[0] = -force;
+    out[6] = force;
+  }
+
   // update(), getResistingForce() plus, with doRayleigh, getRayleighDampingForces(), and with
   // WantK getTangentStiff(). ve: the nodal velocities the damping uses.
   template <bool WantK>

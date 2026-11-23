@@ -129,6 +129,17 @@ struct ParallelSection {
     update(SerialInner{}, p, committed, trial, e, s, ks, nullptr);
   }
 
+  // What a recorder reads: the sections' own resultants at the committed state, added.
+  FEMORAX_HD static void recorded_resultant(const Params& p, Strided<const double> committed, const double* e,
+                                            double* s) {
+    for (int i = 0; i < NSTRAIN; ++i) s[i] = 0.0;
+    for_each_section(p, [&]<class S>(S*, const typename S::Params& ps, int offset) {
+      double si[NSTRAIN];
+      section_recorded_resultant<S>(ps, at(committed, offset), e, si);
+      for (int i = 0; i < NSTRAIN; ++i) s[i] += si[i];
+    });
+  }
+
   FEMORAX_HD static void initial_tangent(const Params& p, double (*ks)[NSTRAIN]) {
     zero(nullptr, ks);
     for_each_section(p, [&]<class S>(S*, const typename S::Params& ps, int) {

@@ -182,6 +182,32 @@ struct FiberSection3d {
     ks[3][3] = p.GJ;
   }
 
+  // What a recorder reads: the resultants at e and the committed state. Each fiber's material is
+  // updated from its committed state into a scratch state that is thrown away (at the committed
+  // strain a material returns its committed stress); the sums in the update's fiber order.
+  FEMORAX_HD static void recorded_resultant(const Params& p, Strided<const double> committed, const double* e,
+                                            double* s) {
+    const double d0 = e[0], d1 = e[1], d2 = e[2], d3 = e[3];
+    double s0 = 0.0, s1 = 0.0, s2 = 0.0;
+    for (int i = 0; i < p.numFibers; ++i) {
+      const double y = p.matData[3 * i] - p.yBar;
+      const double z = p.matData[3 * i + 1] - p.zBar;
+      const double A = p.matData[3 * i + 2];
+      const double strain = d0 - y * d1 + z * d2;
+      double scratch[kUniaxialState], stress, tangent;
+      uniaxial_update(p.materials[p.material[i]], fiber(committed, i), Strided<double>{scratch, 1}, strain, stress,
+                      tangent);
+      const double fs0 = stress * A;
+      s0 += fs0;
+      s1 += fs0 * -y;
+      s2 += fs0 * z;
+    }
+    s[0] = s0;
+    s[1] = s1;
+    s[2] = s2;
+    s[3] = p.GJ * d3;
+  }
+
   // The initial state: zeros (every uniaxial material's initial state).
   FEMORAX_HD static void initial_state(const Params& p, Strided<double> state) {
     (void)p;

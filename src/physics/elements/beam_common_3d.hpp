@@ -279,4 +279,30 @@ FEMORAX_HD inline double max_omega_sq(const P& p, const CrdTransf3dGeometry& g, 
   return max_eigenvalue_symmetric(A);
 }
 
+// What a recorder reads from a beam (docs/design.md, "Beam output for recorders"; OpenSees
+// 955ceb0, DispBeamColumn3d / ForceBeamColumn3d::getResponse, "localForce"): the end forces in
+// the member's local axes from the basic forces q (N, Mz at i and j, My at i and j, T) and the
+// initial length L: node i then node j, each N, Vy, Vz, T, My, Mz. No element loads yet (p0 = 0).
+FEMORAX_HD inline void local_force(const double q[6], double L, double out[12]) {
+  const double N = q[0];
+  out[6] = N;
+  out[0] = -N;
+  const double T = q[5];
+  out[9] = T;
+  out[3] = -T;
+  double M1 = q[1], M2 = q[2];
+  out[5] = M1;
+  out[11] = M2;
+  double V = (M1 + M2) / L;
+  out[1] = V;
+  out[7] = -V;
+  M1 = q[3];
+  M2 = q[4];
+  out[4] = M1;
+  out[10] = M2;
+  V = (M1 + M2) / L;
+  out[2] = -V;
+  out[8] = V;
+}
+
 }  // namespace femorax::beam3d

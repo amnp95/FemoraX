@@ -106,6 +106,13 @@ struct UniformDampedSection {
     update(StepContext{}, SerialInner{}, p, committed, trial, e, s, ks, nullptr);
   }
 
+  // What a recorder reads: the section's own resultants, without the damping (OpenSees'
+  // element forces leave the damping force out; the wrapped section's state comes first).
+  FEMORAX_HD static void recorded_resultant(const Params& p, Strided<const double> committed, const double* e,
+                                            double* s) {
+    section_recorded_resultant<Sec>(p.mat, committed, e, s);
+  }
+
   FEMORAX_HD static void initial_tangent(const Params& p, double (*ks)[NSTRAIN]) { Sec::initial_tangent(p.mat, ks); }
   FEMORAX_HD static void committed_tangent(const Params& p, Strided<const double> committed, double (*ks)[NSTRAIN]) {
     Sec::committed_tangent(p.mat, committed, ks);

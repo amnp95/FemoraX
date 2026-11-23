@@ -35,6 +35,16 @@ struct ElasticSection3d {
   };
 
   // setTrialSectionDeformation(e), then getStressResultant() and getSectionTangent().
+  // What a recorder reads: the resultants at e (no state).
+  FEMORAX_HD static void recorded_resultant(const Params& p, Strided<const double> committed, const double* e,
+                                            double* s) {
+    (void)committed;
+    s[0] = p.E * p.A * e[0];
+    s[1] = p.E * p.Iz * e[1];
+    s[2] = p.E * p.Iy * e[2];
+    s[3] = p.G * p.J * e[3];
+  }
+
   FEMORAX_HD static void update(const Params& p, Strided<const double> committed, Strided<double> trial,
                                 const double e[NSTRAIN], double s[NSTRAIN], double (*ks)[NSTRAIN]) {
     (void)committed;
