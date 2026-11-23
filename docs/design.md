@@ -1942,8 +1942,16 @@ blocks), the gravity stage implicit before it, the stable step 3.3e-4 s; the con
 `integrator ExplicitDifference|CentralDifference`. The two short cases compare small motions
 (2.3 mm), so their relative accelerations are at the solvers' tolerances. The cases run at once,
 70 s in all. Together with the modes (above) and the damped frames ("Uniform damping on beams
-and braces"). Still to add: Uniform damping on this frame against OpenSees (its measured damping
-is above), the pushover with load control; not possible yet:
+and braces"). **The load-control pushover, a first run in scratch (2026-11-23, not a test yet):**
+the example with `analysis_type = "pushover"`, `push_control = "load"` (60 LoadControl steps to a
+base shear of 5,000 kN after gravity, Newton, EnergyIncr 1e-8; the converter now takes a VTKHDF
+recorder without `-dT`). FemoraX follows OpenSees for 55 steps: 1.6e-13 at 5 mm, 1.1e-15 at
+38 mm, 4.5e-12 at 72 mm, 9.7e-8 at 93 mm (the frame yielding; the Newton and element
+tolerances), and stops at step 56: GMRES with Jacobi does not converge in its 255 iterations on
+the softened frame, where OpenSees' direct solver goes on to 137 mm. So a pushover to collapse
+needs the small-model direct solver (to be planned with the user); as a test the case needs a
+lower target shear and a comparison without accelerations. Still to add: that case, Uniform
+damping on this frame against OpenSees (its measured damping is above); not possible yet:
 Corotational, displacement control, member-end forces.
 
 ## Uniform damping on beams and braces (agreed with the user, 2026-11-23)

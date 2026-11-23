@@ -634,9 +634,12 @@ def convert(tcl: Path) -> dict:
                                     [int(x) for x in tok[n0 + 1:d0]], [int(x) for x in tok[d0 + 1:-1]], tok[-1])
             process.append(("recorder", {"name": name}, {}))
         elif head == "recorder":
-            if tok[1] != "vtkhdf" or tok[3] != "-dT":
+            if tok[1] != "vtkhdf":
                 raise Unsupported(s)
-            recorder = (tok[2], float(tok[4]), " ".join(tok[5:]))
+            if tok[3] == "-dT":
+                recorder = (tok[2], float(tok[4]), " ".join(tok[5:]))
+            else:  # no interval: every committed step (Femora's static recorders)
+                recorder = (tok[2], None, " ".join(tok[3:]))
             process.append(("recorder", {"name": "vtkhdf"}, {}))
         elif head == "updateMaterialStage":
             mat, stage = int(tok[2]), int(tok[4])
@@ -875,7 +878,8 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
         "time_series": w.node(groups=series_groups),
         "patterns": w.node(groups=patterns),
         "recorders": w.node(groups={**({"vtkhdf": w.node(attrs={"type": "VTKHDF", "file": femorax_vtkhdf,
-                                                               "dT": w.f64(rdt), "responses": responses})}
+                                                               **({"dT": w.f64(rdt)} if rdt is not None else {}),
+                                                               "responses": responses})}
                                        if m["recorder"] is not None else {}),
                                     **{name: w.node(attrs={"type": "Node", "file": f, "response": resp,
                                                            "time": w.u8(t), "precision": w.i32(prec)},
