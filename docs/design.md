@@ -1848,6 +1848,24 @@ FemoraX agrees within 8.8e-16 of the peak displacement and 1.8e-12 of the peak a
 the 1,001 steps within 1.3e-8 and 8.7e-7; 23 s in the regular check. The full 42 s run's output
 (223 MB) stays outside the repository (`/work/08189/amnp95/femorax_logs/cbf_reference/`).
 
+## Modes against OpenSees (asked by the user, 2026-11-23)
+
+FemoraX has no eigen solver (not planned now). A test tool, `femorax_test_modes`
+(`tests/tools/modes.cpp`, built with the tests only), forms K (the tangent at the undeformed
+state, from stored tangents) and M column by column from the matrix-free operator, with every
+constraint applied (T^T K T, T^T M T), and solves the dense generalized problem with Eigen
+(M phi = mu K phi, so massless DOFs are allowed; small models only).
+`system.femora_braced_frame_modes_vs_stored_opensees` (`tests/system/femora_frame/modes_check.sh`):
+Femora's SteelConcentricallyBracedFrame3D example (255 equations: fiber force beams, truss
+braces, rigid diaphragms with floor-mass nodes) against OpenSees 955ceb0's `eigen` with the
+Transformation handler: the 12 lowest modes (1.760, 1.765, 2.904, 5.551, 5.566, 9.123, 9.842,
+9.869, 13.275, 13.311, 15.879, 15.899 Hz), omega^2 within 8.3e-15 and the shapes at the five
+floor-mass nodes (x, y, rotation about z) within 6.1e-13 (Lonestar6, CPU). OpenSees' `eigen`
+takes the diaphragm nodes' floor masses as its transient analysis does (the question left open
+on 2026-11-23): the frequencies would not agree otherwise. So the stiffness, the mass and the
+constraints of the whole structural toolbox are OpenSees' on this model, independently of any
+time integration.
+
 ## Uniform damping on beams and braces (agreed with the user, 2026-11-23)
 
 **What OpenSees does (955ceb0):** DispBeamColumn3d and ForceBeamColumn3d filter their six basic

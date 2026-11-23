@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# The modes of Femora's SteelConcentricallyBracedFrame3D example (frame_check.sh's model, at its
+# undeformed state) against OpenSees 955ceb0's `eigen`: the 12 lowest eigenvalues omega^2 and the
+# shapes at the five floor-mass nodes (the diaphragms' retained nodes 97-101: x, y and the
+# rotation about z). FemoraX has no eigen solver: the test tool femorax_test_modes
+# (tests/tools/modes.cpp) forms K and M column by column from the matrix-free operator (every
+# constraint applied, T^T K T and T^T M T) and solves the dense problem with Eigen.
+# The stored reference: the model's Tcl up to its first pattern, then
+#   constraints Transformation; numberer RCM; system BandGeneral; set lam [eigen 12]
+# and nodeEigenvector for nodes 97-101, DOFs 1 2 6 (opensees_eigen.txt, opensees_shapes.txt;
+# `eigen -fullGenLapack` gives the same values within 3e-14).
+#   tests/system/femora_frame/modes_check.sh <femorax_test_modes> <python> <work dir> [tolerance]
+set -euo pipefail
+TOOL=$1; PY=$2; W=$3; TOL=${4:-1e-9}
+HERE=$(cd "$(dirname "$0")" && pwd)
+DATA=$HERE/../../reference/data/system/femora_frame
+rm -rf "$W"; mkdir -p "$W"; cd "$W"
+"$PY" "$HERE/../femora_example/tcl_to_femorax.py" "$DATA/model.tcl" frame.femorax.h5 --responses "disp accel"
+OMP_NUM_THREADS=2 "$TOOL" frame.femorax.h5 12 97 98 99 100 101 > modes.txt
+"$PY" - "$DATA" "$TOL" <<'PY'
+import sys
+import numpy as np
+data, tol = sys.argv[1], float(sys.argv[2])
+lam_o = np.loadtxt(f"{data}/opensees_eigen.txt")
+shp_o = np.loadtxt(f"{data}/opensees_shapes.txt")
+rows = [np.array(l.split(), float) for l in open("modes.txt")]
+n = len(lam_o)
+lam_f = np.array([r[0] for r in rows[:n]])
+shp_f = np.array(rows[n:2 * n]).reshape(n, 5, 6)[:, :, [0, 1, 5]].reshape(n, 15)
+ok = True
+worst_l = worst_s = 0.0
+for k in range(n):
+    dl = abs(lam_f[k] - lam_o[k]) / lam_o[k]
+    a, b = shp_o[k], shp_f[k]
+    i = int(np.argmax(np.abs(a)))
+    a, b = a / a[i], b / b[i]            # the same scale and sign
+    ds = np.abs(a - b).max()
+    worst_l, worst_s = max(worst_l, dl), max(worst_s, ds)
+    print(f"== mode {k + 1:2d}: {np.sqrt(lam_o[k]) / (2 * np.pi):9.6f} Hz (OpenSees), "
+          f"{np.sqrt(lam_f[k]) / (2 * np.pi):9.6f} Hz (FemoraX); omega^2 differs by {dl:.2e}, the shape by {ds:.2e}")
+    ok &= dl <= tol and ds <= 1e3 * tol
+print(f"== modes of Femora's braced frame, FemoraX against OpenSees: omega^2 within {worst_l:.2e}, shapes within {worst_s:.2e}")
+sys.exit(0 if ok else 1)
+PY
+echo "femora frame modes: ok"

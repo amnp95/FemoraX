@@ -666,6 +666,11 @@ Not pushed: the nodes have no GitHub key; the user pushes from Stampede3.
    and M column by column from the matrix-free operator in a test, Eigen's generalized
    eigen solve, against OpenSees' `eigen` (frequencies and shapes). To confirm then: that
    OpenSees' `eigen` treats the diaphragm nodes' floor masses as its transient analysis does.
+   **Done 2026-11-23** (Lonestar6, CPU): `system.femora_braced_frame_modes_vs_stored_opensees`,
+   the 12 lowest modes within 8.3e-15 (omega^2) and 6.1e-13 (shapes), with the model's own
+   Steel01 fibers (their initial tangent is elastic); a test tool, no eigen solver in FemoraX
+   (docs/design.md, "Modes against OpenSees"). Next with the modes: the measured damping of
+   each mode in free vibration with Uniform damping's default fit (promised to the user).
 3. **A validation matrix on Femora's SteelConcentricallyBracedFrame3D** (the user: "check all
    the structure elements we implemented ... so we can make sure we are closing the structure
    parts"). Proposed, each case against OpenSees on a short window, the Tcl exported by Femora's

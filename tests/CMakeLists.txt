@@ -63,6 +63,14 @@ target_compile_definitions(femorax_unit_tests PRIVATE
   FEMORAX_REFERENCE_DATA="${PROJECT_SOURCE_DIR}/tests/reference/data")
 femorax_set_warnings(femorax_unit_tests)
 
+# A test tool, not part of FemoraX: the lowest modes of a small model from the matrix-free
+# operator's K and M with Eigen, for the comparison with OpenSees' `eigen`
+# (tests/system/femora_frame/modes_check.sh). FemoraX itself has no eigen solver.
+add_executable(femorax_test_modes tools/modes.cpp)
+target_link_libraries(femorax_test_modes PRIVATE femorax::exec femorax::solvers femorax::compile Eigen3::Eigen
+                      HDF5::HDF5)
+femorax_set_warnings(femorax_test_modes)
+
 # ctest runs these cases in parallel (-j); with every case on all hardware threads the
 # OpenMP threads oversubscribe the machine and spin-wait each other to a crawl (the implicit
 # tests launch many small kernels). Each case gets 2 threads; thread-count dependence is
@@ -347,6 +355,11 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
            COMMAND ${PROJECT_SOURCE_DIR}/tests/system/femora_frame/frame_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_femora_frame
                    ${femorax_frame_tol})
+  # The same frame's 12 lowest modes against OpenSees' `eigen` (tests/system/femora_frame/modes_check.sh).
+  add_test(NAME system.femora_braced_frame_modes_vs_stored_opensees
+           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/femora_frame/modes_check.sh
+                   $<TARGET_FILE:femorax_test_modes> ${FEMORAX_VENV_PYTHON}
+                   ${CMAKE_CURRENT_BINARY_DIR}/system_femora_frame_modes)
   # Yielding members with fiber sections (schema 1.4) against stored OpenSees output: an RC
   # column of displacement beams to rounding; an RC pier and a two-storey frame of force beams
   # within the element iteration's tolerance (tests/system/fiber_beams/fiber_check.sh).
