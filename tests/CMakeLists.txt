@@ -236,6 +236,18 @@ if(EXISTS "${FEMORAX_OPENSEES}" AND EXISTS "${FEMORAX_VENV_PYTHON}")
                    ${CMAKE_CURRENT_BINARY_DIR}/system_implicit)
   set_tests_properties(system.implicit_vs_opensees PROPERTIES TIMEOUT 600)
 endif()
+# The validation matrix of the structural elements on Femora's braced-frame example: each case
+# exported by Femora, run by OpenSees and FemoraX (tests/system/femora_frame/matrix_check.sh).
+# Live: needs the OpenSees reference build, the femora package and the Femora clone.
+if(EXISTS "${FEMORAX_OPENSEES}" AND FEMORAX_HAVE_FEMORA
+   AND EXISTS "${PROJECT_SOURCE_DIR}/../Femora/examples/buildings/steel_concentrically_braced_frame_3d.py")
+  add_test(NAME system.femora_braced_frame_matrix_vs_opensees
+           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/femora_frame/matrix_check.sh
+                   $<TARGET_FILE:femorax> ${FEMORAX_OPENSEES} ${FEMORAX_VENV_PYTHON}
+                   ${PROJECT_SOURCE_DIR}/../Femora ${CMAKE_CURRENT_BINARY_DIR}/system_femora_frame_matrix)
+  # Nine cases at once, two threads each.
+  set_tests_properties(system.femora_braced_frame_matrix_vs_opensees PROPERTIES TIMEOUT 900 PROCESSORS 18)
+endif()
 # Single-precision VTKHDF output against the double output of the same run (no OpenSees).
 if(FEMORAX_HAVE_FEMORA)
   add_test(NAME system.vtkhdf_single_precision

@@ -683,6 +683,11 @@ Not pushed: the nodes have no GitHub key; the user pushes from Stampede3.
    cases that need nothing new (about one session) come before the damping or right after it.
    The class's options: `../Femora/src/femora/tools/buildings/
    steel_concentrically_braced_frame_3d.py` (constructor arguments).
+   **Done 2026-11-23, nine cases** as the live test `system.femora_braced_frame_matrix_vs_opensees`
+   (docs/design.md, "The validation matrix"): the six of the first pass, elastic sections, mixed
+   members, several elements per member (290 GMRES iterations per step: the slow case's
+   reason). Still to add: explicit integration (the example exported with OpenSees' explicit
+   integrator), Uniform damping with the modes' measured damping, the load-control pushover.
 4. Then beam output for recorders, element loads on beams, and the plans that need approval
    first (the embedded beam with an interface, displacement control, Corotational).
 The OpenSees model of the 1.2e-8 comparison is Femora's example script run unmodified

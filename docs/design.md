@@ -1866,6 +1866,42 @@ on 2026-11-23): the frequencies would not agree otherwise. So the stiffness, the
 constraints of the whole structural toolbox are OpenSees' on this model, independently of any
 time integration.
 
+## The validation matrix on Femora's braced frame (asked by the user, 2026-11-23)
+
+`system.femora_braced_frame_matrix_vs_opensees` (`tests/system/femora_frame/matrix_check.sh`): each
+case is Femora's own example script (`../Femora/examples/buildings/
+steel_concentrically_braced_frame_3d.py`: 5 storeys, 3 x 3 bays, 40 braces, diaphragms with floor
+masses, gravity, the Kobe record, Newmark with Newton) with one setting changed
+(`matrix_export.py`: every replacement must match the script exactly once), exported by Femora and
+run by OpenSees 955ceb0 and, through the converter, by FemoraX. Four nodes' displacements and the
+roof's acceleration, the largest difference of the peak. A live test (the OpenSees reference
+build, the femora package and the clone; nothing stored, so it follows Femora's export); the
+cases run at once, 50 s in all. Lonestar6, CPU, 2026-11-23, the first 7 s (the first yielding is
+at 5.4 s):
+
+| Case | members | displacement | acceleration |
+|---|---|---|---|
+| default: force beams, Steel01 fibers, `-iter 10 1e-12` | 200 force beams | 2.1e-9 | 2.0e-8 |
+| elastic material, force beams | 200 force beams | 1.1e-15 | 1.2e-12 |
+| displacement beams, Steel01 | 200 displacement beams | 2.9e-15 | 1.7e-12 |
+| displacement beams, elastic | 200 displacement beams | 2.0e-15 | 1.2e-12 |
+| PDelta, force beams, Steel01 | 200 force beams | 1.9e-10 | 5.5e-9 |
+| force beams, Steel01, `-iter 30 1e-16` | 200 force beams | 3.1e-15 | 1.8e-12 |
+| elastic sections (`section_factory`, `section Elastic`), force beams | 200 force beams | 9.6e-16 | 9.8e-13 |
+| mixed (`member_options`): displacement-based PDelta columns with 4 points, x beams with 3 points | 120 force, 80 displacement beams | 9.1e-15 | 1.7e-12 |
+| 3 elements per column, 2 per beam, displacement beams, Steel01 (1 s) | 480 displacement beams | 2.5e-13 | 3.6e-9 |
+
+Everything is at rounding except force beams with yielding fibers at Femora's default element
+tolerance, which agree within that tolerance's effect and reach rounding at `-iter 30 1e-16`
+(docs/deviations.md, "Force-based beams with yielding sections"). The last case runs one second
+only: FemoraX needs about 290 GMRES iterations per step there (1,935 equations, Jacobi; the
+members' interior nodes have small rotational masses, so the stiffness dominates), 0.26 s per
+step on 8 threads against seconds for OpenSees' whole run: the small-model direct solver's case
+(to be planned with the user). Together with the modes (above) and the damped frames ("Uniform
+damping on beams and braces"). Still to add: explicit integration, Uniform damping on this frame
+(with the measured damping of its modes), the pushover with load control; not possible yet:
+Corotational, displacement control, member-end forces.
+
 ## Uniform damping on beams and braces (agreed with the user, 2026-11-23)
 
 **What OpenSees does (955ceb0):** DispBeamColumn3d and ForceBeamColumn3d filter their six basic
