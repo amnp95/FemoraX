@@ -764,3 +764,20 @@ for beams: `stress3D6` only), schema 1.10, reader, fixtures, the converter (it d
 responses today: the frame tests pass `--responses "disp accel"`); (3) Femora's braced frame
 compared on member forces too (the matrix and the stored test without `--responses`). Step 2
 touches `src/exec`: full check, and the H200.
+
+**The responses as OpenSees computes them (read 2026-11-23, 955ceb0), for step 1:**
+- Beams, `force`: `getResistingForce()` (the 12 global nodal forces, without the damping force
+  and without inertia). `localForce` from the basic forces `Se` (force beam) or `q`
+  (displacement beam), with L the initial length and p0 the element-load reactions (0 until
+  element loads): `[0] = -N + p0[0]`, `[6] = N`; `[3] = -T`, `[9] = T`; `[5] = M1z`,
+  `[11] = M2z`, `Vy = (M1z + M2z) / L`, `[1] = Vy + p0[1]`, `[7] = -Vy + p0[2]`; `[4] = M1y`,
+  `[10] = M2y`, `Vz = (M1y + M2y) / L`, `[2] = -Vz + p0[3]`, `[8] = Vz + p0[4]`
+  (N = Se(0), Mz ends Se(1), Se(2), My ends Se(3), Se(4), T = Se(5)). Joint offsets do not enter
+  (the basic system's length).
+- TrussSection, `force`: `getResistingForce()` (6 or 12 values); `localForce`: a vector of the
+  nodes' DOFs with `-P` in slot 0 and `P` in slot numDOF / 2 (P the section's axial force), so in
+  the file the slots 0 and 6 for both node sizes.
+- With Uniform damping OpenSees' `force` and `localForce` leave the damping force out (separate
+  responses `dampingForce`, `localDampingForce`): FemoraX's damped section adds the damping to
+  its resultants, so the recorded force needs the section's own resultants (as `recorded_stress`
+  of the damped material gives the material's own stress). Decide and record it with step 1.
