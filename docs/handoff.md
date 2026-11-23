@@ -697,9 +697,11 @@ OpenSees and by FemoraX (converted), four nodes' displacements and the roof's ac
 So everything is at rounding except force beams with yielding fibers at Femora's default element
 tolerance, and those reach rounding at `-iter 30 1e-16` (the deviation of docs/deviations.md,
 confirmed on a whole building). Each case was checked to have changed the Tcl as intended.
-Unfinished when the node ended: `n_ele_col=3, n_ele_beam=2` with displacement-based members
-(480 beams): OpenSees finished, FemoraX was still running after 2.5 minutes on 8 threads (more
-equations and small interior rotational masses: look at its Krylov iteration count first).
+`n_ele_col=3, n_ele_beam=2` with displacement-based members (480 beams, Steel01): displacement
+3.8e-14, acceleration 6.4e-12, so it agrees to rounding too; but FemoraX took several minutes on 8
+threads for 1,001 steps (OpenSees: seconds): look at its Krylov iteration count first (more
+equations, and small rotational masses at the members' interior nodes; the run was `--quiet`, so
+the count was not recorded).
 The helper (`run_case.sh <name> <sed expressions>`: export, both runs, compare) was in the node's
 scratch and is gone with it: about 30 lines, to be rewritten as the matrix's script in
 `tests/system/femora_frame/` when the cases become stored tests. Still to run: elastic sections
