@@ -335,6 +335,18 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
            COMMAND ${PROJECT_SOURCE_DIR}/tests/system/braced_frame/braced_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_braced_frame
                    ${femorax_pile_tol})
+  # Femora's SteelConcentricallyBracedFrame3D example (fiber force beams, truss braces, diaphragms
+  # with floor masses, gravity by nodal loads, the global rayleigh command), its first 10 s,
+  # against stored OpenSees node histories (tests/system/femora_frame/frame_check.sh).
+  if(femorax_device_build)
+    set(femorax_frame_tol 1e-5)
+  else()
+    set(femorax_frame_tol 1e-6)
+  endif()
+  add_test(NAME system.femora_braced_frame_vs_stored_opensees
+           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/femora_frame/frame_check.sh
+                   $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_femora_frame
+                   ${femorax_frame_tol})
   # Yielding members with fiber sections (schema 1.4) against stored OpenSees output: an RC
   # column of displacement beams to rounding; an RC pier and a two-storey frame of force beams
   # within the element iteration's tolerance (tests/system/fiber_beams/fiber_check.sh).

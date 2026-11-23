@@ -1840,8 +1840,13 @@ the peak (7.4 cm) and the accelerations within 9.5e-7 (43.7 m/s^2); below 1e-10 
 yielding (step 543), then the force beams' element tolerance (Femora's `-iter 10 1e-12`;
 docs/deviations.md). Run times: OpenSees 56 s on one core, FemoraX 130 s on 16 threads (255
 equations, 2.1 Newton and 66 GMRES iterations per step: the small-model direct solver's case).
-Not yet a test in the repository: OpenSees' output is 223 MB (`/work/08189/amnp95/femorax_logs/
-cbf_reference/`); a stored test would keep a few node histories and the model's Tcl.
+Stored as a test (2026-11-23): `system.femora_braced_frame_vs_stored_opensees`
+(`tests/system/femora_frame/`; the Tcl as Femora exports it, with the results folder made relative
+and the run cut to its first 10 s, in `tests/reference/data/system/femora_frame/` with four nodes'
+displacements and the roof node's acceleration from OpenSees): before any member yields (5 s)
+FemoraX agrees within 8.8e-16 of the peak displacement and 1.8e-12 of the peak acceleration, over
+the 1,001 steps within 1.3e-8 and 8.7e-7; 23 s in the regular check. The full 42 s run's output
+(223 MB) stays outside the repository (`/work/08189/amnp95/femorax_logs/cbf_reference/`).
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 

@@ -640,7 +640,8 @@ Not pushed: the nodes have no GitHub key; the user pushes from Stampede3.
   every element and every node); done in the next commit.
 - With schema 1.9, Femora's braced frame agrees with OpenSees' run of Femora's own Tcl within
   1.2e-8 (displacement) and 9.5e-7 (acceleration) over the whole run (docs/design.md, "Truss").
-  To make it a stored test: keep a few node histories and the Tcl (not the 223 MB file).
+  Stored as `system.femora_braced_frame_vs_stored_opensees` (its first 10 s: 8.8e-16 before
+  yielding, 1.3e-8 after; 23 s).
 - The user's question on damping (2026-11-23, an opinion asked, nothing to change): only
   Rayleigh's stiffness part cuts the explicit step; mass damping does not, but it acts on the
   mass's own velocity (a spurious force on a building riding on soil) and falls with frequency;
@@ -648,4 +649,33 @@ Not pushed: the nodes have no GitHub key; the user pushes from Stampede3.
   beams, braces and soil for soil-structure runs (2 to 3 % for steel), no betaK; so "Uniform
   damping on beams (and trusses: OpenSees applies none there, a deliberate difference)" would
   move ahead of beam recorders and element loads if the user agrees (not yet answered).
+
+### Decided with the user, 2026-11-23 (the order from here)
+
+1. **Uniform damping on beams and braces** moves ahead of beam recorders and element loads (the
+   user agreed: their soil-structure runs are explicit, Rayleigh's stiffness part cuts the step,
+   and mass damping acts on a building riding on soil). On the basic forces of both beams; on
+   the truss's axial force (OpenSees applies none to TrussSection: a deliberate difference to
+   record). OpenSees supports it on beam-columns: compare with `fit = "opensees"`.
+2. **Modes against OpenSees** right after (the user asked): Femora's frame with elastic fibers; K
+   and M column by column from the matrix-free operator in a test, Eigen's generalized
+   eigen solve, against OpenSees' `eigen` (frequencies and shapes). To confirm then: that
+   OpenSees' `eigen` treats the diaphragm nodes' floor masses as its transient analysis does.
+3. **A validation matrix on Femora's SteelConcentricallyBracedFrame3D** (the user: "check all
+   the structure elements we implemented ... so we can make sure we are closing the structure
+   parts"). Proposed, each case against OpenSees on a short window, the Tcl exported by Femora's
+   own class through a small script, the results in one table in the repository: elastic
+   material; `member_formulation = "displacement_based"` (elastic and Steel01); `n_ele_col`,
+   `n_ele_beam` > 1; `geometric_transformation = "PDelta"`; elastic sections through
+   `section_factory`; mixed members through `member_options`; `-iter 30 1e-16`; explicit
+   integration; then Uniform damping, modes, the pushover with load control. Not possible yet:
+   Corotational, displacement control, member-end forces. **Asked, not answered:** whether the
+   cases that need nothing new (about one session) come before the damping or right after it.
+   The class's options: `../Femora/src/femora/tools/buildings/
+   steel_concentrically_braced_frame_3d.py` (constructor arguments).
+4. Then beam output for recorders, element loads on beams, and the plans that need approval
+   first (the embedded beam with an interface, displacement control, Corotational).
+The OpenSees model of the 1.2e-8 comparison is Femora's example script run unmodified
+(`examples/buildings/steel_concentrically_braced_frame_3d.py`, earthquake, nonlinear); FemoraX
+ran that Tcl through the test converter (member-end forces dropped from the recorder).
 
