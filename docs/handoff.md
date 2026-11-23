@@ -679,3 +679,29 @@ The OpenSees model of the 1.2e-8 comparison is Femora's example script run unmod
 (`examples/buildings/steel_concentrically_braced_frame_3d.py`, earthquake, nonlinear); FemoraX
 ran that Tcl through the test converter (member-end forces dropped from the recorder).
 
+### The validation matrix, a first pass in scratch (2026-11-23, Lonestar6; not stored as tests yet)
+
+Femora's example with one setting changed by `sed`, exported by Femora, its first 10 s run by
+OpenSees and by FemoraX (converted), four nodes' displacements and the roof's acceleration
+(`tests/system/femora_frame/extract_histories.py`); largest differences of the peak:
+
+| Case | displacement | acceleration |
+|---|---|---|
+| default: force-based, Steel01, `-iter 10 1e-12` (the stored test) | 1.3e-8 | 8.7e-7 |
+| elastic material (`nonlinear = False`), force-based | 2.3e-15 | 1.0e-12 |
+| `member_formulation="displacement_based"`, Steel01 (200 dispBeamColumn, yielding) | 2.2e-15 | 1.7e-12 |
+| displacement-based, elastic | 2.7e-15 | 1.1e-12 |
+| `geometric_transformation="PDelta"`, force-based, Steel01 | 8.6e-9 | 1.2e-7 |
+| `element_max_iterations=30, element_tolerance=1e-16`, force-based, Steel01 | 2.2e-14 | 1.8e-12 |
+
+So everything is at rounding except force beams with yielding fibers at Femora's default element
+tolerance, and those reach rounding at `-iter 30 1e-16` (the deviation of docs/deviations.md,
+confirmed on a whole building). Each case was checked to have changed the Tcl as intended.
+Unfinished when the node ended: `n_ele_col=3, n_ele_beam=2` with displacement-based members
+(480 beams): OpenSees finished, FemoraX was still running after 2.5 minutes on 8 threads (more
+equations and small interior rotational masses: look at its Krylov iteration count first).
+The helper (`run_case.sh <name> <sed expressions>`: export, both runs, compare) was in the node's
+scratch and is gone with it: about 30 lines, to be rewritten as the matrix's script in
+`tests/system/femora_frame/` when the cases become stored tests. Still to run: elastic sections
+through `section_factory`, mixed members through `member_options`, explicit integration.
+
