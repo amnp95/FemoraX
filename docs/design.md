@@ -1893,8 +1893,16 @@ model released from a shape that a static stage held with loads that are then re
 about -kcorr / (1 - kcorr) of that shape (seen: -0.26; loads that stay, as gravity, are handled
 exactly), and (ii) below the band the damped response has (1 - kcorr) of the stiffness (slow
 load changes during a dynamic stage, residual drifts). Both follow from the correction being a
-constant; neither arises with `fit = "opensees"`. To discuss with the user (a correction that
-fades below the band would need one more filter).
+constant; neither arises with `fit = "opensees"`.
+**Decided with the user (2026-11-23): no code change; reported** (docs/deviations.md, "Uniform
+damping — the static stiffness with FemoraX's fit"). A correction that fades below the band was
+considered and rejected: a stiffness that falls with rising frequency gives negative damping
+there (causality: for 5 % over 0.1-10 Hz about -5 % where it fades), so a mode or a drift at that
+frequency would grow. The lower static stiffness is inherent to frequency-independent damping
+(the relaxed modulus of a constant-Q material; SW4 specifies moduli at a reference frequency the
+same way). The only real choice is the frequency at which the stiffness is exact: a possible
+later option, `reference_frequency` per region (0 = static exact, the band then stiffer), not
+needed now: FemoraX's runs are gravity then shaking, where the loads stay.
 
 ## The validation matrix on Femora's braced frame (asked by the user, 2026-11-23)
 

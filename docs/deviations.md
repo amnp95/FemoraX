@@ -480,6 +480,35 @@ its peak (tolerance 5e-4). CPU and CUDA builds reproduced the event sequence exa
   `UniformDampingReference.SingleModeFreeVibrationMatchesOpenSees` (OpenSees' fit),
   `UniformDampedKernels.TheStableStepAccountsForTheStiffening`.
 
+### Uniform damping — the static stiffness with FemoraX's fit (found and decided with the user, 2026-11-23)
+
+A limitation of the default fit (`fit = "femorax"`), kept deliberately.
+
+- **What happens.** The fit subtracts a constant share `kcorr` of the stiffness while the damping
+  acts, so that the damped response has the specified stiffness in the middle of the band
+  (`sqrt(f1 f2)`). The filters' stiffening it cancels exists only for vibration; for slow
+  response there is nothing to cancel. So during a dynamic stage:
+  1. response much slower than `f1` sees `(1 - kcorr)` of the stiffness (5 % over 0.1-10 Hz:
+     kcorr 0.206, so about 80 %, and 25 % more slow displacement);
+  2. the correction refers to the forces at the end of the static stages. Loads that stay
+     (gravity) are handled exactly. A static load that is removed when the dynamic stage starts
+     (push, then release) leaves the model swinging about `-kcorr / (1 - kcorr)` of the held
+     shape (seen in a test setup: -0.26) instead of about zero.
+- **Why it is kept.** It is inherent to frequency-independent damping: the static (relaxed)
+  stiffness of such a material is below its stiffness in the band, whatever the implementation.
+  A correction that fades below the band would be negatively damped there (about -5 % for the
+  case above), so it was rejected. Without the correction (`fit = "opensees"`) the static
+  stiffness is exact and the band is stiffer instead (frequencies +8 to +14 % on Femora's braced
+  frame, with 80-87 % of the damping asked for; FemoraX's fit: 99-101 %, frequencies -2 to +4 %;
+  docs/design.md, "Modes against OpenSees").
+- **When it matters.** Not for gravity followed by shaking, FemoraX's normal use (peak responses
+  are inside the band). It matters for: a static push followed by free vibration (snap-back);
+  residual (permanent) displacements after yielding, whose elastic part sees the softer
+  stiffness and may be overestimated; motion well below `f1`.
+- **What to do then.** Start the band below the slowest response of interest, or run with
+  `fit = "opensees"` for that study. A per-region reference frequency (0 = static exact) is a
+  possible later option; not planned now.
+
 ### Uniform damping on beams and braces — braces are damped; the tangent is consistent (2026-11-23)
 
 - **TrussSection in a Uniform damping region is damped** (its section's axial force is filtered,

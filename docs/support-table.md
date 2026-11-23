@@ -58,6 +58,7 @@ Status: **supported**, **in progress** (milestone named), or **planned**.
 | Rayleigh and Uniform in the H5DRM layer | supported, deviation | the DRM forces include the layer's damping (OpenSees omits it; docs/deviations.md) |
 | Uniform (`damping Uniform`, per region with `-damp`) | supported (schema 0.7) | stdBrick and SSPbrick with ElasticIsotropic, PressureIndependMultiYield and PressureDependMultiYield (20 surfaces); explicit and implicit stages; `-activateTime`, `-deactivateTime`; FemoraX's fit by default, OpenSees' with `fit = "opensees"` (docs/deviations.md); not yet: `-fact`, multi-yield materials with more than 20 surfaces |
 | Uniform on beams and braces | supported (2026-11-23; CPUs, the H200 owed), deviation | dispBeamColumn, forceBeamColumn and trussSection with Elastic and Fiber sections (up to 8 filters), explicit and implicit; braces are damped (OpenSees: not; docs/deviations.md); Aggregator and Parallel sections refused; against OpenSees within 2.9e-13 |
+| Uniform, default fit: static stiffness | limitation, documented (2026-11-23) | response slower than the band sees (1 - kcorr) of the stiffness (about 80 % for 5 % over 0.1-10 Hz); a static load removed at the start of a dynamic stage leaves an offset; gravity then shaking is exact. Use `fit = "opensees"` or a lower band for snap-back and residual-drift studies (docs/deviations.md) |
 | modal, secant stiffness proportional | not planned | Uniform damping covers them (docs/design.md) |
 
 ## Patterns and time series

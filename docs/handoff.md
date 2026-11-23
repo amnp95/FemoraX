@@ -671,10 +671,13 @@ Not pushed: the nodes have no GitHub key; the user pushes from Stampede3.
    Steel01 fibers (their initial tangent is elastic); a test tool, no eigen solver in FemoraX
    (docs/design.md, "Modes against OpenSees"). The measured damping of each mode with Uniform
    damping on the whole frame: done the same day (0.991-1.011 of the target with FemoraX's fit,
-   0.80-0.87 with OpenSees'; the table in design.md). **To discuss with the user:** the
-   stiffness correction of FemoraX's fit is a constant, so below the band the damped response
-   has (1 - kcorr) of the stiffness, and a static load removed at the start of a dynamic stage
-   leaves an offset (design.md, the paragraph after the table).
+   0.80-0.87 with OpenSees'; the table in design.md). **Decided with the user (2026-11-23):** the
+   default fit's lower static stiffness (below the band (1 - kcorr) of the stiffness; an offset
+   after a removed static load) stays as it is, documented (docs/deviations.md): FemoraX is an
+   SSI solver, gravity then shaking is exact. A fading correction was rejected (negative damping
+   below the band).
+   End-of-node check, Lonestar6: 325 / 328 / 325 pass (2026-11-23). The H200 check of everything
+   since `6829116` is still owed.
 3. **A validation matrix on Femora's SteelConcentricallyBracedFrame3D** (the user: "check all
    the structure elements we implemented ... so we can make sure we are closing the structure
    parts"). Proposed, each case against OpenSees on a short window, the Tcl exported by Femora's
