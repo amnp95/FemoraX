@@ -20,6 +20,7 @@
 #include "compile/uniform_damping_fit.hpp"
 #include "physics/contracts.hpp"
 #include "physics/damping/uniform_damped.hpp"
+#include "physics/damping/uniform_damped_section.hpp"
 #include "physics/elements/disp_beam_3d.hpp"
 #include "physics/elements/force_beam_3d.hpp"
 #include "physics/elements/truss_section_3d.hpp"
@@ -380,7 +381,11 @@ struct ForceBeam3dEntry {
 // instantiation of every kernel); a damped one with more surfaces is an unsupported pair.
 template <class BaseEntry, int NF>
 struct UniformDampedEntry {
-  using Material = UniformDamped<typename BaseEntry::Material, NF>;
+  // A soil material is wrapped as a material (its stresses are filtered), a section as a section
+  // (its resultants: beams, force beams and trusses; "Uniform damping on beams and braces").
+  using Material = std::conditional_t<BaseEntry::Material::KIND == MaterialKind::Section3d,
+                                      UniformDampedSection<typename BaseEntry::Material, NF>,
+                                      UniformDamped<typename BaseEntry::Material, NF>>;
   static constexpr int filters = NF;
   static constexpr const char* name = BaseEntry::name;
   static bool matches(const io::NDMaterial& m) { return BaseEntry::matches(m); }
@@ -410,7 +415,10 @@ using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSe
                            UniformDampedEntry<PressureDependMultiYieldEntry<20>, 8>,
                            UniformDampedEntry<PressureDependMultiYieldEntry<20>, 32>,
                            UniformDampedEntry<PressureIndependMultiYieldEntry<20>, 8>,
-                           UniformDampedEntry<PressureIndependMultiYieldEntry<20>, 32>>;
+                           UniformDampedEntry<PressureIndependMultiYieldEntry<20>, 32>,
+                           UniformDampedEntry<ElasticSection3dEntry, 8>, UniformDampedEntry<FiberSection3dEntry<32>, 8>,
+                           UniformDampedEntry<FiberSection3dEntry<128>, 8>,
+                           UniformDampedEntry<FiberSection3dEntry<256>, 8>>;
 
 // The smallest bucket that holds the material's surfaces.
 template <int NS>

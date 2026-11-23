@@ -108,7 +108,7 @@ struct TrussSection3d {
     double e[ORDER], s[ORDER], ks[ORDER][ORDER];
     const double eps = strain(ue, L, cosX);
     for (int i = 0; i < ORDER; ++i) e[i] = Sec::code(i) == SectionResponse::P ? eps : 0.0;
-    Sec::update(p.mat, committed.point(0), trial.point(0), e, s, ks);
+    section_update<Sec>(damp.step, SerialInner{}, nullptr, p.mat, committed.point(0), trial.point(0), e, s, ks);
     double force = 0.0;
     for (int i = 0; i < ORDER; ++i)
       if (Sec::code(i) == SectionResponse::P) force += s[i];
@@ -202,20 +202,21 @@ struct TrussSection3d {
                                         PointArray<const double> committed, PointArray<double> trial, bool diagonal,
                                         double* y) {
     double AE[3];
-    tangents(p, xe, ue, committed, trial, AE);
+    tangents(damp.step, p, xe, ue, committed, trial, AE);
     operator_from(p, damp, k, xe, AE, x, diagonal, y);
   }
 
   // The current (the section updated from committed into trial), initial and committed stiffness.
-  FEMORAX_HD static void tangents(const Params& p, const double (*xe)[NDM], const double* ue,
-                                  PointArray<const double> committed, PointArray<double> trial, double AE[3]) {
+  FEMORAX_HD static void tangents(const StepContext& step, const Params& p, const double (*xe)[NDM],
+                                  const double* ue, PointArray<const double> committed, PointArray<double> trial,
+                                  double AE[3]) {
     AE[0] = AE[1] = AE[2] = 0.0;
     double L, cosX[3];
     if (!geometry(xe, L, cosX)) return;
     double e[ORDER], s[ORDER], ks[ORDER][ORDER];
     const double eps = strain(ue, L, cosX);
     for (int i = 0; i < ORDER; ++i) e[i] = Sec::code(i) == SectionResponse::P ? eps : 0.0;
-    Sec::update(p.mat, committed.point(0), trial.point(0), e, s, ks);
+    section_update<Sec>(step, SerialInner{}, nullptr, p.mat, committed.point(0), trial.point(0), e, s, ks);
     AE[0] = axial(ks);
     AE[1] = initial_axial(p);
     AE[2] = committed_axial(p, committed);
@@ -225,11 +226,11 @@ struct TrussSection3d {
   // determination, so a Krylov iteration does not update the section again. The same numbers as
   // operator_apply at the same displacements: the same bits.
   static constexpr int NTANGENT = 3;
-  FEMORAX_HD static void store_tangent(const Params& p, const Rayleigh&, const double (*xe)[NDM], const double* ue,
+  FEMORAX_HD static void store_tangent(const Params& p, const Rayleigh& damp, const double (*xe)[NDM], const double* ue,
                                        PointArray<const double> committed, PointArray<double> trial,
                                        Strided<double> T) {
     double AE[3];
-    tangents(p, xe, ue, committed, trial, AE);
+    tangents(damp.step, p, xe, ue, committed, trial, AE);
     for (int a = 0; a < 3; ++a) T[a] = AE[a];
   }
   FEMORAX_HD static void operator_apply_stored(const Params& p, const Rayleigh& damp, const OperatorCoefficients& k,
@@ -300,7 +301,7 @@ struct TrussSection3d {
   FEMORAX_HD static double max_omega_sq(const Params& p, const double (*xe)[NDM], PointArray<const double> committed,
                                         const double* extra_mass = nullptr) {
     const double AE0 = initial_axial(p), AEc = committed_axial(p, committed);
-    return omega_sq(p, xe, AE0 > AEc ? AE0 : AEc, extra_mass);
+    return omega_sq(p, xe, (AE0 > AEc ? AE0 : AEc) * section_stability_multiplier<Sec>(p.mat), extra_mass);
   }
   FEMORAX_HD static double critical_dt(const Params& p, const Rayleigh& damp, ExplicitScheme scheme,
                                        const double (*xe)[NDM], PointArray<const double> committed,

@@ -2154,6 +2154,87 @@ TEST(BeamKernels, TrussBraceFollowsTheHostRecurrence) {
   }
 }
 
+// Uniform damping on beams and braces (docs/design.md): every element of the braced cantilever in
+// a Uniform damping region (FemoraX's fit), displacement beams, force beams and the truss brace,
+// through the real kernels. A static evaluation equals the undamped model's bit for bit; a
+// dynamic evaluation one step later, at another displacement, is the closed form of one filter
+// step from rest: every resultant q2 becomes q2 + (km - 1 - kcorr) (q2 - q1), so for these
+// linear elements f_damped(u2) = f(u2) + (km - 1 - kcorr) (f(u2) - f(u1)), the brace included;
+// the stable explicit step is the undamped one over sqrt(1 + 2 eta sum alpha - kcorr). With a
+// yielding fiber brace: the static bits, and a damping force.
+TEST(BeamKernels, UniformDampingOnBeamsAndBraces) {
+  for (const int kind : {0, 1, 2}) {  // displacement beams, force beams, force beams + fiber brace
+    Model mu = braced_cantilever(kind == 2);
+    if (kind > 0)
+      for (auto& g : mu.elements)
+        if (g.type == femorax::io::ElementType::DispBeamColumn) {
+          g.type = femorax::io::ElementType::ForceBeamColumn;
+          g.beam.points = 5;
+        }
+    Model md = mu;
+    femorax::io::UniformDampingRegion r;
+    r.id = "structure";
+    r.ratio = 0.05;
+    r.freq1 = 0.5;
+    r.freq2 = 30.0;
+    for (const auto& g : md.elements) r.elements.insert(r.elements.end(), g.tags.begin(), g.tags.end());
+    md.uniform.push_back(r);
+    const auto cu = femorax::compile::compile_model(mu, femorax::compile::CompileOptions{});
+    const auto cd = femorax::compile::compile_model(md, femorax::compile::CompileOptions{});
+    ASSERT_EQ(cu.dofs.num_equations, cd.dofs.num_equations);
+    const auto n = static_cast<std::size_t>(cu.dofs.num_equations);
+    femorax::exec::InternalForce fu(cu, femorax::exec::GeometryCache::Auto), fd(cd, femorax::exec::GeometryCache::Auto);
+    femorax::exec::ForceSettings s;
+    ASSERT_TRUE(femorax::exec::parse_settings("flat_gather", s));
+    auto eval = [&](femorax::exec::InternalForce& k, double amp, const femorax::StepContext& step) {
+      auto hu = Kokkos::create_mirror_view(k.u);
+      for (std::size_t i = 0; i < n; ++i) hu(i) = amp * std::sin(0.37 * static_cast<double>(i) + 0.1);
+      Kokkos::deep_copy(k.u, hu);
+      Kokkos::deep_copy(k.v, 0.0);
+      k.step = step;
+      k.compute(s);
+      return host(k.f);
+    };
+    const double dt = 1.0e-3;
+    const auto u1 = eval(fu, 1.0e-6, femorax::StepContext{}), d1 = eval(fd, 1.0e-6, femorax::StepContext{});
+    for (std::size_t i = 0; i < n; ++i) ASSERT_EQ(u1[i], d1[i]) << "static, equation " << i;
+    fu.commit_state();
+    fd.commit_state();
+    const femorax::StepContext step{dt, dt, 1};
+    const auto u2 = eval(fu, -1.7e-6, step), d2 = eval(fd, -1.7e-6, step);
+    const auto fl = femorax::registry::uniform_damping_filters(r);
+    const double eta = femorax::uniform_damping_eta(r.ratio);
+    femorax::UniformDampingStep us;
+    us.dynamic = true;
+    us.t = dt;
+    us.dT = dt;
+    const double factor = femorax::uniform_damping_stiffness_multiplier(fl, eta, us) - 1.0 - fl.kcorr;
+    double peak = 0.0, err = 0.0, damping = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+      peak = std::max(peak, std::abs(u2[i]));
+      damping = std::max(damping, std::abs(d2[i] - u2[i]));
+      err = std::max(err, std::abs(d2[i] - (u2[i] + factor * (u2[i] - u1[i]))));
+    }
+    double km = 1.0 - fl.kcorr;
+    for (int i = 0; i < fl.nFilter; ++i) km += 2.0 * eta * fl.alpha[i];
+    const double dtu = fu.min_critical_dt(femorax::ExplicitScheme::CentralDifference);
+    const double dtd = fd.min_critical_dt(femorax::ExplicitScheme::CentralDifference);
+    std::printf("[ Uniform damping on %s: one filter step against its closed form %.2e of the peak force (the "
+                "damping force %.2e of it; factor %.4f); stable step %.6e, undamped %.6e, ratio %.6f (1 / sqrt(km) "
+                "%.6f) ]\n",
+                kind == 0 ? "displacement beams and a brace" : kind == 1 ? "force beams and a brace"
+                                                                         : "force beams and a yielding fiber brace",
+                err / peak, damping / peak, factor, dtd, dtu, dtd / dtu, 1.0 / std::sqrt(km));
+    EXPECT_GT(damping, 0.01 * peak);
+    if (kind < 2) {
+      EXPECT_LE(err, 1e-11 * peak);
+      EXPECT_NEAR(dtd / dtu, 1.0 / std::sqrt(km), 1e-9);
+    } else {
+      EXPECT_LT(dtd, dtu);
+    }
+  }
+}
+
 // Nodal loads (schema 1.8: the Plain pattern with a Linear series): the elastic cantilever under
 // a tip force in x and a tip moment about x (torsion), applied in four LoadControl steps, has the
 // Euler-Bernoulli tip deflection P L^3 / (3 E Iy), the rotation P L^2 / (2 E Iy) and the twist

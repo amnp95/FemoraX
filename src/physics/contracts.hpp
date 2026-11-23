@@ -210,6 +210,29 @@ FEMORAX_HD void section_update(const Inner& ctx, double* work, const typename S:
   S::update(p, committed, trial, e, s, ks);
 }
 
+// The same with the step context (docs/design.md, "Uniform damping on beams and braces"): a
+// section whose update takes the step first (the damped-section wrapper) receives it; every other
+// section is called as above. Elements pass the step of their Rayleigh struct.
+template <class S, class Inner>
+FEMORAX_HD void section_update(const StepContext& step, const Inner& ctx, double* work, const typename S::Params& p,
+                               Strided<const double> committed, Strided<double> trial, const double* e, double* s,
+                               double (*ks)[S::NSTRAIN]) {
+  if constexpr (requires { S::update(step, ctx, p, committed, trial, e, s, ks, work); }) {
+    S::update(step, ctx, p, committed, trial, e, s, ks, work);
+  } else {
+    (void)step;
+    section_update<S>(ctx, work, p, committed, trial, e, s, ks);
+  }
+}
+
+// What a section multiplies the stable step's stiffness by: 1, or a damped section's largest
+// stiffness multiplier.
+template <class S>
+FEMORAX_HD double section_stability_multiplier(const typename S::Params& p) {
+  if constexpr (requires { S::stability_multiplier(p); }) return S::stability_multiplier(p);
+  else return 1.0;
+}
+
 // The material update with the step context: a material whose update takes a StepContext
 // first (a damped-material wrapper) receives it; every other material is called as before.
 template <class M>

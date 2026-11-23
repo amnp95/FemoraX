@@ -657,6 +657,11 @@ Not pushed: the nodes have no GitHub key; the user pushes from Stampede3.
    and mass damping acts on a building riding on soil). On the basic forces of both beams; on
    the truss's axial force (OpenSees applies none to TrussSection: a deliberate difference to
    record). OpenSees supports it on beam-columns: compare with `fit = "opensees"`.
+   **Done 2026-11-23** (Lonestar6, CPUs; the H200 run is owed): as a section wrapper
+   (`UniformDampedSection`; docs/design.md, "Uniform damping on beams and braces"); against
+   OpenSees within 2.9e-13 on the damped braced frames. Open: explicit run of a damped frame as
+   a stored test, the damped Aggregator / Parallel sections and the 32-filter bucket (each when a
+   model asks), Femora's frame with Uniform damping in the validation matrix.
 2. **Modes against OpenSees** right after (the user asked): Femora's frame with elastic fibers; K
    and M column by column from the matrix-free operator in a test, Eigen's generalized
    eigen solve, against OpenSees' `eigen` (frequencies and shapes). To confirm then: that

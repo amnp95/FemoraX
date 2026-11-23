@@ -1848,6 +1848,52 @@ FemoraX agrees within 8.8e-16 of the peak displacement and 1.8e-12 of the peak a
 the 1,001 steps within 1.3e-8 and 8.7e-7; 23 s in the regular check. The full 42 s run's output
 (223 MB) stays outside the repository (`/work/08189/amnp95/femorax_logs/cbf_reference/`).
 
+## Uniform damping on beams and braces (agreed with the user, 2026-11-23)
+
+**What OpenSees does (955ceb0):** DispBeamColumn3d and ForceBeamColumn3d filter their six basic
+forces (`theDamping->update(q)` / `update(Se)`), add the damping force T^T qd in
+getResistingForceIncInertia and multiply the basic stiffness by the filters' stiffness
+multiplier. TrussSection has no `setDamping`: braces run undamped there.
+
+**Design: a section wrapper, no damping code in the elements.**
+`UniformDampedSection<Sec, NF>` (`physics/damping/uniform_damped_section.hpp`) filters the
+section's resultants, as `UniformDamped<Mat, NF>` filters a soil material's stresses (the same
+filter, stiffness correction and activation rules). The filter is linear in its input's history
+with the same coefficients at every point of a member, so filtering the sections gives OpenSees'
+member: a displacement beam's q is the integral of B^T s; in a force beam the sections'
+equilibrium s(x) + qd(s(x)) = b(x) (Se + qd(Se)) holds with the undamped member's deformations;
+the stiffness is the member's times the same multiplier. The elements pass the step context of
+their `Rayleigh` struct to the section (`section_update` with a step, `contracts.hpp`); a section
+that takes no step is called as before (the same bits). The stable step uses the section's
+`stability_multiplier` (1 + 2 eta sum alpha_i - kcorr) on the basic stiffness (beams) or AE
+(truss). State: the section's own first, then NSTRAIN (NF + 2) filter values and NSTRAIN
+activation values per section point (elastic section, 8 filters: 66 doubles per point and buffer).
+- **Braces are damped** (the truss's section is wrapped like any other): a deliberate difference
+  from OpenSees (docs/deviations.md); a region that leaves the braces out reproduces OpenSees.
+- Registered: the Elastic section and the Fiber classes 32, 128, 256 in the filter bucket 8 (28
+  material entries; each is one more instantiation of the beam kernels). A fit with more than 8
+  filters, or an Aggregator or Parallel section in a damped region, is refused with a message.
+- Not ported: OpenSees multiplies the beams' initial stiffness by the current multiplier
+  (FemoraX: the section's own initial tangent; it enters betaKinit damping and the force beam's
+  fallback schemes only); the `-fact` series (refused, as for soil).
+
+**Verification (2026-11-23, Lonestar6, CPU; the H200 run is owed):**
+- `BeamKernels.UniformDampingOnBeamsAndBraces` (the braced cantilever, every element in a
+  region, FemoraX's fit, through the kernels; displacement beams, force beams, and a yielding
+  fiber brace): a static evaluation equals the undamped model bit for bit; one dynamic step from
+  rest equals the filter's closed form `f(u2) + (km - 1 - kcorr)(f(u2) - f(u1))` within 2.2e-16
+  of the peak force, the brace included; the stable step is the undamped one over sqrt(km)
+  (0.8979 for 5 % over 0.5-30 Hz).
+- `system.braced_frame_vs_stored_opensees`, three more models with `damping Uniform 1 0.05 0.5
+  30` on the 16 frame members (OpenSees' fit; the damping changes the response by 32 % of the
+  peak): force beams within 2.9e-14 of OpenSees, displacement beams within 2.9e-13, force beams
+  with yielding fiber braces after a gravity stage (the filters track the static stage) within
+  3.3e-15. The displacement-beam model runs at `test NormDispIncr 1e-15`: OpenSees' damped
+  DispBeamColumn3d forms PDelta's geometric stiffness from the undamped basic force, an inexact
+  tangent, so its Newton stops at the tolerance (2.4e-10 at 1e-12; OpenSees' own result changes
+  by that much between the two tolerances, FemoraX's by 1.9e-15).
+- The converter's `--uniform-fit opensees|femorax` sets the fit of every region.
+
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 
 Backed by the literature review `docs/research/embedded_and_constraints/` ("eliminate the tie,

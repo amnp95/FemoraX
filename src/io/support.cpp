@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <string>
+#include <map>
 #include <unordered_map>
 #include <variant>
 #include <vector>
@@ -60,14 +61,23 @@ void check_supported(const Model& m, const Capabilities& caps) {
   }
   if (!m.uniform.empty()) {
     // The multi-yield materials are wrapped in their 20-surface bucket only (compile/registry.hpp).
-    std::unordered_map<std::int32_t, const NDMaterial*> material_of_tag;
-    for (const auto& mat : m.materials) material_of_tag[mat.tag] = &mat;
+    // Sections have a tag space of their own: by (section?, tag).
+    std::map<std::pair<bool, std::int32_t>, const NDMaterial*> material_of_tag;
+    for (const auto& mat : m.materials) material_of_tag[{is_section(mat), mat.tag}] = &mat;
     std::unordered_map<std::int32_t, const NDMaterial*> material_of_element;
     for (const auto& g : m.elements)
-      for (const auto e : g.tags) material_of_element[e] = material_of_tag.at(g.material);
+      for (const auto e : g.tags) material_of_element[e] = material_of_tag.at({uses_section(g.type), g.material});
     for (const auto& r : m.uniform)
       for (const auto e : r.elements) {
         const NDMaterial& mat = *material_of_element.at(e);
+        // Beams and braces: the damped sections are the Elastic and the Fiber section
+        // (compile/registry.hpp; docs/design.md, "Uniform damping on beams and braces").
+        if (std::holds_alternative<AggregatorSectionData>(mat.data) ||
+            std::holds_alternative<ParallelSectionData>(mat.data)) {
+          unsupported("Uniform damping (/damping/uniform/" + r.id + ") on an element with an Aggregator or a " +
+                      "Parallel section (section " + std::to_string(mat.tag) + ", element " + std::to_string(e) +
+                      "): damped sections are the Elastic and the Fiber section so far");
+        }
         int surfaces = 0;
         if (const auto* d = std::get_if<PressureDependMultiYieldData>(&mat.data)) surfaces = d->noYieldSurf;
         if (const auto* d = std::get_if<PressureIndependMultiYieldData>(&mat.data)) surfaces = d->noYieldSurf;

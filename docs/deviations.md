@@ -480,6 +480,25 @@ its peak (tolerance 5e-4). CPU and CUDA builds reproduced the event sequence exa
   `UniformDampingReference.SingleModeFreeVibrationMatchesOpenSees` (OpenSees' fit),
   `UniformDampedKernels.TheStableStepAccountsForTheStiffening`.
 
+### Uniform damping on beams and braces — braces are damped; the tangent is consistent (2026-11-23)
+
+- **TrussSection in a Uniform damping region is damped** (its section's axial force is filtered,
+  as a beam's basic forces). OpenSees (955ceb0): TrussSection has no `setDamping`, so a brace in
+  a `region -damp` runs undamped. Reason: the same Femora input should damp the structure it
+  names; an undamped brace in a damped frame is an omission, as SSPbrick's. To reproduce
+  OpenSees, leave the braces out of the region. Evidence: the closed-form filter step through
+  the kernels (`BeamKernels.UniformDampingOnBeamsAndBraces`, 2.2e-16).
+- **The damping is applied on the sections' resultants**, not on the element's basic forces:
+  the same member, because the filter is linear with the same coefficients at every point
+  (docs/design.md). Against OpenSees with its fit: force beams 2.9e-14, displacement beams
+  2.9e-13 of the peak (`system.braced_frame_vs_stored_opensees`).
+- **A consistent tangent with PDelta.** OpenSees' damped beams form the geometric stiffness from
+  the undamped basic force; FemoraX from the damped one (the force actually applied). The
+  converged results agree; OpenSees' Newton converges more slowly and its result moves with the
+  test tolerance (2.4e-10 of the peak between 1e-12 and 1e-15; FemoraX 1.9e-15).
+- **The initial stiffness** of a damped beam is its own (OpenSees multiplies it by the current
+  stiffness multiplier); it enters betaKinit damping only.
+
 ### SSPbrick — exact lumped mass and body force (decided 2026-11-07, milestone 2)
 - OpenSees: `SRC/element/UWelements/SSPbrick.cpp` (`getMass`, `getResistingForce`),
   commit 955ceb0

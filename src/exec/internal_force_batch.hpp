@@ -529,7 +529,7 @@ void register_batches(BatchFactory* table) {
 }
 
 // The generated translation units: material entries 0..kSplitUnits-1.
-inline constexpr int kSplitUnits = 20;
+inline constexpr int kSplitUnits = 28;
 static_assert(registry::num_materials <= kSplitUnits,
               "more material entries than generated translation units: raise kSplitUnits and the count in "
               "src/exec/CMakeLists.txt");

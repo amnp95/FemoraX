@@ -385,8 +385,9 @@ struct ForceBeam3d {
   // state s (overwritten with the result). Returns false when no scheme converged (the step
   // fails). The sections' own state goes from committed to trial at every point.
   template <class Inner>
-  FEMORAX_HD static bool update(const Inner& ctx, double* work, const Params& p, double L, const double v[NEBD],
-                                PointArray<const double> committed, PointArray<double> trial, State& s) {
+  FEMORAX_HD static bool update(const StepContext& step, const Inner& ctx, double* work, const Params& p, double L,
+                                const double v[NEBD], PointArray<const double> committed, PointArray<double> trial,
+                                State& s) {
     double dv[NEBD], vin[NEBD];
     for (int a = 0; a < NEBD; ++a) {
       dv[a] = v[a] - s.v[a];
@@ -424,8 +425,8 @@ struct ForceBeam3d {
           }
           for (int a = 0; a < ORDER; ++a) t.vs[i][a] += dvs[a];
           double ks[ORDER][ORDER];
-          section_update<Sec>(ctx, work, p.mat, from(committed.point(i), OFF_SEC), from(trial.point(i), OFF_SEC),
-                              t.vs[i], t.Ssr[i], ks);
+          section_update<Sec>(step, ctx, work, p.mat, from(committed.point(i), OFF_SEC),
+                              from(trial.point(i), OFF_SEC), t.vs[i], t.Ssr[i], ks);
           force_beam_detail::invert<ORDER>(ks, t.fs[i]);
           for (int a = 0; a < ORDER; ++a) dSs[a] = Ss[a] - t.Ssr[i][a];
           for (int a = 0; a < ORDER; ++a) {
@@ -466,22 +467,24 @@ struct ForceBeam3d {
 
   // The trial state at the displacement ue (update from the committed state, stored into trial)
   // and the committed basic stiffness kvc. Returns false when the element iteration failed.
-  FEMORAX_HD static bool trial_state(const Params& p, const CrdTransf3dGeometry& g, const double* ue,
-                                     PointArray<const double> committed, PointArray<double> trial, State& s,
-                                     double (&kvc)[NEBD][NEBD]) {
-    return trial_state(SerialInner{}, nullptr, p, g, ue, committed, trial, s, kvc);
+  // step: the force evaluation's step context, for sections that take it (damped sections).
+  FEMORAX_HD static bool trial_state(const StepContext& step, const Params& p, const CrdTransf3dGeometry& g,
+                                     const double* ue, PointArray<const double> committed, PointArray<double> trial,
+                                     State& s, double (&kvc)[NEBD][NEBD]) {
+    return trial_state(step, SerialInner{}, nullptr, p, g, ue, committed, trial, s, kvc);
   }
   // With the launch layer's inner-loop context (see compute_lanes).
   template <class Inner>
-  FEMORAX_HD static bool trial_state(const Inner& ctx, double* work, const Params& p, const CrdTransf3dGeometry& g,
-                                     const double* ue, PointArray<const double> committed, PointArray<double> trial,
-                                     State& s, double (&kvc)[NEBD][NEBD]) {
+  FEMORAX_HD static bool trial_state(const StepContext& step, const Inner& ctx, double* work, const Params& p,
+                                     const CrdTransf3dGeometry& g, const double* ue,
+                                     PointArray<const double> committed, PointArray<double> trial, State& s,
+                                     double (&kvc)[NEBD][NEBD]) {
     double v[NEBD];
     crd_transf_3d_basic_disp(p.transf, g, ue, v);
     load_state(p, g.L, committed, s);
     for (int a = 0; a < NEBD; ++a)
       for (int b = 0; b < NEBD; ++b) kvc[a][b] = s.kv[a][b];
-    const bool ok = update(ctx, work, p, g.L, v, committed, trial, s);
+    const bool ok = update(step, ctx, work, p, g.L, v, committed, trial, s);
     store_state(s, trial, ok);
     return ok;
   }
@@ -513,7 +516,7 @@ struct ForceBeam3d {
     geometry(p, xe, g);
     State s;
     double kvc[NEBD][NEBD];
-    trial_state(ctx, work, p, g, ue, committed, trial, s, kvc);
+    trial_state(damp.step, ctx, work, p, g, ue, committed, trial, s, kvc);
     const double p0[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
     crd_transf_3d_global_force(p.transf, g, ue, s.Se, p0, fe);
     if (damp.alphaM != 0.0 || damp.betaK != 0.0 || damp.betaKinit != 0.0 || damp.betaKcomm != 0.0) {
@@ -543,7 +546,7 @@ struct ForceBeam3d {
     geometry(p, xe, g);
     State s;
     double kvc[NEBD][NEBD], kv0[NEBD][NEBD];
-    trial_state(p, g, ue, committed, trial, s, kvc);
+    trial_state(damp.step, p, g, ue, committed, trial, s, kvc);
     if (k.initial || damp.betaKinit != 0.0) initial_basic_stiffness(p, g.L, kv0);
     beam3d::operator_apply(p, damp, k, g, s.Se, s.kv, kv0, kvc, x, diagonal, y);
   }
@@ -554,12 +557,11 @@ struct ForceBeam3d {
   FEMORAX_HD static void store_tangent(const Params& p, const Rayleigh& damp, const double (*xe)[NDM],
                                        const double* ue, PointArray<const double> committed,
                                        PointArray<double> trial, Strided<double> T) {
-    (void)damp;
     CrdTransf3dGeometry g;
     geometry(p, xe, g);
     State s;
     double kvc[NEBD][NEBD], kv0[NEBD][NEBD];
-    trial_state(p, g, ue, committed, trial, s, kvc);
+    trial_state(damp.step, p, g, ue, committed, trial, s, kvc);
     initial_basic_stiffness(p, g.L, kv0);
     beam3d::pack_tangents(s.Se, s.kv, kv0, kvc, T);
   }
@@ -599,6 +601,11 @@ struct ForceBeam3d {
     geometry(p, xe, g);
     State s;
     load_state(p, g.L, committed, s);
+    // A damped section stiffens the member by at most its stability multiplier. The committed kv
+    // may already hold the last step's (smaller) multiplier, so this bound is on the safe side.
+    const double km = section_stability_multiplier<Sec>(p.mat);
+    for (int a = 0; a < NEBD; ++a)
+      for (int b = 0; b < NEBD; ++b) s.kv[a][b] *= km;
     return beam3d::max_omega_sq(p, g, s.kv, s.Se, extra_mass);
   }
 

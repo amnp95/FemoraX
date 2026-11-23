@@ -16,6 +16,9 @@ loads of a Plain pattern with a Linear series, four LoadControl steps, loadConst
 then the same pulse. The recorders start before the gravity stage.
 The frame's members stay elastic and a truss has no element iteration, so the two programs
 should agree to rounding in both models.
+braced_udf.tcl, braced_udd.tcl, braced_udg.tcl: Uniform damping on the frame's members
+(`damping Uniform`, a region with -damp; converted with --uniform-fit opensees): braced_elastic
+with force beams, with displacement beams, and braced_gravity with the damping.
 """
 import sys
 from pathlib import Path
@@ -49,7 +52,12 @@ loadConst
 setTime 0"""
 
 
-def braced(steel: bool, name: str, factor: float, gravity: bool = False) -> str:
+def braced(steel: bool, name: str, factor: float, gravity: bool = False, damped: str = "") -> str:
+    # damped: "" (none), or Uniform damping (5 % over 0.5-30 Hz) on the 16 frame members, which
+    # are then "force" (nonlinearBeamColumn) or "disp" (dispBeamColumn) elements. The braces stay
+    # out of the region: OpenSees' TrussSection takes no Uniform damping.
+    member = "dispBeamColumn" if damped == "disp" else "nonlinearBeamColumn"
+    it = "" if damped == "disp" else " -iter 10 1e-12"
     a, b, h = 6.0, 4.0, 3.2
     xy = [(0.0, 0.0), (a, 0.0), (a, b), (0.0, b)]
     node = lambda c, k: 10 * (c + 1) + k  # column line c (0..3), level k (0 base, 1, 2)
@@ -72,13 +80,13 @@ def braced(steel: bool, name: str, factor: float, gravity: bool = False) -> str:
     e = 1
     for c in range(4):
         for k in (0, 1):
-            L.append(f"element nonlinearBeamColumn {e} {node(c, k)} {node(c, k + 1)} 5 1 1 -iter 10 1e-12"); e += 1
+            L.append(f"element {member} {e} {node(c, k)} {node(c, k + 1)} 5 1 1{it}"); e += 1
     for k in (1, 2):
         for c in range(4):
             i, j = node(c, k), node((c + 1) % 4, k)
             if c == 2 or c == 3:
                 i, j = j, i  # every girder runs towards +x or +y
-            L.append(f"element nonlinearBeamColumn {e} {i} {j} 5 2 2 -iter 10 1e-12"); e += 1
+            L.append(f"element {member} {e} {i} {j} 5 2 2{it}"); e += 1
     # one diagonal per face and storey, alternating direction
     n = 0
     for k in (0, 1):
@@ -95,6 +103,9 @@ def braced(steel: bool, name: str, factor: float, gravity: bool = False) -> str:
         for c, f in enumerate((1.0, 1.6, 0.7, 1.2)):
             m = m0 * f
             L.append(f"mass {node(c, k)} {m} {m} {m} {0.02 * m} {0.02 * m} {0.03 * m}")
+    if damped:
+        L.append("damping Uniform 1 0.05 0.5 30.0")
+        L.append('eval "region 1 -ele ' + " ".join(str(k) for k in range(1, 17)) + ' -damp 1"')
     shaking = [f"timeSeries Path 1 -filePath accel.txt -fileTime time.txt -factor {factor}",
                "pattern UniformExcitation 2 1 -accel 1"]
     if not gravity:
@@ -113,7 +124,13 @@ def braced(steel: bool, name: str, factor: float, gravity: bool = False) -> str:
                 loads.append(f"\tload {node(c, k)} {0.2 * w} 0.0 {-w} 0.0 0.0 0.0")
         L += GRAVITY.format(loads="\n".join(loads)).splitlines()
         L += shaking
-    L += mf.ANALYSIS.format(T=0.3, dt=0.001).splitlines()
+    analysis = mf.ANALYSIS.format(T=0.3, dt=0.001)
+    if damped == "disp":
+        # OpenSees' damped DispBeamColumn3d has an inexact tangent with PDelta (the geometric
+        # stiffness from the undamped basic force), so its Newton stops at the test's tolerance:
+        # at 1e-12 the two programs differ by 2.4e-10 of the peak, at 1e-15 by 2.9e-13.
+        analysis = analysis.replace("test NormDispIncr 1e-12 20", "test NormDispIncr 1e-15 20")
+    L += analysis.splitlines()
     L.append("exit")
     return "\n".join(L) + "\n"
 
@@ -125,6 +142,10 @@ def main() -> None:
     (out / "braced_elastic.tcl").write_text(braced(False, "bel", 3.0))
     (out / "braced_steel.tcl").write_text(braced(True, "bst", 90.0))
     (out / "braced_gravity.tcl").write_text(braced(True, "bgr", 90.0, gravity=True))
+    # Uniform damping on the members (docs/design.md, "Uniform damping on beams and braces")
+    (out / "braced_udf.tcl").write_text(braced(False, "udf", 3.0, damped="force"))
+    (out / "braced_udd.tcl").write_text(braced(False, "udd", 3.0, damped="disp"))
+    (out / "braced_udg.tcl").write_text(braced(True, "udg", 90.0, gravity=True, damped="force"))
 
 
 if __name__ == "__main__":

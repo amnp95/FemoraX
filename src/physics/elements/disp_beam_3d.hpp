@@ -258,11 +258,11 @@ struct DispBeam3d {
     double v[6];
     crd_transf_3d_basic_disp(p.transf, g, ue, v);
     const bool stiff_damping = damp.betaK != 0.0 || damp.betaKinit != 0.0 || damp.betaKcomm != 0.0;
-    double q[6], kb[6][6];
+    double q[6], kb[6][6] = {};  // zero: the damping force reads kb even when only alphaM acts
     basic_response(
         g.L, v,
         [&](int i, const double* e, double* s, double (*ks)[ORDER]) {
-          section_update<Sec>(ctx, work, p.mat, committed.point(i), trial.point(i), e, s, ks);
+          section_update<Sec>(damp.step, ctx, work, p.mat, committed.point(i), trial.point(i), e, s, ks);
         },
         q, (WantK || stiff_damping) ? kb : nullptr);
     const double p0[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
@@ -330,7 +330,7 @@ struct DispBeam3d {
     basic_response(
         g.L, v,
         [&](int i, const double* e, double* s, double (*ks)[ORDER]) {
-          Sec::update(p.mat, committed.point(i), trial.point(i), e, s, ks);
+          section_update<Sec>(damp.step, SerialInner{}, nullptr, p.mat, committed.point(i), trial.point(i), e, s, ks);
         },
         q, kbt);
     if (want_initial || damp.betaKinit != 0.0)
@@ -427,6 +427,10 @@ struct DispBeam3d {
           for (int j = 0; j < ORDER; ++j) s[j] = 0.0;
         },
         q, kb);
+    // A damped section stiffens the member (docs/design.md, "Uniform damping on beams and braces").
+    const double km = section_stability_multiplier<Sec>(p.mat);
+    for (int a = 0; a < 6; ++a)
+      for (int b = 0; b < 6; ++b) kb[a][b] *= km;
     return beam3d::max_omega_sq(p, g, kb, q, extra_mass);
   }
 

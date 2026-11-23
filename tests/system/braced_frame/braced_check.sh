@@ -16,8 +16,10 @@ if ! sha256sum --quiet -c "$DATA/tcl.sha256"; then
   echo "braced frame: the stored OpenSees references are out of date (a Tcl changed); regenerate them"
   exit 1
 fi
-for m in braced_elastic braced_steel braced_gravity; do
-  "$PY" "$HERE/../femora_example/tcl_to_femorax.py" $m.tcl $m.femorax.h5
+# The Uniform damping models (braced_ud*) with OpenSees' fit: FemoraX's default fit is a
+# deliberate difference (docs/deviations.md).
+for m in braced_elastic braced_steel braced_gravity braced_udf braced_udd braced_udg; do
+  "$PY" "$HERE/../femora_example/tcl_to_femorax.py" $m.tcl $m.femorax.h5 --uniform-fit opensees
   OMP_NUM_THREADS=2 "$FX" run $m.femorax.h5 --quiet > $m.log 2>&1 || { cat $m.log; exit 1; }
 done
 "$PY" - "$DATA" "$TOL" <<'PY'
@@ -25,7 +27,8 @@ import sys
 import numpy as np
 data, tol = sys.argv[1], float(sys.argv[2])
 ok = True
-for name in ("bel_floor1", "bel_floor2", "bst_floor1", "bst_floor2", "bgr_floor1", "bgr_floor2"):
+for name in ("bel_floor1", "bel_floor2", "bst_floor1", "bst_floor2", "bgr_floor1", "bgr_floor2",
+             "udf_floor1", "udf_floor2", "udd_floor1", "udd_floor2", "udg_floor1", "udg_floor2"):
     o, f = np.loadtxt(f"{data}/opensees_{name}.txt"), np.loadtxt(f"femorax_{name}.txt")
     assert o.shape == f.shape, (name, o.shape, f.shape)
     assert np.abs(o[:, 0] - f[:, 0]).max() < 1e-12

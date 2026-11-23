@@ -688,6 +688,8 @@ def uniform_group(m: dict) -> dict:
             raise Unsupported(f"region -damp {tag}: no damping Uniform {tag}")
         attrs = {key: (w.i32(v) if key == "factor_series" else w.f64(v)) for key, v in d.items()}
         attrs["femora_tag"] = w.i32(tag)
+        if m.get("uniform_fit"):
+            attrs["fit"] = m["uniform_fit"]
         children[f"{k:06d}"] = w.node(attrs=attrs, data={"elements": w.i32(els)})
     return {"uniform": w.node(groups=children)}
 
@@ -886,9 +888,13 @@ def main() -> int:
     ap.add_argument("--recorder-dt", type=float, default=None, metavar="DT")
     ap.add_argument("--recorder", default="femorax.vtkhdf", metavar="FILE")
     ap.add_argument("--responses", default=None)
+    ap.add_argument("--uniform-fit", default=None, choices=("femorax", "opensees"),
+                    help="the fit of every Uniform damping region (FemoraX's default: femorax)")
     o = ap.parse_args()
     try:
-        write_model(convert(o.tcl), o.out, femorax_vtkhdf=o.recorder, explicit_dt=o.explicit,
+        model = convert(o.tcl)
+        model["uniform_fit"] = o.uniform_fit
+        write_model(model, o.out, femorax_vtkhdf=o.recorder, explicit_dt=o.explicit,
                     recorder_dt=o.recorder_dt, responses=o.responses)
     except Unsupported as e:
         print(f"tcl_to_femorax: not in the recognised subset: {e}", file=sys.stderr)

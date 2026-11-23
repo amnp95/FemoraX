@@ -234,7 +234,10 @@ void launch_drm_forces(const DevBatch<Elem>& b, const DevTangents<Elem>& t, cons
 // constant tangent (docs/design.md, "Damped DRM layer").
 template <class Mat>
 inline constexpr bool kLinearWithState = [] {
-  if constexpr (requires { typename Mat::Base; }) return Mat::Base::NSTATE == 0 && Mat::NSTATE > 0;
+  // Solid materials only: a damped section belongs to beams and trusses, which are never DRM
+  // layer elements.
+  if constexpr (requires { typename Mat::Base; })
+    return Mat::KIND != MaterialKind::Section3d && Mat::Base::NSTATE == 0 && Mat::NSTATE > 0;
   else return false;
 }();
 
