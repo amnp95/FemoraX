@@ -131,6 +131,8 @@ def parse_analysis(lines: list[str], i: int) -> tuple[dict, int]:
             elif tok[1] == "LoadControl" and len(tok) == 6:
                 a["integrator"], a["load_increment"] = "LoadControl", float(tok[2])
                 a["num_iter"], a["min_increment"], a["max_increment"] = int(tok[3]), float(tok[4]), float(tok[5])
+            elif tok[1] in ("ExplicitDifference", "CentralDifference") and len(tok) == 2:
+                a["integrator"] = tok[1]
             else:
                 raise Unsupported(f"integrator {' '.join(tok[1:])}")
         elif tok[0] == "analysis":
@@ -840,6 +842,11 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
                 a = {k: v for k, v in a.items() if k in ("name", "analysis_type", "final_time", "num_steps",
                                                           "constraint_handler", "numberer", "system")}
                 a.update(integrator="ExplicitDifference", algorithm="Linear", dt=explicit_dt)
+            elif a.get("integrator") in ("ExplicitDifference", "CentralDifference"):
+                # An explicit stage as the Tcl has it: no convergence test, retries or substeps.
+                a = {k: v for k, v in a.items() if k in ("name", "analysis_type", "final_time", "num_steps", "dt",
+                                                          "constraint_handler", "numberer", "system", "integrator",
+                                                          "algorithm")}
             a = typed(a)
         elif kind == "update_material_stage":
             a = {"stage": w.i32(a["stage"])}

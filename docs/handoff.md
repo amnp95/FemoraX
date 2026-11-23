@@ -693,8 +693,9 @@ Not pushed: the nodes have no GitHub key; the user pushes from Stampede3.
    **Done 2026-11-23, nine cases** as the live test `system.femora_braced_frame_matrix_vs_opensees`
    (docs/design.md, "The validation matrix"): the six of the first pass, elastic sections, mixed
    members, several elements per member (290 GMRES iterations per step: the slow case's
-   reason). Still to add: explicit integration (the example exported with OpenSees' explicit
-   integrator), Uniform damping with the modes' measured damping, the load-control pushover.
+   reason), and a tenth, explicit integration (ExplicitDifference, 3.7e-14 over 4,000 steps).
+   Still to add: Uniform damping on this frame against OpenSees (Femora's own damping and region
+   API, braces left out of the region), the load-control pushover.
 4. Then beam output for recorders, element loads on beams, and the plans that need approval
    first (the embedded beam with an interface, displacement control, Corotational).
 The OpenSees model of the 1.2e-8 comparison is Femora's example script run unmodified

@@ -20,7 +20,10 @@ FACTORY="$BUILD=>def elastic_section(*, model, section_name, material, category,
 # Mixed members through member_options: displacement-based PDelta columns with 4 points, force-based
 # x beams with 3 points and a tight element tolerance, y beams as the default.
 MIXED="$BUILD=>building = SteelConcentricallyBracedFrame3D(**geometry, member_options={\"Column_X\": dict(formulation=\"displacement_based\", transformation=\"PDelta\", integration_points=4), \"Column_Y\": dict(formulation=\"displacement_based\", transformation=\"PDelta\", integration_points=4), \"Beam_X\": dict(integration_points=3, max_iterations=30, tolerance=1e-16)})"
-# A case: name | final time | displacement tolerance | acceleration tolerance | replacements (';;'-separated).
+# Explicit: OpenSees' ExplicitDifference (algorithm Linear; BandGeneral, since the diaphragms
+# couple the masses) at 2.5e-4 s (the frame's stable step is 3.0e-4 s), recorded every step.
+EXPLICIT="dt = 0.01=>dt = 0.00025;;integrator=model.analysis.integrator.newmark(gamma=0.5, beta=0.25),=>integrator=model.analysis.integrator.explicitdifference(),;;algorithm=model.analysis.algorithm.newton(),\n        test=model.analysis.test.normdispincr(tol=1e-8, max_iter=30),=>algorithm=model.analysis.algorithm.linear(),\n        test=model.analysis.test.normdispincr(tol=1e-8, max_iter=30),"
+# A case: name | final time | displacement tolerance | acceleration tolerance | replacements (';;'-separated) | converter options.
 # The first yielding is at 5.4 s. Force beams with yielding fibers at Femora's default element
 # tolerance agree within that tolerance's effect (docs/deviations.md); everything else to rounding.
 # The last case runs 1 s only: FemoraX needs about 290 GMRES iterations per step there (1,935
@@ -35,12 +38,13 @@ CASES=(
   "force beams, Steel01, -iter 30 1e-16|7.01|1e-11|1e-9|$FB=>$FB element_max_iterations=30, element_tolerance=1e-16,"
   "elastic sections (section_factory), force beams|7.01|1e-12|1e-9|$EL;;$FACTORY"
   "mixed members (member_options), Steel01|7.01|1e-9|1e-7|$MIXED"
+  "explicit (ExplicitDifference), force beams, Steel01|1.0|1e-9|1e-7|$EXPLICIT|"
   "3 elements per column, 2 per beam, displacement beams, Steel01|1.01|1e-10|1e-7|$FB=>$DB n_ele_col=3, n_ele_beam=2,"
 )
 rm -rf "$W"; mkdir -p "$W"
 run_case() {
-  local k=$1 name T tol_d tol_a edits
-  IFS='|' read -r name T tol_d tol_a edits <<< "${CASES[$k]}"
+  local k=$1 name T tol_d tol_a edits copts
+  IFS='|' read -r name T tol_d tol_a edits copts <<< "${CASES[$k]}"
   local D=$W/case$k
   mkdir -p "$D"; cd "$D"
   local args=()
@@ -52,7 +56,7 @@ run_case() {
   cd "$M"
   "$OS" model.tcl > opensees.log 2>&1 || { echo "FAILED OpenSees: $name"; tail -n 20 opensees.log; return 1; }
   "$PY" "$HERE/extract_histories.py" results/response0.vtkhdf opensees_nodes.txt
-  "$PY" "$HERE/../femora_example/tcl_to_femorax.py" model.tcl frame.femorax.h5 --responses "disp accel" \
+  "$PY" "$HERE/../femora_example/tcl_to_femorax.py" model.tcl frame.femorax.h5 --responses "disp accel" $copts \
         > convert.log 2>&1 || { echo "FAILED conversion: $name"; cat convert.log; return 1; }
   OMP_NUM_THREADS=2 "$FX" run frame.femorax.h5 --quiet > femorax.log 2>&1 || { echo "FAILED FemoraX: $name"; tail -n 20 femorax.log; return 1; }
   "$PY" "$HERE/extract_histories.py" femorax.vtkhdf femorax_nodes.txt

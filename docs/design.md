@@ -1928,6 +1928,7 @@ at 5.4 s):
 | elastic sections (`section_factory`, `section Elastic`), force beams | 200 force beams | 9.6e-16 | 9.8e-13 |
 | mixed (`member_options`): displacement-based PDelta columns with 4 points, x beams with 3 points | 120 force, 80 displacement beams | 9.1e-15 | 1.7e-12 |
 | 3 elements per column, 2 per beam, displacement beams, Steel01 (1 s) | 480 displacement beams | 2.5e-13 | 3.6e-9 |
+| explicit: ExplicitDifference at 2.5e-4 s, 4,000 steps (1 s), force beams, Steel01 | 200 force beams | 3.7e-14 | 6.9e-9 |
 
 Everything is at rounding except force beams with yielding fibers at Femora's default element
 tolerance, which agree within that tolerance's effect and reach rounding at `-iter 30 1e-16`
@@ -1935,9 +1936,14 @@ tolerance, which agree within that tolerance's effect and reach rounding at `-it
 only: FemoraX needs about 290 GMRES iterations per step there (1,935 equations, Jacobi; the
 members' interior nodes have small rotational masses, so the stiffness dominates), 0.26 s per
 step on 8 threads against seconds for OpenSees' whole run: the small-model direct solver's case
-(to be planned with the user). Together with the modes (above) and the damped frames ("Uniform
-damping on beams and braces"). Still to add: explicit integration, Uniform damping on this frame
-(with the measured damping of its modes), the pushover with load control; not possible yet:
+(to be planned with the user). The explicit case: OpenSees' ExplicitDifference with algorithm
+Linear and BandGeneral (the diaphragms couple the masses; FemoraX solves their exact mass
+blocks), the gravity stage implicit before it, the stable step 3.3e-4 s; the converter now reads
+`integrator ExplicitDifference|CentralDifference`. The two short cases compare small motions
+(2.3 mm), so their relative accelerations are at the solvers' tolerances. The cases run at once,
+70 s in all. Together with the modes (above) and the damped frames ("Uniform damping on beams
+and braces"). Still to add: Uniform damping on this frame against OpenSees (its measured damping
+is above), the pushover with load control; not possible yet:
 Corotational, displacement control, member-end forces.
 
 ## Uniform damping on beams and braces (agreed with the user, 2026-11-23)
