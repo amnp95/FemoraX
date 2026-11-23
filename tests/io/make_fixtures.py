@@ -785,6 +785,10 @@ SOIL_CASES = [
     ("pdmy_plane_strain", "explicit", "unsupported", "= 2 (plane strain)",
      m_soil("PressureDependMultiYield", {"nd": np.int32(2)})),
     ("vtkhdf_other_response", "explicit", "unsupported", 'VTKHDF response "stress2D3"', m_responses("disp stress2D3")),
+    # schema 1.10: the members' end forces
+    ("vtkhdf_member_forces", "explicit", "valid", "", m_responses("disp force3D localForce3D")),
+    ("vtkhdf_member_forces_in_1_9_file", "explicit", "invalid", "was added in schema 1.10",
+     m_responses("disp force3D", version=[1, 9])),
 ]
 
 # --- schema 0.5: Femora's retry and substep recovery (the attributes exist since 0.0) ---
@@ -939,7 +943,7 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 10)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 11)),
     # schema 1.9: the nodes of a Rayleigh region
     ("rayleigh_nodes", "explicit", "valid", "", m_rayleigh_nodes()),
     ("rayleigh_nodes_in_1_8_file", "explicit", "invalid", "was added in schema 1.9", m_rayleigh_nodes(version=[1, 8])),

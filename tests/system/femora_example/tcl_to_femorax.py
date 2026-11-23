@@ -636,6 +636,11 @@ def convert(tcl: Path) -> dict:
         elif head == "recorder":
             if tok[1] != "vtkhdf":
                 raise Unsupported(s)
+            if "-region" in tok:
+                # Femora's building recorders name a region of every element: the whole mesh here
+                # (the file then also holds the nodes no element touches, the floor-mass nodes).
+                k = tok.index("-region")
+                tok = tok[:k] + tok[k + 2:]
             if tok[3] == "-dT":
                 recorder = (tok[2], float(tok[4]), " ".join(tok[5:]))
             else:  # no interval: every committed step (Femora's static recorders)

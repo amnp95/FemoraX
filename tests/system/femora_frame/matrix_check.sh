@@ -3,7 +3,8 @@
 # example (docs/design.md, "The validation matrix"): each case is Femora's own example script
 # with one setting changed (matrix_export.py), exported by Femora, its first seconds run by
 # OpenSees and, through the converter, by FemoraX; four nodes' displacements and the roof's
-# acceleration compared (extract_histories.py). A live comparison: needs the OpenSees reference
+# acceleration compared (extract_histories.py), and every element's end forces (compare_member_forces.py: the
+# VTKHDF responses force3D and localForce3D, schema 1.10). A live comparison: needs the OpenSees reference
 # build and the femora package; nothing is stored, so it follows Femora's export as it changes.
 #   tests/system/femora_frame/matrix_check.sh <femorax> <OpenSees> <python> <Femora clone> <work dir>
 # A case: name | displacement tolerance | acceleration tolerance | replacements ("old=>new", ';;'-separated)
@@ -66,16 +67,25 @@ run_case() {
   cd "$M"
   "$OS" model.tcl > opensees.log 2>&1 || { echo "FAILED OpenSees: $name"; tail -n 20 opensees.log; return 1; }
   "$PY" "$HERE/extract_histories.py" results/response0.vtkhdf opensees_nodes.txt
-  "$PY" "$HERE/../femora_example/tcl_to_femorax.py" model.tcl frame.femorax.h5 --responses "disp accel" $copts \
+  "$PY" "$HERE/../femora_example/tcl_to_femorax.py" model.tcl frame.femorax.h5 $copts \
         > convert.log 2>&1 || { echo "FAILED conversion: $name"; cat convert.log; return 1; }
   OMP_NUM_THREADS=2 "$FX" run frame.femorax.h5 --quiet > femorax.log 2>&1 || { echo "FAILED FemoraX: $name"; tail -n 20 femorax.log; return 1; }
   "$PY" "$HERE/extract_histories.py" femorax.vtkhdf femorax_nodes.txt
-  "$PY" - "$name" "$tol_d" "$tol_a" "$(grep -c 'element nonlinearBeamColumn' model.tcl || true)" \
+  # The members' end forces (schema 1.10: force3D, localForce3D) of every element, when recorded.
+  local forces="- -"
+  if [ -z "$copts" ] || [[ "$copts" != *--responses* ]]; then
+    forces=$("$PY" "$HERE/compare_member_forces.py" results/response0.vtkhdf femorax.vtkhdf | awk '{printf "%s ", $2}')
+  fi
+  "$PY" - "$name" "$tol_d" "$tol_a" "$forces" "$(grep -c 'element nonlinearBeamColumn' model.tcl || true)" \
         "$(grep -c 'element dispBeamColumn' model.tcl || true)" "$(grep -c 'element trussSection' model.tcl || true)" \
         "$(grep -c '^section Elastic' model.tcl || true)" "$(grep -c '^section Fiber' model.tcl || true)" <<'PY'
 import sys
 import numpy as np
 name, tol_d, tol_a = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
+forces = sys.argv[4].split()
+del sys.argv[4]
+# The member forces: within 100 times the displacement tolerance (forces are derivatives).
+tol_f = 100.0 * tol_d
 o, f = np.loadtxt("opensees_nodes.txt"), np.loadtxt("femorax_nodes.txt")
 assert open("opensees_nodes.txt").readline() == open("femorax_nodes.txt").readline(), "different nodes"
 o = o[int(np.argmin(np.abs(o[:, 0] - f[0, 0]))):]   # OpenSees also records the stage's start
@@ -85,9 +95,14 @@ d = np.abs(o[:, 1:13] - f[:, 1:13]).max() / np.abs(o[:, 1:13]).max()
 apeak = np.abs(o[:, 13:16]).max()
 a = np.abs(o[:, 13:16] - f[:, 13:16]).max() / apeak if apeak > 0 else 0.0   # a static case: none
 ok = d <= tol_d and a <= tol_a
+ftext = "member forces not compared"
+if forces[0] != "-":
+    fg, fl = float(forces[0]), float(forces[1])
+    ok = ok and fg <= tol_f and fl <= tol_f
+    ftext = f"force3D {fg:.1e}, localForce3D {fl:.1e}"
 print(f"== matrix | {name} | {sys.argv[4]} force beams, {sys.argv[5]} displacement beams, {sys.argv[6]} braces; "
       f"{sys.argv[7]} elastic and {sys.argv[8]} fiber sections | "
-      f"displacement {d:.1e} | acceleration {a:.1e} | peak {np.abs(o[:, 1:13]).max():.3e} m, {len(o)} steps | "
+      f"displacement {d:.1e} | acceleration {a:.1e} | {ftext} | peak {np.abs(o[:, 1:13]).max():.3e} m, {len(o)} steps | "
       f"{'ok' if ok else 'FAILED'}")
 sys.exit(0 if ok else 1)
 PY

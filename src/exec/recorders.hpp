@@ -39,6 +39,21 @@
 
 namespace femorax::exec {
 
+// The VTKHDF element (cell) responses: their index in InternalForce::element_output, their
+// values per element and their dataset names. -1 for a node response.
+inline int cell_response_index(const std::string& name) {
+  if (name == "stress3D6") return 0;
+  if (name == "strain3D6") return 1;
+  if (name == "force3D") return 2;
+  if (name == "localForce3D") return 3;
+  return -1;
+}
+inline int cell_response_width(int which) { return which < 2 ? 6 : 12; }
+inline const char* cell_response_name(int which) {
+  constexpr const char* names[4] = {"stress3D6", "strain3D6", "force3D", "localForce3D"};
+  return names[which];
+}
+
 class Recorders {
  public:
   using Space = Kokkos::DefaultExecutionSpace;
@@ -81,7 +96,7 @@ class Recorders {
     Kokkos::View<std::int32_t*, Space> eq;  // per column, -1 = fixed (value 0)
     std::int64_t stage_offset = 0;          // responses.size() * columns values
     std::shared_ptr<io::VtkhdfMesh> mesh;   // VTKHDF only
-    std::vector<int> cell_responses;        // VTKHDF element output: 0 stress3D6, 1 strain3D6
+    std::vector<int> cell_responses;        // VTKHDF element output (cell_response_index)
     std::int64_t cells = 0;                 // elements of the mesh
     int selection = -1;                     // InternalForce::select_elements
   };
@@ -96,10 +111,14 @@ class Recorders {
     std::vector<std::pair<int, double>> due;  // (recorder, time)
   };
 
-  std::int64_t size_of(const Recorder& r) const {
-    return static_cast<std::int64_t>(r.responses.size()) * r.columns +
-           static_cast<std::int64_t>(r.cell_responses.size()) * r.cells * 6;
+  // Where cell response k of a recorder starts after its node responses (in values), and the
+  // recorder's whole size.
+  static std::int64_t cell_offset(const Recorder& r, std::size_t k) {
+    std::int64_t off = static_cast<std::int64_t>(r.responses.size()) * r.columns;
+    for (std::size_t j = 0; j < k; ++j) off += r.cells * cell_response_width(r.cell_responses[j]);
+    return off;
   }
+  std::int64_t size_of(const Recorder& r) const { return cell_offset(r, r.cell_responses.size()); }
   void enqueue(std::vector<Job> jobs);
   void flush_pending();
   void writer_loop();

@@ -10,7 +10,8 @@
 //     Points [n, 3] f64, Connectivity [c] i32, Offsets [m + 1] i32, Types [m] u8
 //     NumberOfPoints, NumberOfCells, NumberOfConnectivityIds [steps] i32 (one per step)
 //     PointData/  nodeTags [n] i32, displacement / velocity / acceleration [steps * n, 3] f64
-//     CellData/   eleTags [m] i32, stress3D6 / strain3D6 [steps * m, 6] f64 (when recorded)
+//     CellData/   eleTags [m] i32, stress3D6 / strain3D6 [steps * m, 6] f64 and force3D /
+//                 localForce3D [steps * m, 12] f64 (when recorded)
 //     Steps/      attr NSteps; Values [steps] f64 (the times); NumberOfParts, PartOffsets,
 //                 PointOffsets [steps] i32; CellOffsets, ConnectivityIdOffsets [steps, 1] i32;
 //                 PointDataOffsets/<field> [steps] i32 (row of each step's block; nodeTags: 0);
@@ -58,7 +59,7 @@ class VtkhdfWriter {
 
   void write_mesh(const VtkhdfMesh& mesh);
   // One recorded step: values[f] holds n * 3 doubles of field f (point-major), then one
-  // pointer per cell field with m * 6 doubles (cell-major).
+  // pointer per cell field with m * 6 (or m * 12: force3D, localForce3D) doubles (cell-major).
   void write_step(double time, const std::vector<const double*>& values);
   void close();
 

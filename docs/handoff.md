@@ -781,3 +781,11 @@ touches `src/exec`: full check, and the H200.
   responses `dampingForce`, `localDampingForce`): FemoraX's damped section adds the damping to
   its resultants, so the recorded force needs the section's own resultants (as `recorded_stress`
   of the damped material gives the material's own stress). Decide and record it with step 1.
+
+**Done 2026-11-23 (the next Lonestar6 node), steps 1 to 3:** the sections' `recorded_resultant`,
+the elements' `recorded_force` / `recorded_local_force`, the member-output kernel, the 6- or
+12-value cell responses in the recorders and the writer, schema 1.10 with its reader and
+fixtures, and the comparison with OpenSees' recorder in every case of the validation matrix
+(docs/design.md, "Beam output for recorders"). The stored frame test still converts with
+`--responses "disp accel"` (its stored reference has no member forces). Next: element loads on
+beams (schema text to ask). Owed: the H200 check (now also the member-output kernel).

@@ -175,6 +175,14 @@ void require_1_8(const Model& m, const std::string& what) {
   }
 }
 
+// An item schema 1.10 added (the VTKHDF member responses force3D and localForce3D).
+void require_1_10(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 10)) {
+    invalid(what + " was added in schema 1.10, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
 // An item schema 1.9 added (the nodes of a Rayleigh region).
 void require_1_9(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 9)) {
@@ -1292,11 +1300,13 @@ void read_recorders(Group& root, Model& m) {
       r.rTolDt = g.opt_attr_double("rTolDt");
       std::istringstream words(g.attr_string("responses"));
       for (std::string w; words >> w;) {
+        const bool member_response = w == "force3D" || w == "localForce3D";  // schema 1.10
         const bool element_response = w == "stress3D6" || w == "strain3D6";
-        if (w != "disp" && w != "vel" && w != "accel" && !element_response) {
+        if (w != "disp" && w != "vel" && w != "accel" && !element_response && !member_response) {
           unsupported("VTKHDF response " + quoted(w) + " in " + g.path(),
-                      "disp, vel, accel, stress3D6, strain3D6");
+                      "disp, vel, accel, stress3D6, strain3D6, force3D, localForce3D");
         }
+        if (member_response) require_1_10(m, g.attr_item("responses") + " " + quoted(w));
         if (element_response) require_minor(m, 4, g.attr_item("responses") + " " + quoted(w));
         if (std::find(r.responses.begin(), r.responses.end(), w) != r.responses.end()) {
           invalid(g.attr_item("responses") + " lists " + quoted(w) + " twice");

@@ -429,11 +429,24 @@ struct TypedBatch final : InternalForce::Batch {
   }
   void element_output(int which, const Kokkos::View<Index*, Space>& elems, const Kokkos::View<Index*, Space>& rows,
                       const Vec& out, std::int64_t offset, const Vec& coords, Index N, const Vec& u) override {
+    // which: 0 stress3D6, 1 strain3D6 (6 values, solid elements), 2 force3D, 3 localForce3D (12
+    // values, members); a response the element type does not have is zeros.
+    if (elems.extent(0) == 0) return;
+    const bool member = which >= 2;
     if constexpr (PointwiseElement<Elem>) {
-      if (elems.extent(0) > 0) kernels::launch_element_output<Elem>(b, which, elems, rows, out, offset, coords, N, u);
-    } else if (elems.extent(0) > 0) {
-      Kokkos::abort("InternalForce: element output (stress3D6, strain3D6) is for solid elements");
+      if (!member) {
+        kernels::launch_element_output<Elem>(b, which, elems, rows, out, offset, coords, N, u);
+        return;
+      }
     }
+    if constexpr (requires { &Elem::recorded_local_force; }) {
+      if (member) {
+        kernels::launch_member_output<Elem>(b, which, elems, rows, out, offset, coords, N, u);
+        return;
+      }
+    }
+    (void)coords, (void)N, (void)u;
+    kernels::launch_zero_output(member ? 12 : 6, rows, out, offset);
   }
   void drm_forces(bool cached, const Vec& coords, Index N, const Kokkos::View<Index*, Space>& elems,
                   const Kokkos::View<std::uint32_t*, Space>& masks, const Kokkos::View<Index*, Space>& node_slot,

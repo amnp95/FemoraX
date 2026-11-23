@@ -2235,6 +2235,102 @@ TEST(BeamKernels, UniformDampingOnBeamsAndBraces) {
   }
 }
 
+// Beam output for recorders (schema 1.10: VTKHDF force3D and localForce3D) through the output
+// kernel: the braced cantilever (beams and a yielding fiber brace) after two committed force
+// evaluations; every element's 12 values equal the element's own recorded_force /
+// recorded_local_force on the host (bit for bit on CPUs), the brace's local force is -P, P, and
+// the stress response of these elements (which they do not have) is zeros.
+template <class Beam>
+void member_output(bool force_beams) {
+  using Bar = femorax::TrussSection3d<femorax::FiberSection3d<32>, 6>;
+  Model m = braced_cantilever(true);
+  if (force_beams)
+    for (auto& g : m.elements)
+      if (g.type == femorax::io::ElementType::DispBeamColumn) {
+        g.type = femorax::io::ElementType::ForceBeamColumn;
+        g.beam.points = 5;
+      }
+  const auto c = femorax::compile::compile_model(m, femorax::compile::CompileOptions{});
+  const auto n = static_cast<std::size_t>(c.dofs.num_equations);
+  femorax::exec::InternalForce force(c, femorax::exec::GeometryCache::Auto);
+  femorax::exec::ForceSettings s;
+  ASSERT_TRUE(femorax::exec::parse_settings("flat_gather", s));
+  std::vector<std::int32_t> tags;
+  for (const auto& g : m.elements) tags.insert(tags.end(), g.tags.begin(), g.tags.end());
+  const int sel = force.select_elements(tags);
+  std::vector<double> u(n);
+  for (const double amp : {0.02, -0.035}) {  // the brace yields
+    auto hu = Kokkos::create_mirror_view(force.u);
+    for (std::size_t i = 0; i < n; ++i) hu(i) = u[i] = amp * std::sin(0.37 * static_cast<double>(i) + 0.1);
+    Kokkos::deep_copy(force.u, hu);
+    Kokkos::deep_copy(force.v, 0.0);
+    force.compute(s);
+    force.commit_state();
+  }
+  const femorax::exec::Vec out("out", tags.size() * 12), out6("out6", tags.size() * 6);
+  Kokkos::deep_copy(out6, 1.0);
+  force.element_output(sel, 0, out6, 0);
+  for (const double v : host(out6)) ASSERT_EQ(v, 0.0);
+  // The same on the host, element by element, from the batches' committed states: the elements'
+  // own compute through the same two steps.
+  double peak = 0.0, worst = 0.0;
+  for (const int which : {2, 3}) {
+    force.element_output(sel, which, out, 0);
+    const auto got = host(out);
+    for (const auto& b : c.batches) {
+      const bool truss = b.element == femorax::io::ElementType::TrussSection;
+      for (std::int32_t e = 0; e < b.count; ++e) {
+        double xe[2][3], ue[12], want[12], fe[12];
+        for (int a = 0; a < 2; ++a) {
+          const std::int32_t node = b.node[static_cast<std::size_t>(a) * b.padded + static_cast<std::size_t>(e)];
+          for (int d = 0; d < 3; ++d) xe[a][d] = c.coords[static_cast<std::size_t>(d * c.dofs.num_nodes() + node)];
+        }
+        auto run = [&]<class El>(El*) {
+          const auto p = std::make_unique<typename El::Params>(
+              b.params[static_cast<std::size_t>(b.param[static_cast<std::size_t>(e)])].template params<El>());
+          std::vector<double> sc(El::NSTATE + 1, 0.0), st(El::NSTATE + 1, 0.0);
+          const int ps = femorax::point_state_size<El>();
+          for (const double amp : {0.02, -0.035}) {
+            for (int k = 0; k < 12; ++k) {
+              const std::int32_t q = b.eq[static_cast<std::size_t>(k) * b.padded + static_cast<std::size_t>(e)];
+              ue[k] = q >= 0 ? amp * std::sin(0.37 * static_cast<double>(q) + 0.1) : 0.0;
+            }
+            El::template compute<false>(*p, xe, ue, femorax::PointArray<const double>{sc.data(), 1, ps},
+                                        femorax::PointArray<double>{st.data(), 1, ps}, fe, nullptr);
+            std::swap(sc, st);
+          }
+          const femorax::PointArray<const double> com{sc.data(), 1, ps};
+          if (which == 2) El::recorded_force(*p, xe, ue, com, want);
+          else El::recorded_local_force(*p, xe, ue, com, want);
+        };
+        if (truss) run(static_cast<Bar*>(nullptr));
+        else run(static_cast<Beam*>(nullptr));
+        const auto row = static_cast<std::size_t>(
+            std::find(tags.begin(), tags.end(), b.tag[static_cast<std::size_t>(e)]) - tags.begin());
+        ASSERT_LT(row, tags.size());
+        for (int k = 0; k < 12; ++k) {
+          peak = std::max(peak, std::abs(want[k]));
+          worst = std::max(worst, std::abs(got[row * 12 + static_cast<std::size_t>(k)] - want[k]));
+        }
+        if (truss && which == 3) {
+          EXPECT_NE(want[6], 0.0);
+          EXPECT_EQ(want[0], -want[6]);
+        }
+      }
+    }
+  }
+  std::printf("[ member output (%s beams and a yielding brace) through the kernel against the elements' own "
+              "recorded forces: %.2e of the peak %.3e ]\n",
+              force_beams ? "force" : "displacement", worst / peak, peak);
+  EXPECT_GT(peak, 0.0);
+  EXPECT_LE(worst, 1e-12 * peak);
+}
+
+TEST(BeamKernels, MemberForcesThroughTheOutputKernel) {
+  member_output<femorax::DispBeam3d<femorax::ElasticSection3d, 3>>(false);
+  member_output<femorax::ForceBeam3d<femorax::ElasticSection3d, 5>>(true);
+}
+
 // Nodal loads (schema 1.8: the Plain pattern with a Linear series): the elastic cantilever under
 // a tip force in x and a tip moment about x (torsion), applied in four LoadControl steps, has the
 // Euler-Bernoulli tip deflection P L^3 / (3 E Iy), the rotation P L^2 / (2 E Iy) and the twist

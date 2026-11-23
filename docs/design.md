@@ -1960,8 +1960,56 @@ drops the region's element tags that do not exist (Femora names five more than t
 OpenSees ignores them) and, with `--uniform-skip-truss`, the braces. With the braces damped
 too (FemoraX's own behaviour, docs/deviations.md) the same run differs from OpenSees by 3.8 % of
 the peak displacement: the size of that deliberate difference on this building. The matrix is
-complete for what FemoraX supports today (twelve cases); not possible yet:
-Corotational, displacement control, member-end forces.
+complete for what FemoraX supports today (twelve cases); every case that records them also
+compares the members' end forces ("Beam output for recorders"). Not possible yet:
+Corotational, displacement control.
+
+## Beam output for recorders (schema 1.10 approved by the user, 2026-11-23)
+
+**What it is.** Two more VTKHDF responses, `force3D` and `localForce3D`: 12 values per element
+and step, as OpenSees' VTKHDF recorder writes them from the elements' `force` and `localForce`
+responses (`VTKHDF_Recorder.cpp`, 955ceb0). Femora's building recorders ask for both.
+
+**Physics (step 1).** A section gives a recorder its own resultants at the committed state
+without changing any state, `recorded_resultant(p, committed, e, s)` (the fiber section updates
+each fiber into a scratch state that is thrown away; a damped section gives the wrapped
+section's, without the damping). The elements: `recorded_force` (OpenSees' `getResistingForce`:
+the 12 global end forces) and `recorded_local_force` (`beam3d::local_force`: N, the shears from
+the end moments over the initial length, T and the end moments, OpenSees' signs). The
+displacement beam integrates the sections' recorded resultants; the force beam reads its
+committed basic forces Se (with a damped section Se holds the damping too, so it takes the
+sections' own resultants at its two Lobatto end points, where s = b Se gives P, -M_i, M_j and T
+directly); the truss gives -P, P along the bar and its direction cosines.
+**Kernel and files (step 2).** `launch_member_output` (one thread per element, the element's
+own functions) beside the solids' `launch_element_output`; a response an element type does not
+have is zeros (`launch_zero_output`: a brick's member forces, a member's stress; before, element
+output with a beam in the recorder aborted). The recorders and the writer take 6 or 12 values
+per cell response (`exec::cell_response_width`). Schema 1.10, the reader (1.0 to 1.9 still
+read), two fixtures; the converter keeps the two responses and takes the recorder's `-region`
+as the whole mesh.
+**Deviations (docs/deviations.md):** solid elements get zeros in `force3D` / `localForce3D`
+(OpenSees writes the first 12 of a brick's 24 nodal forces); with Uniform damping the recorded
+member forces leave the damping force out, as OpenSees' (its own damping responses are not
+ported).
+
+**Verification (2026-11-23, Lonestar6, CPU; the H200 run is owed):**
+- `test_beam_output` (physics): the recorded force equals the committed step's force bit for
+  bit, elastic and with yielding Steel01 fibers through reversals, Linear and PDelta with joint
+  offsets, both beams; a member along x with its local axes on the global ones has local forces
+  equal to its global ones in all 12 components; an oblique member's local forces are in
+  equilibrium; a damped member's recorded forces are the undamped member's (0 and 1.3e-16)
+  while its own force carries a damping force of 25 %; the truss on 3-DOF and 6-DOF nodes.
+- `BeamKernels.MemberForcesThroughTheOutputKernel`: the kernel's values equal the elements' own
+  on the host bit for bit (beams and a yielding fiber brace); the stress response of members is
+  zeros.
+- Against OpenSees' recorder, every element of Femora's braced frame at every step
+  (`compare_member_forces.py`, in each case of the validation matrix that records them):
+  `force3D` and `localForce3D` within 3e-15 to 2e-12 of the peak for the elastic, displacement
+  beam, tight-tolerance, elastic-section, mixed, explicit, Uniform-damped and several-elements
+  cases, and 4.4e-9 / 1.4e-9 for force beams with yielding fibers at Femora's default element
+  tolerance (Linear / PDelta: the level of their displacements).
+Not yet: section forces and fiber stress and strain as responses; the damping-force responses;
+the recorder's `-region` as an element list in the converter.
 
 ## Uniform damping on beams and braces (agreed with the user, 2026-11-23)
 

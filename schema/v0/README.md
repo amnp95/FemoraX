@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.9
+# FemoraX model file, schema version 1.10
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -65,6 +65,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.7 | element type `"trussSection"`: an axial bar with a section (section 3.4.3) |
 | 1.8 | nodal loads: pattern type `"Plain"` (section 3.9) and the time-series types `"Constant"` and `"Linear"` (section 3.8) |
 | 1.9 | optional `nodes` in a Rayleigh region: nodal masses damped on nodes that no element of the region touches (section 3.7) |
+| 1.10 | VTKHDF responses `force3D` and `localForce3D`: the members' end forces, 12 values per element (section 3.10) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -571,9 +572,18 @@ it. `<name>` is any unique string chosen by the exporter.
 | attr `file` | string | file name as Femora writes it (with `$pid`) |
 | attr `dT` | float64 *(optional)* | `-dT` |
 | attr `rTolDt` | float64 *(optional)* | `-rTolDt` |
-| attr `responses` | string | space-separated; any of `disp vel accel` (node data) and, since 0.4, `stress3D6 strain3D6` (element data: each element's stress or strain averaged over its integration points, as OpenSees' `stress3D6` / `strain3D6` element responses) |
+| attr `responses` | string | space-separated; any of `disp vel accel` (node data) and, since 0.4, `stress3D6 strain3D6` (element data: each element's stress or strain averaged over its integration points, as OpenSees' `stress3D6` / `strain3D6` element responses) and, since 1.10, `force3D localForce3D` (element data, 12 values per element: the end forces and moments of `dispBeamColumn`, `forceBeamColumn` and `trussSection` elements, as OpenSees' `force` and `localForce` responses; see below) |
 | `elements` | `[M]` int32 *(optional, since 0.1)* | record only these elements (and their nodes); the exporter expands Femora's `-region` into its element tags. Absent: the whole model |
 | attr `region` | int32 *(optional)* | not supported: the file has no region tags to refer to (element groups and damping regions are exporter-named). The reader rejects it; use `elements` |
+
+**Member forces (since 1.10).** `force3D`: the element's 12 end forces in global axes, node i
+then node j, each `Fx Fy Fz Mx My Mz` (OpenSees' `force`: the resisting force, without damping
+and inertia forces). `localForce3D`: the same in the member's local axes, each end
+`N Vy Vz T My Mz` (OpenSees' `localForce`). A `trussSection` element fills the three forces of
+each end and leaves the moments zero, on 3-DOF and 6-DOF nodes alike (its local force: `-P` and
+`P` in the first slot of each end). Written as `CellData/force3D` and `CellData/localForce3D`,
+`[steps * elements, 12]`. An element type without the response has zeros: solid elements in
+`force3D` / `localForce3D`, members in `stress3D6` / `strain3D6`.
 
 The output layout follows OpenSees' `VTKHDF_Recorder.cpp`, so `femora.results` reads it
 unchanged.
@@ -718,7 +728,7 @@ The reader stops on these, naming the component and suggesting the OpenSees back
 - MP constraints other than equalDOF, rigidLink, rigidDiaphragm and the embedded node, node regions,
   global `rayleigh`, other damping types;
 - recorders other than Node and VTKHDF, Node recorder output other than `-file`
-  (`-xml`, `-binary`, `-tcp`), VTKHDF responses other than `disp vel accel stress3D6 strain3D6`;
+  (`-xml`, `-binary`, `-tcp`), VTKHDF responses other than `disp vel accel stress3D6 strain3D6 force3D localForce3D`;
 - analyses other than `Transient` and `Static` (`VariableTransient`, ramped `dt_min`/`dt_max`),
   static integrators other than `LoadControl` (`DisplacementControl`, ...), other
   integrators, algorithms, handlers;

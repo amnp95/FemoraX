@@ -99,10 +99,14 @@ std::int64_t Recorders::device_bytes_estimate(const io::Model& m, const compile:
       std::vector<std::int32_t> point_nodes;
       const io::VtkhdfMesh mesh = build_mesh(m, vr->elements, point_nodes);
       const auto cols = static_cast<std::int64_t>(point_nodes.size()) * 3;
-      std::int64_t node_resp = 0, cell_resp = 0;
-      for (const auto& s : vr->responses) (s == "stress3D6" || s == "strain3D6" ? cell_resp : node_resp) += 1;
+      std::int64_t node_resp = 0, cell_values = 0;
+      for (const auto& s : vr->responses) {
+        const int which = cell_response_index(s);
+        if (which < 0) node_resp += 1;
+        else cell_values += cell_response_width(which);
+      }
       columns += cols;
-      values += node_resp * cols + cell_resp * static_cast<std::int64_t>(mesh.ele_tags.size()) * 6;
+      values += node_resp * cols + cell_values * static_cast<std::int64_t>(mesh.ele_tags.size());
     }
   }
   constexpr bool host = std::is_same_v<Space::memory_space, Kokkos::HostSpace>;
@@ -138,8 +142,7 @@ Recorders::Recorders(const io::Model& m, const compile::Compiled& c, bool single
       r.kind = Kind::Vtkhdf;
       r.file = vr->file;
       for (const auto& s : vr->responses) {
-        if (s == "stress3D6") r.cell_responses.push_back(0);
-        else if (s == "strain3D6") r.cell_responses.push_back(1);
+        if (const int which = cell_response_index(s); which >= 0) r.cell_responses.push_back(which);
         else r.responses.push_back(parse_response(s));
       }
       r.dT = vr->dT.value_or(0.0);
@@ -241,8 +244,7 @@ void Recorders::record(double time, const Vec& disp, const Vec& vel, const Vec& 
     }
     for (std::size_t k = 0; k < r.cell_responses.size(); ++k) {
       if (!force_ || r.selection < 0) throw io::ModelError("recorder " + r.name + ": element output without a source");
-      const std::int64_t off = r.stage_offset + static_cast<std::int64_t>(r.responses.size()) * r.columns +
-                               static_cast<std::int64_t>(k) * r.cells * 6;
+      const std::int64_t off = r.stage_offset + cell_offset(r, k);
       force_->element_output(r.selection, r.cell_responses[k], stage, off);
     }
     const std::pair<std::int64_t, std::int64_t> range{r.stage_offset, r.stage_offset + size_of(r)};
@@ -289,7 +291,7 @@ void Recorders::write(Job& job) {
     } else {
       std::vector<std::string> fields, cells;
       for (const auto resp : r.responses) fields.emplace_back(vtkhdf_field(resp));
-      for (const int c : r.cell_responses) cells.emplace_back(c == 0 ? "stress3D6" : "strain3D6");
+      for (const int c : r.cell_responses) cells.emplace_back(cell_response_name(c));
       vtkhdf_[i] = std::make_unique<io::VtkhdfWriter>(r.file, fields, cells, single_precision_);
     }
     return;
@@ -303,8 +305,7 @@ void Recorders::write(Job& job) {
     for (std::size_t k = 0; k < r.responses.size(); ++k)
       fields.push_back(job.values.data() + static_cast<std::int64_t>(k) * r.columns);
     for (std::size_t k = 0; k < r.cell_responses.size(); ++k)
-      fields.push_back(job.values.data() + static_cast<std::int64_t>(r.responses.size()) * r.columns +
-                       static_cast<std::int64_t>(k) * r.cells * 6);
+      fields.push_back(job.values.data() + cell_offset(r, k));
     vtkhdf_[i]->write_step(job.time, fields);
     ++records_;
     return;

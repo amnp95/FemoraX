@@ -509,6 +509,17 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   `fit = "opensees"` for that study. A per-region reference frequency (0 = static exact) is a
   possible later option; not planned now.
 
+### VTKHDF member forces — zeros where an element has no such response (schema 1.10, 2026-11-23)
+
+- `force3D` / `localForce3D` of a solid element are zeros. OpenSees' VTKHDF recorder asks every
+  element for its `force` response and copies the first 12 values of whatever comes back, so a
+  brick gets the nodal forces of its first four nodes there, which is not a member force.
+  `stress3D6` / `strain3D6` of a beam or a truss are zeros (as in OpenSees, which gets no
+  response from them).
+- With Uniform damping the recorded member forces are the member's own, without the damping
+  force, as OpenSees' `force` and `localForce`; OpenSees' separate `dampingForce` responses are
+  not ported. Evidence: the damped case of the validation matrix (2.0e-14 of OpenSees' recorder).
+
 ### Uniform damping on beams and braces — braces are damped; the tangent is consistent (2026-11-23)
 
 - **TrussSection in a Uniform damping region is damped** (its section's axial force is filtered,

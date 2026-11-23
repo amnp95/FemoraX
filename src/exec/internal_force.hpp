@@ -159,10 +159,11 @@ class InternalForce {
   // model.materials) in every parameter set that uses it. Returns false if none does.
   bool set_material_stage(std::int32_t material, int stage);
 
-  // Element output for recorders (VTKHDF stress3D6 / strain3D6): select_elements fixes the
-  // elements (by tag) and their output rows, once; element_output writes, for the current
-  // u and the committed state, each element's 6 values (which 0: stress, 1: strain) to
-  // out(offset + row * 6 + c), averaged over its points as the element does.
+  // Element output for recorders (VTKHDF): select_elements fixes the elements (by tag) and their
+  // output rows, once; element_output writes, for the current u and the committed state, each
+  // element's values to out(offset + row * width + c): which 0 stress3D6, 1 strain3D6 (width 6,
+  // averaged over the points as the element does), 2 force3D, 3 localForce3D (width 12, the
+  // members' end forces; exec::cell_response_width). An element type without the response: zeros.
   int select_elements(const std::vector<std::int32_t>& tags);
   void element_output(int selection, int which, const Vec& out, std::int64_t offset);
 

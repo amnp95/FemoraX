@@ -786,4 +786,48 @@ void launch_element_output(const DevBatch<Elem>& b, int which, const Kokkos::Vie
       });
 }
 
+// Element output of members (VTKHDF force3D = which 2, localForce3D = which 3; docs/design.md,
+// "Beam output for recorders") of the listed elements at displacement u and the committed state:
+// 12 values per element, out(offset + rows(i) * 12 + c), from the element's own recorded_force /
+// recorded_local_force.
+template <class Elem>
+void launch_member_output(const DevBatch<Elem>& b, int which, const Kokkos::View<Index*, Space>& elems,
+                          const Kokkos::View<Index*, Space>& rows, const Vec& out, std::int64_t offset,
+                          const Vec& coords, Index N, const Vec& u) {
+  constexpr int NNODE = Elem::NNODE, NDOF = Elem::NDOF, NDM = Elem::NDM;
+  const auto node = b.node, eq = b.eq, param = b.param;
+  const auto params = b.params;
+  const auto sc = b.state[b.current];
+  const Index P = b.padded;
+  Kokkos::parallel_for(
+      "member_output", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(elems.extent(0))),
+      KOKKOS_LAMBDA(const Index i) {
+        const Index e = elems(i);
+        double ue[NDOF], xel[NNODE][NDM], vals[12];
+        for (int a = 0; a < NDOF; ++a) {
+          const Index q = eq(a * P + e);
+          ue[a] = q >= 0 ? u(q) : 0.0;
+        }
+        for (int a = 0; a < NNODE; ++a) {
+          const Index n = node(a * P + e);
+          for (int d = 0; d < NDM; ++d) xel[a][d] = coords(d * N + n);
+        }
+        const auto& p = params(param(e)).p;
+        if (which == 2) Elem::recorded_force(p, xel, ue, state_of<Elem>(sc, e, P), vals);
+        else Elem::recorded_local_force(p, xel, ue, state_of<Elem>(sc, e, P), vals);
+        for (int c = 0; c < 12; ++c) out(offset + static_cast<std::int64_t>(rows(i)) * 12 + c) = vals[c];
+      });
+}
+
+// An element response the element type does not have (a brick's member forces, a beam's
+// stress): zeros in its rows (`width` values each).
+inline void launch_zero_output(int width, const Kokkos::View<Index*, Space>& rows, const Vec& out,
+                               std::int64_t offset) {
+  Kokkos::parallel_for(
+      "zero_output", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(rows.extent(0))),
+      KOKKOS_LAMBDA(const Index i) {
+        for (int c = 0; c < width; ++c) out(offset + static_cast<std::int64_t>(rows(i)) * width + c) = 0.0;
+      });
+}
+
 }  // namespace femorax::exec::kernels
