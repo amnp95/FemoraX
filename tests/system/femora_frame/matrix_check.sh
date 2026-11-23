@@ -27,6 +27,10 @@ EXPLICIT="dt = 0.01=>dt = 0.00025;;integrator=model.analysis.integrator.newmark(
 # (the example's 60 steps to 5,000 kN soften the frame until FemoraX's GMRES with Jacobi fails at
 # step 56; docs/design.md). Displacements against the load factor; no accelerations.
 PUSH="analysis_type = \"earthquake\"=>analysis_type = \"pushover\";;push_control = \"displacement\"=>push_control = \"load\";;target_base_shear = 5000 =>target_base_shear = 4500 ;;push_steps = 60=>push_steps = 54"
+# Uniform damping (5 % over 0.5-20 Hz) on the building's region in place of the global rayleigh
+# command, with OpenSees' fit and the braces left out as OpenSees leaves them (its TrussSection
+# takes no damping; with the braces damped, FemoraX's own behaviour, the response differs by 3.8 %).
+UNIFORM="model.assembler.create_section(=>building.building_region.damping = model.damping.uniform(dampingRatio=0.05, freql=0.5, freq2=20.0)\nmodel.assembler.create_section(;;    model.process.add_step(model.actions.tcl(f\"rayleigh {alpha_m} 0 0 0\"))=>    pass"
 # A case: name | final time | displacement tolerance | acceleration tolerance | replacements (';;'-separated) | converter options.
 # The first yielding is at 5.4 s. Force beams with yielding fibers at Femora's default element
 # tolerance agree within that tolerance's effect (docs/deviations.md); everything else to rounding.
@@ -44,6 +48,7 @@ CASES=(
   "mixed members (member_options), Steel01|7.01|1e-9|1e-7|$MIXED"
   "explicit (ExplicitDifference), force beams, Steel01|1.0|1e-9|1e-7|$EXPLICIT|"
   "pushover, load control to 4,500 kN, force beams, Steel01|42.01|1e-8|1|$PUSH|--responses disp"
+  "Uniform damping on the members (OpenSees' fit), force beams, Steel01|3.01|1e-11|1e-8|$UNIFORM|--uniform-fit opensees --uniform-skip-truss"
   "3 elements per column, 2 per beam, displacement beams, Steel01|1.01|1e-10|1e-7|$FB=>$DB n_ele_col=3, n_ele_beam=2,"
 )
 rm -rf "$W"; mkdir -p "$W"

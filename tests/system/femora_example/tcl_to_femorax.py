@@ -687,7 +687,16 @@ def uniform_group(m: dict) -> dict:
     if not m["uniform_regions"]:
         return {}
     children = {}
+    trusses = {t[0] for t in m["trusses"]} if m.get("uniform_skip_truss") else set()
+    # OpenSees ignores a region's element tags that do not exist (Femora's building region names
+    # one more tag than the frame has elements); FemoraX's reader refuses them.
+    existing = {e[0] for e in m["elements"]} | {b[0] for b in m["beams"]} | {t[0] for t in m["trusses"]}
     for k, (els, tag) in enumerate(m["uniform_regions"]):
+        missing = [e for e in els if e not in existing]
+        if missing:
+            print(f"tcl_to_femorax: region -damp {tag}: {len(missing)} element tags that do not exist are dropped "
+                  f"({missing[:5]})", file=sys.stderr)
+        els = [e for e in els if e in existing and e not in trusses]
         d = m["uniform_defs"].get(tag)
         if d is None:
             raise Unsupported(f"region -damp {tag}: no damping Uniform {tag}")
@@ -901,10 +910,14 @@ def main() -> int:
     ap.add_argument("--responses", default=None)
     ap.add_argument("--uniform-fit", default=None, choices=("femorax", "opensees"),
                     help="the fit of every Uniform damping region (FemoraX's default: femorax)")
+    ap.add_argument("--uniform-skip-truss", action="store_true",
+                    help="leave trussSection elements out of every Uniform damping region, as OpenSees does "
+                         "(its TrussSection takes no damping; FemoraX damps braces: docs/deviations.md)")
     o = ap.parse_args()
     try:
         model = convert(o.tcl)
         model["uniform_fit"] = o.uniform_fit
+        model["uniform_skip_truss"] = o.uniform_skip_truss
         write_model(model, o.out, femorax_vtkhdf=o.recorder, explicit_dt=o.explicit,
                     recorder_dt=o.recorder_dt, responses=o.responses)
     except Unsupported as e:

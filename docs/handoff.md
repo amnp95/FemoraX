@@ -694,8 +694,10 @@ Not pushed: the nodes have no GitHub key; the user pushes from Stampede3.
    (docs/design.md, "The validation matrix"): the six of the first pass, elastic sections, mixed
    members, several elements per member (290 GMRES iterations per step: the slow case's
    reason), and a tenth, explicit integration (ExplicitDifference, 3.7e-14 over 4,000 steps).
-   Still to add: Uniform damping on this frame against OpenSees (Femora's own damping and region
-   API, braces left out of the region) (the load-control pushover is the eleventh case: 54 steps to
+   Uniform damping on the frame through Femora's own API is the twelfth (1.1e-14 with OpenSees'
+   fit and the braces undamped as in OpenSees; 3.8 % apart with the braces damped, FemoraX's
+   own behaviour). The matrix is complete for what is supported; Femora's side: its building
+   region names five element tags that do not exist (the load-control pushover is the eleventh case: 54 steps to
    4,500 kN, 3.1e-11; with the example's 60 steps to 5,000 kN FemoraX follows OpenSees for 55
    steps, then GMRES with Jacobi fails on the softened frame; design.md). **Two results now ask for the small-model direct solver**
    (a plan for the user): this pushover, and the 290 GMRES iterations per step of the
