@@ -245,8 +245,8 @@ if(EXISTS "${FEMORAX_OPENSEES}" AND FEMORAX_HAVE_FEMORA
            COMMAND ${PROJECT_SOURCE_DIR}/tests/system/femora_frame/matrix_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_OPENSEES} ${FEMORAX_VENV_PYTHON}
                    ${PROJECT_SOURCE_DIR}/../Femora ${CMAKE_CURRENT_BINARY_DIR}/system_femora_frame_matrix)
-  # Ten cases at once, two threads each.
-  set_tests_properties(system.femora_braced_frame_matrix_vs_opensees PROPERTIES TIMEOUT 900 PROCESSORS 20)
+  # Eleven cases at once, two threads each.
+  set_tests_properties(system.femora_braced_frame_matrix_vs_opensees PROPERTIES TIMEOUT 900 PROCESSORS 22)
 endif()
 # Single-precision VTKHDF output against the double output of the same run (no OpenSees).
 if(FEMORAX_HAVE_FEMORA)

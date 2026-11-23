@@ -695,9 +695,9 @@ Not pushed: the nodes have no GitHub key; the user pushes from Stampede3.
    members, several elements per member (290 GMRES iterations per step: the slow case's
    reason), and a tenth, explicit integration (ExplicitDifference, 3.7e-14 over 4,000 steps).
    Still to add: Uniform damping on this frame against OpenSees (Femora's own damping and region
-   API, braces left out of the region), the load-control pushover as a test (run in scratch:
-   FemoraX follows OpenSees for 55 of 60 steps, 1e-13 to 1e-7, then GMRES with Jacobi fails on
-   the softened frame; design.md). **Two results now ask for the small-model direct solver**
+   API, braces left out of the region) (the load-control pushover is the eleventh case: 54 steps to
+   4,500 kN, 3.1e-11; with the example's 60 steps to 5,000 kN FemoraX follows OpenSees for 55
+   steps, then GMRES with Jacobi fails on the softened frame; design.md). **Two results now ask for the small-model direct solver**
    (a plan for the user): this pushover, and the 290 GMRES iterations per step of the
    several-elements case.
 4. Then beam output for recorders, element loads on beams, and the plans that need approval

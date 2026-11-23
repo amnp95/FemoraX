@@ -1929,6 +1929,7 @@ at 5.4 s):
 | mixed (`member_options`): displacement-based PDelta columns with 4 points, x beams with 3 points | 120 force, 80 displacement beams | 9.1e-15 | 1.7e-12 |
 | 3 elements per column, 2 per beam, displacement beams, Steel01 (1 s) | 480 displacement beams | 2.5e-13 | 3.6e-9 |
 | explicit: ExplicitDifference at 2.5e-4 s, 4,000 steps (1 s), force beams, Steel01 | 200 force beams | 3.7e-14 | 6.9e-9 |
+| pushover: load control, 54 steps to a base shear of 4,500 kN (87 mm at the roof, yielding), force beams, Steel01 | 200 force beams | 3.1e-11 | (static) |
 
 Everything is at rounding except force beams with yielding fibers at Femora's default element
 tolerance, which agree within that tolerance's effect and reach rounding at `-iter 30 1e-16`
@@ -1949,8 +1950,10 @@ recorder without `-dT`). FemoraX follows OpenSees for 55 steps: 1.6e-13 at 5 mm,
 38 mm, 4.5e-12 at 72 mm, 9.7e-8 at 93 mm (the frame yielding; the Newton and element
 tolerances), and stops at step 56: GMRES with Jacobi does not converge in its 255 iterations on
 the softened frame, where OpenSees' direct solver goes on to 137 mm. So a pushover to collapse
-needs the small-model direct solver (to be planned with the user); as a test the case needs a
-lower target shear and a comparison without accelerations. Still to add: that case, Uniform
+needs the small-model direct solver (to be planned with the user). In the matrix the pushover
+goes to 4,500 kN in 54 steps (the row above). Timing of the explicit case on a Lonestar6 node
+(orientation): OpenSees' whole run 58 s on one core; FemoraX's explicit stage 10.7 s on one
+thread, 5.7 s on 2, 2.7 s on 16 (240 elements: a small model for threads). Still to add: Uniform
 damping on this frame against OpenSees (its measured damping is above); not possible yet:
 Corotational, displacement control, member-end forces.
 

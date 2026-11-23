@@ -23,6 +23,10 @@ MIXED="$BUILD=>building = SteelConcentricallyBracedFrame3D(**geometry, member_op
 # Explicit: OpenSees' ExplicitDifference (algorithm Linear; BandGeneral, since the diaphragms
 # couple the masses) at 2.5e-4 s (the frame's stable step is 3.0e-4 s), recorded every step.
 EXPLICIT="dt = 0.01=>dt = 0.00025;;integrator=model.analysis.integrator.newmark(gamma=0.5, beta=0.25),=>integrator=model.analysis.integrator.explicitdifference(),;;algorithm=model.analysis.algorithm.newton(),\n        test=model.analysis.test.normdispincr(tol=1e-8, max_iter=30),=>algorithm=model.analysis.algorithm.linear(),\n        test=model.analysis.test.normdispincr(tol=1e-8, max_iter=30),"
+# The pushover with load control: 54 LoadControl steps to a base shear of 4,500 kN after gravity
+# (the example's 60 steps to 5,000 kN soften the frame until FemoraX's GMRES with Jacobi fails at
+# step 56; docs/design.md). Displacements against the load factor; no accelerations.
+PUSH="analysis_type = \"earthquake\"=>analysis_type = \"pushover\";;push_control = \"displacement\"=>push_control = \"load\";;target_base_shear = 5000 =>target_base_shear = 4500 ;;push_steps = 60=>push_steps = 54"
 # A case: name | final time | displacement tolerance | acceleration tolerance | replacements (';;'-separated) | converter options.
 # The first yielding is at 5.4 s. Force beams with yielding fibers at Femora's default element
 # tolerance agree within that tolerance's effect (docs/deviations.md); everything else to rounding.
@@ -39,6 +43,7 @@ CASES=(
   "elastic sections (section_factory), force beams|7.01|1e-12|1e-9|$EL;;$FACTORY"
   "mixed members (member_options), Steel01|7.01|1e-9|1e-7|$MIXED"
   "explicit (ExplicitDifference), force beams, Steel01|1.0|1e-9|1e-7|$EXPLICIT|"
+  "pushover, load control to 4,500 kN, force beams, Steel01|42.01|1e-8|1|$PUSH|--responses disp"
   "3 elements per column, 2 per beam, displacement beams, Steel01|1.01|1e-10|1e-7|$FB=>$DB n_ele_col=3, n_ele_beam=2,"
 )
 rm -rf "$W"; mkdir -p "$W"
@@ -72,7 +77,8 @@ o = o[int(np.argmin(np.abs(o[:, 0] - f[0, 0]))):]   # OpenSees also records the 
 assert o.shape == f.shape, (o.shape, f.shape)
 assert np.abs(o[:, 0] - f[:, 0]).max() < 1e-9
 d = np.abs(o[:, 1:13] - f[:, 1:13]).max() / np.abs(o[:, 1:13]).max()
-a = np.abs(o[:, 13:16] - f[:, 13:16]).max() / np.abs(o[:, 13:16]).max()
+apeak = np.abs(o[:, 13:16]).max()
+a = np.abs(o[:, 13:16] - f[:, 13:16]).max() / apeak if apeak > 0 else 0.0   # a static case: none
 ok = d <= tol_d and a <= tol_a
 print(f"== matrix | {name} | {sys.argv[4]} force beams, {sys.argv[5]} displacement beams, {sys.argv[6]} braces; "
       f"{sys.argv[7]} elastic and {sys.argv[8]} fiber sections | "

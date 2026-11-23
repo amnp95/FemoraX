@@ -28,7 +28,8 @@ def main() -> None:
         at = np.where(np.abs(xyz[:, 2] - z) < 1e-6)[0]
         rows.append(at[np.lexsort((xyz[at, 1], xyz[at, 0]))[-1]])
     d = f["PointData/displacement"][...].reshape(-1, n, 3)
-    a = f["PointData/acceleration"][...].reshape(-1, n, 3)
+    # A static run may record no acceleration: zeros then.
+    a = f["PointData/acceleration"][...].reshape(-1, n, 3) if "acceleration" in f["PointData"] else np.zeros_like(d)
     table = np.column_stack([t] + [d[:, r, :] for r in rows] + [a[:, rows[-1], :]])
     header = "nodes " + " ".join(str(int(tags[r])) for r in rows) + "; time, disp xyz per node, accel xyz of the last"
     np.savetxt(sys.argv[2], table, fmt="%.17g", header=header)
