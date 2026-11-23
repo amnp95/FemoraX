@@ -1866,6 +1866,36 @@ on 2026-11-23): the frequencies would not agree otherwise. So the stiffness, the
 constraints of the whole structural toolbox are OpenSees' on this model, independently of any
 time integration.
 
+**Uniform damping measured on the whole building (2026-11-23, Lonestar6, CPU).** The tool's
+`--decay ratio f1 f2 fit` puts every element of the frame (beams and braces) in one Uniform
+damping region, gives the undeformed model a velocity in a mode's shape and steps it with the
+central difference scheme on the host (forces from the production kernel with its step context,
+the dense M inverted), then reads the damping ratio from the decay of the modal coordinate's
+peaks. 5 % over 0.5-20 Hz, eight modes:
+
+| mode | undamped Hz | FemoraX's fit: damping / target | frequency / undamped | OpenSees' fit: damping / target | frequency / undamped |
+|---|---|---|---|---|---|
+| 1 | 1.760 | 0.996 | 0.982 | 0.869 | 1.085 |
+| 2 | 1.765 | 0.996 | 0.982 | 0.869 | 1.085 |
+| 3 | 2.904 | 1.011 | 0.998 | 0.858 | 1.100 |
+| 4 | 5.551 | 0.991 | 1.020 | 0.812 | 1.120 |
+| 5 | 5.566 | 0.991 | 1.020 | 0.812 | 1.120 |
+| 6 | 9.123 | 1.003 | 1.036 | 0.801 | 1.134 |
+| 7 | 9.842 | 1.007 | 1.038 | 0.801 | 1.136 |
+| 8 | 9.869 | 1.008 | 1.038 | 0.801 | 1.137 |
+
+So with the default fit a building gets the damping it asks for (within 1.2 %) and keeps its
+periods within 4 %; with OpenSees' fit it gets 80-87 % of it and is 8-14 % stiffer in frequency.
+The test (`modes_check.sh`, the three lowest modes) requires 0.95-1.05 for both ratios.
+Found while writing it, to keep in mind: with FemoraX's fit the stiffness correction refers to
+the forces at the moment the damping starts to act (the end of the static stages), so (i) a
+model released from a shape that a static stage held with loads that are then removed swings
+about -kcorr / (1 - kcorr) of that shape (seen: -0.26; loads that stay, as gravity, are handled
+exactly), and (ii) below the band the damped response has (1 - kcorr) of the stiffness (slow
+load changes during a dynamic stage, residual drifts). Both follow from the correction being a
+constant; neither arises with `fit = "opensees"`. To discuss with the user (a correction that
+fades below the band would need one more filter).
+
 ## The validation matrix on Femora's braced frame (asked by the user, 2026-11-23)
 
 `system.femora_braced_frame_matrix_vs_opensees` (`tests/system/femora_frame/matrix_check.sh`): each

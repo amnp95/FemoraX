@@ -42,4 +42,22 @@ for k in range(n):
 print(f"== modes of Femora's braced frame, FemoraX against OpenSees: omega^2 within {worst_l:.2e}, shapes within {worst_s:.2e}")
 sys.exit(0 if ok else 1)
 PY
+# Uniform damping on the whole frame (beams and braces, 5 % over 0.5-20 Hz, FemoraX's default
+# fit), measured: the tool's --decay gives each mode a velocity in its shape and steps the damped
+# model with the production force kernel; the damping ratio from the decay of the modal
+# coordinate must be the target within the fit's 5 %, and the frequency within 5 % of the
+# undamped one (the stiffness correction). The three lowest modes here (the test's time); eight
+# modes and both fits are in docs/design.md. OpenSees' fit on the same frame: 0.80-0.87 of the
+# target and frequencies 8-14 % higher (docs/design.md).
+OMP_NUM_THREADS=8 "$TOOL" frame.femorax.h5 3 --decay 0.05 0.5 20 femorax > decay.txt
+"$PY" - <<'PY'
+import sys
+import numpy as np
+d = np.loadtxt("decay.txt")
+for k, f0, fr, z, steps, dt in d:
+    print(f"== Uniform damping, mode {int(k)} ({f0:.3f} Hz): measured damping {z:.4f} of the target, "
+          f"frequency {fr:.4f} of the undamped one ({int(steps)} steps)")
+ok = np.all(np.abs(d[:, 3] - 1.0) <= 0.05) and np.all(np.abs(d[:, 2] - 1.0) <= 0.05)
+sys.exit(0 if ok else 1)
+PY
 echo "femora frame modes: ok"

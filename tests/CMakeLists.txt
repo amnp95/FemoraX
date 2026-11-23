@@ -372,6 +372,7 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
            COMMAND ${PROJECT_SOURCE_DIR}/tests/system/femora_frame/modes_check.sh
                    $<TARGET_FILE:femorax_test_modes> ${FEMORAX_VENV_PYTHON}
                    ${CMAKE_CURRENT_BINARY_DIR}/system_femora_frame_modes)
+  set_tests_properties(system.femora_braced_frame_modes_vs_stored_opensees PROPERTIES TIMEOUT 900 PROCESSORS 8)
   # Yielding members with fiber sections (schema 1.4) against stored OpenSees output: an RC
   # column of displacement beams to rounding; an RC pier and a two-storey frame of force beams
   # within the element iteration's tolerance (tests/system/fiber_beams/fiber_check.sh).
