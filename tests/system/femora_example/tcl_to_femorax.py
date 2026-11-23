@@ -27,6 +27,7 @@ several partitions are kept once (their coordinates must agree). Recognised:
       layer turned into fibers as OpenSees does: fibers, then patches, then layers)
   geomTransf Linear|PDelta|Corotational tag vx vy vz [-jntOffset dXi dYi dZi dXj dYj dZj]
   element dispBeamColumn tag i j nIP secTag transfTag [-mass m] [-cMass]
+  element trussSection tag i j secTag [-rho rho] [-cMass flag] [-doRayleigh flag]  (schema 1.7)
   element nonlinearBeamColumn|forceBeamColumn tag i j nIP secTag transfTag [-mass m]
           [-iter maxIters tol]                                       (schema 1.3: Lobatto points)
   mass node m1 .. m_ndf                                              (nodal masses)
@@ -334,6 +335,7 @@ def convert(tcl: Path) -> dict:
     # (tag, [i, j], (nip, sec, transf, mass, cmass, kind, maxIters, tol)); kind: "dispBeamColumn" or
     # "forceBeamColumn" (maxIters and tol: the force beam's -iter, None for the defaults)
     beams: list[tuple[int, list[int], tuple]] = []
+    trusses: list[tuple[int, list[int], tuple]] = []
     masses: list[tuple[int, int, float]] = []       # (node, dof 1-based, value)
     elements: list[tuple[int, list[int], int, tuple[float, float, float]]] = []
     ties: list[tuple[int, int, list[int]]] = []
@@ -451,6 +453,22 @@ def convert(tcl: Path) -> dict:
                     raise Unsupported(s)
             beams.append((int(tok[2]), [int(tok[3]), int(tok[4])],
                           (int(tok[5]), int(tok[6]), int(tok[7]), mass, False, "forceBeamColumn", iters, tol)))
+        elif head == "element" and tok[1] == "trussSection":
+            # element trussSection tag i j secTag [-rho rho] [-cMass flag] [-doRayleigh flag] (schema 1.7)
+            if len(tok) < 6:
+                raise Unsupported(s)
+            rest = tok[6:]
+            rho, cmass, do_rayleigh = 0.0, 0, 0
+            while rest:
+                if rest[0] == "-rho" and len(rest) >= 2:
+                    rho, rest = float(rest[1]), rest[2:]
+                elif rest[0] == "-cMass" and len(rest) >= 2:
+                    cmass, rest = int(rest[1]), rest[2:]
+                elif rest[0] == "-doRayleigh" and len(rest) >= 2:
+                    do_rayleigh, rest = int(rest[1]), rest[2:]
+                else:
+                    raise Unsupported(s)
+            trusses.append((int(tok[2]), [int(tok[3]), int(tok[4])], (int(tok[5]), rho, cmass, do_rayleigh)))
         elif head == "element" and tok[1] == "ASDEmbeddedNodeElement":
             rest = tok[3:]
             nodes_ = []
@@ -571,7 +589,7 @@ def convert(tcl: Path) -> dict:
             raise Unsupported(s)
         i += 1
     return dict(materials=materials, nodes=[(t, *x) for t, x in nodes.items()], node_ndf=node_ndf, sections=sections, fiber_sections=fiber_sections, composite_sections=composite_sections, uniaxial=uniaxial,
-                transfs=transfs, beams=beams, masses=masses, elements=elements, ties=ties,
+                transfs=transfs, beams=beams, trusses=trusses, masses=masses, elements=elements, ties=ties,
                 rigid_links=rigid_links, diaphragms=diaphragms, embedded=embedded,
                 fixes=fixes, node_fixes=node_fixes, regions=regions, uniform_defs=uniform_defs, uniform_regions=uniform_regions, series=series, pattern=pattern, drm=drm, recorder=recorder,
                 node_recorders=node_recorders, process=process)
@@ -657,6 +675,22 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
             dof.append(d)
     # Beams (schema 1.1): one group per (points, section, transformation, mass, cMass); with
     # --explicit their consistent mass becomes lumped, as the bricks'.
+    # Trusses (schema 1.7): one group per (section, rho, cMass, doRayleigh, the nodes' DOFs); with
+    # --explicit a consistent mass becomes lumped, as the beams'.
+    ndf_of = m["node_ndf"]
+    tkeys = sorted({k + (ndf_of[c[0]],) for (_e, c, k) in m["trusses"]}, key=str)
+    for ti, key in enumerate(tkeys):
+        sec, rho, cmass, do_rayleigh, ndf = key
+        els = [(e, c) for (e, c, k) in m["trusses"] if k + (ndf_of[c[0]],) == key]
+        attrs = {"type": "trussSection", "section": w.i32(sec)}
+        if rho != 0.0:
+            attrs["rho"] = w.f64(rho)
+        if cmass and explicit_dt is None:
+            attrs["consistent_mass"] = w.u8(True)
+        if do_rayleigh:
+            attrs["do_rayleigh"] = w.u8(True)
+        groups[f"truss{ti:06d}"] = w.node(attrs=attrs, data={"tags": w.i32([e for e, _ in els]),
+                                                            "connectivity": w.i32([c for _, c in els])})
     bkeys = sorted({k for (_e, _c, k) in m["beams"]}, key=str)
     for bi, key in enumerate(bkeys):
         nip, sec, tr, mpl, cmass, kind, iters, tol = key

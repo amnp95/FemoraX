@@ -248,6 +248,44 @@ def m_parallel_cycle(f):
     sg.create_dataset("sections", data=np.array([2, 3], dtype=np.int32))
 
 
+def m_truss(base=None, version=None, attrs=None, connectivity=((9001, 9003),), section=1, soil_nodes=False):
+    """The m_beam model (or `base`) with an element group "brace" of type trussSection (schema
+    1.7) on section `section`: one bar between the beam's end nodes. `attrs`: attribute changes
+    (None removes one); `soil_nodes`: the bar between the first two soil nodes (3 DOFs) instead."""
+    base = base if base is not None else m_beam(version=version)
+
+    def m(f):
+        base(f)
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+        g = f["elements"].create_group("brace")
+        g.attrs["type"] = "trussSection"
+        g.attrs["section"] = np.int32(section)
+        for k, v in (attrs or {}).items():
+            if v is None:
+                del g.attrs[k]
+            else:
+                g.attrs[k] = v
+        conn = np.array(connectivity, dtype=np.int32)
+        if soil_nodes:
+            t = f["nodes"]["tags"][...]
+            conn = np.array([[t[0], t[1]]], dtype=np.int32)
+        g.create_dataset("tags", data=np.arange(9100, 9100 + len(conn), dtype=np.int32))
+        g.create_dataset("connectivity", data=conn)
+
+    return m
+
+
+def m_truss_mixed_ndf(f):
+    """A truss from a soil node (3 DOFs) to a beam node (6 DOFs)."""
+    m_beam()(f)
+    g = f["elements"].create_group("brace")
+    g.attrs["type"] = "trussSection"
+    g.attrs["section"] = np.int32(1)
+    g.create_dataset("tags", data=np.array([9100], dtype=np.int32))
+    g.create_dataset("connectivity", data=np.array([[f["nodes"]["tags"][0], 9001]], dtype=np.int32))
+
+
 def m_minimal(f):
     for name in ("constraints", "damping", "time_series", "patterns", "recorders"):
         del f[name]
@@ -848,7 +886,23 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 7)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 8)),
+    # schema 1.7: the element type trussSection
+    ("truss_section", "explicit", "valid", "", m_truss()),
+    ("truss_section_options", "implicit", "valid", "",
+     m_truss(attrs={"rho": np.float64(0.03), "consistent_mass": np.uint8(1), "do_rayleigh": np.uint8(1)})),
+    ("truss_section_fiber", "explicit", "valid", "", m_truss(base=m_fiber())),
+    ("truss_section_soil_nodes", "explicit", "valid", "", m_truss(soil_nodes=True)),
+    ("truss_section_in_1_6_file", "explicit", "invalid", "was added in schema 1.7", m_truss(version=[1, 6])),
+    ("truss_section_no_section", "explicit", "invalid", "section", m_truss(attrs={"section": None})),
+    ("truss_section_unknown_section", "explicit", "invalid", "section 8 does not exist", m_truss(section=8)),
+    ("truss_section_rho_negative", "explicit", "invalid", "'rho' must be finite and >= 0",
+     m_truss(attrs={"rho": np.float64(-1.0)})),
+    ("truss_section_mixed_ndf", "explicit", "invalid", "DOFs at node", m_truss_mixed_ndf),
+    ("truss_section_consistent_explicit", "explicit", "unsupported", "consistent mass",
+     m_truss(attrs={"consistent_mass": np.uint8(1)})),
+    ("truss_section_aggregator", "implicit", "unsupported", "an Elastic or a Fiber section is supported",
+     m_truss(base=m_composite(), section=2)),
     # schema 1.6: the section types Aggregator and Parallel
     ("aggregator_section", "implicit", "valid", "", m_composite()),
     ("aggregator_section_elastic_base", "implicit", "valid", "", m_composite(elastic_base=True)),

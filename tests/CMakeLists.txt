@@ -189,7 +189,17 @@ set(FEMORAX_VENV_PYTHON "${PROJECT_SOURCE_DIR}/.venv/bin/python")
 # Machines whose presets name another interpreter (Vista: .venv-vista; /work is shared with
 # Stampede3, whose .venv does not resolve there): the stored-reference system tests use it. Before
 # 2026-11-21 they were silently not registered on Vista.
-if(NOT EXISTS "${FEMORAX_VENV_PYTHON}" AND EXISTS "${FEMORAX_PYTHON}")
+# Lonestar6 shares /work too, and there Stampede3's .venv resolves (the same module Python) but
+# has none of its packages: a .venv that cannot import numpy and h5py is not used either.
+set(_venv_ok FALSE)
+if(EXISTS "${FEMORAX_VENV_PYTHON}")
+  execute_process(COMMAND ${FEMORAX_VENV_PYTHON} -c "import numpy, h5py" RESULT_VARIABLE _venv_rc
+                  OUTPUT_QUIET ERROR_QUIET)
+  if(_venv_rc EQUAL 0)
+    set(_venv_ok TRUE)
+  endif()
+endif()
+if(NOT _venv_ok AND EXISTS "${FEMORAX_PYTHON}")
   set(FEMORAX_VENV_PYTHON "${FEMORAX_PYTHON}")
 endif()
 # The tests that read results with femora.results or export with Femora need Femora in that
@@ -318,6 +328,12 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
   add_test(NAME system.force_beam_frame_vs_stored_opensees
            COMMAND ${PROJECT_SOURCE_DIR}/tests/system/force_beam_frame/frame_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_force_beam_frame
+                   ${femorax_pile_tol})
+  # The same frame with trussSection braces (schema 1.7; elastic braces, and Steel01 fiber braces
+  # that yield) against stored OpenSees output (tests/system/braced_frame/braced_check.sh).
+  add_test(NAME system.braced_frame_vs_stored_opensees
+           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/braced_frame/braced_check.sh
+                   $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_braced_frame
                    ${femorax_pile_tol})
   # Yielding members with fiber sections (schema 1.4) against stored OpenSees output: an RC
   # column of displacement beams to rounding; an RC pier and a two-storey frame of force beams

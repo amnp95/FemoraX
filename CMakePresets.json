@@ -107,6 +107,45 @@
       }
     },
     {
+      "name": "ls6-base",
+      "hidden": true,
+      "inherits": "cpu-base",
+      "description": "Lonestar6 (TACC), AMD EPYC 7763, generic x86-64 as Stampede3's presets (no CPU-specific Kokkos flag). Sources from build/_kokkos and build/_gtest. Python: .venv-ls6. Load scripts/ls6_env.sh first. The OpenSees reference build: scripts/ls6_opensees.sh (build/reference-ls6; when it is missing the live OpenSees comparisons are skipped, the stored references run).",
+      "cacheVariables": {
+        "FETCHCONTENT_SOURCE_DIR_KOKKOS": "${sourceDir}/build/_kokkos/kokkos-5.1.0",
+        "FETCHCONTENT_SOURCE_DIR_GOOGLETEST": "${sourceDir}/build/_gtest/googletest-1.17.0",
+        "FETCHCONTENT_FULLY_DISCONNECTED": "ON",
+        "FEMORAX_PYTHON": "${sourceDir}/.venv-ls6/bin/python",
+        "FEMORAX_OPENSEES": "${sourceDir}/build/reference-ls6/OpenSees.sh"
+      }
+    },
+    {
+      "name": "ls6-cpu-debug",
+      "displayName": "Lonestar6: CPU (Serial + OpenMP), debug",
+      "inherits": [
+        "ls6-base",
+        "cpu-debug"
+      ]
+    },
+    {
+      "name": "ls6-cpu-release",
+      "displayName": "Lonestar6: CPU (Serial + OpenMP), release",
+      "inherits": [
+        "ls6-base",
+        "cpu-release"
+      ]
+    },
+    {
+      "name": "ls6-cpu-ubsan",
+      "displayName": "Lonestar6: CPU (Serial + OpenMP), UndefinedBehaviorSanitizer",
+      "inherits": "ls6-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_FLAGS": "-fsanitize=undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=undefined"
+      }
+    },
+    {
       "name": "vista-base",
       "hidden": true,
       "inherits": "cpu-base",
@@ -229,6 +268,18 @@
       "configurePreset": "s3-cpu-ubsan"
     },
     {
+      "name": "ls6-cpu-debug",
+      "configurePreset": "ls6-cpu-debug"
+    },
+    {
+      "name": "ls6-cpu-release",
+      "configurePreset": "ls6-cpu-release"
+    },
+    {
+      "name": "ls6-cpu-ubsan",
+      "configurePreset": "ls6-cpu-ubsan"
+    },
+    {
       "name": "vista-cpu-debug",
       "configurePreset": "vista-cpu-debug"
     },
@@ -298,6 +349,27 @@
     {
       "name": "s3-cpu-ubsan",
       "configurePreset": "s3-cpu-ubsan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "ls6-cpu-debug",
+      "configurePreset": "ls6-cpu-debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "ls6-cpu-release",
+      "configurePreset": "ls6-cpu-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "ls6-cpu-ubsan",
+      "configurePreset": "ls6-cpu-ubsan",
       "output": {
         "outputOnFailure": true
       }

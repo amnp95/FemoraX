@@ -16,6 +16,7 @@
 #include "physics/materials/pressure_depend_multi_yield.hpp"
 #include "reference_data.hpp"
 
+#include <features.h>  // __GLIBC_MINOR__
 #include <Kokkos_Core.hpp>
 #include <gtest/gtest.h>
 
@@ -34,7 +35,10 @@ constexpr int N = 6;
 // Intel's compilers call Intel's own math library (pow, exp, ...), whose last bits differ
 // from glibc's: up to 5.8e-14 along these paths, as the Intel-built OpenSees shows against
 // the stored (GCC) data (docs/deviations.md, "Tolerances of other compilers and GPUs").
-#if defined(__INTEL_LLVM_COMPILER)
+// An older glibc does the same: Lonestar6's 2.28 (the stored data come from glibc 2.34 and
+// later) gives 6.2e-14 in three files, and there FemoraX equals the OpenSees built on that
+// machine bit for bit in all 32 (the same section of docs/deviations.md).
+#if defined(__INTEL_LLVM_COMPILER) || (defined(__GLIBC__) && __GLIBC__ == 2 && __GLIBC_MINOR__ < 34)
 constexpr double kRelTol = 1e-13;
 #else
 constexpr double kRelTol = 1e-14;

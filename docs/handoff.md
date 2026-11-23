@@ -589,3 +589,30 @@ Not pushed: the nodes have no GitHub key; the user pushes from Stampede3.
 - The check rule changed with the user (2026-11-22, CLAUDE.md "Workflow"): a light check for
   changes no kernel uses yet, the full check for kernel, reader and registry changes and once at
   the end of every node.
+
+## 2026-11-22, Lonestar6 (the user moved the session there; CPU node, no GPU)
+
+- `6829116` Truss step 2 (kernels), committed there after its full Vista check had passed
+  (316 / 321 / 316 / 317 H200).
+- Lonestar6 set up for CPU work: `scripts/ls6_env.sh`, presets `ls6-cpu-*`, `.venv-ls6` (with
+  Femora), `scripts/ls6_opensees.sh` (`build/reference-ls6`: GCC, MKL, system Tcl), `scripts/
+  check.sh` (CLAUDE.md, "Build and test"). Claude Code there: its own install in `~/.local/bin`
+  (x86-64; Vista is aarch64) with `CLAUDE_CONFIG_DIR=/work2/08189/amnp95/claude-home`, started
+  from `/work/08189/amnp95/dev/FemoraX` so the session is found.
+- Schema 1.7 (trussSection; approved), reader, 11 fixtures, converter; the braced frame against
+  OpenSees within 2.6e-15 (elastic and yielding braces).
+- Approved and not started: schema 1.8, nodal loads (pattern `Plain` with `node` / `dof` /
+  `value` rows; time series `Constant` and `Linear`; the applied force factor x series(t) x
+  value, held by `load_const`; a load on a fixed DOF ignored, on a constrained DOF through T^T).
+  Where it enters: next to `motions.apply_drm(time, force.f)` in the implicit stage and the
+  explicit loops (external loads subtracted from the force), through the slots' contraction.
+- Femora's SteelConcentricallyBracedFrame3D example exports (run with the machine's venv and
+  `PYVISTA_OFF_SCREEN=true`): 101 nodes, 200 nonlinearBeamColumn, 40 trussSection, 5 fiber
+  sections (112 cells), 80 rigidDiaphragm, a Plain gravity pattern with `load`, LoadControl,
+  `loadConst`, `setTime`, a global `rayleigh a 0 0 0`, UniformExcitation (Kobe), Newmark with
+  Newton and retries, `recorder vtkhdf` with member-end forces. Still needed to run it: the
+  global `rayleigh` command in the converter (earthquake stage), nodal loads (gravity), beam
+  output (member-end forces), displacement control (its pushover variant).
+- Owed on the next GPU node: the GPU check of schema 1.7's reader work is not needed (no kernel
+  change), but the end-of-node full check there should confirm it.
+

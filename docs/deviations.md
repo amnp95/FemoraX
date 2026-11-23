@@ -247,7 +247,8 @@ Default tolerances (until a component states otherwise):
 
 1. The PressureDependMultiYield strain-path test (`tests/unit/test_pdmy_reference.cpp`)
    allows a relative difference of 1e-13 (instead of 1e-14) when compiled with Intel's
-   compilers (`__INTEL_LLVM_COMPILER`, the `s3-sycl-pvc` preset's host code).
+   compilers (`__INTEL_LLVM_COMPILER`, the `s3-sycl-pvc` preset's host code), and on machines
+   whose glibc is older than 2.34 (Lonestar6: 2.28; 2026-11-22).
 2. The Femora example system test (`tests/system/femora_example/femora_example_check.sh`)
    compares the retry and substep events exactly on host builds and only reports a
    difference on GPU builds; its field tolerances are unchanged on every backend.
@@ -257,7 +258,11 @@ bit; no physical result depends on these last digits.
 
 1. Intel's compilers, even with `-fp-model=precise`, call Intel's own math library (`pow`,
    `exp`, ...), whose last bits differ from glibc's. The differences are at rounding level
-   and change no plastic branch.
+   and change no plastic branch. An older glibc has the same effect: on Lonestar6 (glibc 2.28)
+   the test differs from the stored data in 3 of its 32 files by up to 6.2e-14, OpenSees built
+   on that machine (`scripts/ls6_opensees.sh`) differs from the stored data in the same three
+   files, and against that OpenSees' own data FemoraX is bit for bit in all 32 (208,152
+   values). Every other reference comparison passes there unchanged.
 2. A Newton iteration whose convergence test lands on the edge of its tolerance passes or
    fails on the last bits of the residual, so a retry can appear on one backend and not on
    another while every field stays within tolerance.

@@ -159,6 +159,14 @@ void require_1_6(const Model& m, const std::string& what) {
   }
 }
 
+// An item schema 1.7 added (the element type trussSection).
+void require_1_7(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 7)) {
+    invalid(what + " was added in schema 1.7, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
 // An item schema 1.2 added (rigid links, rigid diaphragms, embedded nodes).
 void require_1_2(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 2)) {
@@ -765,7 +773,37 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
     else if (type == "SSPbrick") eg.type = ElementType::SSPbrick;
     else if (type == "dispBeamColumn") eg.type = ElementType::DispBeamColumn;
     else if (type == "forceBeamColumn") eg.type = ElementType::ForceBeamColumn;
-    else unsupported("element type " + quoted(type) + " in " + g.path(), "stdBrick, SSPbrick, dispBeamColumn, forceBeamColumn");
+    else if (type == "trussSection") eg.type = ElementType::TrussSection;
+    else unsupported("element type " + quoted(type) + " in " + g.path(),
+                     "stdBrick, SSPbrick, dispBeamColumn, forceBeamColumn, trussSection");
+
+    if (eg.type == ElementType::TrussSection) {
+      // `element trussSection tag i j secTag [-rho rho] [-cMass flag] [-doRayleigh flag]` (schema 1.7).
+      require_1_7(m, g.path() + " (type \"trussSection\")");
+      eg.material = g.attr_int("section");
+      if (const auto rho = g.opt_attr_double("rho")) {
+        if (!(std::isfinite(*rho) && *rho >= 0.0)) invalid(g.attr_item("rho") + " must be finite and >= 0");
+        eg.truss.rho = *rho;
+      }
+      eg.truss.consistent_mass = g.opt_attr_bool("consistent_mass").value_or(false);
+      eg.truss.do_rayleigh = g.opt_attr_bool("do_rayleigh").value_or(false);
+      auto tags = g.dataset_int("tags");
+      auto conn = g.dataset_int("connectivity", 2);
+      if (conn.rows() != tags.rows()) invalid(g.path() + ": tags and connectivity must have the same number of rows");
+      eg.tags = std::move(tags.data);
+      eg.connectivity = std::move(conn.data);
+      // The DOFs of the group's nodes: the first node's (the element check below requires every
+      // node of the group to have as many; 3 or 6 are what a build runs).
+      if (!eg.connectivity.empty()) {
+        const auto it = std::find(m.nodes.tags.begin(), m.nodes.tags.end(), eg.connectivity[0]);
+        if (it != m.nodes.tags.end())
+          eg.truss.node_ndf = m.nodes.ndf[static_cast<std::size_t>(it - m.nodes.tags.begin())];
+      }
+      eg.meta = read_meta(g);
+      g.finish();
+      m.elements.push_back(std::move(eg));
+      continue;
+    }
 
     if (is_beam(eg.type)) {
       if (eg.type == ElementType::ForceBeamColumn) require_1_3(m, g.path() + " (type \"forceBeamColumn\")");

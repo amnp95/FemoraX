@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.6
+# FemoraX model file, schema version 1.7
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4, 1.5 and 1.6 approved 2026-11-22**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4, 1.5, 1.6 and 1.7 approved 2026-11-22**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -62,6 +62,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.4 | fiber sections: optional `/materials/uniaxial/<tag>` (Elastic, Steel01, Concrete02; section 3.3.3) and section type `"Fiber"` with explicit fibers (section 3.3.1). Uniaxial materials have their own tag space |
 | 1.5 | uniaxial material types `"Steel02"`, `"Concrete01"`, `"ElasticPP"`, `"ENT"`, `"Hardening"` (section 3.3.3) |
 | 1.6 | section types `"Aggregator"` and `"Parallel"` (section 3.3.1) |
+| 1.7 | element type `"trussSection"`: an axial bar with a section (section 3.4.3) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -327,6 +328,27 @@ Lobatto point count and the element iteration's settings:
 
 A non-converged element iteration fails the step (docs/design.md, "Beams: the force-based
 beam"): implicit attempts retry through Femora's recovery, explicit runs stop naming the element.
+
+### 3.4.3 `trussSection` groups *(1.7)*
+
+`element trussSection <tag> <i> <j> <secTag> [-rho rho] [-cMass flag] [-doRayleigh flag]`
+(OpenSees' `TrussSection`; Femora's braces): an axial bar whose force and stiffness are the
+section's axial response (a fiber section works as an axial spring; its bending is not used).
+Small displacements: the bar's direction is its initial one.
+
+| Item | Shape, type | Meaning |
+|---|---|---|
+| attr `type` | string | `"trussSection"` |
+| attr `section` | int32 | tag of a `/sections` group |
+| attr `rho` | float64 *(optional, default 0)* | mass per length (`-rho`), finite and >= 0; on the translations only |
+| attr `consistent_mass` | uint8 *(optional, default 0)* | `-cMass`: the consistent mass (implicit stages only) |
+| attr `do_rayleigh` | uint8 *(optional, default 0)* | `-doRayleigh`: without it the bar adds no Rayleigh damping force, whatever its damping region's factors (OpenSees' default) |
+| `tags` | `[M]` int32 | element tags |
+| `connectivity` | `[M, 2]` int32 | node tags I and J; every node of one group has the same `ndf` (the writer makes one group per `ndf`) |
+
+A build refuses what it cannot run, with a message (today: nodes with other than 3 or 6 DOFs; a
+section that is not Elastic or Fiber; with `do_rayleigh`, Rayleigh stiffness damping in an
+explicit stage, as on every beam).
 
 ### 3.5 `/mass` *(optional)*
 

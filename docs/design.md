@@ -1776,6 +1776,21 @@ truss only with `do_rayleigh` (without it the truss adds no damping force). Test
 brace from its tip to a fixed node (elastic, and four Steel01 fibers that yield; its own mass per
 length): the force kernel equals the elements' own host forces; CentralDifference through
 `run_model` within 1.7e-12 of the host recurrence and Newmark with Newton within 4.0e-14 (CPU).
+Steps 3 and 4, first part, done (2026-11-22, Lonestar6; schema 1.7 approved by the user with the
+text as proposed): `trussSection` element groups (`schema/v0/README.md` 3.4.3: `section`, optional
+`rho`, `consistent_mass`, `do_rayleigh`; every node of a group with the same DOFs), the reader
+(1.7; 1.0 to 1.6 still read; the group's node DOFs from its first node, every node checked), 11
+fixtures, the converter (`element trussSection tag i j secTag [-rho] [-cMass] [-doRayleigh]`, one
+group per section, options and node DOFs). `system.braced_frame_vs_stored_opensees`
+(`tests/system/braced_frame/`): the two-storey frame of force beams with eight trussSection braces
+on its 6-DOF nodes, against OpenSees 955ceb0 (the Lonestar6 build, stored): elastic braces (half
+with their own mass, two with -cMass) within 2.4e-15 of the peak, Steel01 fiber braces that yield
+(0.059 m at the roof against 0.051 m elastic) within 2.6e-15: a truss has no element iteration
+and the frame's members stay elastic, so the two programs agree to rounding. Next: Femora's
+SteelConcentricallyBracedFrame3D example (its export runs: 200 force beams, 40 braces, 5 fiber
+sections, 80 diaphragm ties): the earthquake stage first (the converter must map the global
+`rayleigh` command), then its gravity stage with nodal loads (schema 1.8, approved: the pattern
+type `Plain` with `node`, `dof`, `value` rows and the time-series types `Constant` and `Linear`).
 
 ## Exact constraints u = T q: rigid links, rigid diaphragms, embedded nodes (plan approved by the user, 2026-11-20)
 

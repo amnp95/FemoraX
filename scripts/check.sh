@@ -9,6 +9,8 @@
 #                               # Stampede3: s3-cpu-debug, s3-cpu-release, s3-cpu-ubsan
 #                               # (ASan cannot run on its compute nodes: CMakePresets.json)
 #                               # (source scripts/stampede3_env.sh first; on a compute node)
+#                               # Lonestar6: ls6-cpu-debug, ls6-cpu-release, ls6-cpu-ubsan
+#                               # (source scripts/ls6_env.sh first; on a compute node)
 #                               # Vista: vista-cpu-debug, vista-cpu-release, vista-cpu-ubsan
 #                               # (plus vista-cuda-hopper90 on gh nodes)
 #                               # (source scripts/vista_env.sh first; on a compute node)
@@ -20,6 +22,8 @@ presets="cpu-debug cpu-release cpu-asan"
 host="$(hostname -f 2>/dev/null || hostname)"
 if [[ "${host}" == *.stampede3.tacc.utexas.edu ]]; then
   presets="s3-cpu-debug s3-cpu-release s3-cpu-ubsan"
+elif [[ "${host}" == *.ls6.tacc.utexas.edu ]]; then
+  presets="ls6-cpu-debug ls6-cpu-release ls6-cpu-ubsan"
 elif [[ "${host}" == *.vista.tacc.utexas.edu ]]; then
   presets="vista-cpu-debug vista-cpu-release vista-cpu-ubsan"
   # gh nodes: the H200 too
