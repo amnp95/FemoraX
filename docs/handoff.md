@@ -736,3 +736,31 @@ scratch and is gone with it: about 30 lines, to be rewritten as the matrix's scr
 `tests/system/femora_frame/` when the cases become stored tests. Still to run: elastic sections
 through `section_factory`, mixed members through `member_options`, explicit integration.
 
+
+### Beam output for recorders: schema 1.10 approved by the user (2026-11-23), to implement next
+
+**Approved text** (asked with the dialog, "Approve"): two more values of the VTKHDF recorder's
+`responses` attribute, `force3D` and `localForce3D`: cell data, 12 numbers per element and step, as
+OpenSees' VTKHDF recorder writes them. `force3D`: the end forces and moments in global axes (node
+i: Fx Fy Fz Mx My Mz, then node j); `localForce3D`: the same in the member's local axes (N, Vy,
+Vz, T, My, Mz at each end). dispBeamColumn, forceBeamColumn and trussSection give their values (a
+truss on 3-DOF nodes fills the three forces of each end and leaves the moments zero). Bricks in
+the same file get zeros: a deviation to record (OpenSees writes the first 12 of a brick's 24
+nodal forces there). A backward-compatible addition: schema_version 1.10, 1.0 to 1.9 still read.
+
+**Read in OpenSees 955ceb0 (`SRC/recorder/VTKHDF_Recorder.cpp`):** the datasets
+`CellData/force3D` and `CellData/localForce3D` (12 columns, with offsets like the other cell
+data); each element is asked for its `"force"` and `"localForce"` responses; an answer of 12
+values is copied, one of 6 goes to the slots 0-2 and 6-8, anything else is copied up to 12 values.
+The beams answer `force` with their global resisting force and `localForce` with the end forces
+in local axes (`ForceBeamColumn3d.cpp` around line 2933, `DispBeamColumn3d.cpp` the same
+responses, `TrussSection.cpp` line 1091): read each `getResponse` before writing the physics
+function (signs, element loads, whether the damping force is included).
+
+**Steps (one commit each):** (1) the elements' output functions in physics (`recorded_force`,
+`recorded_local_force` from the committed state, as `recorded_stress`), against the element
+drivers; (2) the element-output kernel and the VTKHDF writer (today element output is refused
+for beams: `stress3D6` only), schema 1.10, reader, fixtures, the converter (it drops these two
+responses today: the frame tests pass `--responses "disp accel"`); (3) Femora's braced frame
+compared on member forces too (the matrix and the stored test without `--responses`). Step 2
+touches `src/exec`: full check, and the H200.
