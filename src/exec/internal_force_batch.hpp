@@ -76,6 +76,11 @@ struct InternalForce::Batch {
   virtual bool constant_tangent() const = 0;
   // Material history state (none for materials without it).
   virtual bool has_state() const = 0;
+  // Whether the batch's response is linear in its displacement history: no state, or the state
+  // of a linear material or section (none of its own, or Uniform damping's filters around one
+  // without state; the force-based beam's element state with such a section). False for a
+  // material that can yield.
+  virtual bool state_is_linear() const = 0;
   // Elements whose state records a failed element iteration (the force-based beam:
   // Elem::converged): whether this batch has them, and the index of its first failed element in
   // the trial (committed = false) or the committed state buffer, or -1.
@@ -408,6 +413,11 @@ struct TypedBatch final : InternalForce::Batch {
   }
   TangentSymmetry tangent_symmetry() const override { return Elem::TANGENT; }
   bool has_state() const override { return point_state_size<Elem>() > 0; }
+  bool state_is_linear() const override {
+    using Mat = typename Elem::Material;
+    if constexpr (requires { typename Mat::Base; }) return Mat::Base::NSTATE == 0;
+    else return Mat::NSTATE == 0;
+  }
   static constexpr bool kChecks = requires(PointArray<const double> t) { Elem::converged(t); };
   bool checks_convergence() const override { return kChecks; }
   Index first_failed(bool committed) const override {

@@ -512,7 +512,7 @@ bool InternalForce::has_state() const {
 
 bool InternalForce::state_is_linear() const {
   for (const auto& b : batches_)
-    if (b->has_state() && !b->drm_needs_state()) return false;
+    if (b->has_state() && !b->state_is_linear()) return false;
   return true;
 }
 

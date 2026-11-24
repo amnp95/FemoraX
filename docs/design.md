@@ -2566,6 +2566,14 @@ oscillator). Under LTS, on the 1D test:
   static value). CPU and the H200 (2026-11-24, Vista gh; the test takes 314 s there beside the
   other tests, 24 s on 16 Grace threads: 20,000 small launches of a 128-element model, to shorten).
   Each substep still updates every equation.
+- **Beams (2026-11-25).** An LTS stage takes every element whose response is linear in its
+  displacement history (`InternalForce::state_is_linear`: no state, Uniform damping around a
+  material or section without state, the force-based beam's element state with such a section);
+  the periodic stable-step re-check is skipped under LTS (it compared the model's smallest stable
+  step with the coarse step and stopped the first damped-beam run: linear elements' steps do not
+  change). `BeamKernels.LocalTimeSteppingWithAPileInSoil`, with 5 % Uniform damping (16 substeps),
+  against a global run at dt / 16: soil and pile damped 5.96e-4 of the peak, soil only 6.00e-4, a
+  pile of force-based beams 5.96e-4; the damping changes the run by 24 %.
 - **First timings** (2026-11-25, Vista gh, orientation, not a baseline; `Lts3D.DISABLED_Timing`:
   a column with a block of 256 times stiffer elements, the time loop of 40 coarse steps against
   the global scheme at the fine step; s LTS / s global, the gain, and in brackets the estimate

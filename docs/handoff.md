@@ -891,6 +891,33 @@ couplings (papers asked of the user), not more trials of our own; meanwhile the 
 model runs without LTS. Nothing of this is in
 the solver; the solver still refuses yielding materials under LTS.
 
+**Later the same day (2026-11-25): the published coupling works, and where to go.** The user
+uploaded Gravouil & Combescure 2001 and three more papers (renamed in the papers folder). Our
+implementation's error: the FREE velocity of the coarse subdomain must be interpolated (its value
+at the step's start is the total velocity less the link part of the last multiplier; eqs 12-25).
+Corrected (`lts_gc_coupling_prototype_20261125.cpp`): element partition, each subdomain the
+ordinary central difference at its own step, a multiplier on the interface velocity at every fine
+step (a scalar per interface node with lumped masses): 0 of 2,600 undamped elastic runs grow (the
+method is proved stable for linear problems; it dissipates at the interface: the random start's
+energy fell to 1e-6..1e-3 in 40,000 steps); with yielding (336 runs) none blew up, plastic strains
+within 3-10 % (fine yielding) of dt / (32 p), the coarse step's own error for coarse yielding,
+interface displacement gap under 1 % of the peak. The papers: GC "exhibits excessive numerical
+damping" (Karimi & Nakshatrala, arXiv 1305.6355, who also dispute Prakash-Hjelmstad's energy
+claim and give their own method); MGC and BGC-macro tie at the coarse step with zero interface
+pseudo-energy (Fekak et al. 2017's review); our reading, to confirm: those need the link problem
+over a whole coarse step, exact for linear subdomains only. Also tried and rejected: the one-piece
+scheme with the substeps on each element's current tangent (accurate when it survives, blows up
+in 22 of 28 runs with fine yielding: an element can unload inside the step).
+**Ideas put to the user (2026-11-25), none decided:** (1) the structure implicit and the soil
+explicit at the soil's step, tied by the same paper's multiplier (explicit-implicit is its
+subject; no interface dissipation at equal steps; yielding beams by the verified implicit path;
+cost of the structure's solve per step unknown; fits the small direct solver): the one we would
+prototype first (1D), then a plan for approval (architectural); (2) opt-in mass scaling of a few
+stiff elements, reported; (3) the explicit-explicit two-part method above. Until then: nonlinear
+models run at the smallest step; the solver refuses yielding materials under LTS.
+Committed this node: LTS timings (`415cae4`), linear beams with state under LTS and the fix of the
+stable-step re-check (this commit).
+
 **Another route for yielding fine elements, a first 1D look (2026-11-24, the last minutes of the
 node; `/work/08189/amnp95/femorax_logs/lts_physical_substeps_prototype_20261124.cpp`):** physical
 substeps (classical nodal subcycling, the form of Rietmann's Newmark LTS): the coarse nodes take

@@ -651,6 +651,49 @@ TEST(BeamKernels, LocalTimeSteppingWithAPileInSoil) {
               p, err / peak, peak);
   EXPECT_GT(peak, 0.0);
   EXPECT_LE(err, 1e-2 * peak);  // measured 3.05e-3 (the coarse step's time discretization)
+
+  // With Uniform damping (docs/design.md, "Local time stepping", step 4): on the soil and the
+  // pile (damped sections), on the soil only, and with the pile as force-based beams (their
+  // element state is linear with an elastic section). The damped elements are stiffer, so the
+  // coarse step is smaller.
+  for (int variant = 0; variant < 3; ++variant) {
+    Model md = m;
+    if (variant == 2) md.elements.back().type = femorax::io::ElementType::ForceBeamColumn;
+    femorax::io::UniformDampingRegion ur;
+    ur.id = "damped";
+    ur.ratio = 0.05;
+    ur.freq1 = 1.0 / (400.0 * dt);
+    ur.freq2 = 1.0 / (8.0 * dt);
+    for (const auto& g : md.elements)
+      if (variant != 1 || !femorax::io::is_beam(g.type)) ur.elements.insert(ur.elements.end(), g.tags.begin(), g.tags.end());
+    md.uniform.push_back(ur);
+    const double dtd = 0.75 * dt;
+    femorax::exec::RunReport repd;
+    const auto ltsd = with_motion(md, dtd, steps, "lts_damped.txt", true, &repd);
+    const int pd = repd.stages.at(0).lts_substeps;
+    ASSERT_GT(pd, 1);
+    const auto fined = with_motion(md, dtd / pd, steps * pd, "fine_damped.txt", false, nullptr);
+    const auto undamped = with_motion(variant == 2 ? md : m, dtd, steps, "lts_undamped.txt", true, nullptr);
+    double pk = 0.0, e = 0.0, effect = 0.0;
+    for (int k = 0; k < steps; ++k) {
+      const auto& a = ltsd[static_cast<std::size_t>(k)];
+      const auto& b = fined[static_cast<std::size_t>((k + 1) * pd - 1)];
+      const auto& u0 = undamped[static_cast<std::size_t>(k)];
+      for (std::size_t col = 1; col < a.size(); col += 2) {
+        pk = std::max(pk, std::abs(b[col]));
+        e = std::max(e, std::abs(a[col] - b[col]));
+        effect = std::max(effect, std::abs(a[col] - u0[col]));
+      }
+    }
+    const char* names[3] = {"soil and pile damped", "soil only damped", "soil and a pile of force beams damped"};
+    std::printf("[ pile in soil with Uniform damping (%s), %d substeps: LTS against a global run at dt/%d: %.2e of the "
+                "peak %.3e; the damping changes the run by %.2e ]\n",
+                names[variant], pd, pd, e / pk, pk, effect / pk);
+    EXPECT_LE(e, 1e-2 * pk);
+    if (variant != 2) {
+      EXPECT_GT(effect, 1e-3 * pk);
+    }
+  }
 }
 
 // The pile of the constraints tests: a steel pile on the centre line of an undamped 4 x 4 x 8

@@ -770,7 +770,9 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
         if (opt.verbose) std::printf("femorax: warning: %s\n", msg);
       }
       st.min_critical_dt = st.critical_dt;
-      const bool recheck = opt.stable_step_check_interval > 0 && force.stability_may_change();
+      // Under LTS the step is the coarse level's, far above the model's smallest stable step, and
+      // an LTS stage takes linear elements only, whose stable steps do not change: no re-check.
+      const bool recheck = !lts && opt.stable_step_check_interval > 0 && force.stability_may_change();
       if (recheck) force.prepare_stability_bounds();
       bool warned = false;
       // domainChanged: the integrator starts from the committed state.
