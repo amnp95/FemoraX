@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -51,11 +52,13 @@ struct Column {
   femorax::compile::LtsLevels levels;
 };
 
+// nxy x nxy x nz elements; the inclusion a block of block^3 elements (1: one element).
 Column make_column(double stiffness = 16.0,
-                   femorax::compile::Renumbering renumbering = femorax::compile::Renumbering::RCM) {
+                   femorax::compile::Renumbering renumbering = femorax::compile::Renumbering::RCM, int nxy = 4,
+                   int nz = 8, int block = 1) {
   femorax::testing::ColumnSpec s;
-  s.nx = s.ny = 4;
-  s.nz = 8;
+  s.nx = s.ny = nxy;
+  s.nz = nz;
   s.damping = false;
   Column r;
   r.model = femorax::testing::soil_column(s);
@@ -63,16 +66,29 @@ Column make_column(double stiffness = 16.0,
   // The inclusion: an interior element of the upper layer, in a group of its own with a
   // material 16 times stiffer (the same density).
   auto& upper = r.model.elements[1];
-  const std::size_t e = 2 * 16 + 1 * 4 + 1;  // k = 2 within the layer, j = 1, i = 1
+  // From k = 2 within the layer, j = 1, i = 1 (one element: e = 2 * 16 + 1 * 4 + 1 in the 4 x 4 column).
+  std::vector<std::size_t> picked;
+  for (int kk = 0; kk < block; ++kk)
+    for (int jj = 0; jj < block; ++jj)
+      for (int ii = 0; ii < block; ++ii)
+        picked.push_back(static_cast<std::size_t>((2 + kk) * nxy * nxy + (1 + jj) * nxy + 1 + ii));
+  std::sort(picked.begin(), picked.end());
   femorax::io::ElementGroup inc = upper;
   inc.id = "inclusion";
   inc.material = 3;
-  inc.tags = {upper.tags[e]};
-  inc.connectivity.assign(upper.connectivity.begin() + static_cast<long>(8 * e),
-                          upper.connectivity.begin() + static_cast<long>(8 * e + 8));
-  upper.tags.erase(upper.tags.begin() + static_cast<long>(e));
-  upper.connectivity.erase(upper.connectivity.begin() + static_cast<long>(8 * e),
-                           upper.connectivity.begin() + static_cast<long>(8 * e + 8));
+  inc.tags.clear();
+  inc.connectivity.clear();
+  for (const std::size_t e : picked) {
+    inc.tags.push_back(upper.tags[e]);
+    inc.connectivity.insert(inc.connectivity.end(), upper.connectivity.begin() + static_cast<long>(8 * e),
+                            upper.connectivity.begin() + static_cast<long>(8 * e + 8));
+  }
+  for (auto it = picked.rbegin(); it != picked.rend(); ++it) {
+    const std::size_t e = *it;
+    upper.tags.erase(upper.tags.begin() + static_cast<long>(e));
+    upper.connectivity.erase(upper.connectivity.begin() + static_cast<long>(8 * e),
+                             upper.connectivity.begin() + static_cast<long>(8 * e + 8));
+  }
   r.model.elements.push_back(inc);
   femorax::io::NDMaterial stiff = r.model.materials[1];  // the upper layer's, 'stiffness' times stiffer
   stiff.tag = 3;
@@ -94,7 +110,7 @@ Column make_column(double stiffness = 16.0,
   r.inclusion_dt = 1e300;
   for (std::size_t bi = 0; bi < r.c.batches.size(); ++bi)
     for (std::size_t k = 0; k < dts[bi].size(); ++k) {
-      const bool is_inc = r.c.batches[bi].tag[k] == inc.tags[0];
+      const bool is_inc = std::find(inc.tags.begin(), inc.tags.end(), r.c.batches[bi].tag[k]) != inc.tags.end();
       (is_inc ? r.inclusion_dt : r.soil_dt) = std::min(is_inc ? r.inclusion_dt : r.soil_dt, dts[bi][k]);
     }
   r.dt = 0.9 * r.soil_dt;
@@ -556,6 +572,42 @@ TEST(Lts3D, UniformDampingFollowsTheGlobalSmallStep) {
         EXPECT_THROW(run(s, cd, dt, 2, true), femorax::io::ModelError);
       }
     }
+  }
+}
+
+// Orientation only, not a check (run with --gtest_also_run_disabled_tests): the wall time of the
+// time loop for a column with a stiff block, the global scheme at the fine step against LTS at the
+// soil's step, without damping and with Uniform damping. FEMORAX_LTS_TIMING = "nxy nz block".
+TEST(Lts3D, DISABLED_Timing) {
+  int nxy = 20, nz = 40, block = 3;
+  if (const char* e = std::getenv("FEMORAX_LTS_TIMING")) std::sscanf(e, "%d %d %d", &nxy, &nz, &block);
+  const auto cd = femorax::io::Integrator::CentralDifference;
+  for (const bool damped : {false, true}) {
+    Column s = make_column(256.0, femorax::compile::Renumbering::RCM, nxy, nz, block);
+    double dt = s.dt;
+    if (damped) {
+      dt = 0.75 * s.dt;
+      femorax::io::UniformDampingRegion r;
+      r.id = "damped";
+      r.ratio = 0.05;
+      r.freq1 = 1.0 / (400.0 * dt);
+      r.freq2 = 1.0 / (8.0 * dt);
+      for (const auto& g : s.model.elements) r.elements.insert(r.elements.end(), g.tags.begin(), g.tags.end());
+      s.model.uniform.push_back(r);
+    }
+    s.model.recorders.clear();
+    const int steps = 40;
+    femorax::exec::RunReport lts, glob;
+    run(s, cd, dt, steps, true, &lts);
+    const int p = lts.stages.at(0).lts_substeps;
+    run(s, cd, dt / p, steps * p, false, &glob);
+    std::printf("[ timing, %d x %d x %d column, stiff block of %d^3, %s: %lld elements, %lld in the substeps, %d substeps; "
+                "LTS %.3f s for %d coarse steps, the global scheme at dt / %d %.3f s: %.2fx (the estimate from element "
+                "evaluations: %.2fx) ]\n",
+                nxy, nxy, nz, block, damped ? "Uniform damping" : "no damping",
+                static_cast<long long>(s.levels.elements), static_cast<long long>(lts.stages.at(0).lts_substep_elements), p,
+                lts.stages.at(0).seconds, steps, p, glob.stages.at(0).seconds,
+                glob.stages.at(0).seconds / lts.stages.at(0).seconds, lts.stages.at(0).lts_speedup);
   }
 }
 

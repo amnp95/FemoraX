@@ -2565,9 +2565,23 @@ oscillator). Under LTS, on the 1D test:
   38 %; 4,000 steps of the soil-only case with 8 substeps decay (0.575 of the first peak: the
   static value). CPU and the H200 (2026-11-24, Vista gh; the test takes 314 s there beside the
   other tests, 24 s on 16 Grace threads: 20,000 small launches of a 128-element model, to shorten).
-  Not measured: the run time (the estimate from element evaluations: 1.5x over a global run at the
-  fine step for this column and for the pile in soil, 3.2x without damping; 1.8x and 3.2x with 10 %
-  and 2 % of the elements in the substeps at p = 4); each substep still updates every equation.
+  Each substep still updates every equation.
+- **First timings** (2026-11-25, Vista gh, orientation, not a baseline; `Lts3D.DISABLED_Timing`:
+  a column with a block of 256 times stiffer elements, the time loop of 40 coarse steps against
+  the global scheme at the fine step; s LTS / s global, the gain, and in brackets the estimate
+  from element evaluations):
+
+  | model (elements; in the substeps) | substeps | 72 Grace threads | H200 |
+  |---|---|---|---|
+  | 16,000; 125, no damping | 16 | 0.072 / 0.304: 4.2x (14.3x) | 0.014 / 0.067: 4.8x |
+  | 16,000; 125, Uniform damping | 8 | 0.117 / 0.336: 2.9x (6.9x) | 0.029 / 0.071: 2.4x |
+  | 64,000; 216, no damping | 16 | 0.143 / 1.017: 7.1x (15.2x) | 0.027 / 0.216: 7.9x |
+  | 64,000; 216, Uniform damping | 8 | 0.383 / 2.136: 5.6x (7.5x) | 0.052 / 0.185: 3.6x |
+
+  So LTS pays on both backends, more as the model grows, and reaches a half to three quarters of
+  the estimate: the rest is the substeps' work on every equation (the vector updates and the
+  gather), the first optimization candidate (docs/design.md step 5). These are favourable cases
+  (step ratios of 8 and 16, a small stiff block); the user's basin has a ratio of about 4.
 Next: an acceptance test of passivity in the fit, ExplicitDifference's lagged damping, stiffness
 damping, Rayleigh with Uniform, beams with damped sections under LTS (a test), material state
 across levels (idea: the elastic stiffness in the substeps, the material updated once per coarse
