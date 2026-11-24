@@ -908,6 +908,27 @@ pseudo-energy (Fekak et al. 2017's review); our reading, to confirm: those need 
 over a whole coarse step, exact for linear subdomains only. Also tried and rejected: the one-piece
 scheme with the substeps on each element's current tangent (accurate when it survives, blows up
 in 22 of 28 runs with fine yielding: an element can unload inside the step).
+**The two-part method, second round (2026-11-25, the user: "continue the paper two part";
+`lts_gc_coupling_damped_prototype_20261125.cpp`, 1D):**
+- The interface's dissipation on SMOOTH motion: the elastic bar released in its mode 1, 2, 4, 8
+  (0.5-4 Hz in its units), 20 periods, small-element and stiff fine parts, 2 / 4 / 8 small steps,
+  dt 0.5 and 0.9 h_c: an equivalent damping ratio of 0.002 % to 0.6 % (most below 0.2 %; two
+  entries read -0.13 / -0.15 %: the noise of this energy measure). Small beside a physical 5 %.
+- With Uniform damping (5 % over 0.3-30 Hz, both fits; each subdomain's filters at its own step;
+  the coarse step 0.30-0.95 h_c / sqrt(kappa)): 0 of 7,800 elastic runs grow (both parts damped,
+  the soil only, the fine part only; 10 meshes x 130 steps x 20,000 steps each). Against the
+  damped global run at dt / (32 p), both parts damped (24 runs each): elastic, displacement within
+  0.3 % of the peak (max 0.7 %); the fine part yielding: displacement 0.5 % (max 1.1 %), plastic
+  strain 1.1 %. (The comparison with a reference was made for "both parts damped" only.)
+So in 1D the method is stable, accurate with yielding in the fine part, adds little damping of
+its own on smooth motion, and takes Uniform damping as it is. The user's goal for it (2026-11-25):
+a full soil-structure model run both ways, the smallest step everywhere against this method, to
+see the difference in results and run time. That needs the method in the solver: a plan for the
+user's approval first (a new stepping mechanism: element partition into two subdomains, duplicated
+interface nodes with split lumped masses, each subdomain's ordinary explicit step, the multiplier
+per interface equation at every fine step; how it sits with constraints, DRM, recorders, LTS
+levels, GPU launches). Not started.
+
 **Ideas put to the user (2026-11-25), none decided:** (1) the structure implicit and the soil
 explicit at the soil's step, tied by the same paper's multiplier (explicit-implicit is its
 subject; no interface dissipation at equal steps; yielding beams by the verified implicit path;
