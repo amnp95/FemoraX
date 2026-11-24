@@ -198,6 +198,14 @@ inline bool uniform_damping_fit_femorax(double zeta, double freq1, double freq2,
     double r[40 * M], J[40 * M][M];
     for (int iter = 0; iter < 50; ++iter) {
       const double worst = residuals(fl, r);
+      // A fit is physical only with a positive static stiffness, 1 - kcorr, and a positive
+      // stiffness at high frequency, 1 + 2 eta sum alpha - kcorr. At high ratios (20 % and more over
+      // two decades) the iteration leaves that range (kcorr of 29 and more, once accepted as a fit:
+      // a negative stiffness in the run): such weights are never a fit, and this filter count is
+      // given up.
+      double sum = 0.0;
+      for (int j = 0; j < nFilter; ++j) sum += fl.alpha[j];
+      if (!(fl.kcorr < 1.0) || !(1.0 + 2.0 * eta * sum - fl.kcorr > 0.0)) break;
       if (worst <= delta) {
         out = fl;
         return true;

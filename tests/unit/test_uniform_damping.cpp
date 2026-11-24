@@ -1151,6 +1151,25 @@ TEST(UniformDampingWave, PlaneWaveAttenuationIsTheConstantQOne) {
   EXPECT_LE(zmax, 1.05);
 }
 
+// FemoraX's fit accepts only weights with a positive static stiffness (1 - kcorr) and a positive
+// stiffness at high frequency (1 + 2 eta sum alpha - kcorr). At 20 % over 0.1-10 Hz the iteration once
+// returned kcorr = 2.5e6 as a fit (a negative stiffness in the run); now there is no fit.
+TEST(UniformDamping, FemoraxFitIsRefusedWhenItsStiffnessWouldBeNegative) {
+  for (const double zeta : {0.01, 0.02, 0.05, 0.10, 0.15}) {
+    for (const auto& band : {std::pair{0.1, 10.0}, std::pair{0.5, 20.0}, std::pair{0.2, 2.0}}) {
+      UniformDampingFilters fl;
+      ASSERT_TRUE(uniform_damping_fit_femorax(zeta, band.first, band.second, 0.05, fl)) << zeta << " " << band.first;
+      double sum = 0.0;
+      for (int i = 0; i < fl.nFilter; ++i) sum += fl.alpha[i];
+      EXPECT_LT(fl.kcorr, 1.0);
+      EXPECT_GT(fl.kcorr, 0.0);
+      EXPECT_GT(1.0 + 2.0 * uniform_damping_eta(zeta) * sum - fl.kcorr, 1.0);
+    }
+  }
+  UniformDampingFilters fl;
+  EXPECT_FALSE(uniform_damping_fit_femorax(0.20, 0.1, 10.0, 0.05, fl));
+}
+
 }  // namespace
 
 

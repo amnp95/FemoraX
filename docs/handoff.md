@@ -825,6 +825,16 @@ lagged damping, stiffness damping, Uniform damping, material state, multilevel. 
 
 ### State after the Vista gh node of 2026-11-24
 
+**The fit guard (committed 2026-11-24, after the full check on a gh node, H200 included).**
+FemoraX's fit accepts only weights with 1 - kcorr > 0 and 1 + 2 eta sum alpha - kcorr > 0 and gives
+up a filter count whose iteration leaves that range; the refusal's message names the ratio and the
+ways out (`FemoraxFitIsRefusedWhenItsStiffnessWouldBeNegative`). Every fit at 0.5-15 % over six
+bands is unchanged bit for bit (one exception: 15 % over 0.05-50 Hz had kcorr 266 and is now
+refused); 20 % over 0.5-20 Hz now has a physical fit (13 filters, kcorr 0.53; before: kcorr 29);
+20 % over 0.1-10 Hz and every 30 % case are refused (a refusal can take up to a minute: the search
+tries every filter count; to shorten). To add: docs/design.md ("Frequency-independent damping":
+the fit's range).
+
 Committed: mass damping in the CentralDifference LTS path, and the cheaper stability sweeps of
 `test_lts_damped` (h_c = 0.1, 150 and 125 samples, seconds in every preset). The full check ran on
 a gh node (H200 included: everything since `6829116`, i.e. the fiber class 256, nodal and element
@@ -848,6 +858,16 @@ in 3D; nothing in the solver. Agreed with the user (2026-11-24): finish this pie
 column, elastic beams), then run the full nonlinear model without LTS for a profile and optimize
 kernels first; nonlinear materials under LTS (idea: the elastic stiffness in the substeps, the
 material updated once per coarse step) only if the profile asks for it. No Lean proof.
+**Weights of mixed sign (2026-11-24; the addendum and the second review in
+`lts_uniform_derivation_20261124.md`, `lts_review_20261124/r2_*`).** FemoraX's fit has negative
+weights from 5 % and OpenSees' has one for a narrow band (1-5 Hz). The scheme is stable for any
+passive fit: the loss sum_i c_i w_i w / (w^2 + w_i^2) >= 0 at every frequency, in and out of the
+band (our spectral argument; the second review reports a full energy proof through the
+positive-real lemma, an exact passivity certificate, 672 direct runs of 200,000 steps without
+growth, and that the condition is sharp: 0.1 % of negative loss destabilizes the global scheme and
+LTS alike). Every fit of both kinds at 1-20 % over five bands is passive. A candidate acceptance
+test for the fit (not in the code yet). The review's proofs are a subagent's; ours to re-read.
+
 **The independent review (2026-11-24; `lts_review_20261124/REPORT.md`, `PROOFS.md`; a subagent's
 work, its proofs not yet re-read by us):** it reports both open steps proved for filter weights
 >= 0 (A~ <= A under the fine condition dt^2 lmax(Pi_f A Pi_f) <= omega (delta + 1); a

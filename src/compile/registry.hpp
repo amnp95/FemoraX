@@ -538,7 +538,12 @@ inline UniformDampingFilters uniform_damping_filters(const io::UniformDampingReg
   if (!ok) {
     throw io::ModelError("Uniform damping region \"" + r.id + "\": no filter fit within " +
                          std::to_string(kUniformDampingMaxFilters) + " filters for the band " + std::to_string(r.freq1) +
-                         "-" + std::to_string(r.freq2) + " Hz");
+                         "-" + std::to_string(r.freq2) + " Hz" +
+                         (r.fit == "opensees" ? std::string()
+                                              : " at the ratio " + std::to_string(r.ratio) +
+                                                    " with fit = \"femorax\" (no weights give the ratio over the band "
+                                                    "with a positive stiffness; lower the ratio, narrow the band, or use "
+                                                    "fit = \"opensees\")"));
   }
   return fl;
 }
