@@ -39,6 +39,7 @@ add_executable(femorax_unit_tests
   unit/test_drm_setup.cpp
   unit/test_drm_free_field.cpp
   unit/test_local_time_stepping.cpp
+  unit/test_lts_damped.cpp
   unit/test_lts_levels.cpp
   unit/test_lts_3d.cpp
   unit/test_elastic_section_3d.cpp

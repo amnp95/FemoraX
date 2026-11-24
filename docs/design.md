@@ -2476,6 +2476,33 @@ equations only (each substep still gathers and updates every equation: step 5).
 damping, then Uniform, each with the same checks (the eigenvalue sweep, the energy decaying
 steadily, a global small-step reference). (5) The GPU launch strategy (each coarse step's
 launches captured in a Kokkos Graph, as SeisSol captures CUDA/HIP graphs; measured), benchmarks.
+**Step 4, mass damping, the host prototypes (2026-11-23; `compile/local_time_stepping.hpp`,
+`test_lts_damped`, the 1D test).** Two schemes for u'' + D u' + A u = 0 with D diagonal
+(Rayleigh's alphaM with the lumped mass):
+- *The published scheme,* Grote & Mitkova's LTS-LFCN2(p) (arXiv:1205.0654, section 3.3, the
+  algorithm read from the paper; `lts_step_damped`): the damping inside the local steps, which
+  are integrated forward and backward from t_n (the damped problem is not symmetric in time)
+  from an estimate of the velocity at t_n: 2 p - 1 products with A Pi_f against p. Reproduced:
+  p = 1 is leapfrog / Crank-Nicolson (2.2e-15), D = 0 is the unstabilized leapfrog LTS
+  (2.8e-14), second order (2.16, 2.04), the energy decays as exp(-sigma t). But it is built on
+  the unstabilized LTS and keeps its unstable steps: 98 of 600 sampled steps in dt / h_c =
+  0.4-1.0 for p = 2 without damping and with sigma = 0.5, 56 with sigma = 5.
+- *FemoraX's variant, the damping in the coarse update only* (`lts_step_outer_damping`): the
+  substeps are the undamped stabilized ones, and the coarse update is the leapfrog /
+  Crank-Nicolson one with the scheme's operator, `(I + dt/2 D) u_next = 2 z_p - (I - dt/2 D)
+  u_prev` (lts_step is `u_next = 2 z_p - u_prev`, `2 z_p = 2 u - dt^2 A^{p,nu} u`). Second order
+  (2.16, 2.04; `A^{p,nu} = A + O(dt^2)`), errors within 0.3 % of the published scheme's at
+  sigma = 2 and 18 % above them at sigma = 20 (7.4e-5 of a 0.13 peak); with nu = 0.01 no
+  unstable step among 500 in dt / h_c = 0.4-0.9 for p = 2, 3, 5 and sigma = 0, 0.5, 5, 50
+  (14 to 44 without stabilization); the energy decays as exp(-sigma t); p products with A Pi_f,
+  no backward pass. For D >= 0 it is stable exactly when the undamped scheme is (the
+  leapfrog / Crank-Nicolson energy argument with the M-symmetric A^{p,nu}). This is FemoraX's
+  CentralDifference with alphaM applied to the LTS step, so the device change is the coarse
+  update's diagonal factors only.
+Next: this variant in `run_model`'s CentralDifference LTS path (alphaM on element and nodal
+masses, the mass blocks refused as today), against the host reference and a global small-step
+run; then ExplicitDifference's lagged damping, stiffness damping and Uniform damping (no
+published scheme: the same sequence of prototype, stability sweep, energy, reference run).
 (6) The schema option. Multi-GPU later: partitions weighted by each element's substeps
 (Rietmann et al., IPDPS 2015), the fine halo exchanged at every substep. Before the beams
 (milestone 3), which are its first real use (decided with the user, 2026-11-19).

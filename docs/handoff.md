@@ -812,3 +812,13 @@ element loads); owed: the Parallel section's system test and the H200 check of e
 Parallel section's system test done (2026-11-23): two columns in
 `system.fiber_beams_vs_stored_opensees` (4.3e-15 and 2.4e-11). The structural first version is
 complete on CPUs; owed: the H200 check of everything since `6829116`.
+
+### Local time stepping with mass damping: host prototypes done (2026-11-23)
+
+docs/design.md, "Local time stepping", step 4: the published LTS-LFCN2 keeps the unstabilized
+scheme's unstable steps; FemoraX's variant (the damping in the coarse update only, the
+stabilized substeps unchanged) is second order, as accurate, stable over the whole sweep and
+costs nothing extra (`test_lts_damped`, 1D). Next: put it in the CentralDifference LTS path of
+`src/exec/explicit_analysis.cpp` (the coarse update's diagonal factors), test against the host
+reference; full check and the H200 for that step. The paper's PDF is not in the repository
+(arXiv:1205.0654).

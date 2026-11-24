@@ -118,4 +118,103 @@ void lts_step(const LtsCoefficients& c, double dt, const std::vector<std::uint8_
   for (std::size_t i = 0; i < n; ++i) u_next[i] = -u_prev[i] + 2.0 * z[i];
 }
 
+// Local time stepping with diagonal (mass-type) damping: LTS-LFCN2(p) of Grote & Mitkova,
+// "Explicit local time-stepping methods for time-dependent wave propagation", arXiv:1205.0654,
+// section 3.3 (the algorithm box, read from the paper), for u'' + D u' + A u = 0 with D diagonal
+// (damp[i]; Rayleigh's alphaM with a lumped mass) and no source. Built on the unstabilized
+// leapfrog LTS (nu = 0), with the damping treated as in the leapfrog / Crank-Nicolson scheme, so
+// it adds no stability restriction of its own. The damped problem is not symmetric in time, so
+// the local problem is integrated forward and backward from t_n (2 p - 1 products with A Pi_f
+// against p without damping), from a second-order estimate of the velocity at t_n:
+//   (i)   w = -A Pi_c u_n, z_0 = u_n,
+//         v_n = 1/2 [ (u_n - u_{n-1}) / dt
+//                     + (I + dt/2 D)^-1 { (I - dt/2 D)(u_n - u_{n-1}) / dt - dt A u_n } ];
+//   (ii)  z_{+-1/p} = z_0 +- (dt/p) v_n + 1/2 (dt/p)^2 (w - A Pi_f z_0 - D v_n);
+//   (iii) for m = 1 .. p-1:
+//         z_{(m+1)/p}  = (I + dt/(2p) D)^-1 { 2 z_{m/p}  - (I - dt/(2p) D) z_{(m-1)/p}
+//                                             + (dt/p)^2 (w - A Pi_f z_{m/p}) },
+//         z_{-(m+1)/p} = (I - dt/(2p) D)^-1 { 2 z_{-m/p} - (I + dt/(2p) D) z_{-(m-1)/p}
+//                                             + (dt/p)^2 (w - A Pi_f z_{-m/p}) };
+//   (iv)  u_{n+1} = z_1 + (I + dt/2 D)^-1 (I - dt/2 D) (z_{-1} - u_{n-1}).
+// With p = 1 it is the leapfrog / Crank-Nicolson scheme (I + dt/2 D) u_{n+1} = 2 u_n -
+// (I - dt/2 D) u_{n-1} - dt^2 A u_n (FemoraX's CentralDifference with alphaM), and with D = 0
+// the unstabilized lts_step. Host reference (docs/design.md, "Local time stepping", step 4).
+template <class ApplyA>
+void lts_step_damped(int p, double dt, const std::vector<std::uint8_t>& fine, ApplyA&& apply,
+                     const std::vector<double>& damp, const std::vector<double>& u_prev, const std::vector<double>& u,
+                     std::vector<double>& u_next) {
+  if (p < 1) throw std::invalid_argument("local time stepping: the step ratio p must be at least 1");
+  const std::size_t n = u.size();
+  std::vector<double> masked(n), w(n), af(n), v(n);
+  for (std::size_t i = 0; i < n; ++i) masked[i] = fine[i] ? 0.0 : u[i];
+  apply(masked, w);
+  for (std::size_t i = 0; i < n; ++i) w[i] = -w[i];  // w = -A Pi_c u_n
+  for (std::size_t i = 0; i < n; ++i) masked[i] = fine[i] ? u[i] : 0.0;
+  apply(masked, af);  // A Pi_f z_0
+  // (i) the velocity at t_n; A u_n = -w + A Pi_f u_n.
+  for (std::size_t i = 0; i < n; ++i) {
+    const double d = 0.5 * dt * damp[i];
+    const double back = (u[i] - u_prev[i]) / dt;
+    const double fwd = ((1.0 - d) * back - dt * (af[i] - w[i])) / (1.0 + d);
+    v[i] = 0.5 * (back + fwd);
+  }
+  const double tau = dt / p, tau2 = tau * tau;
+  // (ii) the first local steps, forward (zf) and backward (zb).
+  std::vector<double> zf_prev = u, zb_prev = u, zf(n), zb(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    const double g = 0.5 * tau2 * (w[i] - af[i] - damp[i] * v[i]);
+    zf[i] = u[i] + tau * v[i] + g;
+    zb[i] = u[i] - tau * v[i] + g;
+  }
+  // (iii) the local leapfrog / Crank-Nicolson steps.
+  for (int m = 1; m < p; ++m) {
+    for (std::size_t i = 0; i < n; ++i) masked[i] = fine[i] ? zf[i] : 0.0;
+    apply(masked, af);
+    for (std::size_t i = 0; i < n; ++i) {
+      const double d = 0.5 * tau * damp[i];
+      const double next = (2.0 * zf[i] - (1.0 - d) * zf_prev[i] + tau2 * (w[i] - af[i])) / (1.0 + d);
+      zf_prev[i] = zf[i];
+      zf[i] = next;
+    }
+    for (std::size_t i = 0; i < n; ++i) masked[i] = fine[i] ? zb[i] : 0.0;
+    apply(masked, af);
+    for (std::size_t i = 0; i < n; ++i) {
+      const double d = 0.5 * tau * damp[i];
+      const double next = (2.0 * zb[i] - (1.0 + d) * zb_prev[i] + tau2 * (w[i] - af[i])) / (1.0 - d);
+      zb_prev[i] = zb[i];
+      zb[i] = next;
+    }
+  }
+  // (iv)
+  u_next.resize(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    const double d = 0.5 * dt * damp[i];
+    u_next[i] = zf[i] + (1.0 - d) / (1.0 + d) * (zb[i] - u_prev[i]);
+  }
+}
+
+// The stabilized leapfrog LTS with diagonal damping applied in the coarse update only
+// (FemoraX's variant; docs/design.md, "Local time stepping", step 4). lts_step is
+// u_next = 2 u - u_prev - dt^2 A^{p,nu} u with 2 z_p = 2 u - dt^2 A^{p,nu} u; the damped problem
+// u'' + D u' + A u = 0 is stepped as the leapfrog / Crank-Nicolson scheme with that operator,
+//   (I + dt/2 D) u_next = 2 z_p - (I - dt/2 D) u_prev,
+// so the substeps are the undamped ones (p products with A Pi_f, no backward pass, the
+// Chebyshev stabilization kept). Second order (A^{p,nu} = A + O(dt^2)); for D >= 0 it is stable
+// exactly when the undamped scheme is (the leapfrog / Crank-Nicolson energy argument with the
+// M-symmetric A^{p,nu}); with p = 1 it is the leapfrog / Crank-Nicolson scheme itself.
+template <class ApplyA>
+void lts_step_outer_damping(const LtsCoefficients& c, double dt, const std::vector<std::uint8_t>& fine, ApplyA&& apply,
+                            const std::vector<double>& damp, const std::vector<double>& u_prev,
+                            const std::vector<double>& u, std::vector<double>& u_next) {
+  const std::size_t n = u.size();
+  const std::vector<double> zero(n, 0.0);
+  std::vector<double> two_zp;
+  lts_step(c, dt, fine, apply, zero, u, two_zp);  // -0 + 2 z_p
+  u_next.resize(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    const double d = 0.5 * dt * damp[i];
+    u_next[i] = (two_zp[i] - (1.0 - d) * u_prev[i]) / (1.0 + d);
+  }
+}
+
 }  // namespace femorax::compile
