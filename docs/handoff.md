@@ -848,6 +848,19 @@ in 3D; nothing in the solver. Agreed with the user (2026-11-24): finish this pie
 column, elastic beams), then run the full nonlinear model without LTS for a profile and optimize
 kernels first; nonlinear materials under LTS (idea: the elastic stiffness in the substeps, the
 material updated once per coarse step) only if the profile asks for it. No Lean proof.
+**The independent review (2026-11-24; `lts_review_20261124/REPORT.md`, `PROOFS.md`; a subagent's
+work, its proofs not yet re-read by us):** it reports both open steps proved for filter weights
+>= 0 (A~ <= A under the fine condition dt^2 lmax(Pi_f A Pi_f) <= omega (delta + 1); a
+non-increasing energy for leapfrog with trapezoidal filters when dt^2 S < 4 strictly and the
+relaxed operator is >= 0), no counterexample in about 640,000 samples of its own implementation
+(1D bars and random general systems, p 2-12), and no one-pass variant with the same guarantee.
+Gaps it found: (1) FemoraX's fit has negative weights (min alpha -0.014 at 5 %, -0.99 at 10 % over
+0.5-20 Hz), which the proofs do not cover: tested stable on a small sample only; (2) **a fit
+problem, separate from LTS, to fix:** `uniform_damping_fit_femorax` at 20-30 % returns ok with
+kcorr of 29 and more (a negative relaxed stiffness; our own prototype blew up at 20 % from it):
+the fit must fail, or the reader refuse, when kcorr >= 1; (3) its long-run growth test was
+inconclusive (flagged cases with radius <= 1, probably roundoff of its squaring: to be redone by
+direct stepping).
 The literature search on LTS with damping: `/work/08189/amnp95/femorax_logs/
 lts_damping_literature.md` (to be summarized in `docs/research/time_step_remedies/`); the papers
 are in `/work/08189/amnp95/femorax_papers/` (never in the repository).
