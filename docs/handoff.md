@@ -850,6 +850,18 @@ shape and its PressureIndependMultiYield material. Exported by Femora (8 s), con
 - Sanity only (no OpenSees comparison of this model exists): every value finite; peak displacement
   0.12-0.19 m and a final offset of about 0.10 / 0.07 / 0.035 m shared by the roof, the mat and
   the ground surface (the record's static offset); roof peak acceleration 2.4 / 5.2 / 4.3 m/s^2.
+- **At 2e-4 s (0.94 of the stable step): 2 min 43 s** (162.8 s; the shaking 137,000 steps in
+  89.5 s, 0.653 ms per step; log `ssi_site2_five_story_mat_h200_dt2e-4_20261126.log`). Against
+  the 5e-5 s run, over the DRM box and the building: displacements within 1.9e-4 m (0.10 % of the
+  0.196 m peak), accelerations within 0.48 m/s^2 (3.9 % of the 12.2 peak), the roof's peak
+  displacement the same to four digits and its peak acceleration within 0.1 %.
+- A movie (pyvista, off screen on the node): `/work/08189/amnp95/femorax_plots/ssi_site2/
+  ssi_site2_five_story_mat_dt5e-5.mp4`, script `/work/08189/amnp95/femorax_logs/
+  ssi_movie_20261126.py`. Found by it: the VTKHDF writer gives every cell the type 12
+  (hexahedron), the two-node beams and braces too (the script takes the type from the node
+  count): to check against OpenSees' recorder and `femora.results`, then fix.
+- No automatic step exists: a stage's dt is given and checked. An option to take a fraction of
+  the stable step would be a schema matter (to ask first).
 The user's OpenSees run of the Hercules case: 32 hours on 88 ranks (their figure; another input
 and 35 s, so not the same run). The converter gained `-lumped` on bricks and merges several
 VTKHDF recorders into one whole-mesh file.
