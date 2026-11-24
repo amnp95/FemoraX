@@ -789,3 +789,22 @@ fixtures, and the comparison with OpenSees' recorder in every case of the valida
 (docs/design.md, "Beam output for recorders"). The stored frame test still converts with
 `--responses "disp accel"` (its stored reference has no member forces). Next: element loads on
 beams (schema text to ask). Owed: the H200 check (now also the member-output kernel).
+
+### Element loads on beams: schema 1.11 approved (2026-11-23); step 1 (physics) done
+
+The approved text, the design and what remains are in docs/design.md, "Element loads on beams".
+Next steps, one commit each: (2) `io::Model` data, reader 1.11, fixtures, schema/v0/README.md;
+(3) the compile step's parameter sets and slots, the registry's adapters, the time loops' load
+factors (find every place `InternalForce::step` is set), `loadConst`; a kernel test against the
+host; (4) the converter's `eleLoad`, an OpenSees element driver (both beams, both load types,
+Linear and PDelta), a system test against OpenSees. Step 3 touches `src/exec`: full check and the
+H200.
+
+**Done 2026-11-23 (the next Lonestar6 node): steps 2 to 4** (docs/design.md, "Element loads on
+beams"): reader and schema 1.11, the compile step's slots and parameter sets, the load factors
+in the time loops, the converter's `eleLoad`, and the braced frame with element loads against
+OpenSees (4.3e-15). Left: an element driver with eleLoad, Femora's frame with element loads in
+the matrix, member forces with loads against OpenSees' recorder. With this the structural first
+version's five items are in (Aggregator, Parallel, beam output, Uniform damping on beams,
+element loads); owed: the Parallel section's system test and the H200 check of everything since
+`6829116`.

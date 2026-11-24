@@ -19,6 +19,9 @@ should agree to rounding in both models.
 braced_udf.tcl, braced_udd.tcl, braced_udg.tcl: Uniform damping on the frame's members
 (`damping Uniform`, a region with -damp; converted with --uniform-fit opensees): braced_elastic
 with force beams, with displacement beams, and braced_gravity with the damping.
+braced_elf.tcl, braced_eld.tcl: braced_gravity with element loads in the gravity pattern (eleLoad
+-beamUniform on the girders, -beamPoint on two columns and a girder), force and displacement
+beams (schema 1.11).
 """
 import sys
 from pathlib import Path
@@ -52,12 +55,21 @@ loadConst
 setTime 0"""
 
 
-def braced(steel: bool, name: str, factor: float, gravity: bool = False, damped: str = "") -> str:
+def braced(steel: bool, name: str, factor: float, gravity: bool = False, damped: str = "",
+           ele_loads: str = "") -> str:
+    # ele_loads: "" (none), or the gravity stage's pattern also carries element loads (schema
+    # 1.11): a uniform load on the eight girders (two eleLoad commands on the first four, which
+    # add up), a point load with all three components on two columns and on one girder; the
+    # frame's members are then "force" or "disp" elements.
+    if ele_loads:
+        damped_member = ele_loads
+    else:
+        damped_member = damped
     # damped: "" (none), or Uniform damping (5 % over 0.5-30 Hz) on the 16 frame members, which
     # are then "force" (nonlinearBeamColumn) or "disp" (dispBeamColumn) elements. The braces stay
     # out of the region: OpenSees' TrussSection takes no Uniform damping.
-    member = "dispBeamColumn" if damped == "disp" else "nonlinearBeamColumn"
-    it = "" if damped == "disp" else " -iter 10 1e-12"
+    member = "dispBeamColumn" if damped_member == "disp" else "nonlinearBeamColumn"
+    it = "" if damped_member == "disp" else " -iter 10 1e-12"
     a, b, h = 6.0, 4.0, 3.2
     xy = [(0.0, 0.0), (a, 0.0), (a, b), (0.0, b)]
     node = lambda c, k: 10 * (c + 1) + k  # column line c (0..3), level k (0 base, 1, 2)
@@ -122,6 +134,12 @@ def braced(steel: bool, name: str, factor: float, gravity: bool = False, damped:
             for c, f in enumerate((1.0, 1.6, 0.7, 1.2)):
                 w = 9.81 * m0 * f
                 loads.append(f"\tload {node(c, k)} {0.2 * w} 0.0 {-w} 0.0 0.0 0.0")
+        if ele_loads:
+            loads.append("\teleLoad -ele 9 10 11 12 -type -beamUniform -9.0 1.5 0.4")
+            loads.append("\teleLoad -ele 9 10 11 12 -type -beamUniform -6.0 0.5")
+            loads.append("\teleLoad -ele 13 14 15 16 -type -beamUniform -12.0 0.0")
+            loads.append("\teleLoad -ele 1 4 -type -beamPoint 20.0 -8.0 0.35 5.0")
+            loads.append("\teleLoad -ele 13 -type -beamPoint -30.0 0.0 0.6")
         L += GRAVITY.format(loads="\n".join(loads)).splitlines()
         L += shaking
     analysis = mf.ANALYSIS.format(T=0.3, dt=0.001)
@@ -146,6 +164,9 @@ def main() -> None:
     (out / "braced_udf.tcl").write_text(braced(False, "udf", 3.0, damped="force"))
     (out / "braced_udd.tcl").write_text(braced(False, "udd", 3.0, damped="disp"))
     (out / "braced_udg.tcl").write_text(braced(True, "udg", 90.0, gravity=True, damped="force"))
+    # Element loads on the members (docs/design.md, "Element loads on beams")
+    (out / "braced_elf.tcl").write_text(braced(True, "elf", 90.0, gravity=True, ele_loads="force"))
+    (out / "braced_eld.tcl").write_text(braced(True, "eld", 90.0, gravity=True, ele_loads="disp"))
 
 
 if __name__ == "__main__":

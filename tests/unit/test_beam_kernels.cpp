@@ -2410,6 +2410,103 @@ TEST(BeamKernels, NodalLoadsOnACantilever) {
   EXPECT_LE(hold, 1e-9);
 }
 
+// Element loads on beams (schema 1.11) through run_model: the cantilever (six elements) under a
+// uniform load in its local z (global x here) from a Plain pattern with a Linear series, in four
+// LoadControl steps: the tip deflection w H^4 / (8 E Iy) and rotation w H^3 / (6 E Iy) at every
+// load level (the displacement beam's nodal values are exact with the fixed-end forces; the
+// force beam is exact); then held by loadConst through a Newmark stage and through an explicit
+// CentralDifference stage (the load factor reaches the kernels in the step context there too).
+TEST(BeamKernels, ElementLoadsOnACantilever) {
+  for (const bool force_beams : {false, true})
+    for (const bool explicit_hold : {false, true}) {
+      Model m = cantilever(0);
+      if (force_beams)
+        for (auto& g : m.elements) {
+          g.type = femorax::io::ElementType::ForceBeamColumn;
+          g.beam.points = 5;
+        }
+      const double w = 800.0;
+      m.simple_series.push_back({5, true, 2.0, {}});  // Linear, factor 2
+      femorax::io::PlainPattern pl;
+      pl.tag = 9;
+      pl.series = 5;
+      pl.factor = 0.5;
+      femorax::io::ElementLoad a, b;  // two loads of the pattern on every element: summed
+      for (const auto& g : m.elements) a.elements.insert(a.elements.end(), g.tags.begin(), g.tags.end());
+      b = a;
+      a.id = "000000";
+      a.z = 0.75 * w;
+      b.id = "000001";
+      b.z = 0.25 * w;
+      pl.element_loads = {a, b};
+      m.plain_patterns.push_back(pl);
+      femorax::io::NodeRecorder nr;
+      nr.file = temp_file("element_loads.txt");
+      nr.response = femorax::io::NodeResponse::Disp;
+      nr.time = true;
+      nr.precision = 17;
+      nr.nodes = {1 + kElems};
+      nr.dofs = {1, 2, 3, 4, 5, 6};
+      m.recorders.push_back({"d", nr, {}});
+      m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
+      m.process.push_back({"1", "", femorax::io::PatternStep{9}});
+      femorax::io::AnalysisStep st;
+      st.name = "load";
+      st.type = femorax::io::AnalysisType::Static;
+      st.num_steps = 4;
+      st.integrator = femorax::io::Integrator::LoadControl;
+      st.load_increment = 0.25;
+      st.algorithm = femorax::io::Algorithm::Newton;
+      st.numberer = "Plain";
+      st.system = "BandGeneral";
+      st.test_type = femorax::io::TestType::NormDispIncr;
+      st.test_tol = 1e-14;
+      st.test_max_iter = 10;
+      m.process.push_back({"2", "", st});
+      m.process.push_back({"3", "", femorax::io::LoadConstStep{}});
+      m.process.push_back({"4", "", femorax::io::SetTimeStep{0.0}});
+      femorax::io::AnalysisStep dyn;
+      dyn.name = "hold";
+      dyn.type = femorax::io::AnalysisType::Transient;
+      dyn.num_steps = 20;
+      if (explicit_hold) {
+        dyn.dt = 1e-4;
+        dyn.integrator = femorax::io::Integrator::CentralDifference;
+      } else {
+        dyn.dt = 1e-3;
+        dyn.integrator = femorax::io::Integrator::Newmark;
+        dyn.gamma = 0.5;
+        dyn.beta = 0.25;
+        dyn.algorithm = femorax::io::Algorithm::Newton;
+        dyn.numberer = "Plain";
+        dyn.system = "BandGeneral";
+        dyn.test_type = femorax::io::TestType::NormDispIncr;
+        dyn.test_tol = 1e-14;
+        dyn.test_max_iter = 10;
+      }
+      m.process.push_back({"5", "", dyn});
+      femorax::exec::RunOptions o;
+      o.verbose = false;
+      femorax::exec::run_model(m, o);
+      const auto rows = read_rows(nr.file);
+      ASSERT_EQ(rows.size(), 24u);
+      const double ux = w * kH * kH * kH * kH / (8.0 * E * Iy), ry = w * kH * kH * kH / (6.0 * E * Iy);
+      double worst = 0.0, hold = 0.0;
+      for (std::size_t k = 0; k < rows.size(); ++k) {
+        const double lambda = k < 4 ? 0.25 * static_cast<double>(k + 1) : 1.0;
+        const auto& r = rows[k];
+        const double d = std::max({std::abs(std::abs(r[1]) - lambda * ux) / ux, std::abs(std::abs(r[5]) - lambda * ry) / ry,
+                                   std::abs(r[2]) / ux, std::abs(r[3]) / ux});
+        (k < 4 ? worst : hold) = std::max(k < 4 ? worst : hold, d);
+      }
+      std::printf("[ a uniform element load on the cantilever of %s beams: the tip within %.2e of w H^4 / (8 E I) and "
+                  "w H^3 / (6 E I) over four load levels; held by loadConst through 20 %s steps within %.2e ]\n",
+                  force_beams ? "force" : "displacement", worst, explicit_hold ? "CentralDifference" : "Newmark", hold);
+      EXPECT_LE(worst, 1e-9);
+      EXPECT_LE(hold, 1e-8);
+    }
+}
+
 // The nodes of a Rayleigh region (schema 1.9): a mass on a node that no element touches (a floor
 // mass on a diaphragm's master node; here a node on a rigid link off the cantilever's tip) takes the
 // region's alphaM only when the region names the node, as OpenSees' `region -node` and its global

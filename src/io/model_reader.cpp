@@ -175,6 +175,14 @@ void require_1_8(const Model& m, const std::string& what) {
   }
 }
 
+// An item schema 1.11 added (element loads of a Plain pattern).
+void require_1_11(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 11)) {
+    invalid(what + " was added in schema 1.11, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
 // An item schema 1.10 added (the VTKHDF member responses force3D and localForce3D).
 void require_1_10(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 10)) {
@@ -1226,9 +1234,51 @@ void read_patterns(Group& root, Model& m, const std::string& model_file) {
       pl.series = g.attr_int("time_series");
       pl.factor = g.opt_attr_double("factor").value_or(1.0);
       require_finite(pl.factor, g.attr_item("factor"));
-      pl.node = g.dataset_int("node").data;
-      pl.dof = g.dataset_int("dof").data;
-      pl.value = g.dataset_double("value").data;
+      // Element loads (schema 1.11): one group per eleLoad command.
+      if (auto loads = g.optional_group("element_loads")) {
+        require_1_11(m, loads->path());
+        for (const auto& load_name : loads->children()) {
+          Group lg = loads->group(load_name);
+          ElementLoad el;
+          el.id = load_name;
+          const std::string kind = lg.attr_string("type");
+          auto value = [&](const char* k, bool required) {
+            const auto v = required ? std::optional<double>(lg.attr_double(k)) : lg.opt_attr_double(k);
+            if (v) require_finite(*v, lg.attr_item(k));
+            return v.value_or(0.0);
+          };
+          if (kind == "beamUniform") {
+            el.y = value("Wy", true);
+            el.z = value("Wz", false);
+            el.x = value("Wx", false);
+          } else if (kind == "beamPoint") {
+            el.point = true;
+            el.y = value("Py", true);
+            el.xL = value("xL", true);
+            el.z = value("Pz", false);
+            el.x = value("Px", false);
+            if (!(el.xL >= 0.0 && el.xL <= 1.0))
+              invalid(lg.attr_item("xL") + " must be between 0 and 1, got " + std::to_string(el.xL));
+          } else {
+            unsupported("element load type " + quoted(kind) + " in " + lg.path(), "beamUniform, beamPoint");
+          }
+          el.elements = lg.dataset_int("elements").data;
+          if (el.elements.empty()) invalid(lg.item("elements") + " is empty");
+          lg.finish();
+          pl.element_loads.push_back(std::move(el));
+        }
+        loads->finish();
+        if (pl.element_loads.empty()) invalid(loads->path() + " has no element load");
+      }
+      // The nodal loads: required unless the pattern has element loads.
+      auto node = g.opt_dataset_int("node");
+      auto dof = g.opt_dataset_int("dof");
+      auto val = g.opt_dataset_double("value");
+      if (node || dof || val || pl.element_loads.empty()) {
+        pl.node = node ? std::move(node->data) : g.dataset_int("node").data;
+        pl.dof = dof ? std::move(dof->data) : g.dataset_int("dof").data;
+        pl.value = val ? std::move(val->data) : g.dataset_double("value").data;
+      }
       if (pl.node.size() != pl.dof.size() || pl.node.size() != pl.value.size())
         invalid(g.path() + ": node, dof and value must have the same length");
       require_finite(pl.value, g.item("value"));
@@ -1839,6 +1889,24 @@ void validate(Model& m) {
       if (p.dof[r] < 1 || p.dof[r] > ndf)
         invalid(where + ": dof " + std::to_string(p.dof[r]) + " of node " + std::to_string(p.node[r]) +
                 " is out of range (1 to " + std::to_string(ndf) + ")");
+    }
+    // Element loads (schema 1.11): beams only, each element once per load.
+    if (!p.element_loads.empty()) {
+      std::unordered_map<std::int32_t, ElementType> type_of;
+      for (const auto& g : m.elements)
+        for (const auto e : g.tags) type_of[e] = g.type;
+      for (const auto& l : p.element_loads) {
+        const std::string lw = where + "/element_loads/" + l.id;
+        std::unordered_set<std::int32_t> seen;
+        for (const auto e : l.elements) {
+          const auto it = type_of.find(e);
+          if (it == type_of.end()) invalid(lw + "/elements: element " + std::to_string(e) + " does not exist");
+          if (!is_beam(it->second))
+            unsupported("an element load on element " + std::to_string(e) + " (" + to_string(it->second) + ") in " + lw,
+                        "dispBeamColumn and forceBeamColumn elements");
+          if (!seen.insert(e).second) invalid(lw + "/elements: element " + std::to_string(e) + " appears twice");
+        }
+      }
     }
   }
 

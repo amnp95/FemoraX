@@ -2011,6 +2011,69 @@ ported).
 Not yet: section forces and fiber stress and strain as responses; the damping-force responses;
 the recorder's `-region` as an element list in the converter.
 
+## Element loads on beams (schema 1.11 approved by the user, 2026-11-23)
+
+**What Femora writes** (`model.load.element`): `eleLoad -ele tags -type -beamUniform Wy Wz Wx`
+and `-beamPoint Py Pz xL Px`, inside a `pattern Plain`. Ports from OpenSees 955ceb0:
+`DispBeamColumn3d::addLoad`, `ForceBeamColumn3d::computeReactions` and `computeSectionForces`.
+
+**Approved schema text (1.11, a backward-compatible addition):** a `/patterns/<tag>` of type
+`Plain` may have a group `element_loads/<index>`, one per `eleLoad` command: attr `type`
+(`"beamUniform"` or `"beamPoint"`), dataset `elements` (int32 tags of dispBeamColumn or
+forceBeamColumn elements); beamUniform: attrs `Wy` (required), `Wz`, `Wx` (optional, 0): force per
+length in the member's local y, z, x; beamPoint: attrs `Py`, `xL` (required, 0 to 1 from node
+i), `Pz`, `Px` (optional, 0). Scaled by the pattern's series and factor as its nodal loads, held
+by loadConst. A Plain pattern may have nodal loads, element loads or both. Other element types
+are refused.
+
+**Design.**
+- *Physics (step 1, done):* `beam3d::BeamLoad3d` in each beam's Params (a uniform load, one
+  point load, the pattern's load-factor slot; none by default). The displacement beam adds the
+  fixed-end forces q0 to its basic forces and the reactions p0 to its global force; the force
+  beam adds the load's section forces sp(x) to `b Se` inside its element iteration (s = b Se +
+  sp) and the reactions p0 to its global force; the recorded forces take the same terms (a
+  damped force beam's end sections with sp taken out). The tangent does not change.
+- *The load factor* reaches the kernels in the step context (`StepContext::load[kLoadSlots]`,
+  4 slots: one per pattern with element loads), as the time and the step size reach the
+  damping filters: nothing is copied to the device per step. No factor, no load: models
+  without element loads keep their bits.
+- *The model and the compile step (steps 2 and 3, done):* `io::ElementLoad` in
+  `io::PlainPattern`; the reader (1.11; 1.0 to 1.10 still read; the nodal rows optional when a
+  pattern has element loads), 11 fixtures; `check_supported` refuses more than four patterns with
+  element loads, an element loaded by two patterns and a second point load on an element. The
+  compile step gives each pattern with element loads a slot (`Compiled::load_slot_pattern`),
+  sums an element's uniform loads and keys the batches' parameter sets by the element's load
+  too; `GroundMotions::load_factors` writes the slots' factors (`factor x series(t)`, or the
+  value `loadConst` held; 0 for a pattern that is not active) into the step context at the four
+  places the time loops set it (ExplicitDifference, CentralDifference, the local-time-stepping
+  path, every implicit attempt). Local time stepping refuses element loads for now.
+- *Not yet:* an OpenSees element driver with eleLoad (the system comparison below covers both
+  beams and both load types); Femora's frame with element loads in the validation matrix; the
+  recorded member forces with loads against OpenSees' recorder (the physics carries the
+  reactions; in an explicit stage the recorder reads the load factor of the step's force
+  evaluation); more than one point load per element; the H200.
+
+**Verification (2026-11-23, Lonestar6, CPU; the H200 run is owed).**
+- `test_beam_loads` (physics): a cantilever of one element under a uniform load has the tip
+  deflection w L^4 / (8 E I) and rotation w L^3 / (6 E I) in both planes and w L^2 / (2 E A)
+  axially, within 5.5e-16 (displacement beam) and 7.6e-16 (force beam); the two beams' fixed-end
+  forces agree within 1e-12, balance the load and are -+ w L^2 / 12; they scale with the load
+  factor and vanish without it (zero bits); a point load on the displacement beam's cantilever
+  gives P a^2 (3 L - a) / (6 E I) and P a^2 / (2 E I), and both beams' fixed-end forces balance
+  it in force and moment; the recorded local forces carry the reactions.
+- `BeamKernels.ElementLoadsOnACantilever` (through `run_model`): the six-element cantilever
+  under a uniform load given as two element loads of one pattern, in four LoadControl steps:
+  the tip within 6.4e-16 (displacement beams) and 3.6e-16 (force beams) of the closed forms at
+  every load level; held by loadConst through 20 Newmark steps (7.2e-16) and through 20
+  CentralDifference steps (4.3e-15).
+- Against OpenSees 955ceb0 (`system.braced_frame_vs_stored_opensees`, two more models): the
+  braced frame's gravity stage with element loads in its pattern (two uniform loads on four
+  girders, which add up, one on the other four, a point load with all three components on two
+  columns and one on a girder), then loadConst and the shaking that yields the braces: force
+  beams within 4.3e-15 of the peak, displacement beams within 2.1e-15 (the element loads change
+  the response by 15 % of the peak). The converter reads `eleLoad` (OpenSees needs Wy and Wz in
+  3D).
+
 ## Uniform damping on beams and braces (agreed with the user, 2026-11-23)
 
 **What OpenSees does (955ceb0):** DispBeamColumn3d and ForceBeamColumn3d filter their six basic

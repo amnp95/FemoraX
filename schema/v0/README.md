@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.10
+# FemoraX model file, schema version 1.11
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -66,6 +66,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.8 | nodal loads: pattern type `"Plain"` (section 3.9) and the time-series types `"Constant"` and `"Linear"` (section 3.8) |
 | 1.9 | optional `nodes` in a Rayleigh region: nodal masses damped on nodes that no element of the region touches (section 3.7) |
 | 1.10 | VTKHDF responses `force3D` and `localForce3D`: the members' end forces, 12 values per element (section 3.10) |
+| 1.11 | element loads on beams: optional `element_loads/<index>` groups in a `Plain` pattern (`beamUniform`, `beamPoint`; section 3.9) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -504,17 +505,38 @@ ground, as in OpenSees.
 | attr `type` | string | `"Plain"` |
 | attr `time_series` | int32 | a Constant or Linear time series (a Path series is unsupported for now) |
 | attr `factor` | float64 *(optional, default 1)* | `-fact` |
-| `node` | `[K]` int32 | the loaded node of each row |
-| `dof` | `[K]` int32 | its DOF, 1-based, within the node's `ndf` |
-| `value` | `[K]` float64 | the reference load at that DOF |
+| `node` | `[K]` int32 *(optional since 1.11 when the pattern has element loads)* | the loaded node of each row |
+| `dof` | `[K]` int32 *(as `node`)* | its DOF, 1-based, within the node's `ndf` |
+| `value` | `[K]` float64 *(as `node`)* | the reference load at that DOF |
+| `element_loads/<index>` | groups *(optional, 1.11)* | element loads on beams, one group per `eleLoad` command (below) |
 
 One row per loaded DOF, the layout of `/mass`: a `load` command becomes one row per non-zero
 component; a DOF may appear more than once and the values add. The applied force is
 `factor x series(t) x value` (in a Static stage `t` is LoadControl's load factor). A `load_const`
 step holds every active Plain pattern at its load factor of that moment from then on, as
 OpenSees' `loadConst`. A load on a fixed DOF is ignored; a load on a constrained DOF acts on its
-retained DOFs with the constraint's weights (OpenSees' Transformation handler). Element loads
-(`eleLoad`) are not part of the schema yet.
+retained DOFs with the constraint's weights (OpenSees' Transformation handler).
+
+**Element loads** *(1.11)*: `eleLoad -ele <tags> -type -beamUniform Wy Wz [Wx]` and
+`eleLoad -ele <tags> -type -beamPoint Py Pz xL [Px]`, in the member's local axes, on
+`dispBeamColumn` and `forceBeamColumn` elements (another element type is unsupported). Each
+`element_loads/<index>` group (the indices order the commands):
+
+| Item | Shape, type | Meaning |
+|---|---|---|
+| attr `type` | string | `"beamUniform"` or `"beamPoint"` |
+| `elements` | `[M]` int32 | the loaded element tags, each once |
+| attr `Wy` | float64 | beamUniform: force per length along local y |
+| attr `Wz`, `Wx` | float64 *(optional, default 0)* | beamUniform: along local z, and along the member (x) |
+| attr `Py` | float64 | beamPoint: force along local y |
+| attr `xL` | float64 | beamPoint: the position from node i as a fraction of the length, 0 to 1 |
+| attr `Pz`, `Px` | float64 *(optional, default 0)* | beamPoint: along local z, and along the member |
+
+The loads are scaled by `factor x series(t)` and held by `load_const` as the pattern's nodal
+loads. A pattern may have nodal loads, element loads or both. Limits of this build, each refused
+with a message: at most four patterns with element loads; an element's loads from one pattern
+(its uniform loads add up); one `beamPoint` load per element; no element loads with local time
+stepping.
 
 **H5DRM** *(since 0.6; its meaning changed in 1.0)*: `pattern H5DRM <tag> "<file>" <factor> <crdScale> <distanceTolerance>
 <doCoordinateTransformation> <T00> ... <T22> <x00> <x01> <x02>`, Femora's

@@ -43,7 +43,8 @@ several partitions are kept once (their coordinates must agree). Recognised:
   damping Uniform tag ratio freq1 freq2 [-activateTime Ta] [-deactivateTime Td] [-fact ts]
   region tag -ele ... -damp dampingTag                               (inside eval "...")
   timeSeries Path tag -filePath f -fileTime f -factor x | -values {..} -time {..} | -dt dt
-  timeSeries Constant|Linear tag [-factor f]; pattern Plain tag ts [-fact f] { load ... };
+  timeSeries Constant|Linear tag [-factor f]; pattern Plain tag ts [-fact f] { load ...; eleLoad
+  -ele tags -type -beamUniform Wy Wz [Wx] | -beamPoint Py Pz xL [Px] (schema 1.11) };
   loadConst [-time t]                                                (schema 1.8)
   rayleigh aM bK bK0 bKc (the global command: a region of every element and every node, schema 1.9)
   pattern UniformExcitation tag dof -accel series
@@ -589,17 +590,36 @@ def convert(tcl: Path) -> dict:
             if tok[-1] != "{" or len(tok) not in (5, 7) or (len(tok) == 7 and tok[4] != "-fact"):
                 raise Unsupported(s)
             rows = []
+            ele_loads = []
             i += 1
             while lines[i].split(";")[0].strip() != "}":
                 ls = lines[i].split(";")[0].strip()
                 g2 = re.match(r"if \{\(?\$pid == \d+\)?\} \{ (.*) \}$", ls)
                 lt = (g2.group(1) if g2 else ls).split()
+                if lt and lt[0] == "eleLoad":
+                    # eleLoad -ele tags... -type -beamUniform Wy Wz [Wx] | -beamPoint Py Pz xL [Px]
+                    # (schema 1.11; OpenSees' 3D forms)
+                    if lt[1] != "-ele" or "-type" not in lt:
+                        raise Unsupported("in pattern Plain: " + ls)
+                    t = lt.index("-type")
+                    els, kind, v = [int(x) for x in lt[2:t]], lt[t + 1], [float(x) for x in lt[t + 2:]]
+                    if kind == "-beamUniform" and 2 <= len(v) <= 3:  # OpenSees in 3D: Wy Wz [Wx]
+                        v += [0.0] * (3 - len(v))
+                        ele_loads.append({"type": "beamUniform", "elements": els, "Wy": v[0], "Wz": v[1], "Wx": v[2]})
+                    elif kind == "-beamPoint" and 3 <= len(v) <= 4:
+                        v += [0.0] * (4 - len(v))
+                        ele_loads.append({"type": "beamPoint", "elements": els, "Py": v[0], "Pz": v[1], "xL": v[2],
+                                          "Px": v[3]})
+                    else:
+                        raise Unsupported("in pattern Plain: " + ls)
+                    i += 1
+                    continue
                 if not lt or lt[0] != "load":
                     raise Unsupported("in pattern Plain: " + ls)
                 rows += [(int(lt[1]), d, float(v)) for d, v in enumerate(lt[2:], start=1) if float(v) != 0.0]
                 i += 1
             plain_patterns[int(tok[2])] = {"series": int(tok[3]), "factor": float(tok[5]) if len(tok) == 7 else 1.0,
-                                           "rows": rows}
+                                           "rows": rows, "element_loads": ele_loads}
             process.append(("pattern", {"tag": w.i32(int(tok[2]))}, {}))
         elif head == "timeSeries":
             if tok[1] != "Path" or series is not None:
@@ -837,10 +857,16 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
     for stag, (stype, sfactor) in sorted(m["simple_series"].items()):
         series_groups[str(stag)] = w.node(attrs={"type": stype, "factor": w.f64(sfactor)})
     for ptag, pl in sorted(m["plain_patterns"].items()):
+        loads = {f"{k:06d}": w.node(attrs={"type": el["type"],
+                                           **{a: w.f64(v) for a, v in el.items() if a not in ("type", "elements")}},
+                                    data={"elements": w.i32(el["elements"])})
+                 for k, el in enumerate(pl.get("element_loads", []))}
+        nodal = {"node": w.i32([r[0] for r in pl["rows"]]), "dof": w.i32([r[1] for r in pl["rows"]]),
+                 "value": w.f64([r[2] for r in pl["rows"]])}
         patterns[str(ptag)] = w.node(
             attrs={"type": "Plain", "time_series": w.i32(pl["series"]), "factor": w.f64(pl["factor"])},
-            data={"node": w.i32([r[0] for r in pl["rows"]]), "dof": w.i32([r[1] for r in pl["rows"]]),
-                  "value": w.f64([r[2] for r in pl["rows"]])})
+            data=nodal if (pl["rows"] or not loads) else {},
+            groups={"element_loads": w.node(groups=loads)} if loads else {})
     if m["pattern"] is not None:
         ptag, pdof, pseries = m["pattern"]
         patterns[str(ptag)] = w.node(attrs={"type": "UniformExcitation", "dof": w.i32(pdof), "accel": w.i32(pseries)})

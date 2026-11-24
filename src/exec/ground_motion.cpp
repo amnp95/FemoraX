@@ -108,6 +108,13 @@ void GroundMotions::set_plain_loads(const io::Model& m, const std::vector<std::v
   }
 }
 
+void GroundMotions::load_factors(double t, StepContext& step) const {
+  for (int s = 0; s < kLoadSlots; ++s) step.load[s] = 0.0;
+  for (std::size_t s = 0; s < load_slot_pattern_.size() && s < static_cast<std::size_t>(kLoadSlots); ++s)
+    for (std::size_t k = 0; k < active_plain_.size(); ++k)
+      if (active_plain_[k] == load_slot_pattern_[s]) step.load[s] = plain_factor(k, t);
+}
+
 double GroundMotions::plain_factor(std::size_t k, double t) const {
   const Plain& p = plain_[static_cast<std::size_t>(active_plain_[k])];
   if (p.constant) return p.held;

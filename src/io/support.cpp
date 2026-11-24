@@ -89,6 +89,30 @@ void check_supported(const Model& m, const Capabilities& caps) {
         }
       }
   }
+  // Element loads on beams (docs/design.md, "Element loads on beams"): at most kLoadPatterns
+  // patterns with element loads, an element's loads from one pattern, one point load per element.
+  {
+    constexpr int kLoadPatterns = 4;  // physics/contracts.hpp, kLoadSlots
+    int with_loads = 0;
+    std::unordered_map<std::int32_t, std::int32_t> pattern_of, points;
+    for (const auto& p : m.plain_patterns) {
+      if (p.element_loads.empty()) continue;
+      if (++with_loads > kLoadPatterns)
+        unsupported("more than " + std::to_string(kLoadPatterns) + " Plain patterns with element loads (pattern " +
+                    std::to_string(p.tag) + "); put the element loads in fewer patterns");
+      for (const auto& l : p.element_loads)
+        for (const auto e : l.elements) {
+          const auto [it, fresh] = pattern_of.emplace(e, p.tag);
+          if (!fresh && it->second != p.tag)
+            unsupported("element " + std::to_string(e) + " has element loads from the patterns " +
+                        std::to_string(it->second) + " and " + std::to_string(p.tag) +
+                        ": one pattern per element so far");
+          if (l.point && ++points[e] > 1)
+            unsupported("element " + std::to_string(e) + " has more than one beamPoint load (pattern " +
+                        std::to_string(p.tag) + "): one point load per element so far");
+        }
+    }
+  }
   for (const auto& p : m.drm_patterns) {
     const std::string where = "/patterns/" + std::to_string(p.tag);
     if (!caps.h5drm) unsupported("the H5DRM pattern (" + where + ") is not available yet (milestone 4)");

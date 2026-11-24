@@ -89,6 +89,9 @@ struct Compiled {
   // ([num_equations] each): a load on a fixed DOF dropped, one on a constrained DOF on its
   // retained equations with the constraint's weights (T^T P, OpenSees' Transformation handler).
   std::vector<std::vector<double>> plain_loads;
+  // Element loads (schema 1.11): the Plain pattern (index into model.plain_patterns) of each
+  // load-factor slot of the step context (StepContext::load), in pattern order.
+  std::vector<std::int32_t> load_slot_pattern;
   // [num_equations]: sum over elements of alphaM_e * lumped mass (mass-proportional
   // damping coefficient per equation, for CentralDifference's diagonal system).
   std::vector<double> lumped_alpha_mass;

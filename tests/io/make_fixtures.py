@@ -326,6 +326,48 @@ def m_plain(version=None, series_type="Constant", series=None, pattern=None, nod
     return m
 
 
+def m_element_loads(kind="beamUniform", attrs=None, elements=(9001, 9002), version=None, nodal=False, loads=1,
+                    points=1):
+    """Element loads (schema 1.11): the beam fixture's pile, /time_series/7 and /patterns/9 of
+    type Plain with `loads` element_loads groups of `kind` on `elements` (and nodal loads with
+    `nodal`), activated first. `attrs`: attribute changes of the first load (None deletes)."""
+    def m(f):
+        m_beam()(f)
+        m_plain(drop=None if nodal else "all")(f)
+        g = f["patterns"]["9"]
+        if not nodal:
+            for k in ("node", "dof", "value"):
+                if k in g:
+                    del g[k]
+        lg = g.create_group("element_loads")
+        for i in range(loads):
+            el = lg.create_group(f"{i:06d}")
+            el.attrs["type"] = kind
+            if kind == "beamPoint":
+                base = {"Py": np.float64(3.0), "xL": np.float64(0.25), "Pz": np.float64(-1.0)}
+            else:
+                base = {"Wy": np.float64(2.0), "Wz": np.float64(0.5), "Wx": np.float64(-0.1)}
+            for k, v in base.items():
+                el.attrs[k] = v
+            if i == 0:
+                for k, v in (attrs or {}).items():
+                    if v is None:
+                        del el.attrs[k]
+                    else:
+                        el.attrs[k] = v
+            el.create_dataset("elements", data=np.array(elements, dtype=np.int32))
+        for i in range(1, points):  # more beamPoint loads on the same elements
+            el = lg.create_group(f"{loads + i - 1:06d}")
+            el.attrs["type"] = "beamPoint"
+            el.attrs["Py"] = np.float64(1.0)
+            el.attrs["xL"] = np.float64(0.5)
+            el.create_dataset("elements", data=np.array(elements, dtype=np.int32))
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+
+    return m
+
+
 def m_minimal(f):
     for name in ("constraints", "damping", "time_series", "patterns", "recorders"):
         del f[name]
@@ -943,7 +985,7 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 11)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 12)),
     # schema 1.9: the nodes of a Rayleigh region
     ("rayleigh_nodes", "explicit", "valid", "", m_rayleigh_nodes()),
     ("rayleigh_nodes_in_1_8_file", "explicit", "invalid", "was added in schema 1.9", m_rayleigh_nodes(version=[1, 8])),
@@ -954,6 +996,23 @@ CASES = [
     ("plain_pattern_linear", "implicit", "valid", "",
      m_plain(series_type="Linear", series={"factor": np.float64(2.0)}, pattern={"factor": np.float64(0.5)})),
     ("plain_pattern_explicit", "explicit", "valid", "", m_plain()),
+    # schema 1.11: element loads on beams
+    ("element_loads_uniform", "implicit", "valid", "", m_element_loads()),
+    ("element_loads_point", "implicit", "valid", "", m_element_loads(kind="beamPoint")),
+    ("element_loads_with_nodal", "implicit", "valid", "", m_element_loads(nodal=True, loads=2)),
+    ("element_loads_in_1_10_file", "implicit", "invalid", "was added in schema 1.11",
+     m_element_loads(version=[1, 10])),
+    ("element_loads_no_wy", "implicit", "invalid", "Wy", m_element_loads(attrs={"Wy": None})),
+    ("element_loads_xl_outside", "implicit", "invalid", "must be between 0 and 1",
+     m_element_loads(kind="beamPoint", attrs={"xL": np.float64(1.5)})),
+    ("element_loads_other_type", "implicit", "unsupported", 'element load type "beamThermal"',
+     m_element_loads(kind="beamUniform", attrs={"type": "beamThermal"})),
+    ("element_loads_unknown_element", "implicit", "invalid", "does not exist", m_element_loads(elements=(9001, 777777))),
+    ("element_loads_twice", "implicit", "invalid", "appears twice", m_element_loads(elements=(9001, 9001))),
+    ("element_loads_on_a_brick", "implicit", "unsupported", "dispBeamColumn and forceBeamColumn elements",
+     m_element_loads(elements=(1,))),
+    ("element_loads_two_points", "implicit", "unsupported", "more than one beamPoint load",
+     m_element_loads(kind="beamPoint", points=2)),
     ("plain_pattern_in_1_7_file", "implicit", "invalid", "was added in schema 1.8", m_plain(version=[1, 7])),
     ("plain_pattern_no_series", "implicit", "invalid", "time_series", m_plain(pattern={"time_series": None})),
     ("plain_pattern_unknown_series", "implicit", "invalid", "time series 8 does not exist", m_plain(ts=8)),

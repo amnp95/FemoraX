@@ -484,6 +484,7 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
   Kokkos::deep_copy(u, 0.0);
   GroundMotions motions(model);
   motions.set_plain_loads(model, c.plain_loads);
+  motions.set_load_slots(c.load_slot_pattern);
   std::vector<std::unique_ptr<DrmLoad>> drm;
   for (const auto& p : model.drm_patterns)
     drm.push_back(std::make_unique<DrmLoad>(p, c, force, opt.drm_window_samples));
@@ -598,6 +599,8 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
         if (blocks.count > 0)
           throw io::UnsupportedComponent("unsupported component: local time stepping with rigid links or diaphragms "
                                          "(their block masses; embedded nodes are supported)");
+        if (!c.load_slot_pattern.empty())
+          throw io::ModelError("stage \"" + an->name + "\": local time stepping does not support element loads yet");
         if (force.has_state())
           throw io::ModelError("stage \"" + an->name + "\": local time stepping does not support materials with state "
                                "or Uniform damping yet");
@@ -679,6 +682,7 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
         Kokkos::deep_copy(ext, 0.0);
         motions.apply_drm(t, ext);
         force.step = StepContext{t, dt, 1};
+        motions.load_factors(t, force.step);
         for (int j = 0; j < lcoef.p; ++j) {
           if (j == 0) force.compute(lts_settings);
           else force.compute_subset(lts_settings, ring);
@@ -707,6 +711,7 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
           time += dt;
           motions.evaluate(time);
           force.step = StepContext{time, dt, 1};
+          motions.load_factors(time, force.step);
           force.compute(choice.settings);
           motions.apply_drm(time, force.f);
           ed_correct(force.f, m, mg, eq_dof, motions.accel(), motions.dof(), motions.num_active(), v_elem, a,
@@ -717,6 +722,7 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
           motions.evaluate(time);  // loads at t(n)
           cd_garbage_velocity(v_elem, um, c2, n);
           force.step = StepContext{time, dt, 1};
+          motions.load_factors(time, force.step);
           force.compute(choice.settings);
           motions.apply_drm(time, force.f);
           cd_block(blocks, force.f, eq_dof, motions.accel(), motions.dof(), motions.num_active(), u, um, v_rec, a,

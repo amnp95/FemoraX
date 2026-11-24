@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "io/model.hpp"
+#include "physics/contracts.hpp"
 
 namespace femorax::exec {
 
@@ -48,6 +49,11 @@ class GroundMotions {
   void load_const(double t);
   // The load factor of active Plain pattern k at time t: fact x series(t), or its held value.
   double plain_factor(std::size_t k, double t) const;
+  // Element loads (schema 1.11): slot_pattern[s] is the Plain pattern (index into the model's
+  // plain_patterns) of load-factor slot s; load_factors writes each slot's factor at time t into
+  // the step context (0 for a pattern that is not active), for the kernels' element loads.
+  void set_load_slots(const std::vector<std::int32_t>& slot_pattern) { load_slot_pattern_ = slot_pattern; }
+  void load_factors(double t, StepContext& step) const;
 
   // External loads: apply_drm subtracts the active H5DRM patterns' forces (exec/drm_load.hpp,
   // owned elsewhere) and the active Plain patterns' nodal loads at time t from f, where the
@@ -88,6 +94,7 @@ class GroundMotions {
   };
   std::vector<Plain> plain_;
   std::vector<int> active_plain_;  // indices into plain_
+  std::vector<std::int32_t> load_slot_pattern_;  // element loads: each slot's pattern (index into plain_)
 };
 
 }  // namespace femorax::exec

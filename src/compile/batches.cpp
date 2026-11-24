@@ -96,6 +96,39 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
     for (const auto e : m.uniform[r].elements) uniform_of[e] = static_cast<std::int32_t>(r);
   std::vector<UniformDampingFilters> uniform_filters;
   for (const auto& r : m.uniform) uniform_filters.push_back(registry::uniform_damping_filters(r));
+  // Element loads (schema 1.11): each loaded element's uniform load (its pattern's loads summed)
+  // and point load with the pattern's load-factor slot (io::check_supported keeps to one pattern
+  // and one point load per element and to kLoadSlots patterns).
+  std::vector<beam3d::BeamLoad3d> beam_loads;
+  std::unordered_map<std::int32_t, std::int32_t> load_of;  // element tag -> beam_loads index
+  for (std::size_t k = 0; k < m.plain_patterns.size(); ++k) {
+    const auto& p = m.plain_patterns[k];
+    if (p.element_loads.empty()) continue;
+    const int slot = static_cast<int>(c.load_slot_pattern.size());
+    if (slot >= kLoadSlots) throw io::ModelError("more than " + std::to_string(kLoadSlots) + " patterns with element loads");
+    c.load_slot_pattern.push_back(static_cast<std::int32_t>(k));
+    for (const auto& l : p.element_loads)
+      for (const auto e : l.elements) {
+        const auto [it, fresh] = load_of.emplace(e, static_cast<std::int32_t>(beam_loads.size()));
+        if (fresh) beam_loads.emplace_back();
+        beam3d::BeamLoad3d& b = beam_loads[static_cast<std::size_t>(it->second)];
+        b.slot = slot;
+        if (l.point) {
+          b.point[0] = l.y;
+          b.point[1] = l.z;
+          b.point[2] = l.x;
+          b.aOverL = l.xL;
+        } else {
+          b.w[0] += l.y;
+          b.w[1] += l.z;
+          b.w[2] += l.x;
+        }
+      }
+  }
+  auto load_index = [&](std::int32_t tag) {
+    const auto it = load_of.find(tag);
+    return it == load_of.end() ? -1 : it->second;
+  };
   auto uniform_region = [&](std::int32_t tag) {
     const auto it = uniform_of.find(tag);
     return it == uniform_of.end() ? -1 : it->second;
@@ -158,7 +191,8 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
       b.eq.assign(static_cast<std::size_t>(b.ndof) * P, -1);
       b.param.assign(P, 0);
 
-      std::map<std::tuple<std::int32_t, std::int32_t, std::int32_t>, std::int32_t> param_of;  // (group, region, uniform)
+      // (group, region, uniform, element load)
+      std::map<std::tuple<std::int32_t, std::int32_t, std::int32_t, std::int32_t>, std::int32_t> param_of;
       for (std::int32_t e = 0; e < b.count; ++e) {
         const auto [gi, ei] = where[list[e]];
         const auto& g = m.elements[gi];
@@ -166,8 +200,9 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
         const auto rit = region_of.find(g.tags[ei]);
         const std::int32_t region = rit == region_of.end() ? -1 : rit->second;
         const std::int32_t uregion = uniform_region(g.tags[ei]);
+        const std::int32_t eload = load_index(g.tags[ei]);
         const auto [pit, fresh] =
-            param_of.emplace(std::make_tuple(gi, region, uregion), static_cast<std::int32_t>(b.params.size()));
+            param_of.emplace(std::make_tuple(gi, region, uregion, eload), static_cast<std::int32_t>(b.params.size()));
         if (fresh) {
           ParamSet ps;
           ps.group = gi;
@@ -177,13 +212,19 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
             const auto& r = m.rayleigh[region];
             ps.damping = Rayleigh{r.alphaM, r.betaK, r.betaKinit, r.betaKcomm};
           }
+          // The element's own Params; a loaded beam takes its element load.
+          auto with_load = [&](auto ep) {
+            if constexpr (requires { ep.load.slot; }) {
+              if (eload >= 0) ep.load = beam_loads[static_cast<std::size_t>(eload)];
+            }
+            return registry::ParamBlob::of(ep);
+          };
           if constexpr (registry::is_damped_entry<M>) {
             const auto ur = static_cast<std::size_t>(uregion);
-            ps.element = registry::ParamBlob::of(E::template params<typename M::Material>(
+            ps.element = with_load(E::template params<typename M::Material>(
                 g, M::params(m.materials[ps.material], m.uniform[ur], uniform_filters[ur])));
           } else {
-            ps.element = registry::ParamBlob::of(
-                E::template params<typename M::Material>(g, M::params(m.materials[ps.material])));
+            ps.element = with_load(E::template params<typename M::Material>(g, M::params(m.materials[ps.material])));
           }
           b.params.push_back(ps);
         }
