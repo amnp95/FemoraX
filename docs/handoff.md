@@ -920,6 +920,17 @@ in 22 of 28 runs with fine yielding: an element can unload inside the step).
   damped global run at dt / (32 p), both parts damped (24 runs each): elastic, displacement within
   0.3 % of the peak (max 0.7 %); the fine part yielding: displacement 0.5 % (max 1.1 %), plastic
   strain 1.1 %. (The comparison with a reference was made for "both parts damped" only.)
+- Long runs at the basin's ratio (2026-11-26, `lts_gc_coupling_long_prototype_20261126.cpp`: 4
+  small steps, 10,000 coarse steps, a slowly modulated cyclic load, the fine part yielding with
+  5 % hardening): with 5 % Uniform damping the displacement stays within 0.2-0.9 % of the peak of
+  the damped run at dt / 128, the plastic strain within 2.5-4.4 %, the interface gap below 0.3 %
+  and not growing (its last 500 steps are below its maximum). Without any damping the errors
+  are the coarse step's accumulated phase error (5-30 % of the peak over 10,000 steps), the gap
+  still below 0.9 %.
+- **A plan for the solver was put to the user on 2026-11-26 (below in the conversation, not yet
+  approved; nothing coded):** the element partition from the LTS levels (no ring), batches split
+  by part, each part's own force vector, masses and step context, Newmark-explicit steps with the
+  interface multiplier per shared equation, a host reference first.
 So in 1D the method is stable, accurate with yielding in the fine part, adds little damping of
 its own on smooth motion, and takes Uniform damping as it is. The user's goal for it (2026-11-25):
 a full soil-structure model run both ways, the smallest step everywhere against this method, to
