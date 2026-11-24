@@ -853,6 +853,36 @@ the adjoint structure that gives the guarantee is lost there: more work, no resu
 of Claim 2 also needs a symmetric tangent. Stable is not the same as right: nonlinear LTS is NOT
 ready; do not put it in the solver. (The linear Uniform damping case is not affected in the 3D
 test: 3.95e-2 against the global 4.00e-2 with the inclusion damped.)
+**Nonlinear materials under LTS: where the 1D study stands (2026-11-25, third gh node; prototypes
+in `/work/08189/amnp95/femorax_logs/`: `lts_nonlinear_schemes_prototype_20261125.cpp`,
+`lts_physical_stability_prototype_20261125.cpp`, `lts_physical_stability_damped_prototype_
+20261125.cpp`, `lts_gc_coupling_prototype_20261125.cpp`).** Elastoplastic bar (return mapping,
+hardening 5 % and perfectly plastic), small or stiff fine elements, p = 2, 3, 5, 8, dt 0.3-0.9 h_c,
+yielding in the fine region / the coarse region / everywhere, cyclic load, against a global run at
+dt / (32 p); mean error of the plastic strain over 28 runs per row (a global run at dt / p: 1-6 %):
+- S1, the committed scheme's form (state driven by u~ = Q* u): 33-97 %. Out for yielding.
+- S2, the polynomial on the nonlinear force with the state driven by u_n: 6-34 %; bad when fine
+  elements yield (the elastic reference operator's polynomial scales the force of the fine
+  region's modes as if they were stiff, while a yielded element is soft). Out as it is.
+- S3, physical substeps (nodal subcycling: the coarse nodes one step, the fine nodes p real steps
+  with the coarse nodes moved at their step velocity, fine and ring materials updated every
+  substep): 2-27 %, as S2 for coarse yielding and 3-11 % for fine yielding; the best. No run blew
+  up with yielding. BUT elastic and undamped it has unstable steps, as the literature says of
+  subcycling: 91 of 1,300 runs (10 meshes x 130 steps, 40,000 coarse steps) grow, from 0.42 h_c.
+  Mass damping does not cure it (49 at 2 %, 24 at 5 % of the first mode). **A very small
+  stiffness-proportional damping does: 0.5 % at the coarse mesh's highest frequency (beta = 0.01
+  / w_c, about 3e-5 at 10 Hz for a mesh frequency of 1.6 kHz): 0 of 1,300.** More stiffness
+  damping fails at the upper steps for the usual reason (it cuts the explicit step, p times more
+  in the fine elements): 25 at 2 %, 127 at 5 %.
+- An element-partition coupling with an interface multiplier (Gravouil & Combescure's form, from
+  memory): our quick implementation is unstable and lets the interface displacements drift: taken
+  as OUR ERROR until the papers are read (asked of the user: Gravouil & Combescure 2001, Prakash &
+  Hjelmstad 2004, Daniel 1997 / 1998, Smolinski, Belytschko & Lu 1993).
+Candidate to examine next: S3 with that small high-frequency damping in the fine and ring elements
+only (accuracy with yielding, long yielding runs, why 0.5 % suffices, how it sits beside the proven
+polynomial scheme for the linear part), and the published stable couplings. Nothing of this is in
+the solver; the solver still refuses yielding materials under LTS.
+
 **Another route for yielding fine elements, a first 1D look (2026-11-24, the last minutes of the
 node; `/work/08189/amnp95/femorax_logs/lts_physical_substeps_prototype_20261124.cpp`):** physical
 substeps (classical nodal subcycling, the form of Rietmann's Newmark LTS): the coarse nodes take
