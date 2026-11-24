@@ -839,6 +839,20 @@ tangents, accuracy, a kernel for K_ref v without touching state. The user wants 
 solver; and a profile of the full nonlinear model without LTS. Ideas from the user for later: pick
 LTS or the global step automatically by timing both at the start of a stage (as the kernels'
 auto-tune; a deterministic mode with a fixed choice).
+**The third review's result (2026-11-24, a subagent's 1D tests, `lts_review_20261124/r3_*`; not
+yet understood):** the equivalence is an exact identity for any force function (confirmed to 8e-13
+on elastoplastic bars), a K_ref below the elastic stiffness blows up as predicted, and all 72
+yielding runs (p 2-8, cyclic loading to 3-50 yield strains) stayed bounded. BUT the accuracy is
+bad when the FINE elements yield: displacements off by 0.4-0.9 of the peak and plastic strains by
+0.9-1.3 against a run at dt/64 (yielding in the coarse region only: 0.08-0.19 and 0.05-0.29, about
+the coarse step's own level). Our reading, to be tested: plastic flow localized in a fine (stiff or
+small) element is a high mode of the elastic reference operator, and u~ = Q* u shrinks exactly
+those components, so the material of a fine element is fed too small a strain increment. If so,
+the state of fine elements must advance with the true strain (in the substeps, or from u_n), and
+the adjoint structure that gives the guarantee is lost there: more work, no result yet. The bound
+of Claim 2 also needs a symmetric tangent. Stable is not the same as right: nonlinear LTS is NOT
+ready; do not put it in the solver. (The linear Uniform damping case is not affected in the 3D
+test: 3.95e-2 against the global 4.00e-2 with the inclusion damped.)
 
 **Uniform damping under LTS is in the solver (2026-11-24, second gh node; committed `2f14c2d` after
 the full check, H200 included):** docs/design.md, "Local
