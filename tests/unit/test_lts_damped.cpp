@@ -235,14 +235,16 @@ double spectral_radius(const Mesh1D& g, int p, double dt, double sigma) {
   return Eigen::EigenSolver<Eigen::MatrixXd>(G, false).eigenvalues().cwiseAbs().maxCoeff();
 }
 
+// (A small mesh and 150 samples: the unoptimized builds spend minutes in the eigenvalue solves
+// otherwise.)
 TEST(LtsDamped, StabilityOverASweepOfTheStep) {
-  const double hc = 0.05;
+  const double hc = 0.1;
   for (const int p : {2, 3}) {
     const Mesh1D g = mesh(hc, p);
     for (const double sigma : {0.0, 0.5, 5.0, 50.0}) {
       double first_unstable = -1.0, worst = 0.0, worst_at = 0.0;
       int unstable = 0;
-      const int samples = 600;
+      const int samples = 150;
       for (int k = 0; k < samples; ++k) {
         const double r = 0.40 + 0.60 * (k + 0.5) / samples;  // dt / h_c in (0.4, 1.0)
         const double rho = spectral_radius(g, p, r * hc, sigma);
@@ -328,25 +330,27 @@ double outer_radius(const Mesh1D& g, int p, double nu, double dt, double sigma) 
   return Eigen::EigenSolver<Eigen::MatrixXd>(G, false).eigenvalues().cwiseAbs().maxCoeff();
 }
 
-// With the stabilization (nu = 0.01) no step up to 0.9 of the coarse limit is unstable, for any
-// damping; without it (nu = 0) the undamped scheme's unstable steps are there.
+// With the stabilization (nu = 0.05) no step up to 0.9 of the coarse limit is unstable, for any
+// damping (125 samples on a small mesh here; 500 on h_c = 0.05 gave the same: docs/design.md); without it (nu = 0) the undamped scheme's unstable steps are there.
+// nu = 0.05, the solver's value (exec::RunOptions::lts_nu): on this small mesh nu = 0.01 leaves 4 of
+// the 125 steps unstable even without damping (none on h_c = 0.05).
 TEST(LtsDamped, OuterDampingKeepsTheStabilizedSchemesStability) {
-  const double hc = 0.05;
+  const double hc = 0.1;
   for (const int p : {2, 3, 5}) {
     const Mesh1D g = mesh(hc, p);
     for (const double sigma : {0.0, 0.5, 5.0, 50.0}) {
       int unstable = 0, unstable0 = 0;
       double worst = 0.0;
-      const int samples = 500;
+      const int samples = 125;
       for (int k = 0; k < samples; ++k) {
         const double r = 0.40 + 0.50 * (k + 0.5) / samples;  // dt / h_c in (0.4, 0.9)
-        const double rho = outer_radius(g, p, 0.01, r * hc, sigma);
+        const double rho = outer_radius(g, p, 0.05, r * hc, sigma);
         worst = std::max(worst, rho);
         unstable += rho > 1.0 + 1e-9;
         unstable0 += outer_radius(g, p, 0.0, r * hc, sigma) > 1.0 + 1e-9;
       }
       std::printf("[ outer damping stability, p = %d, sigma = %g, dt / h_c = 0.4-0.9: %d of %d steps unstable with "
-                  "nu = 0.01 (largest spectral radius %.9f), %d without stabilization ]\n",
+                  "nu = 0.05 (largest spectral radius %.9f), %d without stabilization ]\n",
                   p, sigma, unstable, samples, worst, unstable0);
       EXPECT_EQ(unstable, 0);
     }

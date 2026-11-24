@@ -2197,7 +2197,14 @@ TEST(BeamKernels, UniformDampingOnBeamsAndBraces) {
     };
     const double dt = 1.0e-3;
     const auto u1 = eval(fu, 1.0e-6, femorax::StepContext{}), d1 = eval(fd, 1.0e-6, femorax::StepContext{});
-    for (std::size_t i = 0; i < n; ++i) ASSERT_EQ(u1[i], d1[i]) << "static, equation " << i;
+    // Bit for bit on host backends; on a GPU the damped and the undamped elements are two kernels,
+    // which nvcc contracts differently (seen on the H200: 3.5e-16 of the value).
+    double peak1 = 0.0;
+    for (std::size_t i = 0; i < n; ++i) peak1 = std::max(peak1, std::fabs(u1[i]));
+    for (std::size_t i = 0; i < n; ++i) {
+      if (femorax::simd_width() > 1) ASSERT_NEAR(u1[i], d1[i], 1e-14 * peak1) << "static, equation " << i;
+      else ASSERT_EQ(u1[i], d1[i]) << "static, equation " << i;
+    }
     fu.commit_state();
     fd.commit_state();
     const femorax::StepContext step{dt, dt, 1};
