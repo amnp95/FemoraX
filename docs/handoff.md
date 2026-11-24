@@ -878,9 +878,17 @@ dt / (32 p); mean error of the plastic strain over 28 runs per row (a global run
   memory): our quick implementation is unstable and lets the interface displacements drift: taken
   as OUR ERROR until the papers are read (asked of the user: Gravouil & Combescure 2001, Prakash &
   Hjelmstad 2004, Daniel 1997 / 1998, Smolinski, Belytschko & Lu 1993).
-Candidate to examine next: S3 with that small high-frequency damping in the fine and ring elements
-only (accuracy with yielding, long yielding runs, why 0.5 % suffices, how it sits beside the proven
-polynomial scheme for the linear part), and the published stable couplings. Nothing of this is in
+A closer look at that damping (`lts_physical_damped_study_prototype_20261125.cpp`) says it is NOT
+a robust cure: in every element, 0.05 / 0.1 / 0.25 / 0.5 / 1.0 % leave 94 / 68 / 24 / 0 / 4 of 1,300
+runs growing (too little does not remove the resonances, too much cuts the explicit step); in the
+fine and ring elements only it never clears them (185 / 175 / 130 / 94 / 49). With yielding over
+longer runs (T = 40) S3's errors stay at 5-27 % of the plastic strain with hardening, with or
+without the damping, but reach 46-54 % for perfectly plastic small fine elements (drift
+accumulates there; the global run at dt / p was not measured over T = 40). So: no scheme for
+yielding fine elements is ready. S3 is the most accurate of the three and is what production
+codes do, with the known caveat of unstable steps. Next, in this order: read the published stable
+couplings (papers asked of the user), not more trials of our own; meanwhile the full nonlinear
+model runs without LTS. Nothing of this is in
 the solver; the solver still refuses yielding materials under LTS.
 
 **Another route for yielding fine elements, a first 1D look (2026-11-24, the last minutes of the
