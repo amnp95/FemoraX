@@ -927,6 +927,18 @@ in 22 of 28 runs with fine yielding: an element can unload inside the step).
   and not growing (its last 500 steps are below its maximum). Without any damping the errors
   are the coarse step's accumulated phase error (5-30 % of the peak over 10,000 steps), the gap
   still below 0.9 %.
+- The user's objection (2026-11-26): the undamped long-run errors are bad. Checked
+  (`lts_gc_coupling_undamped_check_prototype_20261126.cpp`, the same run without damping, against
+  dt / 128): elastic: the two-part coupling 6.8-30 % of the peak, the PROVEN one-piece LTS
+  9.1-34 % (slightly worse), the ordinary scheme at dt / 4 1.2-4.1 % and at dt / 8 0.3-1.3 %. So
+  the error is the coarse step's own accumulated phase error (second order in the step), common
+  to both LTS methods, not the coupling's: under LTS the coarse part has the accuracy of a run at
+  ITS step, where a small-step run gives it the fine step's accuracy for free. With the fine part
+  yielding and no damping the case itself is ill-conditioned: the ordinary scheme at dt / 4 and
+  dt / 8 is 29-33 % and 13-30 % from the reference in plastic strain (the two-part 45-55 %).
+  With 5 % damping everything is below 1 % (displacement). To put plainly to the user: LTS trades
+  the soil's accuracy at the small step for speed; how much that matters is to be seen on a
+  damped, realistic model, and the coarse step can be lowered (0.5 of the limit instead of 0.9).
 - **A plan for the solver was put to the user on 2026-11-26 (below in the conversation, not yet
   approved; nothing coded):** the element partition from the LTS levels (no ring), batches split
   by part, each part's own force vector, masses and step context, Newmark-explicit steps with the
