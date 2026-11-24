@@ -853,6 +853,20 @@ the adjoint structure that gives the guarantee is lost there: more work, no resu
 of Claim 2 also needs a symmetric tangent. Stable is not the same as right: nonlinear LTS is NOT
 ready; do not put it in the solver. (The linear Uniform damping case is not affected in the 3D
 test: 3.95e-2 against the global 4.00e-2 with the inclusion damped.)
+**Another route for yielding fine elements, a first 1D look (2026-11-24, the last minutes of the
+node; `/work/08189/amnp95/femorax_logs/lts_physical_substeps_prototype_20261124.cpp`):** physical
+substeps (classical nodal subcycling, the form of Rietmann's Newmark LTS): the coarse nodes take
+one step, the fine nodes p real steps dt/p with the coarse nodes moved at their step velocity, and
+the fine and ring elements' materials updated at every substep with their true strain. 36 short
+runs (elastoplastic bar with hardening, small or stiff fine elements, p = 2, 4, 8, 0.5 and 0.8 of
+the coarse limit, yielding in the fine region / the coarse region / everywhere): all bounded;
+yielding in the fine region: plastic strains within 4-14 % and displacements within 2-4 % of a run
+at dt/(32 p) (the smoothed scheme: about 100 % and 40-90 %); yielding in the coarse region or
+everywhere: 7-35 % and 2-8 %, the coarse step's own error (a global run at dt/p: 1-16 %). No
+stabilization, no stability argument (subcycling is known to have narrow unstable steps), no
+damping, short runs only. Idea to examine: this form for the elements with history, the proved
+polynomial form for the linear part, and how the two meet; the published analyses to read first:
+Rietmann et al. 2017 (in the papers folder), Belytschko / Smolinski / Daniel on subcycling.
 
 **Uniform damping under LTS is in the solver (2026-11-24, second gh node; committed `2f14c2d` after
 the full check, H200 included):** docs/design.md, "Local
