@@ -11,6 +11,8 @@
 #   - agg_elastic_force, agg_fiber_force: `section Aggregator` (schema 1.6) with a yielding shear
 #     spring: on the elastic section to rounding; on the fiber section to the force beams'
 #     tolerance until the concrete softens (below);
+#   - par_disp, par_force: `section Parallel` (schema 1.6), an elastic jacket acting with the RC
+#     fiber section, yielding: displacement beams to rounding, force beams within their tolerance;
 #   - rc_circ_force, fiber_frame: force beams, within the element iteration's tolerance (their
 #     -iter 30 1e-16; docs/deviations.md, "Force-based beams with yielding sections").
 #   tests/system/fiber_beams/fiber_check.sh <femorax> <python> <work dir> [disp tolerance] [force tolerance]
@@ -25,7 +27,8 @@ if ! sha256sum --quiet -c "$DATA/tcl.sha256"; then
   echo "fiber beams: the stored OpenSees references are out of date (a Tcl changed); regenerate them"
   exit 1
 fi
-for m in rc_rect_disp rc_circ_force fiber_frame tier2_disp hardening_disp agg_fiber_force agg_elastic_force; do
+for m in rc_rect_disp rc_circ_force fiber_frame tier2_disp hardening_disp agg_fiber_force agg_elastic_force \
+         par_disp par_force; do
   "$PY" "$HERE/../femora_example/tcl_to_femorax.py" $m.tcl $m.femorax.h5
   OMP_NUM_THREADS=2 "$FX" run $m.femorax.h5 --quiet > $m.log 2>&1 || { cat $m.log; exit 1; }
 done
@@ -36,7 +39,7 @@ data, told, tolf = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
 ok = True
 for name, tol in (("rect_tip", told), ("rect_mid", told), ("circ_tip", tolf), ("circ_mid", tolf),
                   ("frame_floor1", tolf), ("frame_floor2", tolf), ("tier2_tip", told),
-                  ("agge_tip", told), ("agge_mid", told)):
+                  ("agge_tip", told), ("agge_mid", told), ("pard_tip", told), ("parf_tip", tolf)):
     o, f = np.loadtxt(f"{data}/opensees_{name}.txt"), np.loadtxt(f"femorax_{name}.txt")
     assert o.shape == f.shape, (name, o.shape, f.shape)
     assert np.abs(o[:, 0] - f[:, 0]).max() < 1e-12

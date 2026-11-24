@@ -1718,7 +1718,13 @@ entries); `check_supported` refuses other Parallel sections with a message. Test
 section acting with 24 yielding Steel01 fibers, three force evaluations with commits: the kernel
 equals the elements' own host force bit for bit on the CPU and within 9.0e-17 of the peak on the
 H200. Not yet: runs against a host
-recurrence, a system test against OpenSees.
+recurrence.
+Parallel, the system test (2026-11-23, Lonestar6, CPU): `system.fiber_beams_vs_stored_opensees`
+gained two models, a 3 m column whose section is `section Parallel` of an elastic jacket and the
+68-fiber RC section (the jacket named first), shaken to 4 % drift (0.129 m): six displacement
+beams within 4.3e-15 of OpenSees, two force beams (`-iter 30 1e-16`) within 2.4e-11. With it
+the five items of the structural first version are in (Aggregator, Parallel, beam output,
+Uniform damping on beams, element loads).
 The order after Parallel, changed with the user (2026-11-22): Truss, then Femora's
 SteelConcentricallyBracedFrame3D on a fixed base as the verification model of the structural
 toolbox (modes from the host-assembled K and M against OpenSees' `eigen`, gravity, a push, shaking;

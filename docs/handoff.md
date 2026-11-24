@@ -808,3 +808,7 @@ the matrix, member forces with loads against OpenSees' recorder. With this the s
 version's five items are in (Aggregator, Parallel, beam output, Uniform damping on beams,
 element loads); owed: the Parallel section's system test and the H200 check of everything since
 `6829116`.
+
+Parallel section's system test done (2026-11-23): two columns in
+`system.fiber_beams_vs_stored_opensees` (4.3e-15 and 2.4e-11). The structural first version is
+complete on CPUs; owed: the H200 check of everything since `6829116`.

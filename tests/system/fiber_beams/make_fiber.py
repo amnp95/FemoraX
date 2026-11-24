@@ -276,6 +276,37 @@ def aggregator_pier(out: Path, name: str, fiber: bool) -> str:
     return "\n".join(L) + "\n"
 
 
+def parallel_column(out: Path, name: str, force: bool) -> str:
+    """A 3 m column whose section is `section Parallel` (schema 1.6): an elastic section (a steel
+    jacket) acting with the rectangular RC fiber section, named jacket first. Six dispBeamColumn
+    elements, or two nonlinearBeamColumn elements (-iter 30 1e-16), PDelta; the shaking yields the
+    fibers."""
+    H, ne = 3.0, (2 if force else 6)
+    L = ["wipe", "model BasicBuilder -ndm 3 -ndf 6"]
+    for k in range(ne + 1):
+        L.append(f"node {k + 1} 0.0 0.0 {H * k / ne} -ndf 6")
+    L.append("fix 1 1 1 1 1 1 1")
+    L += MATERIALS + rc_rect_section(1)
+    L.append("section Elastic 2 2.0e8 4.0e-3 1.2e-4 0.9e-4 7.7e7 1.5e-4")
+    L.append("section Parallel 3 2 1")
+    L.append("geomTransf PDelta 1 0.0 1.0 0.0")
+    for e in range(ne):
+        if force:
+            L.append(f"element nonlinearBeamColumn {e + 1} {e + 1} {e + 2} 5 3 1 -iter 30 1e-16")
+        else:
+            L.append(f"element dispBeamColumn {e + 1} {e + 1} {e + 2} 3 3 1")
+    for k in range(1, ne):
+        L.append(f"mass {k + 1} 0.24 0.24 0.24 0.01 0.01 0.01")
+    L.append(f"mass {ne + 1} 40.0 40.0 40.0 2.0 2.0 2.0")
+    motion(out, name, 0.002, 601, 2.5, 2.5, 9.0)
+    L.append(f"timeSeries Path 1 -filePath {name}_accel.txt -fileTime {name}_time.txt -factor 1.0")
+    L.append("pattern UniformExcitation 2 1 -accel 1")
+    L.append(f"recorder Node -file opensees_{name}_tip.txt -precision 16 -time -node {ne + 1} -dof 1 3 5 disp")
+    L += ANALYSIS.format(T=1.2, dt=0.002).splitlines()
+    L.append("exit")
+    return "\n".join(L) + "\n"
+
+
 def main() -> None:
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
@@ -286,6 +317,8 @@ def main() -> None:
     (out / "hardening_disp.tcl").write_text(hardening_disp(out))
     (out / "agg_fiber_force.tcl").write_text(aggregator_pier(out, "aggf", True))
     (out / "agg_elastic_force.tcl").write_text(aggregator_pier(out, "agge", False))
+    (out / "par_disp.tcl").write_text(parallel_column(out, "pard", False))
+    (out / "par_force.tcl").write_text(parallel_column(out, "parf", True))
 
 
 if __name__ == "__main__":
