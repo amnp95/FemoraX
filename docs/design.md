@@ -2513,9 +2513,65 @@ levels, 16 substeps), alphaM = 6: the run within 5.6e-13 of the host reference
 The stabilization value: on a coarse 1D mesh (h_c = 0.1) nu = 0.01 leaves 4 of 125 steps in
 dt / h_c = 0.4-0.9 unstable, with or without damping (none on h_c = 0.05); nu = 0.05, the solver's
 default (`RunOptions::lts_nu`), leaves none, and the sweep of `test_lts_damped` runs at it.
-Next: ExplicitDifference's lagged damping, stiffness damping and Uniform damping (no published
-scheme: the same sequence of prototype, stability sweep, energy, reference run), material state
-across levels, the multilevel scheme.
+**Step 4, Uniform damping (2026-11-24; prototypes, derivation and two independent reviews in
+`/work/08189/amnp95/femorax_logs/`: `lts_uniform_derivation_20261124.md`, `lts_review_20261124/`).**
+The filters are a generalized Maxwell model: per element `sigma = (1 - kcorr) q + sum_i c_i (q - r_i)`,
+`r_i' = w_i (q - r_i)`, `c_i = 2 eta alpha_i`, which the explicit scheme integrates by the
+trapezoidal rule (OpenSees' update is this, shown by induction). Its stability is set by the
+unrelaxed stiffness `kappa = 1 - kcorr + sum c_i` (the stable-step check's multiplier; exact for one
+oscillator). Under LTS, on the 1D test:
+- *Evaluating the damped elements as they are in every substep* is unstable (26 to 120 of 120
+  sampled steps, radius up to 2): the trapezoid's stiffness depends on the step, and the substeps
+  then see another stiffness than the one that sets the stable step.
+- *The polynomial of the unrelaxed operator on the whole force, the filters driven by the strain
+  of u_n* (the form of Vasanthan, Imperiale & Imperiale's leapfrog-Chebyshev Zener scheme, HAL
+  hal-05003766v2, whose polynomial is of the whole operator): stable except when damped coarse
+  elements touch undamped fine ones (radius 1.0003-1.0014 for p >= 3). With LTS's `Q = Q(dt^2 A_u
+  Pi_f)` the force's coupling `Q B^T` and the filters' drive `B` are not adjoint.
+- **The scheme adopted:** `u(n+1) = 2 u(n) - u(n-1) - dt^2 Q [A_u u(n) - M^-1 B^T C r(n)]` with the
+  filters driven by the strain of `u~ = Q* u(n)` (`Q* = Q(dt^2 Pi_f A_u)`, the M-adjoint). It is a
+  generalized Maxwell system with the unrelaxed stiffness `Q A_u` (the LTS operator) and the
+  branch stiffness `G G*`, `G = Q M^-1 B^T sqrt(c)`. One level gives today's scheme; elements that
+  touch no fine equation are unchanged. Reported proved by the reviews (to be re-read by us; the
+  first one we did): `A~ <= A` under the fine condition `dt^2 lmax(Pi_f A Pi_f) <= omega (delta + 1)`;
+  a non-increasing, non-negative energy when `dt^2 Q A_u < 4` (Grote, Michel & Sauter's condition
+  for the unrelaxed operator) and `1 - kcorr >= 0`, for any mix of damped and undamped elements,
+  for weights of either sign as long as the fit is **passive**: its loss
+  `sum_i c_i w_i w / (w^2 + w_i^2) >= 0` at every frequency, in and out of the band (the
+  positive-real lemma gives the energy's quadratic form). The condition is sharp (0.1 % of
+  negative loss destabilizes the global scheme and LTS alike) and every fit of both kinds at
+  1-20 % over five bands satisfies it (FemoraX's fit has negative weights from 5 %, OpenSees' for
+  a narrow band). 1D numbers: no unstable step in 192 configurations x 80 steps (our prototype)
+  and in about 640,000 samples and 672 runs of 200,000 steps of an independent implementation;
+  second order, the global scheme's error at the same coarse step. No one-pass variant with the
+  same guarantee was found (the map contains `Q A_c Q*`, of twice the degree).
+- **In the time loop** (`explicit_analysis.cpp`, `lts_uniform_substeps`; CentralDifference): no
+  kernel or physics change. Every operator product is a difference of two force evaluations of
+  the substep elements from the committed state under an "elastic" step context (dT negligible:
+  the filters' multiplier at its limit, so the difference is `A_u` times the difference of the
+  fields): (1) `u~` from an elastic pass on the fine equations (a side recursion of the substeps,
+  `u~ = u(n) - N A_u u(n)`); (2) `F = f(u~) - K_u (u~ - u(n))`, with `f(u~)` the one full, damped
+  evaluation, whose trial state is the step's; (3) the substeps `Q M^-1 (F + loads)` with the
+  unrelaxed operator; (4) the substep elements' trial state restored. Cost per coarse step: every
+  element once and the substep elements 2 p + 4 times (p - 1 without damping). An LTS stage takes
+  Uniform damping on elastic materials with CentralDifference; refused with a message:
+  ExplicitDifference, Rayleigh mass damping together with Uniform damping, H5DRM with Uniform
+  damping, materials that can yield.
+- `Lts3D.UniformDampingFollowsTheGlobalSmallStep` (the 4 x 4 x 8 column, 5 % over 3.9-196 Hz; the
+  inclusion 16 and 256 times stiffer: 2 and 8 substeps; every element, the soil only, the
+  inclusion only damped): against a global run at dt/64 the LTS run is off by 2.33e-2 of the peak,
+  the global run at the same step by 2.33e-2 (inclusion only: 3.95e-2 and 4.00e-2), and by 1.13e-2
+  at half the step (the start from rest is first order in both); the damping changes the run by
+  38 %; 4,000 steps of the soil-only case with 8 substeps decay (0.575 of the first peak: the
+  static value). CPU and the H200 (2026-11-24, Vista gh; the test takes 314 s there beside the
+  other tests, 24 s on 16 Grace threads: 20,000 small launches of a 128-element model, to shorten).
+  Not measured: the run time (the estimate from element evaluations: 1.5x over a global run at the
+  fine step for this column and for the pile in soil, 3.2x without damping; 1.8x and 3.2x with 10 %
+  and 2 % of the elements in the substeps at p = 4); each substep still updates every equation.
+Next: an acceptance test of passivity in the fit, ExplicitDifference's lagged damping, stiffness
+damping, Rayleigh with Uniform, beams with damped sections under LTS (a test), material state
+across levels (idea: the elastic stiffness in the substeps, the material updated once per coarse
+step; no theory), the multilevel scheme.
 (6) The schema option. Multi-GPU later: partitions weighted by each element's substeps
 (Rietmann et al., IPDPS 2015), the fine halo exchanged at every substep. Before the beams
 (milestone 3), which are its first real use (decided with the user, 2026-11-19).

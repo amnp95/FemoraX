@@ -825,6 +825,12 @@ lagged damping, stiffness damping, Uniform damping, material state, multilevel. 
 
 ### State after the Vista gh node of 2026-11-24
 
+**Uniform damping under LTS is in the solver (2026-11-24, second gh node):** docs/design.md, "Local
+time stepping", step 4, Uniform damping (the scheme, what is proved and by whom, the time loop's
+recipe, the 3D test). Next there: re-read the second review's energy proof, a passivity acceptance
+test in the fit, a test with damped beams under LTS, then the full nonlinear model without LTS
+for a profile (agreed with the user) before any nonlinear LTS.
+
 **The fit guard (committed 2026-11-24, after the full check on a gh node, H200 included).**
 FemoraX's fit accepts only weights with 1 - kcorr > 0 and 1 + 2 eta sum alpha - kcorr > 0 and gives
 up a filter count whose iteration leaves that range; the refusal's message names the ratio and the

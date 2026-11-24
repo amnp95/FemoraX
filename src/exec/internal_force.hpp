@@ -150,6 +150,9 @@ class InternalForce {
   // committed (a swap: the update writes every trial value). Nothing to revert: the next
   // force evaluation starts from the committed state again.
   bool has_state() const;
+  // Whether every batch with state is linear with state (Uniform damping on an elastic material;
+  // operator_kernels.hpp, kLinearWithState): no material that can yield.
+  bool state_is_linear() const;
   // The tag of an element whose element iteration failed (the force-based beam) in the trial state
   // (after a force evaluation) or in the committed state (after a commit), or -1. Only batches
   // whose elements record it are read: models without force beams pay nothing.

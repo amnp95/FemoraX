@@ -510,6 +510,12 @@ bool InternalForce::has_state() const {
   return false;
 }
 
+bool InternalForce::state_is_linear() const {
+  for (const auto& b : batches_)
+    if (b->has_state() && !b->drm_needs_state()) return false;
+  return true;
+}
+
 void InternalForce::commit_state() {
   for (auto& b : batches_) b->commit_state();
 }

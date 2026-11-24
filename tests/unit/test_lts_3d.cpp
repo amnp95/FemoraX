@@ -482,4 +482,81 @@ TEST(Lts3D, TimeLoopIsAsAccurateAsTheGlobalCoarseStep) {
   EXPECT_LE(e_lts, 1.2 * e_coarse);
 }
 
+// Uniform damping under LTS (docs/design.md, "Local time stepping", step 4): the scheme with the
+// unrelaxed operator in the substeps and the filters driven by the strain of u~ = Q* u_n, through
+// force evaluations only. With every element damped, with the soil only (damped coarse elements
+// next to undamped fine ones: the case the plain variant fails in 1D) and with the inclusion only,
+// the run follows a global run at dt/64 as closely as a global run at the same coarse step (where
+// that one is stable), second order in the step; the damping matters; a long run stays bounded.
+TEST(Lts3D, UniformDampingFollowsTheGlobalSmallStep) {
+  const auto cd = femorax::io::Integrator::CentralDifference;
+  for (const double stiffness : {16.0, 256.0}) {
+    for (int pattern = 0; pattern < 3; ++pattern) {
+      Column s = make_column(stiffness, femorax::compile::Renumbering::Off);
+      const double dt = 0.75 * s.dt;  // the damped elements are stiffer: 0.9 of their step is below 0.9 s.dt
+      const int steps = 200;
+      const auto undamped = run(s, cd, dt, steps, true);
+      femorax::io::UniformDampingRegion r;
+      r.id = "damped";
+      r.ratio = 0.05;
+      r.freq1 = 1.0 / (400.0 * dt);
+      r.freq2 = 1.0 / (8.0 * dt);
+      for (const auto& g : s.model.elements) {
+        const bool inclusion = g.id == "inclusion";
+        if (pattern == 0 || (pattern == 1 && !inclusion) || (pattern == 2 && inclusion))
+          r.elements.insert(r.elements.end(), g.tags.begin(), g.tags.end());
+      }
+      s.model.uniform.push_back(r);
+      femorax::exec::RunReport rep;
+      const auto lts = run(s, cd, dt, steps, true, &rep);
+      ASSERT_GT(rep.stages.at(0).lts_substeps, 1);
+      const auto lts2 = run(s, cd, dt / 2, steps * 2, true);
+      const auto truth = run(s, cd, dt / 64, steps * 64, false);
+      const bool global_ok = stiffness < 100.0;
+      const auto coarse = global_ok ? run(s, cd, dt, steps, false, nullptr, true) : lts;
+      double peak = 0.0, e_lts = 0.0, e_lts2 = 0.0, e_coarse = 0.0, effect = 0.0;
+      for (int k = 0; k < steps; ++k) {
+        const auto& t = truth[static_cast<std::size_t>((k + 1) * 64 - 1)];
+        peak = std::max(peak, max_abs(t));
+        e_lts = std::max(e_lts, max_diff(lts[static_cast<std::size_t>(k)], t));
+        e_lts2 = std::max(e_lts2, max_diff(lts2[static_cast<std::size_t>(2 * k + 1)], t));
+        e_coarse = std::max(e_coarse, max_diff(coarse[static_cast<std::size_t>(k)], t));
+        effect = std::max(effect, max_diff(lts[static_cast<std::size_t>(k)], undamped[static_cast<std::size_t>(k)]));
+      }
+      const char* names[3] = {"every element", "the soil only", "the inclusion only"};
+      std::printf("[ Uniform damping under LTS, inclusion x%g, %s damped (5 %% over %.3g-%.3g Hz), %d substeps, dt %.3e: "
+                  "against a global run at dt/64: LTS %.2e, LTS at dt/2 %.2e, global at dt %.2e (of the peak %.3e); the "
+                  "damping changes the run by %.2e ]\n",
+                  stiffness, names[pattern], r.freq1, r.freq2, rep.stages.at(0).lts_substeps, dt, e_lts / peak,
+                  e_lts2 / peak, global_ok ? e_coarse / peak : -1.0, peak, effect / peak);
+      if (global_ok) {
+        EXPECT_LE(e_lts, 1.2 * e_coarse);
+      }
+      EXPECT_LE(e_lts, 0.06 * peak);
+      EXPECT_LT(e_lts2, 0.6 * e_lts);
+      EXPECT_GT(effect, (pattern == 2 ? 5e-4 : 0.1) * peak);
+      if (stiffness > 100.0 && pattern == 1) {
+        // A long run of the case the plain variant fails in 1D: the motion decays.
+        const auto long_run = run(s, cd, dt, 4000, true);
+        double early = 0.0, late = 0.0;
+        for (int k = 0; k < 400; ++k) {
+          early = std::max(early, max_abs(long_run[static_cast<std::size_t>(k)]));
+          late = std::max(late, max_abs(long_run[static_cast<std::size_t>(3600 + k)]));
+        }
+        std::printf("[   4000 steps: the largest displacement of the last 400 steps is %.3f of the first 400's ]\n",
+                    late / early);
+        EXPECT_LT(late, 1.01 * early);
+        // Refused: ExplicitDifference, and Rayleigh mass damping together with Uniform damping.
+        EXPECT_THROW(run(s, femorax::io::Integrator::ExplicitDifference, dt, 2, true), femorax::io::ModelError);
+        femorax::io::RayleighRegion rr;
+        rr.id = "all";
+        rr.alphaM = 1.0;
+        rr.elements = r.elements;
+        s.model.rayleigh.push_back(rr);
+        EXPECT_THROW(run(s, cd, dt, 2, true), femorax::io::ModelError);
+      }
+    }
+  }
+}
+
 }  // namespace

@@ -300,6 +300,81 @@ void lts_substep(bool first, double a1, double a2, double c, const Vec& f, const
       });
 }
 
+// --- Uniform damping under LTS (docs/design.md, "Local time stepping", step 4, Uniform damping).
+// The scheme: u'' = -Q [A_u u_n - M^-1 B^T C r_n] with Q = Q(dt^2 A_u Pi_f), A_u the unrelaxed
+// operator (each damped element at its stiffness of the limit dT -> 0), and the filters r driven by
+// the strain of u~ = Q* u_n, the adjoint of the force's polynomial. Every operator product is a
+// difference of two force evaluations of the elements touching a fine equation, taken from the
+// committed state with a step context whose dT is negligible (the "elastic" context: the filters'
+// stiffness multiplier is then its limit, and the difference of two evaluations is A_u times the
+// difference of the fields; no kernel or physics change).
+
+// out = a + s (b - c)
+void ltsu_combine(const Vec& a, double s, const Vec& b, const Vec& c, const Vec& out, Index neq) {
+  Kokkos::parallel_for(
+      "ltsu_combine", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, neq),
+      KOKKOS_LAMBDA(const Index q) { out(q) = a(q) + s * (b(q) - c(q)); });
+}
+
+// out = a - b (out may be b)
+void ltsu_diff(const Vec& a, const Vec& b, const Vec& out, Index neq) {
+  Kokkos::parallel_for(
+      "ltsu_diff", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, neq),
+      KOKKOS_LAMBDA(const Index q) { out(q) = a(q) - b(q); });
+}
+
+// u = s un
+void ltsu_scale(const Vec& un, double s, const Vec& u, Index neq) {
+  Kokkos::parallel_for(
+      "ltsu_scale", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, neq),
+      KOKKOS_LAMBDA(const Index q) { u(q) = s * un(q); });
+}
+
+// The elastic pass on the fine equations, for u~ = Q* u_n = u_n - N A_u u_n (N acts on the fine
+// equations only). First: w = Pi_f A_u u_n = (f0(2 u_n) - f0(u_n)) / m on the fine equations,
+// d_1 = -c w, y_1 = c u_n (c = 1/2 tau^2 2p^2/(omega delta)); then the field u_n + d_1.
+void ltsu_first(double c, const Vec& t2, const Vec& t0, const Vec& m, const CVec& fine, const Vec& un, const Vec& w,
+                const Vec& d, const Vec& dp, const Vec& y, const Vec& yp, const Vec& u, Index neq) {
+  Kokkos::parallel_for(
+      "ltsu_first", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, neq), KOKKOS_LAMBDA(const Index q) {
+        w(q) = fine(q) ? (t2(q) - t0(q)) / m(q) : 0.0;
+        dp(q) = 0.0;
+        d(q) = -c * w(q);
+        yp(q) = 0.0;
+        y(q) = c * un(q);
+        u(q) = un(q) + d(q);
+      });
+}
+
+// Then, from tk = f0(u_n + d_k): y_{k+1} = (1 + beta) y_k - beta y_{k-1} + c (u_n + d_k) and
+// d_{k+1} = (1 + beta) d_k - beta d_{k-1} - c (w + A_u Pi_f d_k) on the fine equations
+// (c = tau^2 2p^2/omega beta_{k+1/2}); the next field u_n + d_{k+1}.
+void ltsu_next(double a1, double a2, double c, const Vec& tk, const Vec& t0, const Vec& m, const CVec& fine,
+               const Vec& un, const Vec& w, const Vec& d, const Vec& dp, const Vec& y, const Vec& yp, const Vec& u,
+               Index neq) {
+  Kokkos::parallel_for(
+      "ltsu_next", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, neq), KOKKOS_LAMBDA(const Index q) {
+        const double ynext = a1 * y(q) - a2 * yp(q) + c * (un(q) + d(q));
+        yp(q) = y(q);
+        y(q) = ynext;
+        const double g = fine(q) ? w(q) + (tk(q) - t0(q)) / m(q) : 0.0;
+        const double dnext = a1 * d(q) - a2 * dp(q) - c * g;
+        dp(q) = d(q);
+        d(q) = dnext;
+        u(q) = un(q) + d(q);
+      });
+}
+
+// u~ = 2 / dt^2 y_p on the fine equations, u_n elsewhere (the identity gives u_n there; taken
+// exactly, so the elements away from the fine equations see u_n itself); the field u~.
+void ltsu_utilde(double s, const Vec& y, const CVec& fine, const Vec& un, const Vec& ut, const Vec& u, Index neq) {
+  Kokkos::parallel_for(
+      "ltsu_utilde", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, neq), KOKKOS_LAMBDA(const Index q) {
+        ut(q) = fine(q) ? s * y(q) : un(q);
+        u(q) = ut(q);
+      });
+}
+
 // CentralDifference after the LTS substeps, with mass damping in this coarse update only
 // (docs/design.md, "Local time stepping", step 4; compile::lts_step_outer_damping):
 // (1 + d) u(n+1) = 2 z_p - (1 - d) u(n-1), d = dt/2 C/M per equation (C = alphaM M, diagonal);
@@ -595,8 +670,10 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
       bool lts = false;
       compile::LtsCoefficients lcoef;
       int ring = -1;
+      bool lts_uniform = false;
       CVec fine_d;
       Vec un, z, zp, ext;
+      Vec lu_t0, lu_w, lu_d, lu_dp, lu_y, lu_yp, lu_ut, lu_fb, lu_f;  // Uniform damping under LTS
       ForceSettings lts_settings = choice.settings;
       if (opt.local_time_stepping) {
         if (blocks.count > 0)
@@ -604,9 +681,18 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
                                          "(their block masses; embedded nodes are supported)");
         if (!c.load_slot_pattern.empty())
           throw io::ModelError("stage \"" + an->name + "\": local time stepping does not support element loads yet");
-        if (force.has_state())
-          throw io::ModelError("stage \"" + an->name + "\": local time stepping does not support materials with state "
-                               "or Uniform damping yet");
+        // State under LTS: Uniform damping on linear materials only (its own scheme, with
+        // CentralDifference); a material that can yield has no scheme yet.
+        if (force.has_state() && !force.state_is_linear())
+          throw io::ModelError("stage \"" + an->name + "\": local time stepping does not support materials with "
+                               "history state yet (Uniform damping on elastic materials is supported)");
+        if (force.has_state() && ed)
+          throw io::ModelError("stage \"" + an->name + "\": local time stepping with Uniform damping needs "
+                               "CentralDifference");
+        lts_uniform = force.has_state();
+        if (lts_uniform && motions.has_drm())
+          throw io::ModelError("stage \"" + an->name + "\": local time stepping with Uniform damping does not "
+                               "support H5DRM yet");
         // Mass damping with CentralDifference only so far (the coarse update's diagonal factors).
         for (const auto& rr : model.rayleigh) {
           if (rr.betaK != 0.0 || rr.betaKinit != 0.0 || rr.betaKcomm != 0.0)
@@ -615,6 +701,9 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
           if (rr.alphaM != 0.0 && ed)
             throw io::ModelError("stage \"" + an->name + "\": local time stepping supports mass damping with "
                                  "CentralDifference only so far (not ExplicitDifference)");
+          if (rr.alphaM != 0.0 && lts_uniform)
+            throw io::ModelError("stage \"" + an->name + "\": local time stepping does not support Rayleigh mass "
+                                 "damping together with Uniform damping yet");
         }
         const compile::LtsLevels lv = compile::assign_lts_levels(c, force.element_critical_dts(scheme), an->dt, opt.lts);
         if (lv.too_fine > 0) {
@@ -648,6 +737,21 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
           // times; the two-level scheme runs the substep elements p times and the others once.
           const double all = static_cast<double>(lv.elements), sub = static_cast<double>(st.lts_substep_elements);
           st.lts_speedup = all * ratio_p / (all - sub + sub * ratio_p);
+          if (lts_uniform) {
+            // With Uniform damping: every element once and the substep elements 2 p + 4 times (two
+            // passes of the polynomial and five evaluations around them).
+            st.lts_speedup = all * ratio_p / (all + sub * (2.0 * ratio_p + 4.0));
+            const auto nf = force.f.extent(0);
+            lu_t0 = Vec("ltsu_t0", nf);
+            lu_fb = Vec("ltsu_fb", nf);
+            lu_f = Vec("ltsu_f", nf);
+            lu_w = Vec("ltsu_w", static_cast<std::size_t>(neq));
+            lu_d = Vec("ltsu_d", static_cast<std::size_t>(neq));
+            lu_dp = Vec("ltsu_d_prev", static_cast<std::size_t>(neq));
+            lu_y = Vec("ltsu_y", static_cast<std::size_t>(neq));
+            lu_yp = Vec("ltsu_y_prev", static_cast<std::size_t>(neq));
+            lu_ut = Vec("ltsu_utilde", static_cast<std::size_t>(neq));
+          }
           un = Vec("lts_u", static_cast<std::size_t>(neq));
           z = Vec("lts_z", static_cast<std::size_t>(neq));
           zp = Vec("lts_z_prev", static_cast<std::size_t>(neq));
@@ -702,8 +806,74 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
                       motions.num_active(), fine_d, un, z, zp, u, n);
         }
       };
+      // One coarse step with Uniform damping (the kernels' comment above): z_p in z, u_n in un;
+      // the trial state left for the commit is the one of the damped evaluation at u~.
+      auto lts_uniform_substeps = [&](double t) {
+        Kokkos::deep_copy(un, Kokkos::subview(u, std::pair<std::size_t, std::size_t>{0, static_cast<std::size_t>(neq)}));
+        Kokkos::deep_copy(ext, 0.0);
+        motions.apply_drm(t, ext);
+        // The elastic context: dT so small that dT omegac vanishes beside 2 (the filters' stiffness
+        // multiplier at its limit, the unrelaxed stiffness), in a dynamic step at the same time.
+        StepContext elastic{t, dt * 1e-30, 1}, damped{t, dt, 1};
+        motions.load_factors(t, elastic);
+        motions.load_factors(t, damped);
+        const int np = lcoef.p;
+        auto coef = [&](int j, double& bk, double& cc) {
+          bk = j == 0 ? 0.0 : lcoef.beta[static_cast<std::size_t>(j - 1)];
+          cc = j == 0 ? 0.5 * tau2 * lcoef.c_first : tau2 * lcoef.c_rest * lcoef.beta_half[static_cast<std::size_t>(j - 1)];
+        };
+        double bk = 0.0, cc = 0.0;
+        // 1. u~ = Q* u_n: the elastic pass on the fine equations. Evaluations of the substep
+        //    elements only: the other elements' slots are whatever the last full evaluation
+        //    left, and cancel in every difference.
+        force.step = elastic;
+        force.compute_subset(lts_settings, ring);  // f0(u_n)
+        Kokkos::deep_copy(lu_t0, force.f);
+        ltsu_scale(un, 2.0, u, n);
+        force.compute_subset(lts_settings, ring);  // f0(2 u_n): the difference is K_u u_n
+        coef(0, bk, cc);
+        ltsu_first(cc, force.f, lu_t0, m, fine_d, un, lu_w, lu_d, lu_dp, lu_y, lu_yp, u, n);
+        for (int j = 1; j < np; ++j) {
+          force.compute_subset(lts_settings, ring);  // f0(u_n + d_j)
+          coef(j, bk, cc);
+          ltsu_next(1.0 + bk, bk, cc, force.f, lu_t0, m, fine_d, un, lu_w, lu_d, lu_dp, lu_y, lu_yp, u, n);
+        }
+        ltsu_utilde(2.0 / (dt * dt), lu_y, fine_d, un, lu_ut, u, n);
+        // 2. The force F = f(u~) - K_u (u~ - u_n): the damped evaluation at u~ (its filters are
+        //    driven by the strain of u~) with the elastic part taken back to u_n.
+        force.compute_subset(lts_settings, ring);  // f0(u~)
+        ltsu_diff(force.f, lu_t0, lu_fb, n);  // K_u (u~ - u_n), from the substep elements
+        force.step = damped;
+        force.compute(lts_settings);  // f(u~), every element: the trial state of the step
+        ltsu_diff(force.f, lu_fb, lu_fb, n);
+        // 3. The acceleration Q M^-1 (F + loads): the substeps with the unrelaxed operator.
+        force.step = elastic;
+        Kokkos::deep_copy(Kokkos::subview(u, std::pair<std::size_t, std::size_t>{0, static_cast<std::size_t>(neq)}), un);
+        force.compute_subset(lts_settings, ring);  // f0(u_n) again: its other slots are f(u~)'s now
+        Kokkos::deep_copy(lu_t0, force.f);
+        for (int j = 0; j < np; ++j) {
+          if (j == 0) Kokkos::deep_copy(lu_f, lu_fb);
+          else {
+            force.compute_subset(lts_settings, ring);  // f0 at the mixed field
+            ltsu_combine(lu_fb, 1.0, force.f, lu_t0, lu_f, n);
+          }
+          coef(j, bk, cc);
+          lts_substep(j == 0, 1.0 + bk, bk, cc, lu_f, ext, m, mg, eq_dof, motions.accel(), motions.dof(),
+                      motions.num_active(), fine_d, un, z, zp, u, n);
+        }
+        // 4. The substep elements' trial state back to the damped evaluation at u~.
+        force.step = damped;
+        Kokkos::deep_copy(Kokkos::subview(u, std::pair<std::size_t, std::size_t>{0, static_cast<std::size_t>(neq)}), lu_ut);
+        force.compute_subset(lts_settings, ring);
+      };
       while (more()) {
-        if (lts && ed) {
+        if (lts && lts_uniform) {
+          motions.evaluate(time);
+          Kokkos::deep_copy(v_elem, 0.0);
+          lts_uniform_substeps(time);
+          cd_lts_finish(z, un, u, um, v_rec, a, m, cm, c2, dt, n);
+          time += dt;
+        } else if (lts && ed) {
           ed_predict(u, v_elem, a, dt, n);
           time += dt;
           motions.evaluate(time);
