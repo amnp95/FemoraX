@@ -825,7 +825,23 @@ lagged damping, stiffness damping, Uniform damping, material state, multilevel. 
 
 ### State after the Vista gh node of 2026-11-24
 
-**Uniform damping under LTS is in the solver (2026-11-24, second gh node):** docs/design.md, "Local
+**Nonlinear materials under LTS: an idea, written down, not verified** (`/work/08189/amnp95/
+femorax_logs/lts_nonlinear_argument_20261124.md`; a third review was started at the end of the node,
+its files would be `lts_review_20261124/r3_*`). The scheme of the Uniform damping commit, with any
+history-dependent element force f: u~ = Q* u_n, F = f(u~ history) - K_ref (u~ - u_n),
+u'' = -Q M^-1 F, is algebraically the ordinary central-difference scheme for a modified model (the
+elements evaluated at u~ with their forces pulled back by Q, plus a spring Q A - Q A Q* >= 0), whose
+stiffest response obeys the step limit when K_ref bounds every element's stiffness. So LTS would be
+"as stable as the ordinary explicit scheme" for yielding soil and fiber beams. Open: stiffening
+materials (dilation; K_ref with a margin, a periodic check and a stop first), non-symmetric
+tangents, accuracy, a kernel for K_ref v without touching state. The user wants this pursued
+(2026-11-24); the agreed order stays: review, a 1D prototype with yielding elements, then the
+solver; and a profile of the full nonlinear model without LTS. Ideas from the user for later: pick
+LTS or the global step automatically by timing both at the start of a stage (as the kernels'
+auto-tune; a deterministic mode with a fixed choice).
+
+**Uniform damping under LTS is in the solver (2026-11-24, second gh node; committed `2f14c2d` after
+the full check, H200 included):** docs/design.md, "Local
 time stepping", step 4, Uniform damping (the scheme, what is proved and by whom, the time loop's
 recipe, the 3D test). Next there: re-read the second review's energy proof, a passivity acceptance
 test in the fit, a test with damped beams under LTS, then the full nonlinear model without LTS
