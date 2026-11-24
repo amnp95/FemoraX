@@ -911,8 +911,9 @@ in 22 of 28 runs with fine yielding: an element can unload inside the step).
 **Ideas put to the user (2026-11-25), none decided:** (1) the structure implicit and the soil
 explicit at the soil's step, tied by the same paper's multiplier (explicit-implicit is its
 subject; no interface dissipation at equal steps; yielding beams by the verified implicit path;
-cost of the structure's solve per step unknown; fits the small direct solver): the one we would
-prototype first (1D), then a plan for approval (architectural); (2) opt-in mass scaling of a few
+cost of the structure's solve per step unknown): **REJECTED by the user (2026-11-25: "do not
+check implicit-explicit idea i don't like it"); not to be prototyped or proposed again unless the
+user raises it**; (2) opt-in mass scaling of a few
 stiff elements, reported; (3) the explicit-explicit two-part method above. Until then: nonlinear
 models run at the smallest step; the solver refuses yielding materials under LTS.
 Committed this node: LTS timings (`415cae4`), linear beams with state under LTS and the fix of the
