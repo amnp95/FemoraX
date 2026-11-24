@@ -663,11 +663,24 @@ def convert(tcl: Path) -> dict:
                 # (the file then also holds the nodes no element touches, the floor-mass nodes).
                 k = tok.index("-region")
                 tok = tok[:k] + tok[k + 2:]
+            first = recorder is None
             if tok[3] == "-dT":
-                recorder = (tok[2], float(tok[4]), " ".join(tok[5:]))
+                new = (tok[2], float(tok[4]), " ".join(tok[5:]))
             else:  # no interval: every committed step (Femora's static recorders)
-                recorder = (tok[2], None, " ".join(tok[3:]))
-            process.append(("recorder", {"name": "vtkhdf"}, {}))
+                new = (tok[2], None, " ".join(tok[3:]))
+            if first:
+                recorder = new
+                process.append(("recorder", {"name": "vtkhdf"}, {}))
+            else:
+                # Several VTKHDF recorders (Femora's borehole, foundation and building files): one
+                # whole-mesh file here with every response any of them asks for, at the first's
+                # interval, started where the first one starts.
+                if new[1] != recorder[1]:
+                    raise Unsupported(s + "  (a second VTKHDF recorder with another interval)")
+                merged = recorder[2].split() + [r for r in new[2].split() if r not in recorder[2].split()]
+                recorder = (recorder[0], recorder[1], " ".join(merged))
+                print("tcl_to_femorax: a further VTKHDF recorder is merged into one whole-mesh file "
+                      f"(responses: {recorder[2]})", file=sys.stderr)
         elif head == "updateMaterialStage":
             mat, stage = int(tok[2]), int(tok[4])
             if process and process[-1][0] == "update_material_stage" and process[-1][1]["stage"] == stage:

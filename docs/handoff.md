@@ -825,6 +825,35 @@ lagged damping, stiffness damping, Uniform damping, material state, multilevel. 
 
 ### State after the Vista gh node of 2026-11-24
 
+**FIRST FULL SSI RUN (2026-11-26, Vista gh, H200): the five-storey building on its mat in the
+nonlinear Site 2 basin: 6 min 54 s.** The user chose the SW4-verified basin over the Hercules
+input. No official example has both, so the model is COMPOSED (the script kept at
+`/work/08189/amnp95/femorax_logs/ssi_site2_five_story_mat_script_20261126.py`; run folder
+`/scratch/08189/amnp95/femorax_runs/ssi_site2_five_story_mat/`, purged in time): Femora's
+Hercules example (building, mat, 721 embedded-node ties, rigid diaphragms, absorber, dampings,
+stages) with the soil layers of `examples/domain_reduction_method/basin.py` and the one-frame
+Site 2 DRM file (`/work/08189/amnp95/femorax_data/drm_one_frame/DRMmotions.zip`, unpacked to
+`/scratch/08189/amnp95/drm_inputs/one_frame/Site2_DRMinput_1km/OpenSeesDRMinput.h5drm`; identity
+transformation), 27.4 s. The two examples share the box (128 x 128 x 48 m, 4 m grid), the basin's
+shape and its PressureIndependMultiYield material. Exported by Femora (8 s), converted
+(`--explicit 5e-5 --responses "disp accel"`), `femorax check`: valid, every component supported.
+52,060 nodes, 47,224 elements, 135,294 equations. Log:
+`/work/08189/amnp95/femorax_logs/ssi_site2_five_story_mat_h200_20261126.log`:
+- gravity_elastic: 10 LoadControl steps, 1.1 Newton and 3,066 GMRES + Jacobi iterations per step;
+  gravity_reequilibrate: 10 steps, 2.1 Newton and 4,014 iterations per step; the two together
+  about 70 s (static stages are where a better preconditioner would pay);
+- earthquake_response: ExplicitDifference, 548,000 steps of 5e-5 s in 341 s: 0.623 ms per step;
+  **the stable step is 2.12e-4 s**, 4.2 times the example's 5e-5 (OpenSees' penalty ties are
+  exact ties here), so the same model could take about 137,000 steps;
+- 413.97 s in all (wall 6:54), 1,370 records (whole mesh, displacement and acceleration, single
+  precision, 1.7 GB); device memory estimate 0.55 GB; kernel `team_gather_ept2_cached` (tuned).
+- Sanity only (no OpenSees comparison of this model exists): every value finite; peak displacement
+  0.12-0.19 m and a final offset of about 0.10 / 0.07 / 0.035 m shared by the roof, the mat and
+  the ground surface (the record's static offset); roof peak acceleration 2.4 / 5.2 / 4.3 m/s^2.
+The user's OpenSees run of the Hercules case: 32 hours on 88 ranks (their figure; another input
+and 35 s, so not the same run). The converter gained `-lumped` on bricks and merges several
+VTKHDF recorders into one whole-mesh file.
+
 **The Hercules SSI example (the user, 2026-11-26: OpenSees takes 32 hours on it; how long does
 FemoraX take?).** Femora's `examples/soil_structure_interaction/high_fidelity_ssi_basin_hercules.py`
 (the clone moved to origin/main 97a5dc91 at the user's request): a 128 x 128 x 48 m box on a 4 m
