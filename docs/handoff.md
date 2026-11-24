@@ -825,6 +825,18 @@ lagged damping, stiffness damping, Uniform damping, material state, multilevel. 
 
 ### State after the Vista gh node of 2026-11-24
 
+**DECISION (the user, 2026-11-26): FemoraX runs models at the smallest stable step; local time
+stepping is not pursued further for now.** Reasons: no LTS method is ready for yielding materials
+(the two-part coupling of Gravouil & Combescure worked in 1D prototypes only), and any LTS gives
+the soil only its own step's accuracy (undamped long runs 7-34 % off where a small-step run is
+1-4 % off; below 1 % with 5 % damping). The committed LTS (elastic materials, Uniform or mass
+damping, beams; 2.4-7.9x on the test columns) stays as a developer option, off by default; the
+plan for the two-part method in the solver is NOT approved and not to be started. The notes below
+are the record of the study. Next work: the agreed order before this study: the full nonlinear
+model at the smallest step for a profile, then kernel optimization; the small open items
+(passivity acceptance test of the fit, the fit's slow refusal, re-reading the second review's
+proof) only if they matter to something else.
+
 **Nonlinear materials under LTS: an idea, written down, not verified** (`/work/08189/amnp95/
 femorax_logs/lts_nonlinear_argument_20261124.md`; a third review was started at the end of the node,
 its files would be `lts_review_20261124/r3_*`). The scheme of the Uniform damping commit, with any

@@ -2590,10 +2590,19 @@ oscillator). Under LTS, on the 1D test:
   the estimate: the rest is the substeps' work on every equation (the vector updates and the
   gather), the first optimization candidate (docs/design.md step 5). These are favourable cases
   (step ratios of 8 and 16, a small stiff block); the user's basin has a ratio of about 4.
-Next: an acceptance test of passivity in the fit, ExplicitDifference's lagged damping, stiffness
-damping, Rayleigh with Uniform, beams with damped sections under LTS (a test), material state
-across levels (idea: the elastic stiffness in the substeps, the material updated once per coarse
-step; no theory), the multilevel scheme.
+**Decided with the user (2026-11-26): LTS stops here; models run at the smallest stable step.**
+For yielding materials no scheme is ready (a 1D study, docs/handoff.md: the scheme above is
+inaccurate when fine elements yield, since the material sees the smoothed u~; nodal subcycling
+has unstable steps; the element-partition coupling of Gravouil & Combescure 2001 with a multiplier
+on the interface velocity was stable and accurate in 1D, with a small interface dissipation, but
+is not in the solver), and every LTS gives the coarse part only its own step's accuracy: in
+undamped runs of 10,000 coarse steps both LTS methods were 7-34 % from a reference where the
+global scheme at the fine step was 1-4 % (below 1 % with 5 % damping). With a step ratio of
+about 4 in the user's basin the possible gain did not justify it. What is committed stays as a
+developer option (`RunOptions::local_time_stepping`, off by default). Not done and not planned:
+the passivity acceptance test in the fit, ExplicitDifference's lagged damping, stiffness damping,
+Rayleigh with Uniform, material state across levels, the multilevel scheme, the GPU launch
+strategy, the schema option.
 (6) The schema option. Multi-GPU later: partitions weighted by each element's substeps
 (Rietmann et al., IPDPS 2015), the fine halo exchanged at every substep. Before the beams
 (milestone 3), which are its first real use (decided with the user, 2026-11-19).
