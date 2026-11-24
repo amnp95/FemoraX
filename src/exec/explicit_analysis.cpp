@@ -300,13 +300,16 @@ void lts_substep(bool first, double a1, double a2, double c, const Vec& f, const
       });
 }
 
-// CentralDifference after the LTS substeps: u(n+1) = -u(n-1) + 2 z_p (no damping), then the
-// velocity and acceleration as cd_solve.
+// CentralDifference after the LTS substeps, with mass damping in this coarse update only
+// (docs/design.md, "Local time stepping", step 4; compile::lts_step_outer_damping):
+// (1 + d) u(n+1) = 2 z_p - (1 - d) u(n-1), d = dt/2 C/M per equation (C = alphaM M, diagonal);
+// without damping u(n+1) = -u(n-1) + 2 z_p. Then the velocity and acceleration as cd_solve.
 void cd_lts_finish(const Vec& z, const Vec& un, const Vec& u, const Vec& um, const Vec& v_rec, const Vec& a,
-                   double c2, double dt, Index neq) {
+                   const Vec& m, const Vec& cm, double c2, double dt, Index neq) {
   Kokkos::parallel_for(
       "cd_lts_finish", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, neq), KOKKOS_LAMBDA(const Index q) {
-        const double U = -um(q) + 2.0 * z(q);
+        const double d = 0.5 * dt * cm(q) / m(q);
+        const double U = d == 0.0 ? -um(q) + 2.0 * z(q) : (2.0 * z(q) - (1.0 - d) * um(q)) / (1.0 + d);
         double Udot = U * 3.0;
         Udot += un(q) * -4.0;
         Udot += um(q);
@@ -604,9 +607,15 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
         if (force.has_state())
           throw io::ModelError("stage \"" + an->name + "\": local time stepping does not support materials with state "
                                "or Uniform damping yet");
-        for (const auto& rr : model.rayleigh)
-          if (rr.alphaM != 0.0 || rr.betaK != 0.0 || rr.betaKinit != 0.0 || rr.betaKcomm != 0.0)
-            throw io::ModelError("stage \"" + an->name + "\": local time stepping does not support Rayleigh damping yet");
+        // Mass damping with CentralDifference only so far (the coarse update's diagonal factors).
+        for (const auto& rr : model.rayleigh) {
+          if (rr.betaK != 0.0 || rr.betaKinit != 0.0 || rr.betaKcomm != 0.0)
+            throw io::ModelError("stage \"" + an->name +
+                                 "\": local time stepping does not support Rayleigh stiffness damping yet");
+          if (rr.alphaM != 0.0 && ed)
+            throw io::ModelError("stage \"" + an->name + "\": local time stepping supports mass damping with "
+                                 "CentralDifference only so far (not ExplicitDifference)");
+        }
         const compile::LtsLevels lv = compile::assign_lts_levels(c, force.element_critical_dts(scheme), an->dt, opt.lts);
         if (lv.too_fine > 0) {
           char msg[256];
@@ -702,9 +711,11 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
           ed_lts_finish(z, un, u, v_elem, a, v_rec, dt, n);
         } else if (lts) {
           motions.evaluate(time);
-          cd_garbage_velocity(v_elem, um, c2, n);
+          // The substeps are undamped (the damping acts in the coarse update): no velocity for
+          // the elements' and the nodal masses' damping forces.
+          Kokkos::deep_copy(v_elem, 0.0);
           lts_substeps(time);
-          cd_lts_finish(z, un, u, um, v_rec, a, c2, dt, n);
+          cd_lts_finish(z, un, u, um, v_rec, a, m, cm, c2, dt, n);
           time += dt;
         } else if (ed) {
           ed_predict(u, v_elem, a, dt, n);

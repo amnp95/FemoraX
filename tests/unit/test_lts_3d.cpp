@@ -406,6 +406,57 @@ TEST(Lts3D, TimeLoopMatchesTheHostReference) {
 
 }
 
+// Mass damping (Rayleigh's alphaM) with local time stepping, CentralDifference: the run equals
+// the host reference lts_step_outer_damping (the damping in the coarse update, the stabilized
+// substeps undamped); the damping matters (the damped run differs from the undamped one); with
+// ExplicitDifference and with stiffness damping the stage is refused.
+TEST(Lts3D, MassDampingMatchesTheHostReference) {
+  Column s = make_column(256.0, femorax::compile::Renumbering::Off);
+  ASSERT_GE(s.levels.levels, 2);
+  const int steps = 200;
+  const double alpha = 6.0;
+  const auto undamped = run(s, femorax::io::Integrator::CentralDifference, s.dt, steps, true);
+  femorax::io::RayleighRegion r;
+  r.id = "all";
+  r.alphaM = alpha;
+  for (const auto& g : s.model.elements) r.elements.insert(r.elements.end(), g.tags.begin(), g.tags.end());
+  s.model.rayleigh.push_back(r);
+  femorax::exec::RunReport rep;
+  const auto cd = run(s, femorax::io::Integrator::CentralDifference, s.dt, steps, true, &rep);
+  ASSERT_EQ(rep.stages.at(0).lts_substeps, s.p);
+
+  femorax::exec::InternalForce force(s.c, femorax::exec::GeometryCache::Off);
+  force.fill(0.0, 0.0);
+  force.compute(femorax::exec::ForceSettings{});
+  const auto hf = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), force.f);
+  const auto n = s.m.size();
+  auto apply = [&](const std::vector<double>& x, std::vector<double>& y) {
+    y = s.ref.multiply(s.ref.K, x);
+    for (std::size_t i = 0; i < n; ++i) y[i] = (y[i] + 0.5 * hf(i)) / s.m[i];
+  };
+  const auto c = femorax::compile::lts_coefficients(s.p, 0.05);
+  const std::vector<double> damp(n, alpha);
+  std::vector<double> a(n, 0.0), b(n, 0.0), next;
+  double peak = 0.0, err = 0.0, effect = 0.0;
+  for (int k = 0; k < steps; ++k) {
+    femorax::compile::lts_step_outer_damping(c, s.dt, s.fine, apply, damp, a, b, next);
+    a.swap(b);
+    b.swap(next);
+    peak = std::max(peak, max_abs(b));
+    err = std::max(err, max_diff(b, cd[static_cast<std::size_t>(k)]));
+    effect = std::max(effect, max_diff(cd[static_cast<std::size_t>(k)], undamped[static_cast<std::size_t>(k)]));
+  }
+  std::printf("[ CentralDifference with LTS and mass damping (alphaM = %g) against the host reference: %.2e of the "
+              "peak %.3e; the damping changes the run by %.2e of it ]\n",
+              alpha, err / peak, peak, effect / peak);
+  EXPECT_LE(err, 1e-10 * peak);
+  EXPECT_GT(effect, 1e-3 * peak);
+
+  EXPECT_THROW(run(s, femorax::io::Integrator::ExplicitDifference, s.dt, 2, true), femorax::io::ModelError);
+  s.model.rayleigh[0].betaK = 1e-5;
+  EXPECT_THROW(run(s, femorax::io::Integrator::CentralDifference, s.dt, 2, true), femorax::io::ModelError);
+}
+
 // Accuracy in the time loop: with the inclusion 16 times stiffer the global run at the soil's
 // step is still stable in the assembled model (allowed past the element check here), so LTS
 // must be as accurate as it, both measured against a global run at a 64 times smaller step.

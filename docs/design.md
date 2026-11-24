@@ -2499,10 +2499,23 @@ launches captured in a Kokkos Graph, as SeisSol captures CUDA/HIP graphs; measur
   leapfrog / Crank-Nicolson energy argument with the M-symmetric A^{p,nu}). This is FemoraX's
   CentralDifference with alphaM applied to the LTS step, so the device change is the coarse
   update's diagonal factors only.
-Next: this variant in `run_model`'s CentralDifference LTS path (alphaM on element and nodal
-masses, the mass blocks refused as today), against the host reference and a global small-step
-run; then ExplicitDifference's lagged damping, stiffness damping and Uniform damping (no
-published scheme: the same sequence of prototype, stability sweep, energy, reference run).
+**Step 4, mass damping in the time loop (2026-11-23, Lonestar6, CPU; the H200: 2026-11-24, Vista gh).**
+The outer-damping variant in `run_model`'s CentralDifference LTS path: the substeps run
+without a velocity (so the elements' and the nodal masses' alphaM forces vanish there) and the
+coarse update is `(1 + d) u(n+1) = 2 z_p - (1 - d) u(n-1)`, `d = dt/2 C/M` per equation from
+the assembled alphaM M (`cd_lts_finish`; without damping the same bits as before). An LTS
+stage now takes Rayleigh's alphaM with CentralDifference; it refuses alphaM with
+ExplicitDifference (its lagged damping has no scheme yet), Rayleigh stiffness damping, Uniform
+damping, material state, element loads and mass blocks, each with a message.
+`Lts3D.MassDampingMatchesTheHostReference`: the column with the 256 times stiffer inclusion (5
+levels, 16 substeps), alphaM = 6: the run within 5.6e-13 of the host reference
+`lts_step_outer_damping` over 200 steps, the damping changing the response by 22 % of the peak.
+The stabilization value: on a coarse 1D mesh (h_c = 0.1) nu = 0.01 leaves 4 of 125 steps in
+dt / h_c = 0.4-0.9 unstable, with or without damping (none on h_c = 0.05); nu = 0.05, the solver's
+default (`RunOptions::lts_nu`), leaves none, and the sweep of `test_lts_damped` runs at it.
+Next: ExplicitDifference's lagged damping, stiffness damping and Uniform damping (no published
+scheme: the same sequence of prototype, stability sweep, energy, reference run), material state
+across levels, the multilevel scheme.
 (6) The schema option. Multi-GPU later: partitions weighted by each element's substeps
 (Rietmann et al., IPDPS 2015), the fine halo exchanged at every substep. Before the beams
 (milestone 3), which are its first real use (decided with the user, 2026-11-19).

@@ -818,7 +818,36 @@ complete on CPUs; owed: the H200 check of everything since `6829116`.
 docs/design.md, "Local time stepping", step 4: the published LTS-LFCN2 keeps the unstabilized
 scheme's unstable steps; FemoraX's variant (the damping in the coarse update only, the
 stabilized substeps unchanged) is second order, as accurate, stable over the whole sweep and
-costs nothing extra (`test_lts_damped`, 1D). Next: put it in the CentralDifference LTS path of
-`src/exec/explicit_analysis.cpp` (the coarse update's diagonal factors), test against the host
-reference; full check and the H200 for that step. The paper's PDF is not in the repository
+costs nothing extra (`test_lts_damped`, 1D). Done the same day in the CentralDifference LTS path
+(`Lts3D.MassDampingMatchesTheHostReference`, 5.6e-13). Next for LTS: ExplicitDifference's
+lagged damping, stiffness damping, Uniform damping, material state, multilevel. The paper's PDF is not in the repository
 (arXiv:1205.0654).
+
+### State after the Vista gh node of 2026-11-24
+
+Committed: mass damping in the CentralDifference LTS path, and the cheaper stability sweeps of
+`test_lts_damped` (h_c = 0.1, 150 and 125 samples, seconds in every preset). The full check ran on
+a gh node (H200 included: everything since `6829116`, i.e. the fiber class 256, nodal and element
+loads, damped sections, member output, the LTS change). It found two test problems, no solver
+problem: (1) on h_c = 0.1 the stabilization nu = 0.01 leaves 4 of 125 steps unstable even without
+damping (none on h_c = 0.05), so the outer-damping sweep now runs at the solver's nu = 0.05;
+(2) `BeamKernels.UniformDampingOnBeamsAndBraces` compared a damped and an undamped static force bit
+for bit, which holds on hosts only (two kernels on the H200: 3.5e-16), now a tolerance on devices.
+After the fixes the affected tests passed in all four presets.
+
+**Uniform damping under LTS: prototypes only, outside the repository** (`/work/08189/amnp95/
+femorax_logs/`: `lts_uniform_derivation_20261124.md` and four `lts_uniform_*prototype*.cpp`; an
+independent review in `lts_review_20261124/`). Findings on the 1D bar: evaluating the damped
+elements as they are in every substep is unstable; applying the LTS polynomial of the unrelaxed
+operator to the whole force with the filters driven by the plain strain is stable except when
+damped coarse elements touch undamped fine ones (radius 1.0003-1.0014, p >= 3); driving the filters
+with the strain of u~ = Q* u (the adjoint of the force's polynomial, a side recursion of the
+substeps, no extra products) gave no unstable step in 192 configurations x 80 steps and second
+order, at the cost of two polynomial passes over the elements touching fine DOFs. Not proven; not
+in 3D; nothing in the solver. Agreed with the user (2026-11-24): finish this piece (review, 3D
+column, elastic beams), then run the full nonlinear model without LTS for a profile and optimize
+kernels first; nonlinear materials under LTS (idea: the elastic stiffness in the substeps, the
+material updated once per coarse step) only if the profile asks for it. No Lean proof.
+The literature search on LTS with damping: `/work/08189/amnp95/femorax_logs/
+lts_damping_literature.md` (to be summarized in `docs/research/time_step_remedies/`); the papers
+are in `/work/08189/amnp95/femorax_papers/` (never in the repository).
