@@ -16,7 +16,7 @@ several partitions are kept once (their coordinates must agree). Recognised:
              refPress pressDependCoe noYieldSurf             (Femora's 10 values, no pairs)
   nDMaterial ElasticIsotropic tag E nu rho
   node tag x y z -ndf 3 (or -ndf 6: beam nodes)
-  element stdBrick tag n1 .. n8 mat b1 b2 b3
+  element stdBrick tag n1 .. n8 mat b1 b2 b3 [-lumped]
   section Elastic tag E A Iz Iy G J                                  (schema 1.1)
   uniaxialMaterial Elastic tag E [eta [Eneg]] | Steel01 tag fy E0 b [a1 a2 a3 a4]
                    | Concrete02 tag fc epsc0 fcu epscu [rat ft Ets]   (schema 1.4)
@@ -514,10 +514,12 @@ def convert(tcl: Path) -> dict:
                 if float(v) != 0.0:
                     masses.append((int(tok[1]), d, float(v)))
         elif head == "element":
-            if tok[1] != "stdBrick" or len(tok) != 15:
+            # `-lumped` (Femora's brick option `lumped=True`): the group's mass type.
+            lumped = len(tok) == 16 and tok[15] == "-lumped"
+            if tok[1] != "stdBrick" or not (len(tok) == 15 or lumped):
                 raise Unsupported(s)
             elements.append((int(tok[2]), [int(x) for x in tok[3:11]], int(tok[11]),
-                             (float(tok[12]), float(tok[13]), float(tok[14]))))
+                             (float(tok[12]), float(tok[13]), float(tok[14]), 1.0 if lumped else 0.0)))
         elif head == "equalDOF":
             ties.append((int(tok[1]), int(tok[2]), [int(x) for x in tok[3:]]))
         elif head == "fix":
@@ -752,8 +754,8 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
     for gi, (mat, b) in enumerate(keys):
         els = [(e, c) for (e, c, mm, bb) in m["elements"] if (mm, bb) == (mat, b)]
         groups[f"{gi:06d}"] = w.node(
-            attrs={"type": "stdBrick", "material": w.i32(mat), "body_force": w.f64(list(b)),
-                   "lumped": w.u8(explicit_dt is not None)},
+            attrs={"type": "stdBrick", "material": w.i32(mat), "body_force": w.f64(list(b[:3])),
+                   "lumped": w.u8(explicit_dt is not None or b[3] != 0.0)},
             data={"tags": w.i32([e for e, _ in els]), "connectivity": w.i32([c for _, c in els])})
     fix_node, fix_dof = [], []
     fixed = set()

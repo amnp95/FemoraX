@@ -825,6 +825,26 @@ lagged damping, stiffness damping, Uniform damping, material state, multilevel. 
 
 ### State after the Vista gh node of 2026-11-24
 
+**The Hercules SSI example (the user, 2026-11-26: OpenSees takes 32 hours on it; how long does
+FemoraX take?).** Femora's `examples/soil_structure_interaction/high_fidelity_ssi_basin_hercules.py`
+(the clone moved to origin/main 97a5dc91 at the user's request): a 128 x 128 x 48 m box on a 4 m
+grid with a PressureIndependMultiYield basin, an 8-layer Rayleigh absorber, a concrete mat tied to
+the soil and the five-storey braced frame tied to the mat by ASDEmbeddedNodeElement (721 ties),
+rigid diaphragms, Uniform damping on the building, frequency Rayleigh in the soil, H5DRM
+(`Hercules_V2_DRM_Box_<site>.h5drm`), two static gravity stages, then ExplicitDifference at
+5e-5 s to 35 s (700,000 steps), 88 OpenSeesMP ranks. A dry run on Vista (scratch:
+`/scratch/08189/amnp95/femorax_runs/hercules_dryrun/`: a copy of the script with the DRM file's
+checks skipped, site 0, plastic basin, five storeys, mat): Femora exports it in 30 s (52,060
+nodes, 47,950 cells: 46,984 stdBrick, 200 dispBeamColumn, 40 trussSection); the converter turns
+it into a model file (after one fix: `element stdBrick ... -lumped`); `femorax check` stops only
+at the missing DRM file. NOT RUN YET: the Hercules DRM files are on Stampede3's scratch
+(`/scratch/08189/amnp95/drm_inputs/h5drm/`); the user is asked to copy one to Vista. To watch
+when it runs: FemoraX reads the DRM file in one frame and turns stations and motions alike
+(OpenSees flips the z motion and does not turn the horizontals: docs/deviations.md), so with the
+example's transform the motions will differ from OpenSees' unless the file is prepared for it;
+the exact ties replace the penalty K = 1e6 (the stable step may differ); the absorber's betaK
+sets the explicit step.
+
 **DECISION (the user, 2026-11-26): FemoraX runs models at the smallest stable step; local time
 stepping is not pursued further for now.** Reasons: no LTS method is ready for yielding materials
 (the two-part coupling of Gravouil & Combescure worked in 1D prototypes only), and any LTS gives
