@@ -117,7 +117,20 @@ struct DispBeam3d {
     double rhoA = 0.0;                     // translational mass per length
     double rot[3] = {0.0, 0.0, 0.0};      // rotary inertia per length about local x, y, z
     int cMass = 0;                         // 1: the consistent mass (implicit stages only)
+    beam3d::BeamLoad3d load;               // element loads (eleLoad); none by default
   };
+
+  // The element loads at this step: the fixed-end forces added to q and the reactions p0
+  // (DispBeamColumn3d::getResistingForce: q += q0, then getGlobalResistingForce(q, p0)).
+  FEMORAX_HD static void add_loads(const Params& p, const StepContext& step, double L, double q[6], double p0[5]) {
+    for (int k = 0; k < 5; ++k) p0[k] = 0.0;
+    const double f = beam3d::load_factor(p.load, step);
+    if (f == 0.0) return;
+    double q0[5];
+    beam3d::fixed_end_forces(p.load, f, L, q0);
+    for (int k = 0; k < 5; ++k) q[k] += q0[k];
+    beam3d::load_reactions(p.load, f, L, p0);
+  }
 
   // The section deformations of the basic deformations v at natural coordinate xi
   // (DispBeamColumn3d::update).
@@ -265,7 +278,8 @@ struct DispBeam3d {
           section_update<Sec>(damp.step, ctx, work, p.mat, committed.point(i), trial.point(i), e, s, ks);
         },
         q, (WantK || stiff_damping) ? kb : nullptr);
-    const double p0[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+    double p0[5];
+    add_loads(p, damp.step, g.L, q, p0);
     crd_transf_3d_global_force(p.transf, g, ue, q, p0, fe);
     if (stiff_damping || damp.alphaM != 0.0) add_damping_force(p, damp, g, xe, ve, committed, q, kb, fe);
     if constexpr (WantK) crd_transf_3d_global_stiff(p.transf, g, kb, q, true, Ke);
@@ -286,22 +300,26 @@ struct DispBeam3d {
         },
         q, nullptr);
   }
+  // step: the load factors of the element loads (none without it).
   FEMORAX_HD static void recorded_force(const Params& p, const double (*xe)[NDM], const double* ue,
-                                        PointArray<const double> committed, double out[12]) {
+                                        PointArray<const double> committed, double out[12],
+                                        const StepContext& step = StepContext{}) {
     CrdTransf3dGeometry g;
     geometry(p, xe, g);
-    double q[6];
+    double q[6], p0[5];
     recorded_basic_force(p, g, ue, committed, q);
-    const double p0[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+    add_loads(p, step, g.L, q, p0);
     crd_transf_3d_global_force(p.transf, g, ue, q, p0, out);
   }
   FEMORAX_HD static void recorded_local_force(const Params& p, const double (*xe)[NDM], const double* ue,
-                                              PointArray<const double> committed, double out[12]) {
+                                              PointArray<const double> committed, double out[12],
+                                              const StepContext& step = StepContext{}) {
     CrdTransf3dGeometry g;
     geometry(p, xe, g);
-    double q[6];
+    double q[6], p0[5];
     recorded_basic_force(p, g, ue, committed, q);
-    beam3d::local_force(q, g.L, out);
+    add_loads(p, step, g.L, q, p0);
+    beam3d::local_force(q, g.L, p0, out);
   }
 
   // The undamped force and tangent (no velocities).

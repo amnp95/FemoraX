@@ -279,14 +279,91 @@ FEMORAX_HD inline double max_omega_sq(const P& p, const CrdTransf3dGeometry& g, 
   return max_eigenvalue_symmetric(A);
 }
 
+// Element loads on a beam (docs/design.md, "Element loads on beams"; OpenSees 955ceb0,
+// Beam3dUniformLoad and Beam3dPointLoad as DispBeamColumn3d::addLoad and
+// ForceBeamColumn3d::computeReactions / computeSectionForces use them): a uniform load per
+// length in the local y, z and x axes and one point load (Py, Pz, N along x) at aOverL of the
+// length from node i, both times the load factor of the pattern slot (StepContext::load).
+struct BeamLoad3d {
+  double w[3] = {0.0, 0.0, 0.0};      // wy, wz, wx
+  double point[3] = {0.0, 0.0, 0.0};  // Py, Pz, N
+  double aOverL = 0.0;
+  int slot = -1;                      // the pattern's load-factor slot; -1: no load
+};
+FEMORAX_HD inline double load_factor(const BeamLoad3d& l, const StepContext& step) {
+  return l.slot >= 0 && l.slot < kLoadSlots ? step.load[l.slot] : 0.0;
+}
+// The reactions in the basic system, p0 (computeReactions / addLoad).
+FEMORAX_HD inline void load_reactions(const BeamLoad3d& l, double loadFactor, double L, double p0[5]) {
+  for (int k = 0; k < 5; ++k) p0[k] = 0.0;
+  {
+    const double wy = l.w[0] * loadFactor, wz = l.w[1] * loadFactor, wx = l.w[2] * loadFactor;
+    double V = 0.5 * wy * L;
+    p0[0] -= wx * L;
+    p0[1] -= V;
+    p0[2] -= V;
+    V = 0.5 * wz * L;
+    p0[3] -= V;
+    p0[4] -= V;
+  }
+  {
+    const double Py = l.point[0] * loadFactor, Pz = l.point[1] * loadFactor, N = l.point[2] * loadFactor;
+    const double aOverL = l.aOverL;
+    double V1 = Py * (1.0 - aOverL);
+    double V2 = Py * aOverL;
+    p0[0] -= N;
+    p0[1] -= V1;
+    p0[2] -= V2;
+    V1 = Pz * (1.0 - aOverL);
+    V2 = Pz * aOverL;
+    p0[3] -= V1;
+    p0[4] -= V2;
+  }
+}
+// The fixed-end forces in the basic system, q0 (DispBeamColumn3d::addLoad).
+FEMORAX_HD inline void fixed_end_forces(const BeamLoad3d& l, double loadFactor, double L, double q0[5]) {
+  for (int k = 0; k < 5; ++k) q0[k] = 0.0;
+  {
+    const double wy = l.w[0] * loadFactor, wz = l.w[1] * loadFactor, wx = l.w[2] * loadFactor;
+    const double Vy = 0.5 * wy * L;
+    const double Mz = Vy * L / 6.0;  // wy*L*L/12
+    const double Vz = 0.5 * wz * L;
+    const double My = Vz * L / 6.0;  // wz*L*L/12
+    const double P = wx * L;
+    q0[0] -= 0.5 * P;
+    q0[1] -= Mz;
+    q0[2] += Mz;
+    q0[3] += My;
+    q0[4] -= My;
+  }
+  {
+    const double Py = l.point[0] * loadFactor, Pz = l.point[1] * loadFactor, N = l.point[2] * loadFactor;
+    const double aOverL = l.aOverL;
+    const double a = aOverL * L;
+    const double b = L - a;
+    const double L2 = 1.0 / (L * L);
+    const double a2 = a * a;
+    const double b2 = b * b;
+    q0[0] -= N * aOverL;
+    double M1 = -a * b2 * Py * L2;
+    double M2 = a2 * b * Py * L2;
+    q0[1] += M1;
+    q0[2] += M2;
+    M1 = -a * b2 * Pz * L2;
+    M2 = a2 * b * Pz * L2;
+    q0[3] -= M1;
+    q0[4] -= M2;
+  }
+}
+
 // What a recorder reads from a beam (docs/design.md, "Beam output for recorders"; OpenSees
 // 955ceb0, DispBeamColumn3d / ForceBeamColumn3d::getResponse, "localForce"): the end forces in
 // the member's local axes from the basic forces q (N, Mz at i and j, My at i and j, T) and the
-// initial length L: node i then node j, each N, Vy, Vz, T, My, Mz. No element loads yet (p0 = 0).
-FEMORAX_HD inline void local_force(const double q[6], double L, double out[12]) {
+// initial length L: node i then node j, each N, Vy, Vz, T, My, Mz; p0: the element loads' reactions (zeros without loads).
+FEMORAX_HD inline void local_force(const double q[6], double L, const double p0[5], double out[12]) {
   const double N = q[0];
   out[6] = N;
-  out[0] = -N;
+  out[0] = -N + p0[0];
   const double T = q[5];
   out[9] = T;
   out[3] = -T;
@@ -294,15 +371,15 @@ FEMORAX_HD inline void local_force(const double q[6], double L, double out[12]) 
   out[5] = M1;
   out[11] = M2;
   double V = (M1 + M2) / L;
-  out[1] = V;
-  out[7] = -V;
+  out[1] = V + p0[1];
+  out[7] = -V + p0[2];
   M1 = q[3];
   M2 = q[4];
   out[4] = M1;
   out[10] = M2;
   V = (M1 + M2) / L;
-  out[2] = -V;
-  out[8] = V;
+  out[2] = -V + p0[3];
+  out[8] = V + p0[4];
 }
 
 }  // namespace femorax::beam3d

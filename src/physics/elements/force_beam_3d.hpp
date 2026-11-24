@@ -147,7 +147,63 @@ struct ForceBeam3d {
     int cMass = 0;
     int maxIters = 10;    // -iter maxIters tol (Femora's defaults)
     double tol = 1.0e-12;
+    beam3d::BeamLoad3d load;  // element loads (eleLoad); none by default
   };
+
+  // The section forces of the element loads at x = xL L, added to Ss
+  // (ForceBeamColumn3d::computeSectionForces: s = b Se + sp).
+  FEMORAX_HD static void add_load_section_forces(const beam3d::BeamLoad3d& l, double loadFactor, double xL, double L,
+                                                 double sp[ORDER]) {
+    const double x = xL * L;
+    {
+      const double wy = l.w[0] * loadFactor, wz = l.w[1] * loadFactor, wa = l.w[2] * loadFactor;
+      for (int ii = 0; ii < ORDER; ii++) {
+        switch (Sec::code(ii)) {
+          case SectionResponse::P: sp[ii] += wa * (L - x); break;
+          case SectionResponse::MZ: sp[ii] += wy * 0.5 * x * (x - L); break;
+          case SectionResponse::VY: sp[ii] += wy * (x - 0.5 * L); break;
+          case SectionResponse::MY: sp[ii] += wz * 0.5 * x * (L - x); break;
+          case SectionResponse::VZ: sp[ii] += wz * (0.5 * L - x); break;
+          default: break;
+        }
+      }
+    }
+    {
+      const double Py = l.point[0] * loadFactor, Pz = l.point[1] * loadFactor, N = l.point[2] * loadFactor;
+      const double aOverL = l.aOverL;
+      const double a = aOverL * L;
+      const double Vy1 = Py * (1.0 - aOverL);
+      const double Vy2 = Py * aOverL;
+      const double Vz1 = Pz * (1.0 - aOverL);
+      const double Vz2 = Pz * aOverL;
+      for (int ii = 0; ii < ORDER; ii++) {
+        if (x <= a) {
+          switch (Sec::code(ii)) {
+            case SectionResponse::P: sp[ii] += N; break;
+            case SectionResponse::MZ: sp[ii] -= x * Vy1; break;
+            case SectionResponse::VY: sp[ii] -= Vy1; break;
+            case SectionResponse::MY: sp[ii] += x * Vz1; break;
+            case SectionResponse::VZ: sp[ii] += Vz1; break;
+            default: break;
+          }
+        } else {
+          switch (Sec::code(ii)) {
+            case SectionResponse::MZ: sp[ii] -= (L - x) * Vy2; break;
+            case SectionResponse::VY: sp[ii] += Vy2; break;
+            case SectionResponse::MY: sp[ii] += (L - x) * Vz2; break;
+            case SectionResponse::VZ: sp[ii] -= Vz2; break;
+            default: break;
+          }
+        }
+      }
+    }
+  }
+  // The reactions p0 of the element loads at this step (zeros without loads).
+  FEMORAX_HD static void load_reactions(const Params& p, const StepContext& step, double L, double p0[5]) {
+    for (int k = 0; k < 5; ++k) p0[k] = 0.0;
+    const double f = beam3d::load_factor(p.load, step);
+    if (f != 0.0) beam3d::load_reactions(p.load, f, L, p0);
+  }
 
   // The element state, gathered from the points (or written back to them).
   struct State {
@@ -388,6 +444,7 @@ struct ForceBeam3d {
   FEMORAX_HD static bool update(const StepContext& step, const Inner& ctx, double* work, const Params& p, double L,
                                 const double v[NEBD], PointArray<const double> committed, PointArray<double> trial,
                                 State& s) {
+    const double loadFactor = beam3d::load_factor(p.load, step);
     double dv[NEBD], vin[NEBD];
     for (int a = 0; a < NEBD; ++a) {
       dv[a] = v[a] - s.v[a];
@@ -417,6 +474,8 @@ struct ForceBeam3d {
           const double xL = xi[i], wtL = wt[i] * L;
           double Ss[ORDER], dSs[ORDER], dvs[ORDER];
           section_forces(xL, oneOverL, t.Se, Ss);
+          // Add the effects of element loads, if present: s = b*q + sp
+          if (loadFactor != 0.0) add_load_section_forces(p.load, loadFactor, xL, L, Ss);
           for (int a = 0; a < ORDER; ++a) dSs[a] = Ss[a] - t.Ssr[i][a];
           const bool initial = l == 1 || (l == 2 && j == 0);
           for (int a = 0; a < ORDER; ++a) {
@@ -517,7 +576,8 @@ struct ForceBeam3d {
     State s;
     double kvc[NEBD][NEBD];
     trial_state(damp.step, ctx, work, p, g, ue, committed, trial, s, kvc);
-    const double p0[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+    double p0[5];
+    load_reactions(p, damp.step, g.L, p0);
     crd_transf_3d_global_force(p.transf, g, ue, s.Se, p0, fe);
     if (damp.alphaM != 0.0 || damp.betaK != 0.0 || damp.betaKinit != 0.0 || damp.betaKcomm != 0.0) {
       double kv0[NEBD][NEBD];
@@ -532,7 +592,8 @@ struct ForceBeam3d {
   // damping too (the element's equilibrium is on the damped resultants), and the recorder reads
   // the member's own forces as OpenSees: the sections' own resultants at the two end points
   // (Lobatto: xL = 0 and 1), where s = b(xL) Se gives P, -M_i, M_j and T directly.
-  FEMORAX_HD static void recorded_basic_force(const Params& p, PointArray<const double> committed, double q[6]) {
+  FEMORAX_HD static void recorded_basic_force(const Params& p, double L, const StepContext& step,
+                                              PointArray<const double> committed, double q[6]) {
     for (int a = 0; a < NEBD; ++a) q[a] = 0.0;
     if (ev(committed, NEV - 1) == 0.0) return;  // a fresh state: no force yet
     for (int a = 0; a < NEBD; ++a) q[a] = ev(committed, a);
@@ -545,6 +606,16 @@ struct ForceBeam3d {
       }
       section_recorded_resultant<Sec>(p.mat, from(pt0, OFF_SEC), e0, s0);
       section_recorded_resultant<Sec>(p.mat, from(pt1, OFF_SEC), e1, s1);
+      // s = b Se + sp: the element loads' part taken out before reading Se.
+      if (const double f = beam3d::load_factor(p.load, step); f != 0.0) {
+        double sp0[ORDER] = {}, sp1[ORDER] = {};
+        add_load_section_forces(p.load, f, 0.0, L, sp0);
+        add_load_section_forces(p.load, f, 1.0, L, sp1);
+        for (int j = 0; j < ORDER; ++j) {
+          s0[j] -= sp0[j];
+          s1[j] -= sp1[j];
+        }
+      }
       for (int j = 0; j < ORDER; ++j) {
         switch (Sec::code(j)) {
           case SectionResponse::P: q[0] = s0[j]; break;
@@ -555,26 +626,30 @@ struct ForceBeam3d {
         }
       }
     } else {
-      (void)p;
+      (void)p, (void)L, (void)step;
     }
   }
+  // step: the load factors of the element loads (none without it).
   FEMORAX_HD static void recorded_force(const Params& p, const double (*xe)[NDM], const double* ue,
-                                        PointArray<const double> committed, double out[12]) {
+                                        PointArray<const double> committed, double out[12],
+                                        const StepContext& step = StepContext{}) {
     CrdTransf3dGeometry g;
     geometry(p, xe, g);
-    double q[6];
-    recorded_basic_force(p, committed, q);
-    const double p0[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+    double q[6], p0[5];
+    recorded_basic_force(p, g.L, step, committed, q);
+    load_reactions(p, step, g.L, p0);
     crd_transf_3d_global_force(p.transf, g, ue, q, p0, out);
   }
   FEMORAX_HD static void recorded_local_force(const Params& p, const double (*xe)[NDM], const double* ue,
-                                              PointArray<const double> committed, double out[12]) {
+                                              PointArray<const double> committed, double out[12],
+                                              const StepContext& step = StepContext{}) {
     (void)ue;
     CrdTransf3dGeometry g;
     geometry(p, xe, g);
-    double q[6];
-    recorded_basic_force(p, committed, q);
-    beam3d::local_force(q, g.L, out);
+    double q[6], p0[5];
+    recorded_basic_force(p, g.L, step, committed, q);
+    load_reactions(p, step, g.L, p0);
+    beam3d::local_force(q, g.L, p0, out);
   }
 
   // The undamped force and tangent (no velocities).

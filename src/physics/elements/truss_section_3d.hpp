@@ -109,7 +109,8 @@ struct TrussSection3d {
     return force;
   }
   FEMORAX_HD static void recorded_force(const Params& p, const double (*xe)[NDM], const double* ue,
-                                        PointArray<const double> committed, double out[12]) {
+                                        PointArray<const double> committed, double out[12],
+                                        const StepContext& = StepContext{}) {
     for (int i = 0; i < 12; ++i) out[i] = 0.0;
     double L, cosX[3];
     if (!geometry(xe, L, cosX)) return;
@@ -121,7 +122,8 @@ struct TrussSection3d {
     }
   }
   FEMORAX_HD static void recorded_local_force(const Params& p, const double (*xe)[NDM], const double* ue,
-                                              PointArray<const double> committed, double out[12]) {
+                                              PointArray<const double> committed, double out[12],
+                                        const StepContext& = StepContext{}) {
     for (int i = 0; i < 12; ++i) out[i] = 0.0;
     double L, cosX[3];
     if (!geometry(xe, L, cosX)) return;

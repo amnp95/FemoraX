@@ -799,6 +799,7 @@ void launch_member_output(const DevBatch<Elem>& b, int which, const Kokkos::View
   const auto params = b.params;
   const auto sc = b.state[b.current];
   const Index P = b.padded;
+  const StepContext step = b.step;  // the load factors of element loads
   Kokkos::parallel_for(
       "member_output", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(elems.extent(0))),
       KOKKOS_LAMBDA(const Index i) {
@@ -813,8 +814,8 @@ void launch_member_output(const DevBatch<Elem>& b, int which, const Kokkos::View
           for (int d = 0; d < NDM; ++d) xel[a][d] = coords(d * N + n);
         }
         const auto& p = params(param(e)).p;
-        if (which == 2) Elem::recorded_force(p, xel, ue, state_of<Elem>(sc, e, P), vals);
-        else Elem::recorded_local_force(p, xel, ue, state_of<Elem>(sc, e, P), vals);
+        if (which == 2) Elem::recorded_force(p, xel, ue, state_of<Elem>(sc, e, P), vals, step);
+        else Elem::recorded_local_force(p, xel, ue, state_of<Elem>(sc, e, P), vals, step);
         for (int c = 0; c < 12; ++c) out(offset + static_cast<std::int64_t>(rows(i)) * 12 + c) = vals[c];
       });
 }

@@ -57,10 +57,16 @@ FEMORAX_HD constexpr bool is_symmetric(TangentSymmetry t) { return t != TangentS
 // docs/design.md, "The step context and the damped-material wrapper") needs. The time loops
 // fill it before every force evaluation and state determination; static stages (and every
 // evaluation outside a stage) have dynamic = 0.
+// The load factors of the patterns with element loads (docs/design.md, "Element loads on
+// beams"): factor x series(t) of pattern slot k at the trial time, as a pattern's nodal loads
+// take it (held by loadConst). An element's load names its slot.
+inline constexpr int kLoadSlots = 4;
+
 struct StepContext {
   double t = 0.0;   // the trial time
   double dT = 0.0;  // the step size (trial time - committed time)
   int dynamic = 0;  // 1 in Transient stages
+  double load[kLoadSlots] = {0.0, 0.0, 0.0, 0.0};
 };
 
 // An element's damping: the Rayleigh factors of its region, and the step context, which the
