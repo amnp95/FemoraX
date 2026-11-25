@@ -1119,3 +1119,36 @@ direct stepping).
 The literature search on LTS with damping: `/work/08189/amnp95/femorax_logs/
 lts_damping_literature.md` (to be summarized in `docs/research/time_step_remedies/`); the papers
 are in `/work/08189/amnp95/femorax_papers/` (never in the repository).
+
+## Embedded beam: research before any code (2026-11-25, Vista gh)
+
+Order agreed with the user: the VTKHDF line cells (done, 415ce71), then the embedded beam, then
+optimization. The user's decisions: Femora generates the interface points (the file carries them);
+perfect bonding first; the mesh dependence ("locking") must be solved before the element is built.
+Target set by the user: within 10 % of a solid pile that shares its nodes with the soil, in every
+situation (coarse or fine mesh, any pile position, elastic or nonlinear soil).
+
+Study outside the repository: `/work/08189/amnp95/femorax_logs/embedded_beam_study_20261125/`
+(scripts, logs; plots in `/work/08189/amnp95/femorax_plots/embedded_beam/`), built on the user's own
+bonded surface-mortar prototype `tests/reference/ebsm.py` inside the uploaded EmbeddedBeamContact3D
+package (`/work2/08189/amnp95/uploads/embedded_beam/`). Elastic soil, lateral head load. Findings:
+- Locking comes from the spacing of the conditions along the pile: more than one condition node per
+  soil element along the pile over-constrains (two per element: 0.57-0.72 of the true head
+  displacement; four: 0.004). The beam mesh itself may be finer. In OpenSees'
+  EmbeddedBeamInterfaceP the conditions sit on the beam nodes: the fault.
+- Around the pile, force and moment (6 conditions per node, EmbeddedBeamInterfaceP's space) give
+  the same result as Fourier m = 1 (9); more modes only lock coarse meshes.
+- Even so, soil elements wider than about the pile radius give a stiff pile (0.44 with 2 m elements
+  around a 1 m pile; 0.86-0.88 for a 1.6 m pile in 0.5 m elements): the mesh sees a wider pile.
+- A soft bonded law in place of the rigid tie removes it: a spring whose compliance is the
+  difference between two 2D plane-strain problems on the horizontal mesh layout at the pile (the
+  embedded section on the actual mesh, and a rigid disc on a fine fitted mesh), nothing fitted (the
+  idea of Peaceman's well correction; not found in the pile literature in a short search). 51 cases
+  (three pile shapes, element sizes 2 m to 0.125 m, three positions): head displacement within
+  3.2 % of the beam tied to an excavated hole. Against a solid pile sharing nodes (0.8 and 0.6 m
+  piles in a 4 m box): head 0.97-1.01, largest moment 0.975-1.04, the profiles of displacement, shear
+  and moment on the solid pile's; the rigid tie gives 0.51-0.93 and wild shear near the base.
+Not done: nonlinear soil (the spring is elastic; idea: build it from the soil model at sample points
+across the missing ring), axial load and torsion (one spring for every direction so far), other
+stiffness ratios, layered soil, inclined piles, the explicit stable step, the exact (eliminated)
+form for the part that stays a tie. No plan for the element is approved yet.
