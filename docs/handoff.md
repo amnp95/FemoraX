@@ -1213,3 +1213,18 @@ no idea tested yet). No plan for the element is approved yet.
   definite in every case. So a band of about 1 m along each pile, with no pile-to-pile terms, stays
   within about 5 %: the cost per pile does not grow with the group, and purely local springs are
   already near the 10 % target (the starting point for a nonlinear law).
+- **Nonlinear soil, first test** (2026-11-25, `nonlin.py`, `nonlin2.py`; a hyperbolic soil, G = G0 / (1 +
+  gamma / gamma_ref), su 30 kPa, monotonic; one pile in a 6 m box where the elastic patch spring is exact;
+  loads 1 / 50 / 100 / 200 / 300 kN, the true head 0.017 / 0.94 / 2.17 / 5.65 / 10.75 mm, strain up to 14
+  gamma_ref). Head (moment) over the true model: rigid tie 0.19 ... 0.09; the elastic spring 1.00, 0.88
+  (0.90), 0.77 (0.82), 0.60 (0.69), 0.475 (0.60): too stiff once the soil yields, as expected. A ring
+  spring (each depth's part of the table softened like a ring of the same soil between the pile and the
+  radius the mesh sees, strain falling as 1 / r, its surface strain per unit force from the fine 2D
+  slice, nothing fitted to the nonlinear truth): stress-driven 1.00, 1.05 (1.04), 1.15 (1.11), 1.29
+  (1.135), 1.10 (0.94, its cap reached); strain-driven 1.00, 1.035 (1.03), 1.07 (1.05), 1.20 (1.13),
+  1.42 (1.20). So the direction is right and moderate yielding is within 5-15 %, but both rules are too
+  soft at large loads: not within the target yet. Not understood yet: whether the surface strain is
+  overestimated (the mean over the first ring of elements), whether the 1 / r shape holds in 3D near the
+  head, or whether the coarse elements' own softening is counted twice. Next: measure the strain shape
+  on the fine patch instead of assuming it; the fallback is curves measured on the nonlinear patch.
+  Cyclic loading and layers with different strengths: not started.
