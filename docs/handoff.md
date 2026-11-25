@@ -1205,3 +1205,11 @@ no idea tested yet). No plan for the element is approved yet.
   derived from the fine continuum, the coarse mesh giving the far field and the interaction. Hence
   nonlinear soil cannot be an afterthought: the spring's law must itself be nonlinear (idea, not
   tested: the measured elastic spring as initial stiffness, the backbone from the soil model).
+- Cutting the spring table down (`banded.py`; the missing flexibility kept only between nodes of one
+  pile at most w nodes apart, every pile-to-pile term dropped; head, largest moment): one pile, 2 m
+  elements: full 0.996 / 1.001, up to 1 m apart 0.992 / 1.003, up to 0.5 m 0.974 / 1.012, each depth
+  alone 0.940 / 1.007; 1 m elements: 0.988 / 1.002, 0.985 / 1.005, 0.974 / 0.984, 1.112 / 1.030; the
+  2 x 2 group (2 m): 0.997 / 1.002, 1.022 / 1.053, 1.010 / 1.058, 0.986 / 1.050. Still positive
+  definite in every case. So a band of about 1 m along each pile, with no pile-to-pile terms, stays
+  within about 5 %: the cost per pile does not grow with the group, and purely local springs are
+  already near the 10 % target (the starting point for a nonlinear law).
