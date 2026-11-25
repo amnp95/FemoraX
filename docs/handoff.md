@@ -1152,3 +1152,36 @@ Not done: nonlinear soil (the spring is elastic; idea: build it from the soil mo
 across the missing ring), axial load and torsion (one spring for every direction so far), other
 stiffness ratios, layered soil, inclined piles, the explicit stable step, the exact (eliminated)
 form for the part that stays a tie. No plan for the element is approved yet.
+
+**Embedded beam, second session (2026-11-25): very coarse elements and a pile group.** The user's
+target use: regions with many buildings on piles, coarse soil elements, layered nonlinear soil.
+Model: a 12 m box, piles 0.6 m wide and 8 m long (bending length about 2 m), elastic soil; the
+true model now a beam tied to the nodes of its section in a fine tiled mesh (8-node bricks model a
+slender pile's bending badly: the solid pile's head moved 14 % between 8 and 16 layers; the tied
+beam 2 %, 0.6 % at 32). Ratios to the true model (head displacement, largest moment):
+- The flat-slice spring of the first session: one pile, elements 0.5 / 1 / 2 / 4 m wide: 1.00 /
+  1.00 / 1.08 / 1.14-1.19 in the head and up to 1.40 in the moment: fine up to about half the
+  pile's bending length, too soft beyond. A 2 x 2 group 2 m apart: 1.01 (0.5 m), 1.05 (1 m), 1.44
+  (2 m), 1.2 (4 m); the group's own slice matrix is worse (1.7-2.1). Three repairs tried, none
+  works (a slice varying along the pile; the moments tied rigidly: 0.31-0.62; the moments' springs
+  from an anti-plane slice).
+- What works: **the missing flexibility measured in 3D on a patch** (`patch3d.py`). Per pile node
+  (6 values, glue nodes = beam nodes): F_true (the soil's flexibility on the pile in a fine patch)
+  minus F_coarse (the same through the coarse patch, the soil seen by a pile node being the
+  hat-weighted mean displacement and rotation over the pile's surface), inverted to a spring matrix
+  between the pile nodes and that mean; a group's piles in one matrix. Exact by construction when
+  the patch is the whole model (1.000, 1.000). Smaller patches: one pile, 2 m elements, patch 3 x 3
+  elements: 0.996, 1.001; the pile's own element only: 0.875, 0.992 (2 m) and 0.855, 0.979 (4 m).
+  Group: 2 m elements, patch 4 x 4 elements: 0.997, 1.002; 2 x 2 elements: 0.959, 1.027; all four
+  piles in one 4 m element, patch = that element: 0.863, 1.016. The missing flexibility had no
+  negative eigenvalue in any case. Rigid ties on the same meshes: 0.12-0.26.
+- With the spring the glue nodes may be as dense as the beam nodes (no locking: the rigid tie with
+  four condition nodes per element gave 0.006).
+- Explicit stable step (lumped masses): joined by the spring it equals the pile's own (7.73e-5 s
+  for 0.5 m Euler-Bernoulli elements; the soil 3e-3 to 3e-2 s): the spring costs nothing (its
+  stiffness eigenvalues 1e6 to 2e8 N/m for elements from 4 m to 0.5 m).
+Open: the patch size needed for 4 m elements (the test box was too small for a 3 x 3 patch),
+layered soil, axial load and torsion (in the matrix but not loaded yet), dynamics, the cost of the
+patch solves for thousands of piles (independent, reusable for equal layouts and profiles; 2-26 s
+each in Python), the dense matrix of a large group, and nonlinear soil (the measurement is elastic;
+no idea tested yet). No plan for the element is approved yet.
