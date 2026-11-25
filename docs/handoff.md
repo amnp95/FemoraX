@@ -1185,3 +1185,10 @@ layered soil, axial load and torsion (in the matrix but not loaded yet), dynamic
 patch solves for thousands of piles (independent, reusable for equal layouts and profiles; 2-26 s
 each in Python), the dense matrix of a large group, and nonlinear soil (the measurement is elastic;
 no idea tested yet). No plan for the element is approved yet.
+- Axial load and torsion with the same patch springs (2026-11-25, `axial_twist.py`; head settlement and
+  head twist over the true model's): one pile, 2 m elements with a 3 x 3 patch: 0.999 and 1.001
+  (rigid tie 0.91 and 0.16); 1 m elements, 4 x 4 patch: 0.999, 1.003; 4 m elements, the pile's own
+  element: 0.989, 0.981 (rigid 0.80, 0.025). The 2 x 2 group: 1.000 and 1.001 (2 m, 4 x 4 patch),
+  0.992 and 0.991 (all piles in one 4 m element). So the small patch's error (0.855-0.875) is in the
+  lateral response only. An explanation page for the user: `embedded_beam_explained.html` in the
+  study folder.
