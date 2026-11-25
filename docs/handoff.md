@@ -1228,3 +1228,23 @@ no idea tested yet). No plan for the element is approved yet.
   head, or whether the coarse elements' own softening is counted twice. Next: measure the strain shape
   on the fine patch instead of assuming it; the fallback is curves measured on the nonlinear patch.
   Cyclic loading and layers with different strengths: not started.
+- **Nonlinear soil, the rule that works** (2026-11-25, third session; `nonlin3.py`, `nonlin4.py`; the same
+  hyperbolic soil and model). Diagnosis first: with the true model's field of secant moduli, the fine
+  soil's flexibility on the pile minus the coarse soil's (its own secant field) is the table that makes
+  the coarse model exact at that load (checked: 1.000, 1.000 at every load, positive definite). Its
+  diagonal over the elastic one, depth by depth, against the spring's force per length p / (su D), falls
+  on one curve for all depths and loads (0.5: 1.08, 1.3: 1.19, 2.9: 1.44, 5.2: 1.99, 8.4: 3.41, 10.9:
+  5.32): a p-y law. The coarse elements themselves hardly soften (softest point 0.79 G0, mean 0.94, at
+  300 kN, where the fine soil reaches 0.07 G0): no double counting; the ring rules of the first test were
+  too soft because their capacity was about 4.9 su D (the surface strain taken too high). The elastic
+  table scaled depth by depth with the exact softening gives 1.03-1.09 (head), 1.02-1.04 (moment): the
+  scaling form is good enough.
+  The rule: push a rigid disc through the fine 2D slice with the real soil law (a numerical p-y curve);
+  softening(p) = (the slice's secant flexibility - the coarse slice's elastic one) / (the same,
+  elastic); each depth's part of the elastic patch table is scaled by it at its own spring force. It
+  reproduces the exact values (2.9: 1.37, 5.2: 1.95, 8.4: 3.31, 10.9: 4.92), and the 3D coarse model
+  with it gives head 1.000, 1.012, 1.033, 1.041 and moment 1.004, 1.012, 1.018, 1.011 at 50, 100, 200,
+  300 kN (the elastic spring: 0.88 ... 0.47). Nothing uses the 3D nonlinear true model.
+  Not done: cyclic loading (the law tested has no memory: a plastic soil model is needed in the test
+  code), layers of different strength, pressure-dependent strength, a pile off the box centre, coarser
+  and finer boxes, groups.
