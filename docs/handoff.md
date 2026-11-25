@@ -859,7 +859,9 @@ shape and its PressureIndependMultiYield material. Exported by Femora (8 s), con
   ssi_site2_five_story_mat_dt5e-5.mp4`, script `/work/08189/amnp95/femorax_logs/
   ssi_movie_20261126.py`. Found by it: the VTKHDF writer gives every cell the type 12
   (hexahedron), the two-node beams and braces too (the script takes the type from the node
-  count): to check against OpenSees' recorder and `femora.results`, then fix.
+  count). Fixed (2026-11-25): beams and trusses are VTK_LINE (3), as OpenSees' recorder writes
+  them; the stored frame test checks it and the live matrix compares the types with OpenSees'
+  element by element.
 - No automatic step exists: a stage's dt is given and checked. An option to take a fraction of
   the stable step would be a schema matter (to ask first).
 The user's OpenSees run of the Hercules case: 32 hours on 88 ranks (their figure; another input

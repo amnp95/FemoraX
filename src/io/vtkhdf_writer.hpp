@@ -44,6 +44,8 @@ struct VtkhdfMesh {
 
 // VTK cell type of an 8-node hexahedron (VTK_HEXAHEDRON).
 inline constexpr std::uint8_t kVtkHexahedron = 12;
+// VTK cell type of a 2-node line (VTK_LINE): beams and trusses.
+inline constexpr std::uint8_t kVtkLine = 3;
 
 class VtkhdfWriter {
  public:

@@ -44,11 +44,14 @@ io::VtkhdfMesh build_mesh(const io::Model& m, const std::vector<std::int32_t>& o
   struct Ele {
     const std::int32_t* conn;
     int nn;
+    std::uint8_t vtk;
   };
   std::map<std::int32_t, Ele> all;
   for (const auto& g : m.elements) {
     const int nn = io::node_count(g.type);
-    for (std::size_t e = 0; e < g.tags.size(); ++e) all[g.tags[e]] = {g.connectivity.data() + e * nn, nn};
+    // OpenSees' vtktypes: VTK_LINE for the beams and the truss, VTK_HEXAHEDRON for the bricks.
+    const std::uint8_t vtk = io::uses_section(g.type) ? io::kVtkLine : io::kVtkHexahedron;
+    for (std::size_t e = 0; e < g.tags.size(); ++e) all[g.tags[e]] = {g.connectivity.data() + e * nn, nn, vtk};
   }
   std::vector<std::int32_t> ele_tags;
   if (only.empty()) {
@@ -78,7 +81,7 @@ io::VtkhdfMesh build_mesh(const io::Model& m, const std::vector<std::int32_t>& o
     const auto& e = all.at(t);
     for (int k = 0; k < e.nn; ++k) mesh.connectivity.push_back(point_of.at(e.conn[k]));
     mesh.offsets.push_back(static_cast<std::int32_t>(mesh.connectivity.size()));
-    mesh.types.push_back(io::kVtkHexahedron);  // stdBrick, SSPbrick
+    mesh.types.push_back(e.vtk);
   }
   mesh.node_tags = point_nodes;
   mesh.ele_tags = ele_tags;

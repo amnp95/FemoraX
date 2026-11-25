@@ -17,7 +17,7 @@ def load(path):
     f = h5py.File(path, "r")["VTKHDF"]
     tags = f["CellData/eleTags"][...]
     t = f["Steps/Values"][...]
-    out = {}
+    out = {"Types": f["Types"][...]}
     for name in ("force3D", "localForce3D"):
         if name in f["CellData"]:
             out[name] = f["CellData"][name][...].reshape(len(t), len(tags), 12)
@@ -31,6 +31,8 @@ def main() -> None:
     assert len(to) - start == len(tf) and np.abs(to[start:] - tf).max() < 1e-9, (len(to), start, len(tf))
     order = {int(t): i for i, t in enumerate(gf)}
     idx = np.array([order[int(t)] for t in go])
+    # The VTK cell types (lines for beams and braces) must be OpenSees', element by element.
+    assert np.array_equal(o["Types"], f["Types"][idx]), "the two files give different VTK cell types"
     for name in ("force3D", "localForce3D"):
         a, b = o[name][start:], f[name][:, idx, :]
         peak = np.abs(a).max()

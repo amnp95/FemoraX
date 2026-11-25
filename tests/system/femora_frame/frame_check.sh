@@ -22,6 +22,8 @@ rm -rf "$W"; mkdir -p "$W"; cd "$W"
 "$PY" "$HERE/../femora_example/tcl_to_femorax.py" "$DATA/model.tcl" frame.femorax.h5 --responses "disp accel"
 OMP_NUM_THREADS=2 "$FX" run frame.femorax.h5 --quiet > frame.log 2>&1 || { cat frame.log; exit 1; }
 "$PY" "$HERE/extract_histories.py" femorax.vtkhdf femorax_nodes.txt
+# Every element of the frame is a beam or a brace: VTK_LINE (3), as OpenSees' recorder writes them.
+"$PY" -c 'import h5py, sys; t = h5py.File("femorax.vtkhdf", "r")["VTKHDF/Types"][...]; sys.exit(0 if len(t) == 240 and (t == 3).all() else "VTK cell types of the frame: " + str(set(t.tolist())))'
 "$PY" - "$DATA/opensees_nodes.txt" femorax_nodes.txt "$TOL" <<'PY'
 import sys
 import numpy as np
