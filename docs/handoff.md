@@ -1192,3 +1192,16 @@ no idea tested yet). No plan for the element is approved yet.
   0.992 and 0.991 (all piles in one 4 m element). So the small patch's error (0.855-0.875) is in the
   lateral response only. An explanation page for the user: `embedded_beam_explained.html` in the
   study folder.
+- Layered soil with the patch springs (`layered.py`: E 10 / 30 / 80 MPa in layers the coarse elements
+  follow; lateral, axial, torsion): one pile, 2 m elements, 3 x 3 patch: 0.997 (moment 1.000), 0.999,
+  1.001; 1 m elements: 0.990, 0.999, 1.002; the pile's own element only: 0.886 (moment 0.960), 0.994,
+  0.993. The 2 x 2 group, 2 m elements: 4 x 4 patch 0.998 / 1.000 / 1.001, 2 x 2 patch 0.968 / 0.998 /
+  0.999. No negative eigenvalue. The rigid tie: 0.14-0.50 lateral.
+- How local the missing flexibility is (`locality.py`, 2 m elements, lateral): between two pile nodes
+  0.5 / 1 / 2 m apart 5 % / 3 % / 0 % of a node's own value; between neighbouring piles of the group
+  -1.7 % and -0.6 %; and it is 91 % of the true soil flexibility at a node. So on coarse elements the
+  spring is nearly a set of local springs per depth (a narrow band per pile would do: large groups
+  need no full matrix), and it carries almost the whole near-field response: in effect p-y springs
+  derived from the fine continuum, the coarse mesh giving the far field and the interaction. Hence
+  nonlinear soil cannot be an afterthought: the spring's law must itself be nonlinear (idea, not
+  tested: the measured elastic spring as initial stiffness, the backbone from the soil model).
