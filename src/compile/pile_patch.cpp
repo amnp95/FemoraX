@@ -282,6 +282,11 @@ std::vector<std::vector<double>> patch_cuts(const std::vector<std::array<double,
       if (vn > 0.0) cosmax[sh] = std::max(cosmax[sh], std::abs(v[0] * e[0][0] + v[1] * e[0][1] + v[2] * e[0][2]) / vn);
     }
   }
+  // For the head and the tip in the sheets along the pile: t as a line in the position along the axis.
+  std::vector<double> at(pile_nodes.size());
+  for (std::size_t n = 0; n < pile_nodes.size(); ++n)
+    at[n] = (pile_nodes[n][0] - a[0]) * e[0][0] + (pile_nodes[n][1] - a[1]) * e[0][1] + (pile_nodes[n][2] - a[2]) * e[0][2];
+  std::vector<std::array<double, 5>> fit(ns, std::array<double, 5>{});  // n, sum a, sum t, sum a a, sum a t
   for (const auto& p : points) {
     if (p.brick < 0) continue;
     const auto it = std::lower_bound(patch.begin(), patch.end(), p.brick);
@@ -294,6 +299,15 @@ std::vector<std::vector<double>> patch_cuts(const std::vector<std::array<double,
       t = std::min(std::max(t, 0.0), 1.0);
       tmin[sh] = std::min(tmin[sh], t);
       tmax[sh] = std::max(tmax[sh], t);
+      const auto sg = static_cast<std::size_t>(p.segment);
+      if (sg + 1 < at.size()) {
+        const double ax = at[sg] + p.s * (at[sg + 1] - at[sg]);
+        fit[sh][0] += 1.0;
+        fit[sh][1] += ax;
+        fit[sh][2] += t;
+        fit[sh][3] += ax * ax;
+        fit[sh][4] += ax * t;
+      }
     }
   }
   std::vector<std::vector<double>> cuts(ns);
@@ -318,20 +332,52 @@ std::vector<std::vector<double>> patch_cuts(const std::vector<std::array<double,
       }
       return std::min(h, L[sh]);
     };
-    // The number of pieces: the integral of thickness / size; the cuts at its equal parts.
-    std::vector<double> F(kSamples + 1, 0.0);
-    for (int i = 0; i < kSamples; ++i) {
-      const double t = (i + 0.5) / kSamples, tm = sheets.twisted[sh] ? 0.5 * (size(t) + size(1.0 - t)) : size(t);
-      F[static_cast<std::size_t>(i) + 1] = F[static_cast<std::size_t>(i)] + L[sh] / tm / kSamples;
+    // Cuts that must be there (not in a twisted sheet, whose cuts are symmetric): across the pile, planes
+    // through its axis and every R / m from it (m = ceil(R / h_near)), so the small nodes sit on the
+    // pile's axis and at its radius whatever the size; along it, planes at its head and its tip.
+    std::vector<double> anchors;
+    if (touched && !sheets.twisted[sh]) {
+      if (along) {
+        const auto& f = fit[sh];
+        const double den = f[0] * f[3] - f[1] * f[1];
+        if (den > 1e-12 * std::max(f[3] * f[0], 1e-300)) {
+          const double beta = (f[0] * f[4] - f[1] * f[2]) / den, alpha = (f[2] - beta * f[1]) / f[0];
+          for (const double end : {alpha, alpha + beta * len})
+            if (end > 0.05 && end < 0.95) anchors.push_back(end);
+        }
+      } else {
+        const double tc = 0.5 * (tmin[sh] + tmax[sh]);
+        const int m = std::max(1, static_cast<int>(std::ceil(radius / options.h_near - 1e-9)));
+        const double dt = radius / m / L[sh];
+        for (int k = -(m + 1); k <= m + 1; ++k) {
+          const double t = tc + k * dt;
+          if (t > 0.3 * dt && t < 1.0 - 0.3 * dt) anchors.push_back(t);
+        }
+      }
+      std::sort(anchors.begin(), anchors.end());
     }
-    const int n = std::max(1, static_cast<int>(std::ceil(F.back() - 1e-9)));
+    anchors.insert(anchors.begin(), 0.0);
+    anchors.push_back(1.0);
+    // Between two of them: the number of pieces is the integral of thickness / size, the cuts at its
+    // equal parts.
     auto& c = cuts[sh];
-    c.assign(static_cast<std::size_t>(n) + 1, 0.0);
-    std::size_t j = 0;
-    for (int i = 1; i < n; ++i) {
-      const double target = F.back() * i / n;
-      while (F[j + 1] < target) ++j;
-      c[static_cast<std::size_t>(i)] = (static_cast<double>(j) + (target - F[j]) / (F[j + 1] - F[j])) / kSamples;
+    c.assign(1, 0.0);
+    for (std::size_t q = 0; q + 1 < anchors.size(); ++q) {
+      const double t0 = anchors[q], t1 = anchors[q + 1];
+      if (!(t1 - t0 > 1e-9)) continue;
+      std::vector<double> F(kSamples + 1, 0.0);
+      for (int i = 0; i < kSamples; ++i) {
+        const double t = t0 + (t1 - t0) * (i + 0.5) / kSamples, tm = sheets.twisted[sh] ? 0.5 * (size(t) + size(1.0 - t)) : size(t);
+        F[static_cast<std::size_t>(i) + 1] = F[static_cast<std::size_t>(i)] + (t1 - t0) * L[sh] / tm / kSamples;
+      }
+      const int n = std::max(1, static_cast<int>(std::ceil(F.back() - 1e-6)));
+      std::size_t j = 0;
+      for (int i = 1; i < n; ++i) {
+        const double target = F.back() * i / n;
+        while (F[j + 1] < target) ++j;
+        c.push_back(t0 + (t1 - t0) * (static_cast<double>(j) + (target - F[j]) / (F[j + 1] - F[j])) / kSamples);
+      }
+      c.push_back(t1);
     }
     c.back() = 1.0;
     if (sheets.twisted[sh]) {

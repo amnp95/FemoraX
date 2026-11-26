@@ -2510,7 +2510,8 @@ an Euler-Bernoulli beam of 30 GPa under a head force, a vertical load and a head
 is the beam on coarse flexibility + table flexibility): head sideways / settlement over the fine
 model's: rigid tie 0.38 / 0.49 (straight bricks) and 0.43 / 0.50 (distorted); whole table 1.000000 /
 1.000000; band of 2 nodes 0.998 / 0.995 and 1.000 / 1.002; band of 1 node 0.942 / 0.977 and 0.953 /
-0.988; K_b positive definite and zero outside its band. The full check of the node (three Vista CPU
+0.988 (with the cuts placed on the pile, below: rigid tie 0.40 / 0.52 and 0.37 / 0.43;
+band of 2 nodes 0.998 / 1.001 and 0.999 / 0.995; band of 1 node 0.940 / 0.989 and 0.970 / 0.970); K_b positive definite and zero outside its band. The full check of the node (three Vista CPU
 presets, 363 / 366 / 360 tests) passed on the commit before this one.
 
 Small-brick sizes, a first measurement (2026-11-26, `PileTable.DISABLED_SmallBrickSizes`; the same pile
@@ -2535,6 +2536,33 @@ on each pile (`lines()` in `final.py`), which this refinement does not do yet. T
 table is trusted: place cuts symmetrically about the pile's axis and at its tip, and choose the tied
 set so that its area is the pile's (or weight the rim nodes); then repeat this table and compare with
 the study's numbers.
+
+The cuts placed on the pile (2026-11-26, the fix of finding (ii)): `patch_cuts` now puts cut planes
+through the pile's axis and every R / m from it across the pile (m = ceil(R / h_near)), and through
+its head and tip along it (from a line fitted to the surface points' positions in the layer), so the
+small nodes sit on the axis, at the radius and on the tip plane whatever the size. The same pile and
+patch, h_along 0.5, the fine flexibility's head sideways term (e-5) against the small brick's size and
+the rule for the tied nodes (within R + margin):
+
+| small brick | R / 2 = 0.15 | R / 3 = 0.10 | R / 4 = 0.075 | R / 5 = 0.06 | R / 6 = 0.05 |
+|---|---|---|---|---|---|
+| margin 0 (nodes within R) | 3.84 | 3.61 | 3.64 | 3.45 | 3.49 |
+| margin a quarter brick | 2.87 | 3.19 | 3.19 | 3.29 | 3.37 |
+| margin half a brick (the study's rule) | 2.87 | 3.19 | 2.97 | 3.13 | 3.11 |
+| mean of the first two | 3.36 | 3.40 | 3.41 | 3.37 | 3.43 |
+
+So the limit is near 3.4e-5; "within R" comes down to it and "a quarter brick more" comes up to it,
+each first order in the brick size (a staircase circle: 13 % and 15 % off at R / 2, 6 % at R / 3,
+1 to 3 % at R / 6), and their mean is within 1.5 % of it at every size. The study's rule (half a
+brick) stays 8 to 15 % stiff. The head rocking term (limit near 1.0e-3) and the axial term (near
+6e-5, still rising at R / 6) converge more slowly with every rule (rocking 5.5 / 7.5 / 7.9 / 8.8 /
+9.3 e-4 and axial 4.7 / 5.1 / 5.4 / 5.5 / 5.8 e-5 with a quarter brick). **Open, to settle next
+with a pile of solid elements as the judge (a FemoraX model, step 10's first case brought forward):**
+which rule and size the setup uses: the mean of the two rules (two condensations a pile, R / 3
+bricks), or one rule with bricks of R / 5 or less; and whether rocking and axial need more (smaller
+bricks at the head and the tip). Until then the tests use a quarter brick. These are errors of the
+soil's flexibility; in a pile's response they are diluted by the pile's own flexibility (the study:
+heads within 2 % of a fitted mesh with R / 3 to R / 2), to be measured the same way.
 
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a

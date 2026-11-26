@@ -29,7 +29,7 @@ struct Case {
   std::size_t small_bricks = 0;
 };
 
-Case flexibilities(double Esoil, bool distort, double h_near = 0.2, double h_along = 0.5) {
+Case flexibilities(double Esoil, bool distort, double h_near = 0.2, double h_along = 0.5, double margin_factor = 0.25) {
   const int nx = 3, ny = 3, nz = 5;
   std::vector<std::array<double, 3>> x;
   for (int i = 0; i <= nx; ++i)
@@ -64,7 +64,8 @@ Case flexibilities(double Esoil, bool distort, double h_near = 0.2, double h_alo
   // The patch is the whole mesh here: hold its sides and its bottom, as a patch cut from a larger mesh.
   for (std::size_t n = 0; n < r.x.size(); ++n)
     r.on_cut[n] = r.x[n][0] < 1e-9 || r.x[n][0] > nx - 1e-9 || r.x[n][1] < 1e-9 || r.x[n][1] > ny - 1e-9 || r.x[n][2] < 1e-9;
-  const auto tied = femorax::compile::pile_tied_nodes(r.x, pile, R, 0.5 * opt.h_near);
+  // The margin in small bricks across the pile (their size: R / ceil(R / h_near)).
+  const auto tied = femorax::compile::pile_tied_nodes(r.x, pile, R, margin_factor * R / std::ceil(R / opt.h_near - 1e-9) + 1e-9);
   const std::vector<double> E(bricks.size(), Esoil), nu(bricks.size(), 0.3);
   Case c;
   c.small_bricks = r.bricks.size();
@@ -200,13 +201,13 @@ TEST(PileTable, TheTableMakesTheCoarsePatchAnswerAsTheFineOne) {
 // How fine, and whether cubes are needed: the fine flexibility's head terms for several small-brick
 // sizes (a measurement; run with --gtest_also_run_disabled_tests).
 TEST(PileTable, DISABLED_SmallBrickSizes) {
-  const double sizes[][2] = {{0.2, 0.5}, {0.2, 0.2}, {0.15, 0.5}, {0.15, 0.15}, {0.1, 0.5}, {0.1, 0.25}, {0.1, 0.1}};
-  for (const auto& sz : sizes) {
-    const Case c = flexibilities(30.0e3, false, sz[0], sz[1]);
-    std::printf("[pile sizes] h_near %.2f h_along %.2f: %6zu small bricks; head sideways %.5e, rocking %.5e, axial %.5e, mid-pile sideways %.5e\n", sz[0], sz[1],
-                c.small_bricks, c.fine(0, 0), c.fine(4, 4), c.fine(2, 2), c.fine(18, 18));
-    std::fflush(stdout);
-  }
+  for (const double mf : {0.0, 0.25, 0.5})
+    for (const double h : {0.15, 0.1, 0.075, 0.06, 0.05}) {
+      const Case c = flexibilities(30.0e3, false, h, 0.5, mf);
+      std::printf("[pile sizes] margin %.2f bricks, h_near %.3f: %6zu small bricks; head sideways %.5e, rocking %.5e, axial %.5e, mid-pile sideways %.5e\n", mf, h, c.small_bricks,
+                  c.fine(0, 0), c.fine(4, 4), c.fine(2, 2), c.fine(18, 18));
+      std::fflush(stdout);
+    }
 }
 
 }  // namespace

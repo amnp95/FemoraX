@@ -1481,3 +1481,10 @@ no idea tested yet). No plan for the element is approved yet.
   symmetrically about the pile's axis and on its tip plane (as the study's `lines()` did), a tied set
   of the pile's area; then rerun `PileTable.DISABLED_SmallBrickSizes` (release build, 7 s) and compare
   one of the study's cases through the C++.
+- The cuts are now placed on the pile's axis, radius and tip (2026-11-26, `patch_cuts`); the size table is
+  in docs/design.md ("The cuts placed on the pile"). The earlier OPEN item is half closed: the jumps are
+  gone, but the fine flexibility converges only first order with the brick size, from above with "nodes
+  within R" and from below with "a quarter brick more"; their mean is within 1.5 % at every size
+  (head sideways). NEXT: decide the rule with a solid-pile FemoraX model as the judge (head sideways,
+  rocking, axial), then the study's case through the C++. Measurement: `PileTable.DISABLED_SmallBrickSizes`
+  (release build, 110 s).

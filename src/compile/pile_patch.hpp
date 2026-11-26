@@ -59,7 +59,10 @@ PatchRefinement refine_patch(const std::vector<std::array<double, 3>>& mesh_x, c
 // layer (its surface points' extent in the layer, plus half a small brick), of h_along along it (h_near
 // again towards a head or a tip inside the patch), and growing with the distance from the pile elsewhere (size = h + growth * distance, never above the
 // layer's own thickness). points: the pile's surface points, located in the whole mesh (their `brick`
-// an index into mesh_bricks). A twisted sheet gets symmetric cuts.
+// an index into mesh_bricks). Across the pile the cuts pass through its axis and every R / m from it
+// (m = ceil(R / h_near)), and along it through its head and tip when they lie inside a layer, so the
+// small nodes sit on the axis, at the radius and on the tip plane whatever the size. A twisted sheet
+// gets symmetric cuts instead.
 struct PatchCutOptions {
   double h_near = 0.0;   // across the pile (a third to a half of its radius)
   double h_along = 0.0;  // along the pile
