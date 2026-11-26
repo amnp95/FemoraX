@@ -1,0 +1,188 @@
+#include "compile/pile_table.hpp"
+
+#include <Eigen/Dense>
+#include <Eigen/Sparse>
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+
+#include "io/h5.hpp"
+#include "physics/elements/std_brick.hpp"
+#include "physics/materials/elastic_isotropic.hpp"
+
+namespace femorax::compile {
+
+namespace {
+
+using Sparse = Eigen::SparseMatrix<double>;
+using Triplet = Eigen::Triplet<double>;
+using Brick = StdBrick<ElasticIsotropic>;
+
+// One brick's stiffness from the element's own physics, added at its nodes' rows (3 per node).
+void add_brick(const std::vector<std::array<double, 3>>& x, const BrickNodes& b, double E, double nu,
+               std::vector<Triplet>& out) {
+  Brick::Params p{};
+  p.mat.E = E;
+  p.mat.v = nu;
+  p.mat.rho = 0.0;
+  p.massType = 1;
+  double xe[8][3], u[24] = {}, v[24] = {}, fe[24], Ke[24][24];
+  for (std::size_t a = 0; a < 8; ++a)
+    for (std::size_t k = 0; k < 3; ++k) xe[a][k] = x[static_cast<std::size_t>(b[a])][k];
+  Brick::compute<true>(p, Rayleigh{}, xe, u, v, {}, {}, fe, Ke);
+  for (int i = 0; i < 24; ++i)
+    for (int j = 0; j < 24; ++j)
+      out.emplace_back(3 * b[static_cast<std::size_t>(i / 3)] + i % 3, 3 * b[static_cast<std::size_t>(j / 3)] + j % 3, Ke[i][j]);
+}
+
+std::vector<double> rows_of(const Eigen::MatrixXd& F) {
+  std::vector<double> out(static_cast<std::size_t>(F.size()));
+  for (Eigen::Index i = 0; i < F.rows(); ++i)
+    for (Eigen::Index j = 0; j < F.cols(); ++j) out[static_cast<std::size_t>(i * F.cols() + j)] = 0.5 * (F(i, j) + F(j, i));
+  return out;
+}
+
+void check_soil(const std::vector<double>& E, const std::vector<double>& nu, std::size_t n) {
+  if (E.size() != n || nu.size() != n) throw io::ModelError("pile interface: a patch needs E and nu for each of its bricks");
+  for (std::size_t i = 0; i < n; ++i)
+    if (!(E[i] > 0.0) || !(nu[i] > -1.0 && nu[i] < 0.5)) throw io::ModelError("pile interface: the soil of a patch needs E > 0 and -1 < nu < 0.5");
+}
+
+}  // namespace
+
+std::vector<double> pile_fine_flexibility(const PatchRefinement& r, const std::vector<double>& E,
+                                          const std::vector<double>& nu, const std::vector<Point3>& pile_nodes,
+                                          const std::vector<PileTiedNode>& tied) {
+  const std::size_t nn = r.x.size(), nb = 6 * pile_nodes.size();
+  std::size_t np = 0;
+  for (const auto p : r.parent) np = std::max(np, static_cast<std::size_t>(p) + 1);
+  check_soil(E, nu, np);
+  if (pile_nodes.size() < 2) throw io::ModelError("pile interface: a pile needs two nodes or more");
+  double e[3][3];
+  pile_frame(pile_nodes.front(), pile_nodes.back(), e);
+  std::vector<std::int32_t> tie(nn, -1);
+  for (std::size_t t = 0; t < tied.size(); ++t) tie[static_cast<std::size_t>(tied[t].node)] = static_cast<std::int32_t>(t);
+  // The soil's stiffness on the small nodes.
+  std::vector<Triplet> ks;
+  ks.reserve(576 * r.bricks.size());
+  for (std::size_t b = 0; b < r.bricks.size(); ++b) {
+    bool all = true;
+    for (const auto n : r.bricks[b]) all = all && tie[static_cast<std::size_t>(n)] >= 0;
+    if (!all) add_brick(r.x, r.bricks[b], E[static_cast<std::size_t>(r.parent[b])], nu[static_cast<std::size_t>(r.parent[b])], ks);
+  }
+  Sparse Ks(static_cast<Eigen::Index>(3 * nn), static_cast<Eigen::Index>(3 * nn));
+  Ks.setFromTriplets(ks.begin(), ks.end());
+  // u = T [pile DOFs; free DOFs].
+  std::vector<std::int32_t> free_of(nn, -1);
+  std::int32_t nf = 0;
+  for (std::size_t n = 0; n < nn; ++n)
+    if (tie[n] < 0 && !r.on_cut[n]) free_of[n] = nf++;
+  std::vector<Triplet> tt;
+  for (std::size_t n = 0; n < nn; ++n) {
+    if (free_of[n] >= 0) {
+      for (int k = 0; k < 3; ++k) tt.emplace_back(3 * static_cast<int>(n) + k, static_cast<int>(nb) + 3 * free_of[n] + k, 1.0);
+      continue;
+    }
+    if (tie[n] < 0) continue;  // held
+    const PileTiedNode& t = tied[static_cast<std::size_t>(tie[n])];
+    const auto sg = static_cast<std::size_t>(t.segment);
+    const Point3 &a = pile_nodes[sg], &c = pile_nodes[sg + 1];
+    const double h = std::sqrt((c[0] - a[0]) * (c[0] - a[0]) + (c[1] - a[1]) * (c[1] - a[1]) + (c[2] - a[2]) * (c[2] - a[2]));
+    const double q = t.s, y = t.r[0] * e[1][0] + t.r[1] * e[1][1] + t.r[2] * e[1][2], z = t.r[0] * e[2][0] + t.r[1] * e[2][1] + t.r[2] * e[2][2];
+    const double H[4] = {1 - 3 * q * q + 2 * q * q * q, h * (q - 2 * q * q + q * q * q), 3 * q * q - 2 * q * q * q, h * (-q * q + q * q * q)};
+    const double D[4] = {(-6 * q + 6 * q * q) / h, 1 - 4 * q + 3 * q * q, (6 * q - 6 * q * q) / h, -2 * q + 3 * q * q};
+    // Local DOFs of the segment: per node (axial, v, w, twist, rotation about y, rotation about z).
+    double B[3][12] = {};
+    static constexpr int iv[4] = {1, 5, 7, 11}, iw[4] = {2, 4, 8, 10};
+    static constexpr double sw[4] = {1.0, -1.0, 1.0, -1.0};
+    B[0][0] = 1 - q;
+    B[0][6] = q;
+    for (int k = 0; k < 4; ++k) {
+      B[0][iv[k]] += -y * D[k];
+      B[0][iw[k]] += -z * sw[k] * D[k];
+      B[1][iv[k]] += H[k];
+      B[2][iw[k]] += sw[k] * H[k];
+    }
+    B[1][3] += -z * (1 - q);
+    B[1][9] += -z * q;
+    B[2][3] += y * (1 - q);
+    B[2][9] += y * q;
+    // Global displacement = e^T B (e on each triple of global DOFs).
+    for (int g = 0; g < 3; ++g)
+      for (int blk = 0; blk < 4; ++blk)
+        for (int m = 0; m < 3; ++m) {
+          double w = 0.0;
+          for (int i = 0; i < 3; ++i)
+            for (int l = 0; l < 3; ++l) w += e[i][g] * B[i][3 * blk + l] * e[l][m];
+          if (w != 0.0) tt.emplace_back(3 * static_cast<int>(n) + g, 6 * static_cast<int>(sg) + 3 * blk + m, w);
+        }
+  }
+  Sparse T(static_cast<Eigen::Index>(3 * nn), static_cast<Eigen::Index>(nb) + 3 * nf);
+  T.setFromTriplets(tt.begin(), tt.end());
+  const Sparse K = (T.transpose() * Ks * T).pruned();
+  const auto b = static_cast<Eigen::Index>(nb), f = static_cast<Eigen::Index>(3 * nf);
+  const Sparse Kff = K.block(b, b, f, f);
+  const Eigen::MatrixXd Kfb = Eigen::MatrixXd(K.block(b, 0, f, b));
+  Eigen::SimplicialLDLT<Sparse> ldlt(Kff);
+  if (ldlt.info() != Eigen::Success) throw io::ModelError("pile interface: the fine patch problem of a pile could not be factorized");
+  Eigen::MatrixXd S = Eigen::MatrixXd(K.block(0, 0, b, b)) - Kfb.transpose() * ldlt.solve(Kfb);
+  S = 0.5 * (S + S.transpose()).eval();
+  Eigen::LDLT<Eigen::MatrixXd> dense(S);
+  if (dense.info() != Eigen::Success || !dense.isPositive())
+    throw io::ModelError("pile interface: the soil does not hold every node of a pile in its fine patch problem (a pile node without soil around it?)");
+  return rows_of(dense.solve(Eigen::MatrixXd::Identity(b, b)));
+}
+
+std::vector<std::int32_t> held_mesh_nodes(const PatchRefinement& r) {
+  std::vector<std::int32_t> out;
+  for (std::size_t n = 0; n < r.x.size(); ++n)
+    if (r.coarse_node[n] >= 0 && r.on_cut[n]) out.push_back(r.coarse_node[n]);
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+std::vector<double> pile_coarse_flexibility(const std::vector<std::array<double, 3>>& mesh_x,
+                                            const std::vector<BrickNodes>& mesh_bricks,
+                                            const std::vector<std::int32_t>& patch, const std::vector<double>& E,
+                                            const std::vector<double>& nu, const std::vector<std::int32_t>& held,
+                                            const std::vector<PileShadow>& shadows, std::size_t pile_node_count) {
+  check_soil(E, nu, patch.size());
+  // The patch's free nodes, numbered in order of their mesh ids.
+  std::map<std::int32_t, std::int32_t> local;
+  for (const auto b : patch)
+    for (const auto n : mesh_bricks[static_cast<std::size_t>(b)]) local.emplace(n, -1);
+  for (const auto n : held) local.erase(n);
+  std::int32_t nf = 0;
+  for (auto& [node, id] : local) id = nf++;
+  std::vector<Triplet> ks;
+  for (std::size_t l = 0; l < patch.size(); ++l) {
+    std::vector<Triplet> el;
+    add_brick(mesh_x, mesh_bricks[static_cast<std::size_t>(patch[l])], E[l], nu[l], el);
+    for (const auto& t : el) {
+      const auto i = local.find(t.row() / 3), j = local.find(t.col() / 3);
+      if (i != local.end() && j != local.end()) ks.emplace_back(3 * i->second + t.row() % 3, 3 * j->second + t.col() % 3, t.value());
+    }
+  }
+  Sparse K(3 * nf, 3 * nf);
+  K.setFromTriplets(ks.begin(), ks.end());
+  const auto nb = static_cast<Eigen::Index>(6 * pile_node_count);
+  Eigen::MatrixXd Pt = Eigen::MatrixXd::Zero(3 * nf, nb);
+  std::vector<char> seen(pile_node_count, 0);
+  for (const auto& sh : shadows) {
+    if (sh.node < 0 || static_cast<std::size_t>(sh.node) >= pile_node_count) throw io::ModelError("pile interface: a shadow names a pile node the pile does not have");
+    seen[static_cast<std::size_t>(sh.node)] = 1;
+    for (std::size_t row = 0; row < 6; ++row)
+      for (const auto& t : sh.rows[row]) {
+        const auto it = local.find(t.brick_node);
+        if (it != local.end()) Pt(3 * it->second + t.dir, 6 * sh.node + static_cast<Eigen::Index>(row)) += t.weight;
+      }
+  }
+  for (const auto s : seen)
+    if (!s) throw io::ModelError("pile interface: every pile node needs a shadow for the coarse flexibility");
+  Eigen::SimplicialLDLT<Sparse> ldlt(K);
+  if (ldlt.info() != Eigen::Success) throw io::ModelError("pile interface: the coarse patch problem of a pile could not be factorized");
+  return rows_of(Pt.transpose() * ldlt.solve(Pt));
+}
+
+}  // namespace femorax::compile

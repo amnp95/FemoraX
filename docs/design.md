@@ -2486,6 +2486,23 @@ in other orders; every node inside the cylinder tied, none below the tip. To che
 study's fine meshes were cubes of `h_near`; small bricks longer along the pile (`h_along`) are new
 and must reproduce the study's numbers before they are the default.
 
+Step 4, first part done (2026-11-26): `compile/pile_table.hpp` (Eigen private to `pile_table.cpp`; the
+compile library now needs Eigen to build, docs/dependencies.md). `pile_fine_flexibility`: the small
+bricks' stiffness from the stdBrick physics with each parent's E and nu, the tied nodes following the
+pile's cross-sections as an Euler-Bernoulli beam's (the study's tie: cubic deflection, the section
+turning with its slope), the cut faces held, bricks inside the pile left out; the soil's stiffness
+condensed onto the pile's 6 DOFs a node (sparse LDLT) and inverted. `pile_coarse_flexibility`:
+P K^-1 P^T through the patch's own bricks and the shadows. Test (`test_pile_table`: a 0.6 m pile, 3 m
+long with a free tip, in a 3 x 3 x 5 patch of 1 m bricks, straight and distorted; 1,300 small bricks,
+2 s a case in a debug build): the fine flexibility positive definite, the coarse one not negative
+(rank-deficient: few coarse nodes), both halving with twice the stiffness, x as y for the centred pile;
+the coarse bricks too stiff at every pile node (head, sideways: fine / coarse 2.7 straight, 2.4
+distorted; axial 4.1), and the difference positive definite (smallest eigenvalue 4.8e-6 against a
+head flexibility of 3.1e-5). Not yet: the comparison with the study's numbers (the same model through
+both codes), the stiffness table and its banded Cholesky factor, pile nodes without soil (a free
+length), soil elements other than stdBrick in the coarse flexibility (SSPbrick models need their own
+element there), h_along against cubes.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

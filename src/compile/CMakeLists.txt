@@ -8,9 +8,14 @@ add_library(femorax_compile
   linear_constraints.cpp
   pile_interface.cpp
   pile_patch.cpp
+  pile_table.cpp
   sparsity.cpp
   drm.cpp)
 add_library(femorax::compile ALIAS femorax_compile)
 target_include_directories(femorax_compile PUBLIC "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(femorax_compile PUBLIC femorax::io femorax::physics)
+# Eigen: only for the setup of the pile-soil interface (pile_table.cpp: small patch problems on the host,
+# before the run; CLAUDE.md, "Conventions"). Private: no Eigen type in any header.
+find_package(Eigen3 3.4 REQUIRED NO_MODULE)
+target_link_libraries(femorax_compile PRIVATE Eigen3::Eigen)
 femorax_set_warnings(femorax_compile)

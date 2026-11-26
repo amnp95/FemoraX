@@ -1461,3 +1461,11 @@ no idea tested yet). No plan for the element is approved yet.
   nodes fixed) and the coarse one through the shadows, their difference, its inverse, the banded
   Cholesky factor; compared with the study's stored numbers (`patch3d.py`, `final_B3.py`). First question
   there: h_along against cubes of h_near.
+- Step 4, first part, done (2026-11-26, gg node): `src/compile/pile_table.{hpp,cpp}` (the fine and the
+  coarse flexibility; Eigen private to the compile library), `tests/unit/test_pile_table.cpp`. Next in
+  step 4: (a) the table: dF = fine - coarse, K = dF^-1 per pile, its Cholesky factor cut to a band of 2
+  nodes; (b) the proof test "exact when the patch is the model": a coarse model (beam + table + coarse
+  bricks, assembled in the test with Eigen) against the fine model (beam tied to the small bricks), heads
+  and moments equal to rounding with the whole table; (c) the study's numbers through the C++ (export one
+  of the study's meshes to a text file, or rebuild `patch3d.py`'s case); (d) h_along against cubes;
+  (e) SSPbrick as the coarse element; (f) pile nodes above the ground.

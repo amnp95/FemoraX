@@ -1,0 +1,41 @@
+#pragma once
+
+// The pile-soil interface, compile step, step 4 (docs/design.md, "Embedded piles"): the soil's
+// flexibility on a pile, measured twice on the pile's patch: through small bricks (the nodes inside the
+// pile tied to its cross-sections) and through the patch's own bricks (loaded through the pile nodes'
+// shadows). Their difference is what the coarse bricks cannot show; its inverse is the spring table.
+// Host code, run once before the analysis; the patch problems are assembled and factorized with Eigen
+// (CLAUDE.md, "Conventions": the one exception to "Eigen in tests only"). No Eigen type leaves the .cpp.
+//
+// A flexibility is a dense symmetric matrix of 6 n rows (n pile nodes; per node the global
+// displacements x, y, z and rotations about x, y, z), stored by rows.
+
+#include <cstdint>
+#include <vector>
+
+#include "compile/pile_interface.hpp"
+#include "compile/pile_patch.hpp"
+
+namespace femorax::compile {
+
+// The small bricks' soil (stdBrick with ElasticIsotropic, each with its parent's E and nu: [brick of the
+// patch]); the tied nodes follow the pile's cross-sections as an Euler-Bernoulli beam's (cubic deflection
+// between the pile nodes, the section turning with its slope; axial and twist linear); nodes on the
+// patch's cut faces are held; bricks whose nodes are all tied are left out. The result is the inverse of
+// the soil's stiffness condensed onto the pile nodes.
+std::vector<double> pile_fine_flexibility(const PatchRefinement& refinement, const std::vector<double>& E,
+                                          const std::vector<double>& nu, const std::vector<Point3>& pile_nodes,
+                                          const std::vector<PileTiedNode>& tied);
+
+// The patch's own bricks: F = P K^-1 P^T, P the shadows' weights (their brick_node ids are mesh nodes;
+// every pile node must have a shadow), the mesh nodes in `held` fixed.
+std::vector<double> pile_coarse_flexibility(const std::vector<std::array<double, 3>>& mesh_x,
+                                            const std::vector<BrickNodes>& mesh_bricks,
+                                            const std::vector<std::int32_t>& patch, const std::vector<double>& E,
+                                            const std::vector<double>& nu, const std::vector<std::int32_t>& held,
+                                            const std::vector<PileShadow>& shadows, std::size_t pile_node_count);
+
+// The mesh nodes of a refinement that lie on its cut faces (for `held` above).
+std::vector<std::int32_t> held_mesh_nodes(const PatchRefinement& refinement);
+
+}  // namespace femorax::compile
