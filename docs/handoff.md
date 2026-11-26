@@ -1512,3 +1512,4 @@ no idea tested yet). No plan for the element is approved yet.
   NEXT: step 5, the slice curves with FemoraX's PressureIndependMultiYield (the Python: `nonlin8.py`,
   `nonlin9.py`, `neighbour.py` in the study folder): two flat slices of the same size (fine and coarse)
   with the real soil law, the softening curve against p / (su D), the chain fitted to it.
+- The node's second full check passed (2026-11-26, on 8e53da5: vista-cpu-debug 366, release 369, ubsan 363; log /work/08189/amnp95/femorax_logs/check_20261126_gg_piles2.log).
