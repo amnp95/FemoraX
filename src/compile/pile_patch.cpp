@@ -397,7 +397,8 @@ double pile_small_brick(double radius, double h_near) {
 }
 
 std::vector<PileTiedNode> pile_tied_nodes(const std::vector<std::array<double, 3>>& x,
-                                          const std::vector<Point3>& pile_nodes, double radius, double margin) {
+                                          const std::vector<Point3>& pile_nodes, double radius, double margin,
+                                          const std::vector<char>* embedded_segments) {
   if (pile_nodes.size() < 2 || !(radius > 0.0) || !(margin >= 0.0))
     throw io::ModelError("pile interface: a pile needs two nodes or more and a positive radius");
   double e[3][3];
@@ -424,6 +425,7 @@ std::vector<PileTiedNode> pile_tied_nodes(const std::vector<std::array<double, 3
     if (std::sqrt(r2) > radius + margin) continue;
     auto seg = static_cast<std::size_t>(std::upper_bound(at.begin(), at.end(), along) - at.begin());
     seg = std::min(std::max<std::size_t>(seg, 1), at.size() - 1) - 1;
+    if (embedded_segments && !(seg < embedded_segments->size() && (*embedded_segments)[seg])) continue;
     t.node = static_cast<std::int32_t>(i);
     t.segment = static_cast<std::int32_t>(seg);
     t.s = (along - at[seg]) / (at[seg + 1] - at[seg]);

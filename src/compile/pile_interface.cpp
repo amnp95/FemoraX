@@ -190,6 +190,20 @@ void locate_surface_points(const BrickSearch& search, std::vector<PileSurfacePoi
   for (auto& p : points) p.brick = search.locate(p.x, p.xi, p.N);
 }
 
+std::vector<char> pile_embedded_segments(std::size_t pile_node_count, const std::vector<PileSurfacePoint>& points) {
+  const std::size_t nseg = pile_node_count > 0 ? pile_node_count - 1 : 0;
+  std::vector<int> count(nseg, 0), found(nseg, 0);
+  for (const auto& p : points) {
+    const auto sg = static_cast<std::size_t>(p.segment);
+    if (sg >= nseg) throw io::ModelError("pile interface: a surface point names a segment the pile does not have");
+    ++count[sg];
+    if (p.brick >= 0) ++found[sg];
+  }
+  std::vector<char> embedded(nseg, 0);
+  for (std::size_t sg = 0; sg < nseg; ++sg) embedded[sg] = count[sg] > 0 && found[sg] == count[sg];
+  return embedded;
+}
+
 std::vector<PileShadow> pile_shadows(const std::vector<Point3>& nodes, double radius,
                                      const std::vector<PileSurfacePoint>& points,
                                      const std::vector<std::array<std::int32_t, 8>>& brick_nodes,

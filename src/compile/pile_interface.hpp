@@ -78,6 +78,9 @@ void locate_surface_points(const BrickSearch& search, std::vector<PileSurfacePoi
 // soil gives every shadow that motion exactly; no table of the whole pile is needed for it.
 // A segment counts as embedded only when every one of its points lies in a brick (the others are
 // returned in `left_out`); a node with no embedded segment has no shadow.
+// [segment]: 1 when every surface point of the segment lies in a brick (the rule of pile_shadows).
+std::vector<char> pile_embedded_segments(std::size_t pile_node_count, const std::vector<PileSurfacePoint>& points);
+
 struct PileShadow {
   std::int32_t node = -1;  // index of the pile node
   // rows 0-2: U (global x, y, z), rows 3-5: omega; terms (brick node, direction 0-2, weight)

@@ -7,6 +7,9 @@
 // Host code, run once before the analysis; the patch problems are assembled and factorized with Eigen
 // (CLAUDE.md, "Conventions": the one exception to "Eigen in tests only"). No Eigen type leaves the .cpp.
 //
+// A pile node without soil (a free length above the ground: no tied node, no shadow) has zero rows in
+// both flexibilities and in the table; the table is over the other nodes.
+//
 // A flexibility is a dense symmetric matrix of 6 n rows (n pile nodes; per node the global
 // displacements x, y, z and rotations about x, y, z), stored by rows.
 
@@ -44,10 +47,11 @@ enum class PileTieRule {
 // the pile (pile_small_brick).
 std::vector<double> pile_fine_flexibility(const PatchRefinement& refinement, const std::vector<double>& E,
                                           const std::vector<double>& nu, const std::vector<Point3>& pile_nodes,
-                                          double radius, double small_brick, PileTieRule rule = PileTieRule::Mean);
+                                          double radius, double small_brick, PileTieRule rule = PileTieRule::Mean,
+                                          const std::vector<char>* embedded_segments = nullptr);
 
-// The patch's own bricks: F = P K^-1 P^T, P the shadows' weights (their brick_node ids are mesh nodes;
-// every pile node must have a shadow), the mesh nodes in `held` fixed.
+// The patch's own bricks: F = P K^-1 P^T, P the shadows' weights (their brick_node ids are mesh nodes),
+// the mesh nodes in `held` fixed.
 std::vector<double> pile_coarse_flexibility(const std::vector<std::array<double, 3>>& mesh_x,
                                             const std::vector<BrickNodes>& mesh_bricks,
                                             const std::vector<std::int32_t>& patch, const std::vector<double>& E,
@@ -62,6 +66,7 @@ struct PileSpringTable {
   std::size_t n = 0;      // 6 x the pile's nodes
   std::vector<double> L;  // lower triangle, by rows, n x n (zeros outside the band)
   std::vector<double> K;  // L L^T, by rows
+  std::vector<char> active;  // [pile node]: 1 when the node has a spring (soil around it)
 };
 PileSpringTable pile_spring_table(const std::vector<double>& fine, const std::vector<double>& coarse,
                                   std::size_t pile_node_count, int band_nodes);

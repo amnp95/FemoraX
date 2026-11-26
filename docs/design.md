@@ -2611,6 +2611,15 @@ with two rings (125 bricks) 1.000 / 1.000 / 0.996. The study's numbers (one ring
 bricks alone 12 to 15 % stiff in the head) reproduced by the C++; the settlement with one ring is 2 %
 short. One ring stays the default.
 
+A free length above the ground (2026-11-26): a pile node without soil has zero rows in both
+flexibilities and no spring (`PileSpringTable::active`); the table is formed over the other nodes.
+Only the segments wholly in the soil count (`pile_embedded_segments`, the shadows' rule, also for the
+tied nodes): the soil along a segment that the ground surface cuts is left out, so a pile node at the
+ground surface is best (Femora's side; to be said in the schema text). Test
+(`PileTable.AFreeLengthAboveTheGroundHasNoSpring`): a pile standing 1 m out of the ground has no
+spring on its two upper nodes, and the table of its embedded part equals the table of the same pile
+cut off at the surface (1e-8).
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

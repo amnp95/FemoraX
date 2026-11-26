@@ -1503,3 +1503,8 @@ no idea tested yet). No plan for the element is approved yet.
   whole model refined. Left in step 4: pile nodes above the ground (a free length: the table over the
   embedded nodes only), SSPbrick as the coarse element, one of the study's cases through the C++. Then
   step 5.
+- Free lengths above the ground done (2026-11-26): `PileSpringTable::active`, `pile_embedded_segments`.
+  Left in step 4: SSPbrick as the coarse element (the coarse flexibility must use the model's own
+  element: pass the element type, use SSPbrick's stiffness), one of the study's cases through the C++
+  (optional: the patch-against-model and judge tests already reproduce its findings). Then step 5: the
+  slice curves with FemoraX's PressureIndependMultiYield.

@@ -78,7 +78,9 @@ std::vector<std::vector<double>> patch_cuts(const std::vector<std::array<double,
 double pile_small_brick(double radius, double h_near);
 
 // The small nodes that move with the pile's cross-sections: those within radius + margin of the axis,
-// between the pile's first and last node (the tip section included). x = axis point + r.
+// between the pile's first and last node (the tip section included). x = axis point + r. With
+// embedded_segments (pile_embedded_segments) only the nodes along those segments: the soil along a
+// segment that the ground surface cuts is left out, as its upper node has no shadow.
 struct PileTiedNode {
   std::int32_t node = -1;     // index into x
   std::int32_t segment = 0;   // between pile nodes segment and segment + 1
@@ -86,7 +88,8 @@ struct PileTiedNode {
   Point3 r{};                 // from the axis to the node (perpendicular to the axis)
 };
 std::vector<PileTiedNode> pile_tied_nodes(const std::vector<std::array<double, 3>>& x,
-                                          const std::vector<Point3>& pile_nodes, double radius, double margin);
+                                          const std::vector<Point3>& pile_nodes, double radius, double margin,
+                                          const std::vector<char>* embedded_segments = nullptr);
 
 // The two nodes (local indices) of the four edges of local direction d, each from its - end to its + end.
 inline constexpr int kBrickEdges[3][4][2] = {{{0, 1}, {3, 2}, {4, 5}, {7, 6}},

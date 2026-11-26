@@ -223,6 +223,65 @@ TEST(PileTable, DISABLED_SmallBrickSizes) {
     }
 }
 
+// A pile that stands 1 m out of the ground: its two nodes above the ground have no spring, and the table
+// of its embedded part is the table of the same pile cut off at the ground surface.
+TEST(PileTable, AFreeLengthAboveTheGroundHasNoSpring) {
+  const int nx = 3, ny = 3, nz = 5;
+  std::vector<std::array<double, 3>> x;
+  for (int i = 0; i <= nx; ++i)
+    for (int j = 0; j <= ny; ++j)
+      for (int k = 0; k <= nz; ++k) x.push_back({1.0 * i, 1.0 * j, 1.0 * k});
+  std::vector<BrickNodes> bricks;
+  const auto id = [&](int i, int j, int k) { return static_cast<std::int32_t>((i * (ny + 1) + j) * (nz + 1) + k); };
+  for (int i = 0; i < nx; ++i)
+    for (int j = 0; j < ny; ++j)
+      for (int k = 0; k < nz; ++k)
+        bricks.push_back({id(i, j, k), id(i + 1, j, k), id(i + 1, j + 1, k), id(i, j + 1, k), id(i, j, k + 1), id(i + 1, j, k + 1), id(i + 1, j + 1, k + 1), id(i, j + 1, k + 1)});
+  std::vector<femorax::compile::Brick8> geo(bricks.size());
+  for (std::size_t b = 0; b < geo.size(); ++b)
+    for (std::size_t a = 0; a < 8; ++a) geo[b][a] = x[static_cast<std::size_t>(bricks[b][a])];
+  const femorax::compile::BrickSearch search(geo);
+  std::vector<std::int32_t> patch(bricks.size());
+  for (std::size_t b = 0; b < patch.size(); ++b) patch[b] = static_cast<std::int32_t>(b);
+  const auto sheets = femorax::compile::brick_sheets(bricks);
+  const double R = 0.3;
+  const std::vector<double> E(bricks.size(), 30.0e3), nu(bricks.size(), 0.3);
+  const auto table = [&](double top, int segments) {
+    std::vector<Point3> pile;
+    for (int i = 0; i <= segments; ++i) pile.push_back({1.45, 1.55, top - 0.5 * i});
+    auto pts = femorax::compile::pile_surface_points(pile, R, 12, 3);
+    femorax::compile::locate_surface_points(search, pts);
+    femorax::compile::PatchCutOptions opt;
+    opt.h_near = 0.3;
+    opt.h_along = 0.5;
+    auto r = femorax::compile::refine_patch(x, bricks, patch, sheets, femorax::compile::patch_cuts(x, bricks, patch, sheets, pile, R, pts, opt));
+    for (std::size_t q = 0; q < r.x.size(); ++q) r.on_cut[q] = r.x[q][0] < 1e-9 || r.x[q][0] > nx - 1e-9 || r.x[q][1] < 1e-9 || r.x[q][1] > ny - 1e-9 || r.x[q][2] < 1e-9;
+    const auto embedded = femorax::compile::pile_embedded_segments(pile.size(), pts);
+    const auto fine = femorax::compile::pile_fine_flexibility(r, E, nu, pile, R, femorax::compile::pile_small_brick(R, opt.h_near), femorax::compile::PileTieRule::QuarterBrick, &embedded);
+    const auto coarse = femorax::compile::pile_coarse_flexibility(x, bricks, patch, E, nu, femorax::compile::held_mesh_nodes(r), femorax::compile::pile_shadows(pile, R, pts, bricks), pile.size());
+    return femorax::compile::pile_spring_table(fine, coarse, pile.size(), 2);
+  };
+  const auto tall = table(6.0, 8), cut = table(5.0, 6);  // from 1 m above the ground, and from the ground; the same tip
+  ASSERT_EQ(tall.n, 54u);
+  ASSERT_EQ(cut.n, 42u);
+  EXPECT_EQ(tall.active, (std::vector<char>{0, 0, 1, 1, 1, 1, 1, 1, 1}));
+  EXPECT_EQ(cut.active, (std::vector<char>(7, 1)));
+  double scale = 0.0, diff = 0.0, outside = 0.0;
+  for (std::size_t i = 0; i < 54; ++i)
+    for (std::size_t j = 0; j < 54; ++j) {
+      const double v = tall.K[i * 54 + j];
+      if (i < 12 || j < 12) {
+        outside = std::max(outside, std::abs(v));
+        continue;
+      }
+      const double w = cut.K[(i - 12) * 42 + (j - 12)];
+      scale = std::max(scale, std::abs(w));
+      diff = std::max(diff, std::abs(v - w));
+    }
+  EXPECT_EQ(outside, 0.0);
+  EXPECT_LT(diff, 1e-8 * scale);
+}
+
 // The patch against the whole model. A 5 x 5 x 7 model of 1 m bricks (sides and bottom held), the pile off
 // the centre of its brick column, 3 m long from the ground with a free tip. The reference: the pile on
 // the whole model refined. The method: the pile on the whole model's coarse bricks through a table

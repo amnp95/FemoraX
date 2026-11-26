@@ -128,18 +128,34 @@ std::vector<double> pile_fine_flexibility(const PatchRefinement& r, const std::v
   if (ldlt.info() != Eigen::Success) throw io::ModelError("pile interface: the fine patch problem of a pile could not be factorized");
   Eigen::MatrixXd S = Eigen::MatrixXd(K.block(0, 0, b, b)) - Kfb.transpose() * ldlt.solve(Kfb);
   S = 0.5 * (S + S.transpose()).eval();
-  Eigen::LDLT<Eigen::MatrixXd> dense(S);
-  if (dense.info() != Eigen::Success || !dense.isPositive())
-    throw io::ModelError("pile interface: the soil does not hold every node of a pile in its fine patch problem (a pile node without soil around it?)");
-  return rows_of(dense.solve(Eigen::MatrixXd::Identity(b, b)));
+  // The pile nodes with soil on them (a tied node on one of their segments); the others keep zero rows.
+  std::vector<char> active(pile_nodes.size(), 0);
+  for (const auto& t : tied) active[static_cast<std::size_t>(t.segment)] = active[static_cast<std::size_t>(t.segment) + 1] = 1;
+  std::vector<Eigen::Index> dofs;
+  for (std::size_t a = 0; a < active.size(); ++a)
+    if (active[a])
+      for (Eigen::Index k = 0; k < 6; ++k) dofs.push_back(static_cast<Eigen::Index>(6 * a) + k);
+  const auto na = static_cast<Eigen::Index>(dofs.size());
+  Eigen::MatrixXd Sa(na, na);
+  for (Eigen::Index i = 0; i < na; ++i)
+    for (Eigen::Index j = 0; j < na; ++j) Sa(i, j) = S(dofs[static_cast<std::size_t>(i)], dofs[static_cast<std::size_t>(j)]);
+  Eigen::LDLT<Eigen::MatrixXd> dense(Sa);
+  if (na == 0 || dense.info() != Eigen::Success || !dense.isPositive())
+    throw io::ModelError("pile interface: the soil does not hold a pile in its fine patch problem (no small node inside the pile, or a patch that is not held)");
+  const Eigen::MatrixXd Fa = dense.solve(Eigen::MatrixXd::Identity(na, na));
+  Eigen::MatrixXd F = Eigen::MatrixXd::Zero(b, b);
+  for (Eigen::Index i = 0; i < na; ++i)
+    for (Eigen::Index j = 0; j < na; ++j) F(dofs[static_cast<std::size_t>(i)], dofs[static_cast<std::size_t>(j)]) = Fa(i, j);
+  return rows_of(F);
 }
 
 std::vector<double> pile_fine_flexibility(const PatchRefinement& r, const std::vector<double>& E,
                                           const std::vector<double>& nu, const std::vector<Point3>& pile_nodes,
-                                          double radius, double small_brick, PileTieRule rule) {
+                                          double radius, double small_brick, PileTieRule rule,
+                                          const std::vector<char>* embedded_segments) {
   const auto with_margin = [&](double bricks) {
     // A node on the limit itself (the cuts put nodes at R) is inside: a small tolerance.
-    return pile_fine_flexibility(r, E, nu, pile_nodes, pile_tied_nodes(r.x, pile_nodes, radius, bricks * small_brick + 1e-9 * radius));
+    return pile_fine_flexibility(r, E, nu, pile_nodes, pile_tied_nodes(r.x, pile_nodes, radius, bricks * small_brick + 1e-9 * radius, embedded_segments));
   };
   switch (rule) {
     case PileTieRule::Within: return with_margin(0.0);
@@ -159,29 +175,44 @@ PileSpringTable pile_spring_table(const std::vector<double>& fine, const std::ve
   if (fine.size() != n * n || coarse.size() != n * n) throw io::ModelError("pile interface: the flexibilities of a pile do not have its size");
   const auto N = static_cast<Eigen::Index>(n);
   using RowMatrix = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
-  Eigen::MatrixXd dF = Eigen::Map<const RowMatrix>(fine.data(), N, N) - Eigen::Map<const RowMatrix>(coarse.data(), N, N);
-  dF = 0.5 * (dF + dF.transpose()).eval();
+  const Eigen::MatrixXd Ff = Eigen::Map<const RowMatrix>(fine.data(), N, N), Fc = Eigen::Map<const RowMatrix>(coarse.data(), N, N);
+  PileSpringTable out;
+  out.n = n;
+  out.active.assign(pile_node_count, 0);
+  std::vector<Eigen::Index> dofs;
+  for (std::size_t a = 0; a < pile_node_count; ++a) {
+    out.active[a] = Ff(static_cast<Eigen::Index>(6 * a), static_cast<Eigen::Index>(6 * a)) > 0.0;
+    if (out.active[a])
+      for (Eigen::Index k = 0; k < 6; ++k) dofs.push_back(static_cast<Eigen::Index>(6 * a) + k);
+  }
+  const auto na = static_cast<Eigen::Index>(dofs.size());
+  if (na == 0) throw io::ModelError("pile interface: a pile without soil on any of its nodes has no spring table");
+  Eigen::MatrixXd dF(na, na);
+  for (Eigen::Index i = 0; i < na; ++i)
+    for (Eigen::Index j = 0; j < na; ++j) {
+      const auto I = dofs[static_cast<std::size_t>(i)], J = dofs[static_cast<std::size_t>(j)];
+      dF(i, j) = 0.5 * (Ff(I, J) - Fc(I, J) + Ff(J, I) - Fc(J, I));
+    }
   const Eigen::LLT<Eigen::MatrixXd> missing(dF);
   if (missing.info() != Eigen::Success)
     throw io::ModelError("pile interface: the fine patch of a pile is not softer than its coarse bricks in every motion (the small bricks are too large, or the patch too small)");
-  Eigen::MatrixXd K = missing.solve(Eigen::MatrixXd::Identity(N, N));
+  Eigen::MatrixXd K = missing.solve(Eigen::MatrixXd::Identity(na, na));
   K = 0.5 * (K + K.transpose()).eval();
   const Eigen::LLT<Eigen::MatrixXd> llt(K);
   if (llt.info() != Eigen::Success) throw io::ModelError("pile interface: the spring table of a pile is not positive definite");
   Eigen::MatrixXd L = llt.matrixL();
   if (band_nodes >= 0)
-    for (Eigen::Index i = 0; i < N; ++i)
+    for (Eigen::Index i = 0; i < na; ++i)
       for (Eigen::Index j = 0; j < i; ++j)
-        if (i / 6 - j / 6 > band_nodes) L(i, j) = 0.0;
+        if (dofs[static_cast<std::size_t>(i)] / 6 - dofs[static_cast<std::size_t>(j)] / 6 > band_nodes) L(i, j) = 0.0;
   const Eigen::MatrixXd Kb = L * L.transpose();
-  PileSpringTable out;
-  out.n = n;
   out.L.assign(n * n, 0.0);
   out.K.assign(n * n, 0.0);
-  for (Eigen::Index i = 0; i < N; ++i)
-    for (Eigen::Index j = 0; j < N; ++j) {
-      if (j <= i) out.L[static_cast<std::size_t>(i * N + j)] = L(i, j);
-      out.K[static_cast<std::size_t>(i * N + j)] = 0.5 * (Kb(i, j) + Kb(j, i));
+  for (Eigen::Index i = 0; i < na; ++i)
+    for (Eigen::Index j = 0; j < na; ++j) {
+      const auto at = static_cast<std::size_t>(dofs[static_cast<std::size_t>(i)] * N + dofs[static_cast<std::size_t>(j)]);
+      if (j <= i) out.L[at] = L(i, j);
+      out.K[at] = 0.5 * (Kb(i, j) + Kb(j, i));
     }
   return out;
 }
@@ -220,18 +251,14 @@ std::vector<double> pile_coarse_flexibility(const std::vector<std::array<double,
   K.setFromTriplets(ks.begin(), ks.end());
   const auto nb = static_cast<Eigen::Index>(6 * pile_node_count);
   Eigen::MatrixXd Pt = Eigen::MatrixXd::Zero(3 * nf, nb);
-  std::vector<char> seen(pile_node_count, 0);
   for (const auto& sh : shadows) {
     if (sh.node < 0 || static_cast<std::size_t>(sh.node) >= pile_node_count) throw io::ModelError("pile interface: a shadow names a pile node the pile does not have");
-    seen[static_cast<std::size_t>(sh.node)] = 1;
     for (std::size_t row = 0; row < 6; ++row)
       for (const auto& t : sh.rows[row]) {
         const auto it = local.find(t.brick_node);
         if (it != local.end()) Pt(3 * it->second + t.dir, 6 * sh.node + static_cast<Eigen::Index>(row)) += t.weight;
       }
   }
-  for (const auto s : seen)
-    if (!s) throw io::ModelError("pile interface: every pile node needs a shadow for the coarse flexibility");
   Eigen::SimplicialLDLT<Sparse> ldlt(K);
   if (ldlt.info() != Eigen::Success) throw io::ModelError("pile interface: the coarse patch problem of a pile could not be factorized");
   return rows_of(Pt.transpose() * ldlt.solve(Pt));
