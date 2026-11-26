@@ -2422,6 +2422,16 @@ Step 0 done (2026-11-26, in the Python tests; `final_B3.py` to `final_B5.py`, `n
   with the banded factor and a banded solve of one unknown per depth, of the order of one brick's work;
   memory about 15 KB a pile.
 
+Step 1 done (2026-11-26): `compile/pile_interface.hpp` (host): the frame of a straight pile (its
+second axis the global axis least aligned with the pile, so the frame is the same on every machine),
+the surface points (Gauss-Legendre along each segment, equal sectors around; weights adding up to the
+cylinder's area), and `BrickSearch` (bins over the bricks' bounding boxes, then the natural coordinates
+of `linear_constraints`; a point on a shared face goes to the lower index; a point in no brick, as on a
+pile's free length above the ground, keeps -1). Tests (`test_pile_interface`): the points on the
+cylinder of vertical and inclined piles; every point found in straight and in strongly distorted
+bricks, its shape functions mapping the brick's nodes back to it within 1e-12 and 1e-10; the part above
+the ground in no brick; the shared-face rule; bad input refused.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

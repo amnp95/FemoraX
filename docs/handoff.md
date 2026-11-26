@@ -1428,3 +1428,8 @@ no idea tested yet). No plan for the element is approved yet.
   factor of each pile's stiffness (2 nodes), and the run-time form with the sliders' stretches as the
   only unknowns (docs/design.md, "Embedded piles", "Step 0 done"). Next: step 1 in FemoraX (surface
   points and the search of their brick for any hexahedron; host code, with unit tests).
+- Step 1 of the pile-soil interface done (2026-11-26, gg node): `src/compile/pile_interface.{hpp,cpp}`,
+  `tests/unit/test_pile_interface.cpp` (7 tests). Check: vista-cpu-debug build, the new tests, the
+  LinearConstraints tests and physics_purity. Next: step 2 (each pile node's shadow as weighted sums of
+  soil DOFs, through the constraint machinery: hat weights along the pile, the mean displacement and the
+  mean rotation over the surface).

@@ -6,6 +6,7 @@ add_library(femorax_compile
   batches.cpp
   lts_levels.cpp
   linear_constraints.cpp
+  pile_interface.cpp
   sparsity.cpp
   drm.cpp)
 add_library(femorax::compile ALIAS femorax_compile)
