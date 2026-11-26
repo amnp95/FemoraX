@@ -1385,3 +1385,9 @@ no idea tested yet). No plan for the element is approved yet.
   measured alone. Next: stage B (yielding soil, shaking) and the two-disc neighbour test, then the plan
   rewritten (any brick mesh and layout, free tips, small-brick fine mesh, per-pile tables, grouping by
   Femora's interfaces, points and setup in FemoraX).
+- Pictures of the later tests' models (`make_figs2.py`: `fig_combined_model.png`, `fig_other_models.png`,
+  in the step-by-step page). Seen while drawing them: in the combined test the mapping's distortion is
+  strongest away from the centre lines: at the four corner piles the bricks are shifted about 20 cm and
+  the layer boundaries 10-18 cm, at the five piles near the middle lines less than 5 cm. So the combined
+  test has distorted bricks and layers changing across the group only mildly; to rerun with a mapping
+  that is strong at every pile before the claim "distorted bricks" is relied on.
