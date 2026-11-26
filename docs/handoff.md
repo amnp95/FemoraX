@@ -1558,3 +1558,6 @@ no idea tested yet). No plan for the element is approved yet.
   spring as a batch of PileSpring<NN> "elements" whose DOFs are n pile nodes x 6 + n shadows x 6); how
   gather / scatter, state commit, the stable step (no mass, no stiffness added to the step: check) and
   the operator fit the existing kernels; the H200 check.
+- The whole chain with yielding soil judged on the host (2026-11-26): the sliders keep the head within
+  1 % to half the load and 6.3 % at 150 kN, moments within 4 % (docs/design.md). `pile_tie`,
+  `PileSoilBlock` added. The plan for step 8 (kernels) is to be proposed to the user next.

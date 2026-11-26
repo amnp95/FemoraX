@@ -2778,6 +2778,29 @@ the table's forces for the patch's real table, 1e-11). What steps 5 to 7 still l
 yielding fine model in 3D to judge the whole chain (slices, neighbour factor, sliders) in FemoraX,
 as the Python study did; it needs the host slab solver in 3D with the pile's beam, or the kernels.
 
+**The whole chain with yielding soil, on the host (2026-11-26,
+`PileYield.DISABLED_TheSlidersAgainstAFineYieldingModel`, release build, 19 s; log
+`pile_yield_20261126.log`).** The 0.6 m pile, 3 m long with a free tip, at the centre of a 3 x 3 x 5
+block of clay (PressureIndependMultiYield, cohesion 30 kPa, G 11.5 MPa; sides and bottom held), a
+sideways force on its head in 12 steps to 150 kN. The reference: the beam tied to the block refined
+(small bricks of R / 2, the soil yielding; the head moves 0.39 / 0.85 / 1.41 / 2.09 / 2.91 / 3.93 mm at
+25 / 50 / 75 / 100 / 125 / 150 kN). The method: the beam on the block's own 1 m bricks (yielding too)
+through `PileSpring` with the table of step 4 (band of 2 nodes) and the chains of step 7 fitted to the
+slices of step 5 (a slab of the block's plan). Head displacement / largest moment over the
+reference's:
+
+| head force (kN) | 25 | 50 | 75 | 100 | 125 | 150 |
+|---|---|---|---|---|---|---|
+| the elastic spring | 0.934 / 0.961 | 0.861 / 0.930 | 0.790 / 0.900 | 0.721 / 0.873 | 0.654 / 0.849 | 0.590 / 0.827 |
+| the spring with sliders | 1.007 / 1.000 | 1.008 / 0.999 | 0.998 / 0.990 | 0.983 / 0.982 | 0.962 / 0.972 | 0.937 / 0.961 |
+
+So the C++ chain reproduces the Python study's finding with FemoraX's own soil law: the sliders keep
+the head within 1 % up to half the load and within 6.3 % at the largest (the elastic spring: 7 to
+41 % stiff), the moments within 4 %. For this the fine patch's tie exposes itself (`pile_tie`) and the
+host has a block of yielding soil (`PileSoilBlock`, `compile/pile_slice.hpp`). One pile, one direction,
+a monotonic push, the patch the whole model, the reference a beam tied to the fine mesh (not a solid
+pile): cycles, two directions, groups and layers remain for step 10.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

@@ -296,6 +296,42 @@ PileNeighbourTable pile_neighbour_table(const PressureIndependMultiYieldInput& s
   return out;
 }
 
+PileSoilBlock::PileSoilBlock(std::vector<std::array<double, 3>> x, std::vector<BrickNodes> bricks,
+                             const PressureIndependMultiYieldInput& soil, std::vector<char> skip)
+    : x_(std::move(x)), bricks_(std::move(bricks)), skip_(std::move(skip)) {
+  if (skip_.empty()) skip_.assign(bricks_.size(), 0);
+  if (skip_.size() != bricks_.size()) throw io::ModelError("pile interface: a soil block's skip list does not have its bricks' size");
+  if (Mat::setup(soil, params_.mat) != Mat::Ok) throw io::ModelError("pile interface: the soil of a block is not a valid PressureIndependMultiYield material");
+  params_.mat.loadStage = 1;
+  const std::size_t ns = static_cast<std::size_t>(Mat::NSTATE);
+  committed_.assign(bricks_.size() * 8 * ns, 0.0);
+  for (std::size_t g = 0; g < bricks_.size() * 8; ++g) Mat::initial_state(params_.mat, Strided<double>{committed_.data() + g * ns, 1});
+  trial_ = committed_;
+}
+
+void PileSoilBlock::evaluate(const std::vector<double>& u, std::vector<double>& f, std::vector<PileTriplet>* tangent) {
+  using Brick = StdBrick<Mat>;
+  const std::size_t ns = static_cast<std::size_t>(Mat::NSTATE), per = 8 * ns;
+  if (u.size() != 3 * x_.size() || f.size() != 3 * x_.size()) throw io::ModelError("pile interface: a soil block evaluated with vectors of another size");
+  for (std::size_t e = 0; e < bricks_.size(); ++e) {
+    if (skip_[e]) continue;
+    double xe[8][3], ue[24], ve[24] = {}, fe[24], Ke[24][24];
+    for (std::size_t a = 0; a < 8; ++a)
+      for (std::size_t k = 0; k < 3; ++k) {
+        xe[a][k] = x_[static_cast<std::size_t>(bricks_[e][a])][k];
+        ue[3 * a + k] = u[3 * static_cast<std::size_t>(bricks_[e][a]) + k];
+      }
+    Brick::compute<true>(params_, Rayleigh{}, xe, ue, ve, PointArray<const double>{committed_.data() + e * per, 1, static_cast<int>(ns)},
+                         PointArray<double>{trial_.data() + e * per, 1, static_cast<int>(ns)}, fe, Ke);
+    for (std::size_t i = 0; i < 24; ++i) {
+      const auto gi = 3 * bricks_[e][i / 3] + static_cast<std::int32_t>(i % 3);
+      f[static_cast<std::size_t>(gi)] += fe[i];
+      if (!tangent) continue;
+      for (std::size_t j = 0; j < 24; ++j) tangent->push_back({gi, 3 * bricks_[e][j / 3] + static_cast<std::int32_t>(j % 3), Ke[i][j]});
+    }
+  }
+}
+
 void pile_slider_chain(const PileSoftening& curve, double cohesion_times_diameter, double tributary, double missing_flexibility,
                        double neighbour, SliderChain<kPileSliderParts>::Params& chain) {
   if (curve.p.size() < 2 || curve.p.size() != curve.factor.size() || !(cohesion_times_diameter > 0.0) || !(tributary > 0.0) ||

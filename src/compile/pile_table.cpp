@@ -57,37 +57,29 @@ void check_soil(const std::vector<double>& E, const std::vector<double>& nu, std
 
 }  // namespace
 
-std::vector<double> pile_fine_flexibility(const PatchRefinement& r, const std::vector<double>& E,
-                                          const std::vector<double>& nu, const std::vector<Point3>& pile_nodes,
-                                          const std::vector<PileTiedNode>& tied) {
+PileTie pile_tie(const PatchRefinement& r, const std::vector<Point3>& pile_nodes, const std::vector<PileTiedNode>& tied) {
   const std::size_t nn = r.x.size(), nb = 6 * pile_nodes.size();
-  std::size_t np = 0;
-  for (const auto p : r.parent) np = std::max(np, static_cast<std::size_t>(p) + 1);
-  check_soil(E, nu, np);
   if (pile_nodes.size() < 2) throw io::ModelError("pile interface: a pile needs two nodes or more");
   double e[3][3];
   pile_frame(pile_nodes.front(), pile_nodes.back(), e);
   std::vector<std::int32_t> tie(nn, -1);
   for (std::size_t t = 0; t < tied.size(); ++t) tie[static_cast<std::size_t>(tied[t].node)] = static_cast<std::int32_t>(t);
-  // The soil's stiffness on the small nodes.
-  std::vector<Triplet> ks;
-  ks.reserve(576 * r.bricks.size());
+  PileTie out;
+  out.inside.assign(r.bricks.size(), 0);
   for (std::size_t b = 0; b < r.bricks.size(); ++b) {
     bool all = true;
     for (const auto n : r.bricks[b]) all = all && tie[static_cast<std::size_t>(n)] >= 0;
-    if (!all) add_brick(r.x, r.bricks[b], E[static_cast<std::size_t>(r.parent[b])], nu[static_cast<std::size_t>(r.parent[b])], ks);
+    out.inside[b] = all;
   }
-  Sparse Ks(static_cast<Eigen::Index>(3 * nn), static_cast<Eigen::Index>(3 * nn));
-  Ks.setFromTriplets(ks.begin(), ks.end());
   // u = T [pile DOFs; free DOFs].
-  std::vector<std::int32_t> free_of(nn, -1);
+  std::vector<std::int32_t>& free_of = out.free_of;
+  free_of.assign(nn, -1);
   std::int32_t nf = 0;
   for (std::size_t n = 0; n < nn; ++n)
     if (tie[n] < 0 && !r.on_cut[n]) free_of[n] = nf++;
-  std::vector<Triplet> tt;
   for (std::size_t n = 0; n < nn; ++n) {
     if (free_of[n] >= 0) {
-      for (int k = 0; k < 3; ++k) tt.emplace_back(3 * static_cast<int>(n) + k, static_cast<int>(nb) + 3 * free_of[n] + k, 1.0);
+      for (int k = 0; k < 3; ++k) out.T.push_back(PileTriplet{3 * static_cast<int>(n) + k, static_cast<int>(nb) + 3 * free_of[n] + k, 1.0});
       continue;
     }
     if (tie[n] < 0) continue;  // held
@@ -121,9 +113,34 @@ std::vector<double> pile_fine_flexibility(const PatchRefinement& r, const std::v
           double w = 0.0;
           for (int i = 0; i < 3; ++i)
             for (int l = 0; l < 3; ++l) w += e[i][g] * B[i][3 * blk + l] * e[l][m];
-          if (w != 0.0) tt.emplace_back(3 * static_cast<int>(n) + g, 6 * static_cast<int>(sg) + 3 * blk + m, w);
+          if (w != 0.0) out.T.push_back(PileTriplet{3 * static_cast<int>(n) + g, 6 * static_cast<int>(sg) + 3 * blk + m, w});
         }
   }
+  out.free_count = nf;
+  return out;
+}
+
+std::vector<double> pile_fine_flexibility(const PatchRefinement& r, const std::vector<double>& E,
+                                          const std::vector<double>& nu, const std::vector<Point3>& pile_nodes,
+                                          const std::vector<PileTiedNode>& tied) {
+  const std::size_t nn = r.x.size(), nb = 6 * pile_nodes.size();
+  std::size_t np = 0;
+  for (const auto p : r.parent) np = std::max(np, static_cast<std::size_t>(p) + 1);
+  check_soil(E, nu, np);
+  if (pile_nodes.size() < 2) throw io::ModelError("pile interface: a pile needs two nodes or more");
+  const PileTie tie = pile_tie(r, pile_nodes, tied);
+  const std::int32_t nf = tie.free_count;
+  // The soil's stiffness on the small nodes.
+  std::vector<Triplet> ks;
+  ks.reserve(576 * r.bricks.size());
+  for (std::size_t b = 0; b < r.bricks.size(); ++b) {
+    if (!tie.inside[b]) add_brick(r.x, r.bricks[b], E[static_cast<std::size_t>(r.parent[b])], nu[static_cast<std::size_t>(r.parent[b])], ks);
+  }
+  Sparse Ks(static_cast<Eigen::Index>(3 * nn), static_cast<Eigen::Index>(3 * nn));
+  Ks.setFromTriplets(ks.begin(), ks.end());
+  std::vector<Triplet> tt;
+  tt.reserve(tie.T.size());
+  for (const auto& t : tie.T) tt.emplace_back(t.row, t.col, t.value);
   Sparse T(static_cast<Eigen::Index>(3 * nn), static_cast<Eigen::Index>(nb) + 3 * nf);
   T.setFromTriplets(tt.begin(), tt.end());
   const Sparse K = (T.transpose() * Ks * T).pruned();

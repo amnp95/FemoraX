@@ -13,6 +13,7 @@
 
 #include "compile/pile_patch.hpp"
 #include "compile/pile_table.hpp"
+#include "physics/elements/std_brick.hpp"
 #include "physics/interfaces/slider_chain.hpp"
 #include "physics/materials/pressure_independ_multi_yield.hpp"
 
@@ -57,6 +58,26 @@ struct PileSoftening {
   std::vector<double> p, factor;
 };
 PileSoftening pile_softening(const PileSlicePush& fine, const PileSlicePush& coarse);
+
+// A block of yielding soil for the setup's host models and their tests: stdBrick elements with one
+// PressureIndependMultiYield soil (plastic stage), their state held here. evaluate: the nodal forces
+// (3 a node, added to f) and, when asked, the tangent's entries, from the committed state at the
+// displacements u; commit: the last evaluation's state becomes the committed one. skip[brick]: left out.
+class PileSoilBlock {
+ public:
+  PileSoilBlock(std::vector<std::array<double, 3>> x, std::vector<BrickNodes> bricks, const PressureIndependMultiYieldInput& soil,
+                std::vector<char> skip = {});
+  void evaluate(const std::vector<double>& u, std::vector<double>& f, std::vector<PileTriplet>* tangent);
+  void commit() { committed_ = trial_; }
+  std::size_t nodes() const { return x_.size(); }
+
+ private:
+  std::vector<std::array<double, 3>> x_;
+  std::vector<BrickNodes> bricks_;
+  std::vector<char> skip_;
+  StdBrick<PressureIndependMultiYield<20>>::Params params_{};
+  std::vector<double> committed_, trial_;
+};
 
 // Step 7, the fit: the chain (physics/interfaces/slider_chain.hpp) of a pile node and lateral direction
 // from a softening curve. The node's spring alone gives the stretch F0 x force (F0: the missing

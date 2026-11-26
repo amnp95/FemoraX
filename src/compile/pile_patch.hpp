@@ -74,6 +74,12 @@ std::vector<std::vector<double>> patch_cuts(const std::vector<std::array<double,
                                             const std::vector<Point3>& pile_nodes, double radius,
                                             const std::vector<PileSurfacePoint>& points, const PatchCutOptions& options);
 
+// An entry of a sparse matrix handed between the setup's host functions.
+struct PileTriplet {
+  std::int32_t row = 0, col = 0;
+  double value = 0.0;
+};
+
 // The cuts of a patch refined for several piles: sheet by sheet the union of each pile's cuts, a cut
 // closer than min_gap (a fraction of the sheet's thickness) to the one kept before it left out (the
 // first set's cuts win), 0 and 1 always kept.

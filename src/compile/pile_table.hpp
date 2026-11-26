@@ -31,6 +31,17 @@ std::vector<double> pile_fine_flexibility(const PatchRefinement& refinement, con
                                           const std::vector<double>& nu, const std::vector<Point3>& pile_nodes,
                                           const std::vector<PileTiedNode>& tied);
 
+// The tie of a fine patch: the small nodes' displacements u (3 a node) from the unknowns
+// [the pile's DOFs (6 a pile node); the free small nodes' (3 each)], u = T q. Tied nodes follow the
+// pile's cross-sections as an Euler-Bernoulli beam's; nodes on the cut faces are held (no entry).
+struct PileTie {
+  std::vector<PileTriplet> T;         // rows 3 x small nodes, columns 6 x pile nodes + 3 x free nodes
+  std::vector<std::int32_t> free_of;  // [small node]: its index among the free nodes, or -1
+  std::int32_t free_count = 0;
+  std::vector<char> inside;           // [small brick]: 1 when all its nodes are tied (left out of the soil)
+};
+PileTie pile_tie(const PatchRefinement& refinement, const std::vector<Point3>& pile_nodes, const std::vector<PileTiedNode>& tied);
+
 // Which small nodes count as inside the pile. The pile is round and the small bricks are not, so the
 // tied nodes form a staircase circle: with the nodes within R it is a little thin (the soil comes out
 // too soft), with the nodes within R + a quarter brick a little fat (too stiff), each by about the
