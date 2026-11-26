@@ -1538,3 +1538,8 @@ no idea tested yet). No plan for the element is approved yet.
   about 14 % unexplained; the curve is within 7 % up to 10 su D (docs/design.md, "Step 5, the rest").
   NEXT: step 6 (the neighbour factor from two sections in a slice; the warning), step 7 (the chain of
   spring-and-friction parts fitted to the softening curve, physics). Logs: pile_slice_*_20261126.log.
+- Step 6 done as far as the table (2026-11-26): `merge_patch_cuts`, `pile_neighbour_table`,
+  `pile_neighbour_factor`; the table for the test clay is in docs/design.md. NEXT: step 7, the chain of
+  spring-and-friction parts fitted to a softening curve and the run-time form of step 0 (physics:
+  `src/physics`, framework-free: the banded factor products and the Newton on the sliders' stretches),
+  with tests against the Python study's run-time numbers (`nldyn_coarse2.py`, `final_B5.py`).

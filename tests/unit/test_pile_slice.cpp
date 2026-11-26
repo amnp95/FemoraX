@@ -143,6 +143,120 @@ TEST(PileSlice, TheMissingFlexibilitySoftensWithTheForce) {
     std::printf("[pile slice]   p %.2f su D: fine y %.5f, coarse y %.5f, softening %.3f\n", soft.p[i] / (su * D), fine.y[i], coarse.y[i], soft.factor[i]);
 }
 
+// Sections (one or two) pushed together through a 14 x 10 m slab of 1 m bricks refined around each; the
+// force on the first one.
+femorax::compile::PileSlicePush push_sections(const std::vector<std::array<double, 2>>& centres, const std::vector<double>& steps, double h_near = 0.1) {
+  const int nx = 14, ny = 10;
+  const double R = 0.3, su = 30.0, G = 30.0e3 / 2.6;
+  std::vector<std::array<double, 3>> x;
+  for (int i = 0; i <= nx; ++i)
+    for (int j = 0; j <= ny; ++j)
+      for (int k = 0; k <= 1; ++k) x.push_back({1.0 * i, 1.0 * j, 1.0 * k});
+  std::vector<BrickNodes> bricks;
+  const auto id = [&](int i, int j, int k) { return static_cast<std::int32_t>((i * (ny + 1) + j) * 2 + k); };
+  for (int i = 0; i < nx; ++i)
+    for (int j = 0; j < ny; ++j)
+      bricks.push_back({id(i, j, 0), id(i + 1, j, 0), id(i + 1, j + 1, 0), id(i, j + 1, 0), id(i, j, 1), id(i + 1, j, 1), id(i + 1, j + 1, 1), id(i, j + 1, 1)});
+  std::vector<femorax::compile::Brick8> geo(bricks.size());
+  for (std::size_t b = 0; b < geo.size(); ++b)
+    for (std::size_t a = 0; a < 8; ++a) geo[b][a] = x[static_cast<std::size_t>(bricks[b][a])];
+  const femorax::compile::BrickSearch search(geo);
+  std::vector<std::int32_t> patch(bricks.size());
+  for (std::size_t b = 0; b < patch.size(); ++b) patch[b] = static_cast<std::int32_t>(b);
+  const auto sheets = femorax::compile::brick_sheets(bricks);
+  femorax::compile::PatchCutOptions opt;
+  opt.h_near = h_near;
+  opt.h_along = 1.0;
+  std::vector<std::vector<double>> cuts;
+  std::vector<std::vector<Point3>> piles;
+  for (const auto& c : centres) {
+    piles.push_back({{c[0], c[1], 1.0}, {c[0], c[1], 0.0}});
+    auto pts = femorax::compile::pile_surface_points(piles.back(), R, 12, 3);
+    femorax::compile::locate_surface_points(search, pts);
+    const auto own = femorax::compile::patch_cuts(x, bricks, patch, sheets, piles.back(), R, pts, opt);
+    cuts = cuts.empty() ? own : femorax::compile::merge_patch_cuts(cuts, own, 0.45 * h_near);
+  }
+  const auto r = femorax::compile::refine_patch(x, bricks, patch, sheets, cuts);
+  std::vector<std::int32_t> section, first;
+  for (std::size_t i = 0; i < piles.size(); ++i)
+    for (const auto& t : femorax::compile::pile_tied_nodes(r.x, piles[i], R, 0.25 * femorax::compile::pile_small_brick(R, h_near) + 1e-9)) {
+      section.push_back(t.node);
+      if (i == 0) first.push_back(t.node);
+    }
+  std::vector<char> held(r.x.size(), 0);
+  for (std::size_t n = 0; n < r.x.size(); ++n) held[n] = r.x[n][0] < 1e-9 || r.x[n][0] > nx - 1e-9 || r.x[n][1] < 1e-9 || r.x[n][1] > ny - 1e-9;
+  femorax::PressureIndependMultiYieldInput soil{};
+  soil.refShearModul = G;
+  soil.refBulkModul = G * 2.6 / (3.0 * 0.4);
+  soil.cohesi = su;
+  soil.peakShearStra = 0.1;
+  soil.refPress = 100.0;
+  soil.numberOfYieldSurf = 20;
+  return femorax::compile::pile_slab_push(r.x, r.bricks, soil, section, held, 2, {1.0, 0.0, 0.0}, 1.0, steps, femorax::compile::PileSoilElement::StdBrick, &first);
+}
+
+// The displacement at a force, on a curve.
+double at_force(const femorax::compile::PileSlicePush& c, double p) {
+  for (std::size_t i = 1; i < c.p.size(); ++i)
+    if (c.p[i] >= p) return c.y[i - 1] + (c.y[i] - c.y[i - 1]) * (p - c.p[i - 1]) / (c.p[i] - c.p[i - 1]);
+  return std::nan("");
+}
+
+// A measurement: a neighbour softens a pile; by how much beyond the elastic interaction (which the
+// model's own bricks carry), against the spacing and the force. The Python study's table, with
+// FemoraX's soil law.
+TEST(PileSlice, DISABLED_ANeighbourSoftensAPile) {
+  const double su = 30.0, D = 0.6;
+  std::vector<double> steps{1e-7};
+  for (int i = 1; i <= 24; ++i) steps.push_back(0.04 * std::pow(i / 24.0, 2));
+  const auto single = push_sections({{7.0, 5.0}}, steps);
+  std::printf("[pile pair] single: %zu steps, to %.1f su D\n", single.y.size(), single.p.back() / (su * D));
+  const double forces[] = {2.0, 4.0, 6.0, 8.0, 10.0};
+  for (const double sD : {2.0, 3.0, 4.0, 6.0})
+    for (int side = 0; side < 2; ++side) {
+      const double s = sD * D;
+      const auto pair = side ? push_sections({{7.0, 5.0 - 0.5 * s}, {7.0, 5.0 + 0.5 * s}}, steps) : push_sections({{7.0 - 0.5 * s, 5.0}, {7.0 + 0.5 * s, 5.0}}, steps);
+      const double elastic = (pair.y[0] / pair.p[0]) / (single.y[0] / single.p[0]);
+      std::printf("[pile pair] %.1f D %-12s elastic %.3f; beyond it at 2, 4, 6, 8, 10 su D:", sD, side ? "side by side" : "in line", elastic);
+      for (const double f : forces) std::printf(" %.3f", at_force(pair, f * su * D) / at_force(single, f * su * D) / elastic);
+      std::printf("\n");
+      std::fflush(stdout);
+    }
+}
+
+// The neighbour factor read from a table: linear in spacing and force, 1 beyond the last spacing, all of
+// it in line with the force and none side by side.
+TEST(PileSlice, TheNeighbourFactorIsReadFromItsTable) {
+  femorax::compile::PileNeighbourTable t;
+  t.spacing = {2.0, 4.0};
+  t.force = {2.0, 6.0};
+  t.factor = {1.1, 1.5, 1.0, 1.2};
+  using femorax::compile::pile_neighbour_factor;
+  EXPECT_DOUBLE_EQ(pile_neighbour_factor(t, 2.0, 2.0, 1.0), 1.1);
+  EXPECT_DOUBLE_EQ(pile_neighbour_factor(t, 3.0, 4.0, 1.0), 0.25 * (1.1 + 1.5 + 1.0 + 1.2));
+  EXPECT_DOUBLE_EQ(pile_neighbour_factor(t, 1.6, 9.0, 1.0), 1.5);  // nearest values outside the table
+  EXPECT_DOUBLE_EQ(pile_neighbour_factor(t, 4.0, 6.0, 1.0), 1.0);  // from the last spacing on: no effect
+  EXPECT_DOUBLE_EQ(pile_neighbour_factor(t, 2.0, 6.0, 0.0), 1.0);  // side by side
+  EXPECT_DOUBLE_EQ(pile_neighbour_factor(t, 2.0, 6.0, 0.5), std::sqrt(1.5));
+}
+
+// A measurement (release build, about 3 minutes): the table for a clay, G / c = 385.
+TEST(PileSlice, DISABLED_TheNeighbourTableOfAClay) {
+  femorax::PressureIndependMultiYieldInput soil{};
+  soil.refShearModul = 30.0e3 / 2.6;
+  soil.refBulkModul = soil.refShearModul * 2.6 / (3.0 * 0.4);
+  soil.cohesi = 30.0;
+  soil.peakShearStra = 0.1;
+  soil.refPress = 100.0;
+  soil.numberOfYieldSurf = 20;
+  const auto t = femorax::compile::pile_neighbour_table(soil, {2.0, 3.0, 4.0, 6.0}, {2.0, 4.0, 6.0, 8.0, 10.0});
+  for (std::size_t i = 0; i < t.spacing.size(); ++i) {
+    std::printf("[pile pair] table, %.1f D in line, at 2, 4, 6, 8, 10 c D:", t.spacing[i]);
+    for (std::size_t j = 0; j < t.force.size(); ++j) std::printf(" %.3f", t.factor[i * t.force.size() + j]);
+    std::printf("\n");
+  }
+}
+
 // The soil law itself in the slice's conditions: one brick in simple shear, plane strain. With no
 // friction angle the octahedral strength is 2 sqrt(2) / 3 of the cohesion, so the largest shear stress
 // is 2 / sqrt(3) of it (1.155 c): the strength the slice's limit load is to be compared with.

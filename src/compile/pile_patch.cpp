@@ -399,6 +399,33 @@ std::vector<std::vector<double>> patch_cuts(const std::vector<std::array<double,
   return cuts;
 }
 
+std::vector<std::vector<double>> merge_patch_cuts(const std::vector<std::vector<double>>& first,
+                                                  const std::vector<std::vector<double>>& second, double min_gap) {
+  if (first.size() != second.size() || !(min_gap >= 0.0)) throw io::ModelError("pile interface: two sets of cuts of different patches cannot be merged");
+  std::vector<std::vector<double>> out(first.size());
+  for (std::size_t s = 0; s < first.size(); ++s) {
+    // (position, 0 for the first set and 1 for the second): at equal positions the first set comes first.
+    std::vector<std::pair<double, int>> all;
+    for (const double t : first[s]) all.emplace_back(t, 0);
+    for (const double t : second[s]) all.emplace_back(t, 1);
+    std::sort(all.begin(), all.end());
+    std::vector<std::pair<double, int>> kept;
+    for (const auto& c : all) {
+      if (c.first <= 0.0 || c.first >= 1.0) continue;
+      if (!kept.empty() && c.first - kept.back().first < min_gap) {
+        if (c.second == 0 && kept.back().second == 1) kept.back() = c;  // the first set's cut replaces the second's
+        continue;
+      }
+      if (c.first < min_gap || 1.0 - c.first < min_gap) continue;
+      kept.push_back(c);
+    }
+    out[s].push_back(0.0);
+    for (const auto& c : kept) out[s].push_back(c.first);
+    out[s].push_back(1.0);
+  }
+  return out;
+}
+
 double pile_small_brick(double radius, double h_near) {
   if (!(radius > 0.0) || !(h_near > 0.0)) throw io::ModelError("pile interface: a pile's radius and its small bricks' size must be positive");
   return radius / std::max(1.0, std::ceil(radius / h_near - 1e-9));

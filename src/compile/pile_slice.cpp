@@ -7,6 +7,7 @@
 #include <cmath>
 #include <utility>
 
+#include "compile/pile_interface.hpp"
 #include "io/h5.hpp"
 #include "physics/elements/ssp_brick.hpp"
 #include "physics/elements/std_brick.hpp"
@@ -21,7 +22,8 @@ template <class Brick>
 PileSlicePush slab_push(const std::vector<std::array<double, 3>>& x, const std::vector<BrickNodes>& bricks,
                         const PressureIndependMultiYieldInput& soil, const std::vector<std::int32_t>& section,
                         const std::vector<char>& held, int axis, const std::array<double, 3>& dir, double thickness,
-                        const std::vector<double>& steps, const std::vector<double>* load = nullptr) {
+                        const std::vector<double>& steps, const std::vector<double>* load = nullptr,
+                        const std::vector<std::int32_t>* measured = nullptr) {
   // With `load` (a force on every DOF for a unit force per length) the steps are forces per length and
   // nothing is moved by hand; without it they are the section's displacements.
   const std::size_t nn = x.size(), ne = bricks.size();
@@ -136,7 +138,7 @@ PileSlicePush slab_push(const std::vector<std::array<double, 3>>& x, const std::
       out.p.push_back(target);
     } else {
       double force = 0.0;
-      for (const auto n : section)
+      for (const auto n : (measured ? *measured : section))
         for (std::size_t k = 0; k < 3; ++k) force += f[3 * static_cast<std::size_t>(n) + k] * dir[k];
       out.y.push_back(target);
       out.p.push_back(force / thickness);
@@ -150,9 +152,9 @@ PileSlicePush slab_push(const std::vector<std::array<double, 3>>& x, const std::
 PileSlicePush pile_slab_push(const std::vector<std::array<double, 3>>& x, const std::vector<BrickNodes>& bricks,
                              const PressureIndependMultiYieldInput& soil, const std::vector<std::int32_t>& section,
                              const std::vector<char>& held, int axis, const std::array<double, 3>& dir, double thickness,
-                             const std::vector<double>& steps, PileSoilElement element) {
-  if (element == PileSoilElement::SSPbrick) return slab_push<SSPbrick<Mat>>(x, bricks, soil, section, held, axis, dir, thickness, steps);
-  return slab_push<StdBrick<Mat>>(x, bricks, soil, section, held, axis, dir, thickness, steps);
+                             const std::vector<double>& steps, PileSoilElement element, const std::vector<std::int32_t>* measured) {
+  if (element == PileSoilElement::SSPbrick) return slab_push<SSPbrick<Mat>>(x, bricks, soil, section, held, axis, dir, thickness, steps, nullptr, measured);
+  return slab_push<StdBrick<Mat>>(x, bricks, soil, section, held, axis, dir, thickness, steps, nullptr, measured);
 }
 
 PileSlicePush pile_slab_load(const std::vector<std::array<double, 3>>& x, const std::vector<BrickNodes>& bricks,
@@ -205,6 +207,117 @@ PileSoftening pile_softening(const PileSlicePush& fine, const PileSlicePush& coa
     out.factor.push_back((fine.y[i] / p - yc / p) / elastic);
   }
   return out;
+}
+
+namespace {
+
+// One or two sections of diameter 1 pushed together along x through a 24 x 16 slab of bricks of 2
+// (lengths in diameters; the soil's moduli and cohesion as given: the result's forces are per length
+// and per diameter), the small bricks a sixth of the diameter; the force on the first section.
+PileSlicePush push_unit_sections(const PressureIndependMultiYieldInput& soil, const std::vector<std::array<double, 2>>& centres,
+                                 const std::vector<double>& steps) {
+  const int nx = 12, ny = 8;
+  const double b = 2.0, R = 0.5, h_near = 1.0 / 6.0;
+  std::vector<std::array<double, 3>> x;
+  for (int i = 0; i <= nx; ++i)
+    for (int j = 0; j <= ny; ++j)
+      for (int k = 0; k <= 1; ++k) x.push_back({b * i, b * j, b * k});
+  std::vector<BrickNodes> bricks;
+  const auto id = [&](int i, int j, int k) { return static_cast<std::int32_t>((i * (ny + 1) + j) * 2 + k); };
+  for (int i = 0; i < nx; ++i)
+    for (int j = 0; j < ny; ++j)
+      bricks.push_back({id(i, j, 0), id(i + 1, j, 0), id(i + 1, j + 1, 0), id(i, j + 1, 0), id(i, j, 1), id(i + 1, j, 1), id(i + 1, j + 1, 1), id(i, j + 1, 1)});
+  std::vector<Brick8> geo(bricks.size());
+  for (std::size_t e = 0; e < geo.size(); ++e)
+    for (std::size_t a = 0; a < 8; ++a) geo[e][a] = x[static_cast<std::size_t>(bricks[e][a])];
+  const BrickSearch search(geo);
+  std::vector<std::int32_t> patch(bricks.size());
+  for (std::size_t e = 0; e < patch.size(); ++e) patch[e] = static_cast<std::int32_t>(e);
+  const BrickSheets sheets = brick_sheets(bricks);
+  PatchCutOptions opt;
+  opt.h_near = h_near;
+  opt.h_along = b;
+  std::vector<std::vector<double>> cuts;
+  std::vector<std::vector<Point3>> piles;
+  for (const auto& c : centres) {
+    piles.push_back({{c[0], c[1], b}, {c[0], c[1], 0.0}});
+    auto pts = pile_surface_points(piles.back(), R, 12, 3);
+    locate_surface_points(search, pts);
+    const auto own = patch_cuts(x, bricks, patch, sheets, piles.back(), R, pts, opt);
+    cuts = cuts.empty() ? own : merge_patch_cuts(cuts, own, 0.45 * h_near / b);
+  }
+  const PatchRefinement r = refine_patch(x, bricks, patch, sheets, cuts);
+  std::vector<std::int32_t> section, first;
+  for (std::size_t i = 0; i < piles.size(); ++i)
+    for (const auto& t : pile_tied_nodes(r.x, piles[i], R, 0.25 * pile_small_brick(R, h_near) + 1e-9)) {
+      section.push_back(t.node);
+      if (i == 0) first.push_back(t.node);
+    }
+  std::vector<char> held(r.x.size(), 0);
+  for (std::size_t n = 0; n < r.x.size(); ++n)
+    held[n] = r.x[n][0] < 1e-9 || r.x[n][0] > b * nx - 1e-9 || r.x[n][1] < 1e-9 || r.x[n][1] > b * ny - 1e-9;
+  return slab_push<StdBrick<Mat>>(r.x, r.bricks, soil, section, held, 2, {1.0, 0.0, 0.0}, b, steps, nullptr, &first);
+}
+
+// The displacement at a force on a curve (beyond its end: the end's secant).
+double displacement_at(const PileSlicePush& c, double p) {
+  if (p <= c.p.front()) return c.y.front() * p / c.p.front();
+  for (std::size_t i = 1; i < c.p.size(); ++i)
+    if (c.p[i] >= p) return c.y[i - 1] + (c.y[i] - c.y[i - 1]) * (p - c.p[i - 1]) / (c.p[i] - c.p[i - 1]);
+  return c.y.back() * p / c.p.back();
+}
+
+}  // namespace
+
+PileNeighbourTable pile_neighbour_table(const PressureIndependMultiYieldInput& soil, const std::vector<double>& spacings,
+                                        const std::vector<double>& forces) {
+  if (spacings.empty() || forces.empty() || !std::is_sorted(spacings.begin(), spacings.end()) || !std::is_sorted(forces.begin(), forces.end()) ||
+      spacings.front() < 1.5 || spacings.back() > 8.0 || forces.front() <= 0.0)
+    throw io::ModelError("pile interface: a neighbour table needs rising spacings between 1.5 and 8 diameters and rising positive forces");
+  // Displacements in diameters: a small elastic step, then to 7 % of the diameter.
+  std::vector<double> steps{1e-7};
+  for (int i = 1; i <= 24; ++i) steps.push_back(0.07 * (i / 24.0) * (i / 24.0));
+  const double cx = 12.0, cy = 8.0;
+  const PileSlicePush single = push_unit_sections(soil, {{cx, cy}}, steps);
+  if (single.y.size() < 2) throw io::ModelError("pile interface: the slice of a neighbour table did not converge");
+  PileNeighbourTable out;
+  out.spacing = spacings;
+  out.force = forces;
+  for (const double s : spacings) {
+    const PileSlicePush pair = push_unit_sections(soil, {{cx - 0.5 * s, cy}, {cx + 0.5 * s, cy}}, steps);
+    if (pair.y.size() < 2) throw io::ModelError("pile interface: the slice of a neighbour table did not converge");
+    const double elastic = (pair.y[0] / pair.p[0]) / (single.y[0] / single.p[0]);
+    for (const double f : forces) {
+      // Forces per length over cohesion x diameter (the diameter is 1 here); not beyond what both curves reach.
+      const double p = std::min({f * soil.cohesi, single.p.back(), pair.p.back()});
+      out.factor.push_back(displacement_at(pair, p) / displacement_at(single, p) / elastic);
+    }
+  }
+  return out;
+}
+
+double pile_neighbour_factor(const PileNeighbourTable& t, double spacing, double force, double cos2) {
+  const std::size_t ns = t.spacing.size(), nf = t.force.size();
+  if (ns == 0 || nf == 0 || t.factor.size() != ns * nf) throw io::ModelError("pile interface: an empty neighbour table");
+  if (spacing >= t.spacing.back() || !(cos2 > 0.0)) return 1.0;
+  const auto along_force = [&](std::size_t i) {
+    if (force <= t.force.front()) return t.factor[i * nf];
+    if (force >= t.force.back()) return t.factor[i * nf + nf - 1];
+    std::size_t j = 1;
+    while (t.force[j] < force) ++j;
+    const double w = (force - t.force[j - 1]) / (t.force[j] - t.force[j - 1]);
+    return (1.0 - w) * t.factor[i * nf + j - 1] + w * t.factor[i * nf + j];
+  };
+  double value;
+  if (spacing <= t.spacing.front()) {
+    value = along_force(0);
+  } else {
+    std::size_t i = 1;
+    while (t.spacing[i] < spacing) ++i;
+    const double w = (spacing - t.spacing[i - 1]) / (t.spacing[i] - t.spacing[i - 1]);
+    value = (1.0 - w) * along_force(i - 1) + w * along_force(i);
+  }
+  return std::pow(std::max(value, 1.0), std::min(cos2, 1.0));
 }
 
 }  // namespace femorax::compile

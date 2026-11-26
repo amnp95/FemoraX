@@ -26,12 +26,14 @@ struct PileSlicePush {
 // x, bricks: the slab (any brick mesh); axis: the global direction across the slab (0, 1 or 2), in which
 // no node moves; section: the nodes that move with the pile, by `steps` (rising displacements) along the
 // unit vector dir (perpendicular to axis); held[node]: 1 for the nodes that do not move; thickness: the
-// slab's, to give the force per length; element: the slab's element (stdBrick's eight points lock under
+// slab's, to give the force per length; measured: the nodes whose force is reported (the whole section
+// when absent: with two piles' sections moved together, one of them); element: the slab's element (stdBrick's eight points lock under
 // the soil's volume-preserving plastic flow; SSPbrick's one point does not).
 PileSlicePush pile_slab_push(const std::vector<std::array<double, 3>>& x, const std::vector<BrickNodes>& bricks,
                              const PressureIndependMultiYieldInput& soil, const std::vector<std::int32_t>& section,
                              const std::vector<char>& held, int axis, const std::array<double, 3>& dir, double thickness,
-                             const std::vector<double>& steps, PileSoilElement element = PileSoilElement::StdBrick);
+                             const std::vector<double>& steps, PileSoilElement element = PileSoilElement::StdBrick,
+                             const std::vector<std::int32_t>* measured = nullptr);
 
 // The coarse slice: the slab's own bricks, loaded through the mean displacement of the pile's section
 // (as the spring loads the model's bricks through the shadow). forces: rising forces per length; the
@@ -54,5 +56,23 @@ struct PileSoftening {
   std::vector<double> p, factor;
 };
 PileSoftening pile_softening(const PileSlicePush& fine, const PileSlicePush& coarse);
+
+// Step 6: a neighbour in line with the load softens a pile further once the soil yields. The elastic
+// part of that is carried by the model's own bricks; what is tabulated is the rest: two sections a
+// spacing apart, one behind the other, pushed together through a fine slab, against one section alone:
+// (displacement of the pair / of the single one at the same force on a section) / (the same in the
+// first, elastic step). The slab scales with the diameter, so a table belongs to a soil, not a pile.
+struct PileNeighbourTable {
+  std::vector<double> spacing;  // centre to centre, in diameters, rising
+  std::vector<double> force;    // per length, over cohesion x diameter, rising
+  std::vector<double> factor;   // [spacing index * force.size() + force index], >= 1 as a rule
+};
+PileNeighbourTable pile_neighbour_table(const PressureIndependMultiYieldInput& soil, const std::vector<double>& spacings,
+                                        const std::vector<double>& forces);
+// The factor on a pile's softening from one neighbour: the table's value (linear in spacing and force;
+// 1 beyond the largest spacing, the nearest value below the smallest and outside the forces) to the
+// power cos^2 of the angle between the line of the two piles and the direction of the force: all of
+// it in line, none side by side.
+double pile_neighbour_factor(const PileNeighbourTable& table, double spacing_in_diameters, double force_over_cd, double cos2);
 
 }  // namespace femorax::compile

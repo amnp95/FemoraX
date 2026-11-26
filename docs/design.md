@@ -2709,6 +2709,33 @@ the mesh's, not the method's). Options for later: finer slices with an extrapola
 size (slices are per soil and pile size, not per pile), or a cap at the theory's limit.
 **Step 5 done as far as the curve; its limit-load accuracy is open.**
 
+Step 6 done as far as the table (2026-11-26): `merge_patch_cuts` (a patch refined for several piles),
+`pile_slab_push`'s `measured` nodes (the force on one of several sections), and
+`pile_neighbour_table(soil, spacings, forces)` / `pile_neighbour_factor(table, spacing, force, cos2)`
+(`compile/pile_slice.hpp`). Two sections one behind the other, pushed together through a fine slab
+(lengths in diameters, so a table belongs to a soil: 24 x 16 diameters, small bricks of a sixth),
+against one alone: (displacement of the pair / of the single one at the same force) / (the same in the
+elastic step); the factor on a pile's softening is the table's value to the power cos^2 of the angle
+between the line of the two piles and the force. For the test clay (cohesion 30 kPa, G / c = 385;
+release build, 2 minutes for a single section and four pairs), at 2 / 4 / 6 / 8 / 10 c D:
+
+| spacing | elastic interaction | 2 | 4 | 6 | 8 | 10 |
+|---|---|---|---|---|---|---|
+| 2 D in line | 1.55 | 1.04 | 1.11 | 1.24 | 1.50 | 1.95 |
+| 3 D in line | 1.42 | 1.02 | 1.05 | 1.11 | 1.22 | 1.47 |
+| 4 D in line | 1.34 | 1.01 | 1.03 | 1.05 | 1.11 | 1.21 |
+| 6 D in line | 1.21 | 1.00 | 1.00 | 1.01 | 1.01 | 1.03 |
+| 3 D side by side | 1.26 | 0.99 | 0.97 | 0.94 | 0.90 | 0.87 |
+
+The elastic interaction agrees with the Python study's (1.58 / 1.46 / 1.37 / 1.23 in line, 1.28 side by
+side at 3 D); the extra softening is the same in kind and smaller at a given force (the study, 3 D in
+line: 1.08 / 1.18 / 1.47 at 4 / 6 / 8 su D; here 1.05 / 1.11 / 1.22): another soil law, with a higher
+force for the same yielding. Side by side the pair is slightly stiffer than the elastic interaction
+says (0.87 to 0.99), which the cos^2 rule takes as 1: on the stiff side by up to about 10 % of the
+missing flexibility at high loads; noted, not modelled. Not yet: the warning for piles of different
+interfaces closer than 4 to 6 diameters (with the reader, step 9); the table per soil computed at
+setup and reused (step 11); the limit-load caveat of step 5 applies to these slices too.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

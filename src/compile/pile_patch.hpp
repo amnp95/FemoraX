@@ -74,6 +74,12 @@ std::vector<std::vector<double>> patch_cuts(const std::vector<std::array<double,
                                             const std::vector<Point3>& pile_nodes, double radius,
                                             const std::vector<PileSurfacePoint>& points, const PatchCutOptions& options);
 
+// The cuts of a patch refined for several piles: sheet by sheet the union of each pile's cuts, a cut
+// closer than min_gap (a fraction of the sheet's thickness) to the one kept before it left out (the
+// first set's cuts win), 0 and 1 always kept.
+std::vector<std::vector<double>> merge_patch_cuts(const std::vector<std::vector<double>>& first,
+                                                  const std::vector<std::vector<double>>& second, double min_gap);
+
 // The size of the small bricks across the pile that patch_cuts makes: R / m, m = ceil(R / h_near).
 double pile_small_brick(double radius, double h_near);
 
