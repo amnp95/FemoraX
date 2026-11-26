@@ -35,6 +35,18 @@ std::vector<double> pile_coarse_flexibility(const std::vector<std::array<double,
                                             const std::vector<double>& nu, const std::vector<std::int32_t>& held,
                                             const std::vector<PileShadow>& shadows, std::size_t pile_node_count);
 
+// The spring table of a pile: K = (fine - coarse)^-1 between its nodes' 6 DOFs and their shadows, as its
+// Cholesky factor cut to a band along the pile: K_b = L_b L_b^T, positive definite whatever is dropped
+// (cutting the flexibility or K itself is not: docs/design.md, step 0). band_nodes: the entries of L
+// between DOFs of nodes further apart are dropped; negative: the whole table.
+struct PileSpringTable {
+  std::size_t n = 0;      // 6 x the pile's nodes
+  std::vector<double> L;  // lower triangle, by rows, n x n (zeros outside the band)
+  std::vector<double> K;  // L L^T, by rows
+};
+PileSpringTable pile_spring_table(const std::vector<double>& fine, const std::vector<double>& coarse,
+                                  std::size_t pile_node_count, int band_nodes);
+
 // The mesh nodes of a refinement that lie on its cut faces (for `held` above).
 std::vector<std::int32_t> held_mesh_nodes(const PatchRefinement& refinement);
 

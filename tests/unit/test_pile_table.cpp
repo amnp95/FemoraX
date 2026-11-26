@@ -107,4 +107,94 @@ TEST(PileTable, TheTwoFlexibilitiesOfAPileInItsPatch) {
   }
 }
 
+// A vertical pile's stiffness as Euler-Bernoulli beam elements (the kinematics of the fine patch's tie),
+// in global DOFs.
+Eigen::MatrixXd beam_stiffness(const std::vector<Point3>& pile, double EA, double EI, double GJ) {
+  double e[3][3];
+  femorax::compile::pile_frame(pile.front(), pile.back(), e);
+  Eigen::MatrixXd Rm = Eigen::MatrixXd::Zero(12, 12);
+  for (int blk = 0; blk < 4; ++blk)
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) Rm(3 * blk + i, 3 * blk + j) = e[i][j];
+  const auto n = static_cast<Eigen::Index>(6 * pile.size());
+  Eigen::MatrixXd K = Eigen::MatrixXd::Zero(n, n);
+  for (std::size_t sg = 0; sg + 1 < pile.size(); ++sg) {
+    const double h = std::sqrt(std::pow(pile[sg + 1][0] - pile[sg][0], 2) + std::pow(pile[sg + 1][1] - pile[sg][1], 2) + std::pow(pile[sg + 1][2] - pile[sg][2], 2));
+    Eigen::MatrixXd k = Eigen::MatrixXd::Zero(12, 12);
+    k(0, 0) = k(6, 6) = EA / h;
+    k(0, 6) = k(6, 0) = -EA / h;
+    k(3, 3) = k(9, 9) = GJ / h;
+    k(3, 9) = k(9, 3) = -GJ / h;
+    const double b[4][4] = {{12, 6 * h, -12, 6 * h}, {6 * h, 4 * h * h, -6 * h, 2 * h * h}, {-12, -6 * h, 12, -6 * h}, {6 * h, 2 * h * h, -6 * h, 4 * h * h}};
+    const int iv[4] = {1, 5, 7, 11}, iw[4] = {2, 4, 8, 10};
+    const double sw[4] = {1.0, -1.0, 1.0, -1.0};
+    for (int i = 0; i < 4; ++i)
+      for (int j = 0; j < 4; ++j) {
+        k(iv[i], iv[j]) += EI / (h * h * h) * b[i][j];
+        k(iw[i], iw[j]) += EI / (h * h * h) * sw[i] * sw[j] * b[i][j];
+      }
+    const auto o = static_cast<Eigen::Index>(6 * sg);
+    K.block(o, o, 12, 12) += Rm.transpose() * k * Rm;
+  }
+  return K;
+}
+
+// "Exact when the patch is the model": the pile on the fine soil against the pile on the coarse bricks
+// through the spring table. With the whole table the two are the same model on the pile; with the
+// factor cut to a band the difference is what the band drops.
+TEST(PileTable, TheTableMakesTheCoarsePatchAnswerAsTheFineOne) {
+  for (int distort = 0; distort < 2; ++distort) {
+    const Case c = flexibilities(30.0e3, distort);
+    const Eigen::Index n = 42;
+    std::vector<Point3> pile;
+    for (int i = 0; i <= 6; ++i) pile.push_back({1.5, 1.5, 5.0 - 0.5 * i});
+    const double R = 0.3, Ep = 30.0e6, A = M_PI * R * R, I = M_PI * R * R * R * R / 4.0;
+    const Eigen::MatrixXd Kb = beam_stiffness(pile, Ep * A, Ep * I, Ep / 2.6 * 2.0 * I);
+    Eigen::VectorXd f = Eigen::VectorXd::Zero(n);
+    f(0) = 100.0;   // sideways on the head
+    f(2) = -300.0;  // and down
+    f(4) = 50.0;    // and a moment
+    const auto rows = [&](const Eigen::MatrixXd& m) {
+      std::vector<double> v(static_cast<std::size_t>(n * n));
+      for (Eigen::Index i = 0; i < n; ++i)
+        for (Eigen::Index j = 0; j < n; ++j) v[static_cast<std::size_t>(i * n + j)] = m(i, j);
+      return v;
+    };
+    const Eigen::VectorXd q_true = (Kb + c.fine.inverse()).ldlt().solve(f);
+    const auto on_table = [&](const Eigen::MatrixXd& flexibility_of_spring) -> Eigen::VectorXd {
+      return (Kb + (c.coarse + flexibility_of_spring).inverse()).ldlt().solve(f);
+    };
+    const Eigen::VectorXd q_glue = on_table(1e-9 * c.fine.diagonal().maxCoeff() * Eigen::MatrixXd::Identity(n, n));
+    double head[4] = {}, down[4] = {};
+    int col = 0;
+    for (const int band : {-1, 2, 1}) {
+      const auto t = femorax::compile::pile_spring_table(rows(c.fine), rows(c.coarse), pile.size(), band);
+      ASSERT_EQ(t.n, 42u);
+      using RowMatrix = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+      const Eigen::MatrixXd K = Eigen::Map<const RowMatrix>(t.K.data(), n, n), L = Eigen::Map<const RowMatrix>(t.L.data(), n, n);
+      EXPECT_LT((L * L.transpose() - K).norm(), 1e-12 * K.norm());
+      EXPECT_EQ(Eigen::LLT<Eigen::MatrixXd>(K).info(), Eigen::Success);  // positive definite, whatever the band
+      if (band >= 0)
+        for (Eigen::Index i = 0; i < n; ++i)
+          for (Eigen::Index j = 0; j < n; ++j)
+            if (std::abs(i / 6 - j / 6) > band) {
+              EXPECT_EQ(K(i, j), 0.0);
+            }
+      const Eigen::VectorXd q = on_table(K.inverse());
+      head[col] = q(0) / q_true(0);
+      down[col] = q(2) / q_true(2);
+      if (band < 0) {
+        EXPECT_LT((q - q_true).norm(), 1e-7 * q_true.norm());
+      } else {
+        EXPECT_NEAR(head[col], 1.0, band == 2 ? 0.03 : 0.08);
+        EXPECT_NEAR(down[col], 1.0, band == 2 ? 0.03 : 0.08);
+      }
+      ++col;
+    }
+    EXPECT_LT(q_glue(0) / q_true(0), 0.8);  // the rigid tie: the coarse bricks alone are much too stiff
+    std::printf("[pile table] %s bricks, head sideways / settlement over the fine model's: rigid tie %.3f / %.3f; whole table %.6f / %.6f; band of 2 nodes %.4f / %.4f; 1 node %.4f / %.4f\n",
+                distort ? "distorted" : "straight", q_glue(0) / q_true(0), q_glue(2) / q_true(2), head[0], down[0], head[1], down[1], head[2], down[2]);
+  }
+}
+
 }  // namespace

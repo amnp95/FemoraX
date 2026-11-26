@@ -134,6 +134,39 @@ std::vector<double> pile_fine_flexibility(const PatchRefinement& r, const std::v
   return rows_of(dense.solve(Eigen::MatrixXd::Identity(b, b)));
 }
 
+PileSpringTable pile_spring_table(const std::vector<double>& fine, const std::vector<double>& coarse,
+                                  std::size_t pile_node_count, int band_nodes) {
+  const std::size_t n = 6 * pile_node_count;
+  if (fine.size() != n * n || coarse.size() != n * n) throw io::ModelError("pile interface: the flexibilities of a pile do not have its size");
+  const auto N = static_cast<Eigen::Index>(n);
+  using RowMatrix = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+  Eigen::MatrixXd dF = Eigen::Map<const RowMatrix>(fine.data(), N, N) - Eigen::Map<const RowMatrix>(coarse.data(), N, N);
+  dF = 0.5 * (dF + dF.transpose()).eval();
+  const Eigen::LLT<Eigen::MatrixXd> missing(dF);
+  if (missing.info() != Eigen::Success)
+    throw io::ModelError("pile interface: the fine patch of a pile is not softer than its coarse bricks in every motion (the small bricks are too large, or the patch too small)");
+  Eigen::MatrixXd K = missing.solve(Eigen::MatrixXd::Identity(N, N));
+  K = 0.5 * (K + K.transpose()).eval();
+  const Eigen::LLT<Eigen::MatrixXd> llt(K);
+  if (llt.info() != Eigen::Success) throw io::ModelError("pile interface: the spring table of a pile is not positive definite");
+  Eigen::MatrixXd L = llt.matrixL();
+  if (band_nodes >= 0)
+    for (Eigen::Index i = 0; i < N; ++i)
+      for (Eigen::Index j = 0; j < i; ++j)
+        if (i / 6 - j / 6 > band_nodes) L(i, j) = 0.0;
+  const Eigen::MatrixXd Kb = L * L.transpose();
+  PileSpringTable out;
+  out.n = n;
+  out.L.assign(n * n, 0.0);
+  out.K.assign(n * n, 0.0);
+  for (Eigen::Index i = 0; i < N; ++i)
+    for (Eigen::Index j = 0; j < N; ++j) {
+      if (j <= i) out.L[static_cast<std::size_t>(i * N + j)] = L(i, j);
+      out.K[static_cast<std::size_t>(i * N + j)] = 0.5 * (Kb(i, j) + Kb(j, i));
+    }
+  return out;
+}
+
 std::vector<std::int32_t> held_mesh_nodes(const PatchRefinement& r) {
   std::vector<std::int32_t> out;
   for (std::size_t n = 0; n < r.x.size(); ++n)

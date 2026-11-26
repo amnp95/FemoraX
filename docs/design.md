@@ -2503,6 +2503,16 @@ both codes), the stiffness table and its banded Cholesky factor, pile nodes with
 length), soil elements other than stdBrick in the coarse flexibility (SSPbrick models need their own
 element there), h_along against cubes.
 
+Step 4, second part done (2026-11-26): `pile_spring_table`: K = (fine - coarse)^-1, its Cholesky factor
+cut to a band of nodes along the pile, K_b = L_b L_b^T (refused with a message when the difference is
+not positive definite). Test "the table makes the coarse patch answer as the fine one" (the same pile,
+an Euler-Bernoulli beam of 30 GPa under a head force, a vertical load and a head moment; the coarse side
+is the beam on coarse flexibility + table flexibility): head sideways / settlement over the fine
+model's: rigid tie 0.38 / 0.49 (straight bricks) and 0.43 / 0.50 (distorted); whole table 1.000000 /
+1.000000; band of 2 nodes 0.998 / 0.995 and 1.000 / 1.002; band of 1 node 0.942 / 0.977 and 0.953 /
+0.988; K_b positive definite and zero outside its band. The full check of the node (three Vista CPU
+presets, 363 / 366 / 360 tests) passed on the commit before this one.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

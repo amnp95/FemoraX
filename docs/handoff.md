@@ -1469,3 +1469,9 @@ no idea tested yet). No plan for the element is approved yet.
   and moments equal to rounding with the whole table; (c) the study's numbers through the C++ (export one
   of the study's meshes to a text file, or rebuild `patch3d.py`'s case); (d) h_along against cubes;
   (e) SSPbrick as the coarse element; (f) pile nodes above the ground.
+- Step 4, second part, done (2026-11-26, gg node): `pile_spring_table` and its proof test. The node's full
+  `scripts/check.sh` passed on ffe1d21 (vista-cpu-debug 363, release 366, ubsan 360; log
+  `/work/08189/amnp95/femorax_logs/check_20261126_gg_piles.log`); no GPU check owed (host setup code
+  only). Left in step 4: the study's numbers through the C++, h_along against cubes, SSPbrick as the
+  coarse element, pile nodes above the ground, the patch cut from a larger mesh with one ring (within
+  1 % in the study). Then step 5 (the slice curves with FemoraX's PIMY).
