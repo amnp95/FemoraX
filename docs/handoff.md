@@ -1274,3 +1274,16 @@ no idea tested yet). No plan for the element is approved yet.
 - Two pages for the user in the study folder: `embedded_beam_explained.html` (overview) and
   `embedded_beam_step_by_step.html` (one example in 18 steps, with figures of the meshes, the surface
   points, the flexibility tables, the slice and the slider; `make_figs.py`, `make_html2.py`).
+- The nonlinear spring with the pile elsewhere in its element (`nonlin9.py`, the coarse grid moved; 2 m:
+  a quarter element off-centre, and 0.2 m from a grid line; 1 m: the middle of an element, and a quarter
+  off a grid line; 50 to 300 kN): head 0.985-1.04, moment 1.00-1.024 (the elastic spring 0.48-0.60 at
+  300 kN, the rigid tie 0.12-0.34).
+- **First shaking test** (`dyn.py`, elastic, the whole soil block shaken with a 3 Hz Ricker pulse, 5 %
+  Rayleigh damping, Newmark; the coarse beam's density reduced by the soil's, which fills the pile's
+  volume there). Peak head (relative) and peak moment over the true model: 2 m elements: rigid tie 0.94
+  and 4.06, with the spring 0.875 and 0.93; 1 m elements: rigid 1.03 and 2.00, spring 0.98 and 1.00. The
+  12 % of the 2 m head is the soil mesh, not the spring (`dyn_check.py`: the soil's free motion at the
+  pile's place under a static body force is 0.88-0.95 of the fine mesh's with 2 m elements, 1.025-1.035
+  with 1 m): the spring makes the soil's stiffness on the pile exact, the motion the soil brings to the
+  pile is the coarse mesh's own. The pulse is slow for this block (quasi-static dragging): waves, faster
+  motion and nonlinear shaking are not tested.
