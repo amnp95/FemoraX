@@ -1563,3 +1563,11 @@ no idea tested yet). No plan for the element is approved yet.
   `PileSoilBlock` added. The plan for step 8 (kernels) is to be proposed to the user next.
 - Step 8's plan approved by the user (2026-11-26; docs/design.md, "Step 8, the plan"); the full check
   passed on 8442a12 (374 / 377 / 371). NEXT: 8a, the element wrapper `PileSpringElement<NN>`.
+- Step 8a done (2026-11-26): `src/physics/elements/pile_spring_element.hpp`, `MaterialKind::None`. NEXT:
+  8b: `io::PileInterface` in memory; `compile/pile_setup` (pile nodes from the beam elements' chain,
+  steps 1 to 7 per pile, refusals); virtual shadow nodes (6 DOFs) appended to the numbering with their
+  rows (a generator beside the embedded node's in `dof_numbering.cpp`); then 8c (a `NoMaterial` entry
+  of kind None and `PileSpringEntry<16|32|64>` in the registry, one parameter set a pile; the batch's
+  connectivity [pile nodes, shadows, padding]). Watch: kernels' stack use for NN = 64 (HALF = 384
+  doubles per local array; the Newton's band matrix 128 x 11) on the H200; Params 68 KB a pile at
+  NN = 64 (the chains could share thresholds).

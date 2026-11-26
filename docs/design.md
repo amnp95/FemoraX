@@ -2826,6 +2826,18 @@ what exists:
   against the host model of `PileYield`; (f) the H200; then step 9.
 The node's full check passed on 8442a12 (vista-cpu-debug 374, release 377, ubsan 371).
 
+Step 8a done (2026-11-26): `physics/elements/pile_spring_element.hpp`, `PileSpringElement<NN>` (2 NN
+nodes of 6 DOFs: the pile's, then their shadows; one point whose state is the spring's; no mass; force
+[lambda; -lambda]; `operator_apply` with the spring's tangent, or the elastic table with `initial`,
+and its diagonal; the stable step's bound: the shadows and massless DOFs held, the largest row sum of
+|M^-1 K_b| with the nodes' shares of the nodal masses; `converged`), and `MaterialKind::None` in
+`contracts.hpp`. Test (`PileSpring.AsAnElement`, 7 nodes in the class 8): the element's force and
+state are the spring's bit for bit, the unused node gets nothing, the pile and its shadows moving
+together give no force, the operator is the derivative of the force (1e-5) and its diagonal the
+operator's, the initial operator the table's; the omega^2 bound is above the exact eigenvalue (2.7
+times it here: a row-sum bound; an exact eigenvalue at the start of a stage if it ever sets the step).
+Next: 8b (the setup in memory, the virtual nodes in the DOF numbering).
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

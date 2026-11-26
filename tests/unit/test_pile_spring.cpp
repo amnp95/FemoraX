@@ -12,9 +12,11 @@
 #include <Eigen/Dense>
 
 #include <cmath>
+#include <cstdio>
 #include <vector>
 
 #include "compile/pile_slice.hpp"
+#include "physics/elements/pile_spring_element.hpp"
 #include "physics/interfaces/pile_spring.hpp"
 
 namespace {
@@ -167,6 +169,85 @@ TEST(PileSpring, TheTangentIsTheForcesDerivative) {
     Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> eig(0.5 * (T + T.transpose()));
     EXPECT_GT(eig.eigenvalues().minCoeff(), 0.0) << t;
   }
+}
+
+// The spring as an element: its nodes the pile's, then their shadows.
+TEST(PileSpring, AsAnElement) {
+  using Elem = femorax::PileSpringElement<8>;
+  static_assert(Elem::NDOF == 96 && Elem::NNODE == 16);
+  const SpringCase s = make(true);
+  const int nd = 42, H = Elem::HALF;
+  std::vector<double> ue(Elem::NDOF, 0.0), ve(Elem::NDOF, 0.0), fe(Elem::NDOF), lambda(nd), gap(nd);
+  for (int i = 0; i < nd; ++i) {
+    ue[static_cast<std::size_t>(i)] = 2.0e-3 * std::sin(0.4 + 0.8 * i);
+    ue[static_cast<std::size_t>(H + i)] = 1.2e-3 * std::cos(0.3 * i);
+    gap[static_cast<std::size_t>(i)] = ue[static_cast<std::size_t>(i)] - ue[static_cast<std::size_t>(H + i)];
+  }
+  for (int i = nd; i < H; ++i) ue[static_cast<std::size_t>(i)] = ue[static_cast<std::size_t>(H + i)] = 7.0;  // the unused node: ignored
+  std::vector<double> committed(Elem::NSTATE, 0.0), trial(Elem::NSTATE), t2(Elem::NSTATE);
+  const femorax::PointArray<const double> cv{committed.data(), 1, Elem::POINT_STATE};
+  double xe[Elem::NNODE][3] = {};
+  Elem::compute<false>(s.p, femorax::Rayleigh{}, xe, ue.data(), ve.data(), cv, {trial.data(), 1, Elem::POINT_STATE}, fe.data(), nullptr);
+  Spring::compute(s.p, {committed.data(), 1}, {t2.data(), 1}, gap.data(), lambda.data());
+  EXPECT_EQ(trial, t2);
+  EXPECT_TRUE(Elem::converged(femorax::PointArray<const double>{trial.data(), 1, Elem::POINT_STATE}));
+  for (int i = 0; i < H; ++i) {
+    const double expect = i < nd ? lambda[static_cast<std::size_t>(i)] : 0.0;
+    EXPECT_EQ(fe[static_cast<std::size_t>(i)], expect);
+    EXPECT_EQ(fe[static_cast<std::size_t>(H + i)], -expect);  // the shadows take the opposite: no net force
+  }
+  // The pile and its shadows moving together: no force.
+  std::vector<double> rigid(Elem::NDOF, 0.0), fr(Elem::NDOF);
+  for (int i = 0; i < nd; ++i) rigid[static_cast<std::size_t>(i)] = rigid[static_cast<std::size_t>(H + i)] = 0.01 * (1 + i % 5);
+  Elem::compute<false>(s.p, femorax::Rayleigh{}, xe, rigid.data(), ve.data(), cv, {t2.data(), 1, Elem::POINT_STATE}, fr.data(), nullptr);
+  for (const double v : fr) EXPECT_EQ(v, 0.0);
+  // The operator is the derivative of the force; its diagonal is the operator's; the initial one is the table.
+  std::vector<double> x(Elem::NDOF), y(Elem::NDOF), yd(Elem::NDOF), fp(Elem::NDOF), fm(Elem::NDOF), up(Elem::NDOF), um(Elem::NDOF);
+  for (int i = 0; i < Elem::NDOF; ++i) x[static_cast<std::size_t>(i)] = std::sin(1.0 + 0.37 * i);
+  femorax::OperatorCoefficients k;
+  k.stiffness = 2.5;
+  const femorax::PointArray<double> tv{t2.data(), 1, Elem::POINT_STATE};
+  Elem::operator_apply(s.p, femorax::Rayleigh{}, k, xe, ue.data(), x.data(), cv, tv, false, y.data());
+  const double h = 1e-9;
+  for (int i = 0; i < Elem::NDOF; ++i) {
+    up[static_cast<std::size_t>(i)] = ue[static_cast<std::size_t>(i)] + h * x[static_cast<std::size_t>(i)];
+    um[static_cast<std::size_t>(i)] = ue[static_cast<std::size_t>(i)] - h * x[static_cast<std::size_t>(i)];
+  }
+  Elem::compute<false>(s.p, femorax::Rayleigh{}, xe, up.data(), ve.data(), cv, tv, fp.data(), nullptr);
+  Elem::compute<false>(s.p, femorax::Rayleigh{}, xe, um.data(), ve.data(), cv, tv, fm.data(), nullptr);
+  double scale = 0.0, worst = 0.0;
+  for (int i = 0; i < Elem::NDOF; ++i) {
+    const double fd = 2.5 * (fp[static_cast<std::size_t>(i)] - fm[static_cast<std::size_t>(i)]) / (2.0 * h);
+    scale = std::max(scale, std::abs(fd));
+    worst = std::max(worst, std::abs(fd - y[static_cast<std::size_t>(i)]));
+  }
+  EXPECT_LT(worst, 1e-5 * scale);
+  Elem::operator_apply(s.p, femorax::Rayleigh{}, k, xe, ue.data(), x.data(), cv, tv, true, yd.data());
+  for (int j = 0; j < nd; j += 5) {
+    std::vector<double> unit(Elem::NDOF, 0.0), col(Elem::NDOF);
+    unit[static_cast<std::size_t>(j)] = 1.0;
+    Elem::operator_apply(s.p, femorax::Rayleigh{}, k, xe, ue.data(), unit.data(), cv, tv, false, col.data());
+    EXPECT_NEAR(yd[static_cast<std::size_t>(j)], col[static_cast<std::size_t>(j)], 1e-12 * std::abs(col[static_cast<std::size_t>(j)]));
+    EXPECT_NEAR(yd[static_cast<std::size_t>(H + j)], col[static_cast<std::size_t>(j)], 1e-12 * std::abs(col[static_cast<std::size_t>(j)]));
+  }
+  k.initial = true;
+  Elem::operator_apply(s.p, femorax::Rayleigh{}, k, xe, ue.data(), x.data(), cv, tv, false, y.data());
+  Eigen::VectorXd dx(nd);
+  for (int i = 0; i < nd; ++i) dx(i) = x[static_cast<std::size_t>(i)] - x[static_cast<std::size_t>(H + i)];
+  const Eigen::VectorXd ref = 2.5 * s.K * dx;
+  for (int i = 0; i < nd; ++i) EXPECT_NEAR(y[static_cast<std::size_t>(i)], ref(i), 1e-11 * ref.norm());
+  // The stable step's bound: not below the largest eigenvalue of K phi = omega^2 M phi with the pile
+  // DOFs' masses (the shadows held), and not far above it.
+  std::vector<double> extra(Elem::NDOF, 0.0);
+  Eigen::VectorXd mass(nd);
+  for (int i = 0; i < nd; ++i) extra[static_cast<std::size_t>(i)] = mass(i) = (i % 6 < 3 ? 0.11 : 0.004) * (1.0 + 0.1 * (i % 4));
+  const Eigen::MatrixXd Ms = mass.cwiseSqrt().cwiseInverse().asDiagonal();
+  const double exact = Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd>(Ms * s.K * Ms).eigenvalues().maxCoeff();
+  const double bound = Elem::max_omega_sq(s.p, xe, cv, extra.data());
+  EXPECT_GE(bound, exact);
+  EXPECT_LT(bound, 3.0 * exact);
+  EXPECT_EQ(Elem::max_omega_sq(s.p, xe, cv, nullptr), 0.0);
+  std::printf("[pile spring] the element's omega^2 bound %.4e against the exact %.4e (%.2f)\n", bound, exact, bound / exact);
 }
 
 }  // namespace

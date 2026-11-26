@@ -21,6 +21,7 @@ enum class MaterialKind : int {
   NDMaterialPlaneStrain = 1,  // 3 strains: 11 22 12
   Uniaxial = 2,               // 1 strain
   Section3d = 3,              // beam section of a 3D frame: resultants named by CODE
+  None = 4,                   // the element has no material of the model's (the pile-soil spring)
 };
 
 // What each value of a section's deformation and resultant vector is (OpenSees'
