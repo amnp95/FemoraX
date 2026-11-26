@@ -2448,6 +2448,18 @@ piles, straight and distorted bricks); a uniform strain gives U = E x_a and omeg
 a pile standing out of the ground has shadows on its embedded nodes only, their translation weights
 summing to one. Needs at least two Gauss points along a segment.
 
+Step 3, first part done (2026-11-26): `compile/pile_patch.hpp`: `patch_bricks` (the bricks of a pile's
+surface points and rings of neighbours through shared nodes) and `brick_sheets`. A graded refinement
+(small bricks only near the pile) of a brick mesh of any shape and node order must cut alike every
+edge of a "sheet": the four parallel edges of a brick and, through shared faces, those of its
+neighbours (a layer of bricks one brick thick). `brick_sheets` finds the sheets with a union-find over
+the bricks' local directions and the mesh's edges that carries an orientation bit, so each local
+direction knows its sheet and whether it runs with or against it; a sheet that meets itself reversed
+is reported as twisted (to be cut symmetrically). Tests (`test_pile_patch`): the rings in a grid (27,
+125, 8 at a corner); a grid's sheets are its nx + ny + nz layers, also with bricks numbered in other
+valid orders and distorted, and the flips align every brick's direction within a sheet; a band of
+bricks closed with a half turn has two twisted sheets.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

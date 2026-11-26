@@ -1439,3 +1439,10 @@ no idea tested yet). No plan for the element is approved yet.
   LinearConstraints, physics_purity. Not yet wired into the DOF numbering (the shadows become virtual
   nodes with slots when the kernels arrive, step 8). Next: step 3 (patches and their refinement into
   small bricks), step 4 (Eigen in the compile target, the two flexibilities, the banded Cholesky table).
+- Step 3, first part, of the pile-soil interface done (2026-11-26, gg node): `src/compile/pile_patch.{hpp,cpp}`
+  (`patch_bricks`, `brick_sheets`), `tests/unit/test_pile_patch.cpp` (4 tests). Check: vista-cpu-debug,
+  the PilePatch and PileInterface tests, physics_purity. Next (step 3, second part): the cuts of each
+  sheet (fine near the piles across them, coarse along them and away), the small bricks with merged
+  nodes, which small nodes are tied to which pile (the circle plus half a small brick, above the tip),
+  and which lie on the faces where the patch was cut from the mesh (fixed) as against the mesh's own
+  boundary (free, as the ground surface).
