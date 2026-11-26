@@ -2846,6 +2846,19 @@ Rows`): a virtual 6-DOF node on a brick's nodes gets six slots with its rows, a 
 dropped; the compile step takes the model. Next: `compile/pile_setup` (an interface in memory to the
 virtual nodes, their weighted DOFs and each pile's Params), then 8c.
 
+Step 8b, second part (2026-11-26): `io::PileInterface` and `Model::pile_interfaces` (in memory: the
+beam elements of the interface's piles, the radius, optionally the bricks), and `compile/pile_setup.hpp`,
+`add_pile_shadows(model)`: each connected chain of the interface's beams is a pile, walked from its
+head (the end higher along z), refused when it branches, closes a loop, is not straight or has no
+segment in the bricks; its surface points located in the bricks; one virtual 6-DOF node a pile node
+(new tags after the largest), its DOFs `WeightedDof`s from `pile_shadows`, or fixed above the ground.
+Tests (`test_pile_setup`): a pile of six beams listed out of order and from their lower nodes in a
+3 x 3 x 5 grid: found from its head, 7 virtual nodes, 42 weighted DOFs and 42 constraint slots; a rigid
+motion of the soil gives every shadow that translation and rotation (2e-14); a pile 1 m out of the
+ground: the two upper shadows fixed; a branching pile, a brick in the interface and a radius of 0
+refused. Next: the rest of 8b (each pile's table and chains from its patch, the soil's moduli from the
+bricks' materials; the spring elements added to the model in memory), then 8c.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

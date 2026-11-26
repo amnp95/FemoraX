@@ -10,6 +10,7 @@ add_library(femorax_compile
   pile_patch.cpp
   pile_table.cpp
   pile_slice.cpp
+  pile_setup.cpp
   sparsity.cpp
   drm.cpp)
 add_library(femorax::compile ALIAS femorax_compile)

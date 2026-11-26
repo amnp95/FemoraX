@@ -232,6 +232,15 @@ struct WeightedDof {
   std::vector<Term> terms;
 };
 
+// A pile-soil interface (docs/design.md, "Embedded piles"): the beam elements of its piles (each
+// connected chain of them is one straight pile), the piles' radius, and optionally the bricks the
+// piles may stand in (empty: every 8-node brick). In memory until the schema's text is approved.
+struct PileInterface {
+  std::vector<std::int32_t> elements;
+  double radius = 0.0;
+  std::vector<std::int32_t> bricks;
+};
+
 struct EqualDof {
   std::vector<std::int32_t> retained, constrained, dof;
   // equalDOF command of each row (schema 0.2), or empty: each (retained, constrained) pair
@@ -443,6 +452,7 @@ struct Model {
   std::vector<RigidDiaphragm> rigid_diaphragms;
   std::vector<EmbeddedNode> embedded_nodes;
   std::vector<WeightedDof> weighted_dofs;  // in memory only
+  std::vector<PileInterface> pile_interfaces;  // in memory only
   std::vector<RayleighRegion> rayleigh;
   std::vector<UniformDampingRegion> uniform;  // the last region of an element wins
   std::vector<PathSeries> time_series;

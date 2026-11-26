@@ -1587,3 +1587,9 @@ no idea tested yet). No plan for the element is approved yet.
   ElasticIsotropic, or PIMY's G and K), slices and chains for PIMY, neighbour factors; refusals), then
   8c. Places that test `embedded_nodes.empty()` for refusals (LTS, recorders) need `weighted_dofs` too.
 - The full check passed on f792ec9 (2026-11-26: vista-cpu-debug 376, release 379, ubsan 373; log check_20261126_gg_piles6.log). No GPU check owed yet: nothing of the interface runs in a kernel (the element is not registered); the H200 check comes with 8c to 8f.
+- Step 8b, second part (2026-11-26): `io::PileInterface`, `compile/pile_setup.{hpp,cpp}`
+  (`add_pile_shadows`), `tests/unit/test_pile_setup.cpp`. NEXT: in pile_setup, per pile: the patch (one
+  ring), its refinement, the table (E, nu from the bricks' materials: ElasticIsotropic; PIMY: E and nu
+  from its G and K), the chains from slices for PIMY bricks (refuse PDMY), the neighbour factor over
+  the interface's piles; then the spring element (a new element type in memory, with its Params held
+  per pile) and 8c.
