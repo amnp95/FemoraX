@@ -1354,3 +1354,15 @@ no idea tested yet). No plan for the element is approved yet.
   nodes in each pile's circle (plus half a fine element). Still to test: distorted coarse elements (needs
   a general host search in the test code), sloping layers, inclined piles, these with nonlinear soil.
   The plan is to be rewritten around this route.
+- **The combined test, stage A** (asked by the user, 2026-11-26; `final.py`, `final_3.py`; elastic, static):
+  a 16 m x 8 m deep block; nine piles 0.6 m wide in an irregular 3 x 3 layout (about 2 m apart), lengths 3
+  to 6.5 m, free tips; coarse bricks of 2 m distorted by a smooth mapping (up to 0.25 m sideways);
+  layers of 10 / 30 / 80 MPa with wavy boundaries (up to 0.3 m); the fine meshes plain small bricks
+  (15 cm near the piles) mapped the same way, nodes within R + hf / 2 tied; the coarse surface points
+  found by a search of their brick. True model 228,222 unknowns (13 minutes). The group definitions:
+  (3) every pile measured alone in its own 6 m patch, the other piles absent (nine patches of about
+  14,000 unknowns, 39 s in all, no negative eigenvalue): sideways heads 1.018-1.056, settlements
+  0.972-1.046 of the true model, pile by pile (the rigid tie: 0.17-0.29 and 0.29-0.56). Definitions (1)
+  all nine together with the full table and (2) without pile-to-pile terms: see `final_A.log` (the 12 m
+  patch was still computing when this was written). Stage B (the same model with yielding soil and
+  shaking) is not started.
