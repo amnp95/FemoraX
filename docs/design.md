@@ -2473,6 +2473,19 @@ mesh's nodes kept bit for bit; a corner patch of a larger grid holds exactly the
 cut sides; bad cuts refused. Next: the choice of the cuts (fine across the piles near them, coarse
 elsewhere) and the small nodes tied to each pile.
 
+Step 3 done (2026-11-26): `patch_cuts` and `pile_tied_nodes`. The cuts of each sheet from a size
+wanted at each place: `h_near` across the pile over its extent in the layer (from its surface points,
+plus half a small brick), `h_along` along it (`h_near` again towards a head or tip inside the patch),
+and `h_near + growth x distance` elsewhere, never above the layer's thickness; the number of pieces is
+the integral of thickness / size and the cuts sit at its equal parts. The tied nodes: the small nodes
+within R + margin of the axis between the first and last pile node, each with its segment, its position
+in it and its offset from the axis. Test: a 0.6 m pile with a free tip in a 3 x 3 x 6 patch of 1 m
+bricks (h_near 0.15, h_along 0.5): small bricks at most 0.15 across the pile, above 0.3 at the patch's
+sides, at most 0.5 along it and 0.25 just below the tip; the same refinement with the bricks numbered
+in other orders; every node inside the cylinder tied, none below the tip. To check in step 4: the
+study's fine meshes were cubes of `h_near`; small bricks longer along the pile (`h_along`) are new
+and must reproduce the study's numbers before they are the default.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

@@ -15,6 +15,7 @@
 #include <set>
 #include <vector>
 
+#include "compile/pile_interface.hpp"
 #include "compile/pile_patch.hpp"
 #include "io/h5.hpp"
 
@@ -258,6 +259,92 @@ TEST(PilePatch, OnlyTheFacesCutFromTheMeshAreHeld) {
   EXPECT_THROW(femorax::compile::refine_patch(m.x, m.bricks, patch, sheets, bad), femorax::io::ModelError);
   bad[2] = {0.1, 1.0};
   EXPECT_THROW(femorax::compile::refine_patch(m.x, m.bricks, patch, sheets, bad), femorax::io::ModelError);
+}
+
+// A pile with a free tip in a 3 x 3 x 6 grid of 1 m bricks (the ground surface at z = 6): the cuts, the
+// small bricks and the nodes tied to the pile, with bricks in grid order and turned.
+TEST(PilePatch, TheCutsAreFineAtThePileAndCoarseAway) {
+  using femorax::compile::Point3;
+  const double R = 0.3;
+  std::vector<Point3> pile;
+  for (int i = 0; i <= 9; ++i) pile.push_back({1.42, 1.61, 6.0 - 0.5 * i});  // the tip at z = 1.5: bricks below it
+  std::size_t count[2] = {0, 0}, nodes[2] = {0, 0}, tied_count[2] = {0, 0};
+  for (int turn = 0; turn < 2; ++turn) {
+    const auto m = grid(3, 3, 6, turn, false);
+    std::vector<femorax::compile::Brick8> geo(m.bricks.size());
+    for (std::size_t b = 0; b < geo.size(); ++b)
+      for (std::size_t a = 0; a < 8; ++a) geo[b][a] = m.x[static_cast<std::size_t>(m.bricks[b][a])];
+    auto pts = femorax::compile::pile_surface_points(pile, R, 12, 3);
+    femorax::compile::locate_surface_points(femorax::compile::BrickSearch(geo), pts);
+    std::vector<std::int32_t> seed;
+    for (const auto& p : pts) {
+      ASSERT_GE(p.brick, 0);
+      seed.push_back(p.brick);
+    }
+    const auto patch = femorax::compile::patch_bricks(m.bricks, seed, 1);
+    ASSERT_EQ(patch.size(), 3u * 3u * 6u);  // the pile's column, a ring around it, and the bricks below the tip
+    std::vector<BrickNodes> pb;
+    for (const auto b : patch) pb.push_back(m.bricks[static_cast<std::size_t>(b)]);
+    const auto sheets = femorax::compile::brick_sheets(pb);
+    femorax::compile::PatchCutOptions opt;
+    opt.h_near = 0.15;
+    opt.h_along = 0.5;
+    const auto cuts = femorax::compile::patch_cuts(m.x, m.bricks, patch, sheets, pile, R, pts, opt);
+    ASSERT_EQ(cuts.size(), 12u);
+    const auto r = femorax::compile::refine_patch(m.x, m.bricks, patch, sheets, cuts);
+    count[turn] = r.bricks.size();
+    nodes[turn] = r.x.size();
+    // Sizes of the small bricks by where they are: their extent along x, y, z (the grid is straight).
+    double near_xy = 0.0, far_xy = 0.0, along_z = 0.0, below_z = 1e300;
+    for (const auto& sb : r.bricks) {
+      double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+      for (const auto n : sb)
+        for (std::size_t k = 0; k < 3; ++k) {
+          lo[k] = std::min(lo[k], r.x[static_cast<std::size_t>(n)][k]);
+          hi[k] = std::max(hi[k], r.x[static_cast<std::size_t>(n)][k]);
+        }
+      const double cx = 0.5 * (lo[0] + hi[0]), cy = 0.5 * (lo[1] + hi[1]), cz = 0.5 * (lo[2] + hi[2]);
+      const bool at_pile = std::abs(cx - 1.42) < R && std::abs(cy - 1.61) < R;
+      if (at_pile) near_xy = std::max({near_xy, hi[0] - lo[0], hi[1] - lo[1]});
+      if (cx < 0.3 || cx > 2.7) far_xy = std::max(far_xy, hi[0] - lo[0]);
+      if (cz > 2.0) along_z = std::max(along_z, hi[2] - lo[2]);
+      if (at_pile && cz < 1.5) below_z = std::min(below_z, hi[2] - lo[2]);
+    }
+    EXPECT_LE(near_xy, 0.15 * 1.02);  // across the pile: the small size
+    EXPECT_GT(far_xy, 0.3);           // at the patch's sides: at least twice that
+    EXPECT_LE(along_z, 0.5 * 1.02);   // along the pile
+    EXPECT_LE(below_z, 0.25);         // just below the tip: fine in z too
+    EXPECT_LT(r.bricks.size(), 20000u);
+    // The nodes tied to the pile.
+    const auto tied = femorax::compile::pile_tied_nodes(r.x, pile, R, 0.5 * opt.h_near);
+    tied_count[turn] = tied.size();
+    EXPECT_GT(tied.size(), 200u);
+    std::set<std::int32_t> is_tied;
+    double zmin = 1e300, zmax = -1e300;
+    for (const auto& t : tied) {
+      is_tied.insert(t.node);
+      const auto& x = r.x[static_cast<std::size_t>(t.node)];
+      const auto& n0 = pile[static_cast<std::size_t>(t.segment)];
+      const auto& n1 = pile[static_cast<std::size_t>(t.segment) + 1];
+      EXPECT_GE(t.s, 0.0);
+      EXPECT_LE(t.s, 1.0);
+      for (std::size_t k = 0; k < 3; ++k) EXPECT_NEAR(n0[k] + t.s * (n1[k] - n0[k]) + t.r[k], x[k], 1e-12);
+      EXPECT_NEAR(t.r[2], 0.0, 1e-12);  // perpendicular to a vertical pile
+      EXPECT_LE(std::hypot(t.r[0], t.r[1]), R + 0.5 * opt.h_near + 1e-12);
+      zmin = std::min(zmin, x[2]);
+      zmax = std::max(zmax, x[2]);
+    }
+    EXPECT_NEAR(zmax, 6.0, 1e-12);  // the head, at the ground surface
+    EXPECT_GE(zmin, 1.5 - 1e-9);    // nothing below the tip
+    EXPECT_LE(zmin, 1.5 + 0.2);     // and small bricks reach it
+    for (std::size_t n = 0; n < r.x.size(); ++n)
+      if (std::hypot(r.x[n][0] - 1.42, r.x[n][1] - 1.61) <= R && r.x[n][2] >= 1.5 + 1e-9) {
+        EXPECT_TRUE(is_tied.count(static_cast<std::int32_t>(n)));
+      }
+  }
+  EXPECT_EQ(count[0], count[1]);  // the node order of the bricks does not change the refinement
+  EXPECT_EQ(nodes[0], nodes[1]);
+  EXPECT_EQ(tied_count[0], tied_count[1]);
 }
 
 }  // namespace

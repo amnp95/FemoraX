@@ -240,4 +240,144 @@ PatchRefinement refine_patch(const std::vector<std::array<double, 3>>& mesh_x, c
   return out;
 }
 
+std::vector<std::vector<double>> patch_cuts(const std::vector<std::array<double, 3>>& mesh_x,
+                                            const std::vector<BrickNodes>& mesh_bricks,
+                                            const std::vector<std::int32_t>& patch, const BrickSheets& sheets,
+                                            const std::vector<Point3>& pile_nodes, double radius,
+                                            const std::vector<PileSurfacePoint>& points, const PatchCutOptions& options) {
+  const std::size_t np = patch.size(), ns = static_cast<std::size_t>(sheets.count);
+  if (sheets.sheet.size() != 3 * np) throw io::ModelError("pile interface: the sheets do not belong to this patch");
+  if (!(options.h_near > 0.0) || !(options.h_along > 0.0) || !(options.growth >= 0.0) || !(radius > 0.0) || pile_nodes.size() < 2)
+    throw io::ModelError("pile interface: the sizes of a patch's small bricks must be positive");
+  double e[3][3];
+  pile_frame(pile_nodes.front(), pile_nodes.back(), e);
+  const Point3 a = pile_nodes.front(), b = pile_nodes.back();
+  const double len = std::sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]) + (b[2] - a[2]) * (b[2] - a[2]));
+  const auto distance = [&](const std::array<double, 3>& p) {  // to the pile's surface (0 inside)
+    const double d[3] = {p[0] - a[0], p[1] - a[1], p[2] - a[2]};
+    const double along = std::min(std::max(d[0] * e[0][0] + d[1] * e[0][1] + d[2] * e[0][2], 0.0), len);
+    double r2 = 0.0;
+    for (std::size_t k = 0; k < 3; ++k) r2 += (d[k] - along * e[0][k]) * (d[k] - along * e[0][k]);
+    return std::max(std::sqrt(r2) - radius, 0.0);
+  };
+  // Per sheet: its thickness, whether it runs along the pile, the pile's extent in it, and the distance
+  // of its two sides from the pile.
+  std::vector<double> L(ns, 0.0), tmin(ns, 2.0), tmax(ns, -1.0), d0(ns, 1e300), d1(ns, 1e300), cosmax(ns, 0.0);
+  for (std::size_t l = 0; l < np; ++l) {
+    const BrickNodes& cb = mesh_bricks[static_cast<std::size_t>(patch[l])];
+    for (std::size_t d = 0; d < 3; ++d) {
+      const auto sh = static_cast<std::size_t>(sheets.sheet[3 * l + d]);
+      double mean = 0.0, v[3] = {};
+      for (const auto& ed : kBrickEdges[d]) {
+        const auto& p0 = mesh_x[static_cast<std::size_t>(cb[static_cast<std::size_t>(ed[0])])];
+        const auto& p1 = mesh_x[static_cast<std::size_t>(cb[static_cast<std::size_t>(ed[1])])];
+        mean += 0.25 * std::sqrt((p1[0] - p0[0]) * (p1[0] - p0[0]) + (p1[1] - p0[1]) * (p1[1] - p0[1]) + (p1[2] - p0[2]) * (p1[2] - p0[2]));
+        for (std::size_t k = 0; k < 3; ++k) v[k] += p1[k] - p0[k];
+        const bool f = sheets.flip[3 * l + d];
+        d0[sh] = std::min(d0[sh], distance(f ? p1 : p0));
+        d1[sh] = std::min(d1[sh], distance(f ? p0 : p1));
+      }
+      L[sh] = std::max(L[sh], mean);
+      const double vn = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+      if (vn > 0.0) cosmax[sh] = std::max(cosmax[sh], std::abs(v[0] * e[0][0] + v[1] * e[0][1] + v[2] * e[0][2]) / vn);
+    }
+  }
+  for (const auto& p : points) {
+    if (p.brick < 0) continue;
+    const auto it = std::lower_bound(patch.begin(), patch.end(), p.brick);
+    if (it == patch.end() || *it != p.brick) continue;
+    const auto l = static_cast<std::size_t>(it - patch.begin());
+    for (std::size_t d = 0; d < 3; ++d) {
+      const auto sh = static_cast<std::size_t>(sheets.sheet[3 * l + d]);
+      double t = 0.5 * (p.xi[d] + 1.0);
+      if (sheets.flip[3 * l + d]) t = 1.0 - t;
+      t = std::min(std::max(t, 0.0), 1.0);
+      tmin[sh] = std::min(tmin[sh], t);
+      tmax[sh] = std::max(tmax[sh], t);
+    }
+  }
+  std::vector<std::vector<double>> cuts(ns);
+  constexpr int kSamples = 400;
+  for (std::size_t sh = 0; sh < ns; ++sh) {
+    const bool touched = tmax[sh] >= tmin[sh];
+    const bool along = touched && cosmax[sh] > 0.70710678118654752;
+    const double half = 0.5 * std::min(options.h_near, L[sh]) / L[sh];
+    // Along the pile an end of its extent inside the layer is the head or the tip: fine there too.
+    const bool end0 = along && tmin[sh] > 0.02, end1 = along && tmax[sh] < 0.98;
+    const auto size = [&](double t) {
+      double h;
+      if (!touched) {
+        h = options.h_near + options.growth * (d0[sh] + (d1[sh] - d0[sh]) * t);
+      } else if (along && t >= tmin[sh] && t <= tmax[sh]) {
+        double to_end = 1e300;
+        if (end0) to_end = std::min(to_end, L[sh] * (t - tmin[sh]));
+        if (end1) to_end = std::min(to_end, L[sh] * (tmax[sh] - t));
+        h = std::min(options.h_along, options.h_near + options.growth * to_end);
+      } else {
+        h = options.h_near + options.growth * L[sh] * std::max({tmin[sh] - half - t, t - tmax[sh] - half, 0.0});
+      }
+      return std::min(h, L[sh]);
+    };
+    // The number of pieces: the integral of thickness / size; the cuts at its equal parts.
+    std::vector<double> F(kSamples + 1, 0.0);
+    for (int i = 0; i < kSamples; ++i) {
+      const double t = (i + 0.5) / kSamples, tm = sheets.twisted[sh] ? 0.5 * (size(t) + size(1.0 - t)) : size(t);
+      F[static_cast<std::size_t>(i) + 1] = F[static_cast<std::size_t>(i)] + L[sh] / tm / kSamples;
+    }
+    const int n = std::max(1, static_cast<int>(std::ceil(F.back() - 1e-9)));
+    auto& c = cuts[sh];
+    c.assign(static_cast<std::size_t>(n) + 1, 0.0);
+    std::size_t j = 0;
+    for (int i = 1; i < n; ++i) {
+      const double target = F.back() * i / n;
+      while (F[j + 1] < target) ++j;
+      c[static_cast<std::size_t>(i)] = (static_cast<double>(j) + (target - F[j]) / (F[j + 1] - F[j])) / kSamples;
+    }
+    c.back() = 1.0;
+    if (sheets.twisted[sh]) {
+      const auto old = c;
+      for (std::size_t i = 0; i < c.size(); ++i) c[i] = 0.5 * (old[i] + 1.0 - old[c.size() - 1 - i]);
+      c.front() = 0.0;
+      c.back() = 1.0;
+    }
+  }
+  return cuts;
+}
+
+std::vector<PileTiedNode> pile_tied_nodes(const std::vector<std::array<double, 3>>& x,
+                                          const std::vector<Point3>& pile_nodes, double radius, double margin) {
+  if (pile_nodes.size() < 2 || !(radius > 0.0) || !(margin >= 0.0))
+    throw io::ModelError("pile interface: a pile needs two nodes or more and a positive radius");
+  double e[3][3];
+  pile_frame(pile_nodes.front(), pile_nodes.back(), e);
+  const Point3& a = pile_nodes.front();
+  std::vector<double> at(pile_nodes.size());  // each pile node's position along the axis
+  for (std::size_t n = 0; n < pile_nodes.size(); ++n)
+    at[n] = (pile_nodes[n][0] - a[0]) * e[0][0] + (pile_nodes[n][1] - a[1]) * e[0][1] + (pile_nodes[n][2] - a[2]) * e[0][2];
+  for (std::size_t n = 0; n + 1 < at.size(); ++n)
+    if (!(at[n + 1] > at[n])) throw io::ModelError("pile interface: the nodes of a pile must follow each other along its axis");
+  const double tol = 1e-9 * at.back();
+  std::vector<PileTiedNode> out;
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    const double d[3] = {x[i][0] - a[0], x[i][1] - a[1], x[i][2] - a[2]};
+    double along = d[0] * e[0][0] + d[1] * e[0][1] + d[2] * e[0][2];
+    if (along < -tol || along > at.back() + tol) continue;
+    along = std::min(std::max(along, 0.0), at.back());
+    PileTiedNode t;
+    double r2 = 0.0;
+    for (std::size_t k = 0; k < 3; ++k) {
+      t.r[k] = d[k] - along * e[0][k];
+      r2 += t.r[k] * t.r[k];
+    }
+    if (std::sqrt(r2) > radius + margin) continue;
+    auto seg = static_cast<std::size_t>(std::upper_bound(at.begin(), at.end(), along) - at.begin());
+    seg = std::min(std::max<std::size_t>(seg, 1), at.size() - 1) - 1;
+    t.node = static_cast<std::int32_t>(i);
+    t.segment = static_cast<std::int32_t>(seg);
+    t.s = (along - at[seg]) / (at[seg + 1] - at[seg]);
+    out.push_back(t);
+  }
+  return out;
+}
+
 }  // namespace femorax::compile

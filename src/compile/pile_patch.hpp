@@ -18,6 +18,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "compile/pile_interface.hpp"
+
 namespace femorax::compile {
 
 using BrickNodes = std::array<std::int32_t, 8>;  // stdBrick / SSPbrick node order
@@ -52,6 +54,33 @@ struct PatchRefinement {
 PatchRefinement refine_patch(const std::vector<std::array<double, 3>>& mesh_x, const std::vector<BrickNodes>& mesh_bricks,
                              const std::vector<std::int32_t>& patch, const BrickSheets& sheets,
                              const std::vector<std::vector<double>>& cuts);
+
+// The cuts of every sheet of a pile's patch: small bricks of h_near across the pile where it crosses a
+// layer (its surface points' extent in the layer, plus half a small brick), of h_along along it (h_near
+// again towards a head or a tip inside the patch), and growing with the distance from the pile elsewhere (size = h + growth * distance, never above the
+// layer's own thickness). points: the pile's surface points, located in the whole mesh (their `brick`
+// an index into mesh_bricks). A twisted sheet gets symmetric cuts.
+struct PatchCutOptions {
+  double h_near = 0.0;   // across the pile (a third to a half of its radius)
+  double h_along = 0.0;  // along the pile
+  double growth = 0.5;
+};
+std::vector<std::vector<double>> patch_cuts(const std::vector<std::array<double, 3>>& mesh_x,
+                                            const std::vector<BrickNodes>& mesh_bricks,
+                                            const std::vector<std::int32_t>& patch, const BrickSheets& sheets,
+                                            const std::vector<Point3>& pile_nodes, double radius,
+                                            const std::vector<PileSurfacePoint>& points, const PatchCutOptions& options);
+
+// The small nodes that move with the pile's cross-sections: those within radius + margin of the axis,
+// between the pile's first and last node (the tip section included). x = axis point + r.
+struct PileTiedNode {
+  std::int32_t node = -1;     // index into x
+  std::int32_t segment = 0;   // between pile nodes segment and segment + 1
+  double s = 0.0;             // 0 at the segment's first node, 1 at its second
+  Point3 r{};                 // from the axis to the node (perpendicular to the axis)
+};
+std::vector<PileTiedNode> pile_tied_nodes(const std::vector<std::array<double, 3>>& x,
+                                          const std::vector<Point3>& pile_nodes, double radius, double margin);
 
 // The two nodes (local indices) of the four edges of local direction d, each from its - end to its + end.
 inline constexpr int kBrickEdges[3][4][2] = {{{0, 1}, {3, 2}, {4, 5}, {7, 6}},

@@ -1453,3 +1453,11 @@ no idea tested yet). No plan for the element is approved yet.
   `pile_tied_nodes` (small nodes within R + half a small brick of the axis, between head and tip); then
   step 4 (Eigen in the compile target, the small bricks' stiffness from the stdBrick physics, the two
   flexibilities, the banded Cholesky table, against the study's stored numbers).
+- Step 3 of the pile-soil interface done (2026-11-26, gg node): `patch_cuts`, `pile_tied_nodes`; 7
+  PilePatch tests. Check: vista-cpu-debug, the PilePatch / PileInterface / LinearConstraints tests,
+  physics_purity. Next: step 4: Eigen for the compile target (CMake; the exception is in CLAUDE.md), the
+  small bricks' and the patch's own bricks' stiffness from the stdBrick physics (ElasticIsotropic per
+  parent), the fine flexibility on the pile (tied nodes eliminated onto the pile's section DOFs, held
+  nodes fixed) and the coarse one through the shadows, their difference, its inverse, the banded
+  Cholesky factor; compared with the study's stored numbers (`patch3d.py`, `final_B3.py`). First question
+  there: h_along against cubes of h_near.
