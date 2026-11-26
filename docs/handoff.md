@@ -1571,3 +1571,11 @@ no idea tested yet). No plan for the element is approved yet.
   connectivity [pile nodes, shadows, padding]). Watch: kernels' stack use for NN = 64 (HALF = 384
   doubles per local array; the Newton's band matrix 128 x 11) on the H200; Params 68 KB a pile at
   NN = 64 (the chains could share thresholds).
+- The full check on 9a3bb0b FAILED in the release build (2026-11-26): -Werror=maybe-uninitialized in
+  `pile_spring_element.hpp` (`operator_apply`'s work arrays, seen only at -O3); fixed by initializing
+  them, the check run again (see the next entry). Lesson: a new physics header gets a release build
+  before its commit, not only the debug one.
+  Design for 8b: the setup as a transformation of `io::Model` before `number_dofs`: append the virtual
+  shadow nodes (6 DOFs) to the nodes, add in-memory weighted constraints (a new `io::Model` field: node,
+  dof, terms; their `LinearConstraint` rows with exact = false in `dof_numbering.cpp`), add one
+  PileSpring element a pile with its Params held by the compile step.

@@ -57,7 +57,7 @@ struct PileSpringElement {
   template <bool WantK>
   FEMORAX_HD static void compute(const Params& p, const Rayleigh&, const double (*)[NDM], const double* ue, const double*,
                                  PointArray<const double> committed, PointArray<double> trial, double* fe, double (*Ke)[NDOF]) {
-    double gap[HALF], lambda[HALF];
+    double gap[HALF] = {}, lambda[HALF] = {};  // n of NN nodes are used: the rest stays zero
     gap_of(p, ue, gap);
     Spring::compute(p, committed.point(0), trial.point(0), gap, lambda);
     for (int i = 0; i < NDOF; ++i) fe[i] = 0.0;
@@ -68,7 +68,7 @@ struct PileSpringElement {
     if constexpr (WantK) {
       for (int i = 0; i < NDOF; ++i)
         for (int j = 0; j < NDOF; ++j) Ke[i][j] = 0.0;
-      double d[HALF], col[HALF];
+      double d[HALF] = {}, col[HALF] = {};
       for (int j = 0; j < 6 * p.n; ++j) {
         for (int i = 0; i < 6 * p.n; ++i) d[i] = 0.0;
         d[j] = 1.0;
@@ -88,7 +88,7 @@ struct PileSpringElement {
                                         PointArray<double> trial, bool diagonal, double* y) {
     for (int a = 0; a < NDOF; ++a) y[a] = 0.0;
     const int nd = 6 * p.n;
-    double gap[HALF], lambda[HALF], d[HALF], out[HALF], work[HALF];
+    double gap[HALF] = {}, lambda[HALF] = {}, d[HALF] = {}, out[HALF] = {}, work[HALF] = {};
     if (!k.initial) {
       gap_of(p, ue, gap);
       Spring::compute(p, committed.point(0), trial.point(0), gap, lambda);
@@ -130,7 +130,7 @@ struct PileSpringElement {
                                         const double* extra_mass = nullptr) {
     if (!extra_mass) return 0.0;
     const int nd = 6 * p.n;
-    double d[HALF], col[HALF], work[HALF], rows[HALF];
+    double d[HALF] = {}, col[HALF] = {}, work[HALF] = {}, rows[HALF] = {};
     for (int i = 0; i < nd; ++i) rows[i] = 0.0;
     for (int j = 0; j < nd; ++j) {
       if (!(extra_mass[j] > 0.0)) continue;
