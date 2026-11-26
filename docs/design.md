@@ -2513,6 +2513,29 @@ model's: rigid tie 0.38 / 0.49 (straight bricks) and 0.43 / 0.50 (distorted); wh
 0.988; K_b positive definite and zero outside its band. The full check of the node (three Vista CPU
 presets, 363 / 366 / 360 tests) passed on the commit before this one.
 
+Small-brick sizes, a first measurement (2026-11-26, `PileTable.DISABLED_SmallBrickSizes`; the same pile
+and patch; the fine flexibility's head sideways / head rocking / axial / mid-pile sideways terms):
+
+| h_near | h_along | small bricks | head sideways | rocking | axial | mid-pile sideways |
+|---|---|---|---|---|---|---|
+| 0.20 | 0.50 | 1,296 | 3.142e-5 | 6.03e-4 | 4.48e-5 | 1.382e-5 |
+| 0.20 | 0.20 | 1,539 | 3.157e-5 | 5.82e-4 | 4.58e-5 | 1.291e-5 |
+| 0.15 | 0.50 | 2,420 | 2.853e-5 | 5.27e-4 | 4.55e-5 | 1.207e-5 |
+| 0.15 | 0.15 | 3,146 | 2.879e-5 | 5.25e-4 | 4.51e-5 | 1.145e-5 |
+| 0.10 | 0.50 | 5,888 | 3.101e-5 | 7.38e-4 | 5.19e-5 | 1.311e-5 |
+| 0.10 | 0.10 | 8,960 | 3.124e-5 | 7.09e-4 | 5.24e-5 | 1.231e-5 |
+
+Two findings. (i) Bricks longer along the pile change the head terms by under 1 % (sideways) and 1 to
+4 % (rocking, axial), and the mid-pile sideways term by 5 to 7 %: usable, with h_along of about the
+pile's node spacing or less; to be judged on the pile's response, not on single terms. (ii) **The
+result does not converge smoothly with h_near** (head sideways 3.14, 2.85, 3.10 e-5; rocking and axial
+by up to 30 % and 15 %): which small nodes fall within R + half a brick changes with the cuts, so the
+pile's effective radius and tip section jump. The study's meshes had the same rule but lines placed
+on each pile (`lines()` in `final.py`), which this refinement does not do yet. To fix before the
+table is trusted: place cuts symmetrically about the pile's axis and at its tip, and choose the tied
+set so that its area is the pile's (or weight the rim nodes); then repeat this table and compare with
+the study's numbers.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

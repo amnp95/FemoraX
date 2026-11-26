@@ -29,7 +29,7 @@ struct Case {
   std::size_t small_bricks = 0;
 };
 
-Case flexibilities(double Esoil, bool distort) {
+Case flexibilities(double Esoil, bool distort, double h_near = 0.2, double h_along = 0.5) {
   const int nx = 3, ny = 3, nz = 5;
   std::vector<std::array<double, 3>> x;
   for (int i = 0; i <= nx; ++i)
@@ -57,8 +57,8 @@ Case flexibilities(double Esoil, bool distort) {
   for (std::size_t b = 0; b < patch.size(); ++b) patch[b] = static_cast<std::int32_t>(b);
   const auto sheets = femorax::compile::brick_sheets(bricks);
   femorax::compile::PatchCutOptions opt;
-  opt.h_near = 0.2;
-  opt.h_along = 0.5;
+  opt.h_near = h_near;
+  opt.h_along = h_along;
   const auto cuts = femorax::compile::patch_cuts(x, bricks, patch, sheets, pile, R, pts, opt);
   auto r = femorax::compile::refine_patch(x, bricks, patch, sheets, cuts);
   // The patch is the whole mesh here: hold its sides and its bottom, as a patch cut from a larger mesh.
@@ -194,6 +194,18 @@ TEST(PileTable, TheTableMakesTheCoarsePatchAnswerAsTheFineOne) {
     EXPECT_LT(q_glue(0) / q_true(0), 0.8);  // the rigid tie: the coarse bricks alone are much too stiff
     std::printf("[pile table] %s bricks, head sideways / settlement over the fine model's: rigid tie %.3f / %.3f; whole table %.6f / %.6f; band of 2 nodes %.4f / %.4f; 1 node %.4f / %.4f\n",
                 distort ? "distorted" : "straight", q_glue(0) / q_true(0), q_glue(2) / q_true(2), head[0], down[0], head[1], down[1], head[2], down[2]);
+  }
+}
+
+// How fine, and whether cubes are needed: the fine flexibility's head terms for several small-brick
+// sizes (a measurement; run with --gtest_also_run_disabled_tests).
+TEST(PileTable, DISABLED_SmallBrickSizes) {
+  const double sizes[][2] = {{0.2, 0.5}, {0.2, 0.2}, {0.15, 0.5}, {0.15, 0.15}, {0.1, 0.5}, {0.1, 0.25}, {0.1, 0.1}};
+  for (const auto& sz : sizes) {
+    const Case c = flexibilities(30.0e3, false, sz[0], sz[1]);
+    std::printf("[pile sizes] h_near %.2f h_along %.2f: %6zu small bricks; head sideways %.5e, rocking %.5e, axial %.5e, mid-pile sideways %.5e\n", sz[0], sz[1],
+                c.small_bricks, c.fine(0, 0), c.fine(4, 4), c.fine(2, 2), c.fine(18, 18));
+    std::fflush(stdout);
   }
 }
 

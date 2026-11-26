@@ -1475,3 +1475,9 @@ no idea tested yet). No plan for the element is approved yet.
   only). Left in step 4: the study's numbers through the C++, h_along against cubes, SSPbrick as the
   coarse element, pile nodes above the ground, the patch cut from a larger mesh with one ring (within
   1 % in the study). Then step 5 (the slice curves with FemoraX's PIMY).
+- OPEN, first thing next session (2026-11-26): the fine flexibility jumps with the small-brick size (head
+  sideways +-5 %, rocking up to 30 %: docs/design.md, "Small-brick sizes"): the tied set (nodes within
+  R + half a brick) depends on where the cuts fall. Fix in `patch_cuts` / `pile_tied_nodes`: cuts placed
+  symmetrically about the pile's axis and on its tip plane (as the study's `lines()` did), a tied set
+  of the pile's area; then rerun `PileTable.DISABLED_SmallBrickSizes` (release build, 7 s) and compare
+  one of the study's cases through the C++.
