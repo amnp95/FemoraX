@@ -2324,6 +2324,89 @@ evaluation; the same bits). Orientation on a pvc node's CPU (16 threads, not a b
 40^3 with 100 piles (4,000 embedded nodes): soil 3063 us, with the piles 3148 us (+2.8 %: expand 8 us
 twice and contract 10 us, the rest the beams). Baselines: TACC spr and gh (`benchmarks/run_all.sh`).
 
+## Embedded piles: the measured soft bonded interface (plan approved by the user, 2026-11-26)
+
+A bonded connection of pile beams to soil bricks that is right on a coarse soil mesh. OpenSees has no
+counterpart (its EmbeddedBeamInterfaceP ties the beam nodes by a penalty and locks or stiffens with
+the mesh): a deliberate difference, verified against fine FemoraX models and recorded in
+docs/deviations.md when built. The study behind it (Python prototypes on the user's `ebsm.py`, four
+sessions, 2026-11-25/26): `/work/08189/amnp95/femorax_logs/embedded_beam_study_20261125/` (scripts,
+logs, two explanation pages) and docs/handoff.md ("Embedded beam").
+
+**The problem.** A pile tied rigidly to the bricks it stands in grabs their nodes: the soil feels a
+pile as wide as the brick (head displacement 0.12 to 0.6 of a fine model's for bricks of 4 to 1 m
+around a 0.6 m pile; moments under shaking 2 to 6 times too large), and several rigid conditions per
+brick along the pile lock.
+
+**The method.** Between each pile node and the soil's mean motion there (the mean displacement and
+rotation of the bricks over the pile's surface near that node), a spring table that stands for the soil
+the coarse bricks cannot resolve, measured before the run:
+- *Elastic table:* on a patch (the pile's bricks, one ring of bricks around and below), the soil's
+  flexibility on the pile from a fine mesh minus the same through the patch's own coarse bricks; the
+  inverse is the spring. Exact by construction when the patch is the model; with one ring of bricks
+  within 1 % (the pile's own brick alone: 12-15 % stiff in the head). Each pile measured alone, the
+  other piles absent (nine piles of an irregular group: within 6 %; all together: 0.4 %); a band of
+  about 1 m along the pile without pile-to-pile terms keeps about 5 %.
+- *The fine mesh* is a refinement of the patch's own bricks into small bricks (a third to a half of
+  the pile radius near the pile), every small node within the pile's circle plus half a small brick
+  tied to the pile's section, the tip section included: no mesh fitted to the pile (within 2 % of a
+  fitted one), any brick shape, layout, length, free tips, layers (each small brick has its parent's
+  soil).
+- *Yielding soil:* at each depth a slider in series with the elastic spring (a chain of
+  spring-and-friction parts: any number of reversals), fitted to a softening curve measured with the
+  real soil law on two flat slices of the same size: softening(p) = (the fine slice's secant
+  flexibility - the coarse slice's at the same force) / (the same, elastic), used with each depth's
+  strength. Neighbours in line with the load soften a pile further (two discs in a slice: +8 % / +47 %
+  at 3 pile widths under moderate / high load, under 5 % at 6 widths; none side by side): each curve is
+  multiplied by that factor over the pile's neighbours.
+- Tested (elastic unless said): bricks 0.125 to 4 m, any pile position, groups, layers, lateral, axial
+  and torsional loads, free tips, distorted bricks; yielding soil one way, layered strength, one cycle,
+  the nine-pile combined model (heads within 8 %, the worst moment 0.90 at the heaviest load); shaking,
+  elastic (also against a pile of solid elements) and with yielding soil, the coarse model explicit at
+  the beam's own stable step (the spring does not lower it).
+
+**Decisions with the user (2026-11-26).**
+- Femora writes only the interface: the pile beam elements, the bricks that may be involved, the pile
+  radius. All piles of one interface are considered together (the neighbour factor); a pile in an
+  interface of its own is alone. FemoraX generates the surface points and does the whole setup.
+- The setup's patch problems are assembled and factorized with Eigen on the host (CLAUDE.md,
+  "Conventions": the one exception to "Eigen in tests only"); never in the time loop.
+- First version: straight piles (inclined: refused), bonded (no gap, no slip), soil around piles
+  ElasticIsotropic (the spring) and PressureIndependMultiYield (the spring with the slider);
+  PressureDependMultiYield around a pile is refused with a message (an elastic spring in yielding sand
+  would be too stiff unnoticed).
+- A warning when piles of different interfaces are closer than about 4 to 6 pile widths.
+
+**Design in FemoraX.**
+- *Compile step (host, no Kokkos):* surface points and the search of their brick (any hexahedron);
+  each pile node's shadow, a virtual node whose six values are weighted sums of soil DOFs, through
+  the constraint machinery (slots, expand / contract: "Exact constraints"); patches, their refinement,
+  the two flexibilities (Eigen), the banded table; the slice curves with FemoraX's own material
+  functions; the neighbour factors and the warning; equal cases solved once, patches in parallel, the
+  result saved to a file beside the model and reused.
+- *Kernels:* a spring element between a pile node and its shadow (with its band neighbours), its
+  slider state in the committed / trial buffers like material state; explicit and implicit stages
+  (its tangent in the matrix-free operator). No mass.
+- *Model file:* an interface group (asked with the exact text at that step; a minor version).
+
+**To settle in the Python tests before any kernel (step 0):** a run-time form without a solve per
+pile and step (each depth its own nonlinear spring plus the band's linear links, checked against the
+existing cases); the band with yielding soil and under shaking.
+
+**Steps (one commit each):** (0) the two points above; (1) surface points and the brick search;
+(2) the shadows; (3) patches and their refinement; (4) the host solver and the table (against stored
+numbers of the study); (5) the slice curves with FemoraX's materials; (6) the neighbour factor and the
+warning; (7) the spring element with slider, physics; (8) registry, kernels, explicit and implicit
+(CPU, then the H200); (9) the schema text (asked), reader, fixtures; (10) system tests against fine
+FemoraX models (single pile, group, layers, free tips, distorted bricks, a cycle, shaking; within
+10 %); (11) reuse, parallel setup, the saved setup file, a benchmark with many piles; (12)
+deviations, support table.
+
+**Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
+soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
+beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two
+lateral directions at once, pressure-dependent and degrading soils, gaps: later.
+
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
 **The problem.** An explicit stage steps every element at the smallest stable step of the

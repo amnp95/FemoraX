@@ -260,6 +260,9 @@ Correctness before every commit; performance on TACC:
 - Solvers (milestone 1b, docs/design.md "Linear solvers"): the implicit path is matrix-free
   (element-by-element operator, our own CG with matrix-free preconditioners). Assembled
   matrices and Eigen `SimplicialLDLT` only in tests. No Trilinos, no GPL solver libraries.
+  One exception (approved by the user, 2026-11-26): the setup of the pile-soil interface (host code in
+  the compile step, never in the time loop) assembles its small patch matrices and factorizes them
+  with Eigen (docs/design.md, "Embedded piles").
 
 ## Workflow
 

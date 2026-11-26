@@ -1420,3 +1420,7 @@ no idea tested yet). No plan for the element is approved yet.
   Found on the way: the two flat slices behind a softening curve must have the same size (the coarse one
   was 8 m against the fine one's 6 m: 5-16 % too soft). Not done: this model under shaking (the true
   model's cost in the test code: every residual takes about 5 s).
+- **The plan for the pile-soil interface is approved** (2026-11-26, "all approve": Eigen in the setup
+  code, PDMY around piles refused in the first version, straight bonded piles first): docs/design.md,
+  "Embedded piles"; CLAUDE.md records the Eigen exception. Next: step 0 (a run-time form without a solve
+  per pile and step; the band with yielding soil and shaking), in the Python tests.
