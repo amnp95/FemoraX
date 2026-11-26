@@ -1521,3 +1521,9 @@ no idea tested yet). No plan for the element is approved yet.
   `PointArray{base, 1, NSTATE}`; a slab one brick thick with the displacement along the pile fixed is
   the slice; fully integrated bricks may lock at the limit load with the J2 flow (try SSPbrick for the
   fine slice, compare the limit with Randolph & Houlsby's 9.1 to 11.9 su D).
+- Step 5, first part (2026-11-26, the end of the gg node): `src/compile/pile_slice.{hpp,cpp}`
+  (`pile_slab_push`), `tests/unit/test_pile_slice.cpp` (23 s in a debug build). It runs and softens, but
+  its force passes the theoretical limit (17.9 su D at 30 mm against about 13.8): OPEN, see
+  docs/design.md "Step 5, first part" (locking of stdBrick under plastic flow: try SSPbrick; Newton's
+  convergence near the limit; then the coarse slice and the softening curve). No full check after this
+  commit (new host setup code and a test; debug build, the test and physics_purity only).

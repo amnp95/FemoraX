@@ -1,0 +1,92 @@
+// The pile-soil interface, compile step, step 5, first part (compile/pile_slice.hpp; docs/design.md,
+// "Embedded piles"): the fine slice. A 0.6 m section pushed sideways through a 5 x 5 m slab of clay
+// (PressureIndependMultiYield, cohesion 30 kPa), plane strain, the slab's sides held.
+//   - the first step is elastic: twice the stiffness, half the displacement per force;
+//   - the force rises and the secant stiffness falls as the soil yields (to less than half).
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+#include "compile/pile_interface.hpp"
+#include "compile/pile_patch.hpp"
+#include "compile/pile_slice.hpp"
+
+namespace {
+
+using femorax::compile::BrickNodes;
+using femorax::compile::Point3;
+
+femorax::compile::PileSlicePush push(double G, double su, const std::vector<double>& steps, std::size_t* count = nullptr) {
+  const int nx = 5, ny = 5;
+  std::vector<std::array<double, 3>> x;
+  for (int i = 0; i <= nx; ++i)
+    for (int j = 0; j <= ny; ++j)
+      for (int k = 0; k <= 1; ++k) x.push_back({1.0 * i, 1.0 * j, 1.0 * k});
+  std::vector<BrickNodes> bricks;
+  const auto id = [&](int i, int j, int k) { return static_cast<std::int32_t>((i * (ny + 1) + j) * 2 + k); };
+  for (int i = 0; i < nx; ++i)
+    for (int j = 0; j < ny; ++j)
+      bricks.push_back({id(i, j, 0), id(i + 1, j, 0), id(i + 1, j + 1, 0), id(i, j + 1, 0), id(i, j, 1), id(i + 1, j, 1), id(i + 1, j + 1, 1), id(i, j + 1, 1)});
+  const double R = 0.3;
+  const std::vector<Point3> pile{{2.5, 2.5, 1.0}, {2.5, 2.5, 0.0}};
+  std::vector<femorax::compile::Brick8> geo(bricks.size());
+  for (std::size_t b = 0; b < geo.size(); ++b)
+    for (std::size_t a = 0; a < 8; ++a) geo[b][a] = x[static_cast<std::size_t>(bricks[b][a])];
+  auto pts = femorax::compile::pile_surface_points(pile, R, 12, 3);
+  femorax::compile::locate_surface_points(femorax::compile::BrickSearch(geo), pts);
+  std::vector<std::int32_t> patch(bricks.size());
+  for (std::size_t b = 0; b < patch.size(); ++b) patch[b] = static_cast<std::int32_t>(b);
+  const auto sheets = femorax::compile::brick_sheets(bricks);
+  femorax::compile::PatchCutOptions opt;
+  opt.h_near = 0.15;
+  opt.h_along = 1.0;
+  const auto r = femorax::compile::refine_patch(x, bricks, patch, sheets, femorax::compile::patch_cuts(x, bricks, patch, sheets, pile, R, pts, opt));
+  if (count) *count = r.bricks.size();
+  std::vector<std::int32_t> section;
+  for (const auto& t : femorax::compile::pile_tied_nodes(r.x, pile, R, 0.25 * femorax::compile::pile_small_brick(R, opt.h_near) + 1e-9)) section.push_back(t.node);
+  std::vector<char> held(r.x.size(), 0);
+  for (std::size_t n = 0; n < r.x.size(); ++n) held[n] = r.x[n][0] < 1e-9 || r.x[n][0] > nx - 1e-9 || r.x[n][1] < 1e-9 || r.x[n][1] > ny - 1e-9;
+  femorax::PressureIndependMultiYieldInput soil{};
+  soil.rho = 0.0;
+  soil.refShearModul = G;
+  soil.refBulkModul = G * 2.6 / (3.0 * 0.4);  // nu = 0.3
+  soil.cohesi = su;
+  soil.peakShearStra = 0.1;
+  soil.frictionAng = 0.0;
+  soil.refPress = 100.0;
+  soil.pressDependCoe = 0.0;
+  soil.numberOfYieldSurf = 20;
+  soil.gredu = nullptr;
+  return femorax::compile::pile_slab_push(r.x, r.bricks, soil, section, held, 2, {1.0, 0.0, 0.0}, 1.0, steps);
+}
+
+TEST(PileSlice, ASectionPushedThroughYieldingClay) {
+  const double su = 30.0, D = 0.6, G = 30.0e3 / 2.6;
+  std::vector<double> steps;
+  for (int i = 1; i <= 12; ++i) steps.push_back(1e-6 + 0.03 * std::pow(i / 12.0, 2));
+  steps.insert(steps.begin(), 1e-7);
+  std::size_t count = 0;
+  const auto c = push(G, su, steps, &count);
+  ASSERT_GE(c.y.size(), 10u);
+  const auto stiff = push(2.0 * G, su, {1e-7});
+  ASSERT_EQ(stiff.y.size(), 1u);
+  EXPECT_NEAR(stiff.p[0], 2.0 * c.p[0], 1e-6 * c.p[0]);  // the first step is elastic
+  const double k0 = c.p[0] / c.y[0];
+  for (std::size_t i = 1; i < c.y.size(); ++i) {
+    EXPECT_GT(c.p[i], c.p[i - 1]);                                    // the force rises
+    EXPECT_LE(c.p[i] / c.y[i], (1.0 + 1e-9) * c.p[i - 1] / c.y[i - 1]);  // the secant stiffness falls
+  }
+  EXPECT_LT(c.p.back() / c.y.back(), 0.5 * k0);
+  // Not asserted yet: the limit load. A rough disc in a rigid-plastic Tresca soil has 11.9 su D (Randolph &
+  // Houlsby), J2 in plane strain 2 / sqrt(3) of it; this slice is at 14 su D at 30 mm and still rising
+  // (the surfaces reach the strength at 10 % shear strain, and fully integrated bricks may lock): open.
+  std::printf("[pile slice] %zu small bricks, %zu of %zu steps; elastic stiffness %.4e kN/m per m (%.2f G)\n", count, c.y.size(), steps.size(), k0, k0 / G);
+  for (std::size_t i = 0; i < c.y.size(); i += 3) std::printf("[pile slice]   y %.5f m: p %.2f kN/m = %.2f su D, secant / elastic %.3f\n", c.y[i], c.p[i], c.p[i] / (su * D), c.p[i] / c.y[i] / k0);
+  std::printf("[pile slice]   y %.5f m: p %.2f kN/m = %.2f su D, secant / elastic %.3f\n", c.y.back(), c.p.back(), c.p.back() / (su * D), c.p.back() / c.y.back() / k0);
+}
+
+}  // namespace

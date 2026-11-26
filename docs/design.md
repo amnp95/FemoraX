@@ -2644,6 +2644,26 @@ with small nodes between them the tie's cubic interpolation links neighbouring p
 soil nodes (3.4e-5, 1.3e-5). With the beam's own stiffness added the two agree within about 1 %. The
 judge is the pile's response; the size tables above were measured with the earlier cuts.
 
+Step 5, first part (2026-11-26): `compile/pile_slice.hpp`, `pile_slab_push`: a slab of bricks one brick
+thick, the displacement across it held (plane strain), the nodes of the pile's section moved together
+step by step along a direction, the soil FemoraX's own PressureIndependMultiYield (20 surfaces, the
+plastic stage from `initial_state`) in stdBrick elements; Newton with a sparse factorization per
+iteration, the state committed after each converged step; the result is the force per length against
+the displacement. The slab's small bricks come from the patch machinery (a pile segment through a slab
+gives one layer). Test (`test_pile_slice`: a 0.6 m section in a 5 x 5 m slab, cohesion 30 kPa, G
+11.5 MPa): the first step elastic (twice the modulus, twice the force), the force rising and the
+secant stiffness falling to under half. Numbers (release build, small bricks of R / 3, 400 bricks, 25
+steps to 30 mm, 4.5 s): elastic stiffness 5.2 G; p = 2.4 / 6.7 / 10.4 / 13.4 / 15.9 / 17.9 su D at
+0.8 / 3.3 / 7.5 / 13 / 21 / 30 mm, the secant at 0.87 / 0.61 / 0.42 / 0.30 / 0.23 / 0.18 of the
+elastic one. **Open before the curve is used:** (i) the limit load: a rough disc in rigid-plastic
+Tresca soil has 11.9 su D (Randolph & Houlsby 1984), J2 in plane strain 2 / sqrt(3) of it (13.8); the
+slice is at 17.9 su D at 30 mm and still rising, and with bricks of R / 2 it is higher still (16.0 at
+17 mm against 14.5): fully integrated bricks lock under the isochoric plastic flow, so try SSPbrick
+for the slice and say what the model's own elements do (the user's models have the same bricks);
+(ii) Newton stops converging with large steps near the limit (10 of 13 steps in the test's coarser
+run): a line search or smaller steps; (iii) the coarse slice (loaded through the shadow's weights) and
+the softening curve; (iv) the chain fitted to it (step 7).
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two
