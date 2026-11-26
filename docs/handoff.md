@@ -1287,3 +1287,7 @@ no idea tested yet). No plan for the element is approved yet.
   with 1 m): the spring makes the soil's stiffness on the pile exact, the motion the soil brings to the
   pile is the coarse mesh's own. The pulse is slow for this block (quasi-static dragging): waves, faster
   motion and nonlinear shaking are not tested.
+- The layered-strength and cyclic tests rerun with the refined curve (`nonlin5b.py`, `nonlin6b.py`, 2 m
+  elements): see `nonlin5b.log`; the cycle: peak 5.456 against 5.713 mm (0.955), left at zero load 1.236
+  against 1.340 mm, energy lost 0.921, the largest difference over the path 4.5 % of the peak (3.9 % with
+  the first curve; the coarse soil is kept elastic in that test).
