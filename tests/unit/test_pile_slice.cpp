@@ -21,7 +21,7 @@ using femorax::compile::BrickNodes;
 using femorax::compile::Point3;
 
 femorax::compile::PileSlicePush push(double G, double su, const std::vector<double>& steps, std::size_t* count = nullptr, double h_near = 0.15,
-                                     femorax::compile::PileSoilElement element = femorax::compile::PileSoilElement::StdBrick) {
+                                     femorax::compile::PileSoilElement element = femorax::compile::PileSoilElement::StdBrick, double growth = 0.5) {
   const int nx = 5, ny = 5;
   std::vector<std::array<double, 3>> x;
   for (int i = 0; i <= nx; ++i)
@@ -45,6 +45,7 @@ femorax::compile::PileSlicePush push(double G, double su, const std::vector<doub
   femorax::compile::PatchCutOptions opt;
   opt.h_near = h_near;
   opt.h_along = 1.0;
+  opt.growth = growth;
   const auto r = femorax::compile::refine_patch(x, bricks, patch, sheets, femorax::compile::patch_cuts(x, bricks, patch, sheets, pile, R, pts, opt));
   if (count) *count = r.bricks.size();
   std::vector<std::int32_t> section;
@@ -104,6 +105,21 @@ TEST(PileSlice, DISABLED_TheLimitLoadByElement) {
       std::printf("  (su D)\n");
       std::fflush(stdout);
     }
+}
+
+// A measurement: the same slab with small bricks everywhere (no growth away from the section).
+TEST(PileSlice, DISABLED_AUniformFineSlab) {
+  const double su = 30.0, D = 0.6, G = 30.0e3 / 2.6;
+  std::vector<double> steps;
+  for (int i = 1; i <= 40; ++i) steps.push_back(0.06 * std::pow(i / 40.0, 2));
+  for (const double growth : {0.5, 0.15, 0.0}) {
+    std::size_t count = 0;
+    const auto c = push(G, su, steps, &count, 0.1, femorax::compile::PileSoilElement::StdBrick, growth);
+    std::printf("[pile slice] growth %.2f, bricks of 0.1 at the section (%zu), %zu of 40 steps:", growth, count, c.y.size());
+    for (std::size_t i = 4; i < c.y.size(); i += 5) std::printf("  %.1f mm: %.2f", 1e3 * c.y[i], c.p[i] / (su * D));
+    std::printf("  (su D)\n");
+    std::fflush(stdout);
+  }
 }
 
 }  // namespace

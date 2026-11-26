@@ -1531,3 +1531,4 @@ no idea tested yet). No plan for the element is approved yet.
   locking. FIRST THING NEXT SESSION: find why the slice passes 13.8 su D (docs/design.md, "The limit
   load by element": a uniform fine slab; the staircase section; one element in simple shear against the
   cohesion; the held sides). Measurement: `PileSlice.DISABLED_TheLimitLoadByElement` (release, 45 s).
+- A third measurement was added but did NOT finish in 7 minutes (2026-11-26, the node's end): `PileSlice.DISABLED_AUniformFineSlab` (growth 0.5 / 0.15 / 0: small bricks everywhere; run it detached with a log, release build, give it 20 minutes or use a 3 x 3 m slab). It is the first check of why the slice passes 13.8 su D.
