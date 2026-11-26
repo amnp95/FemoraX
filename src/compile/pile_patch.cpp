@@ -317,7 +317,20 @@ std::vector<std::vector<double>> patch_cuts(const std::vector<std::array<double,
     const bool along = touched && cosmax[sh] > 0.70710678118654752;
     const double half = 0.5 * std::min(options.h_near, L[sh]) / L[sh];
     // Along the pile an end of its extent inside the layer is the head or the tip: fine there too.
-    const bool end0 = along && tmin[sh] > 0.02, end1 = along && tmax[sh] < 0.98;
+    // Along the pile its extent in the layer is where its axis enters and leaves it (a line fitted to the
+    // surface points' positions, taken to the pile's two ends), not the outermost surface points: a pile
+    // that passes through the layer covers all of it, and only a head or a tip inside it is an end.
+    if (along) {
+      const auto& f = fit[sh];
+      const double den = f[0] * f[3] - f[1] * f[1];
+      if (den > 1e-12 * std::max(f[3] * f[0], 1e-300)) {
+        const double beta = (f[0] * f[4] - f[1] * f[2]) / den, alpha = (f[2] - beta * f[1]) / f[0];
+        const double e0 = alpha, e1 = alpha + beta * len;
+        tmin[sh] = std::min(std::max(std::min(e0, e1), 0.0), 1.0);
+        tmax[sh] = std::min(std::max(std::max(e0, e1), 0.0), 1.0);
+      }
+    }
+    const bool end0 = along && tmin[sh] > 0.05, end1 = along && tmax[sh] < 0.95;
     const auto size = [&](double t) {
       double h;
       if (!touched) {
@@ -338,13 +351,8 @@ std::vector<std::vector<double>> patch_cuts(const std::vector<std::array<double,
     std::vector<double> anchors;
     if (touched && !sheets.twisted[sh]) {
       if (along) {
-        const auto& f = fit[sh];
-        const double den = f[0] * f[3] - f[1] * f[1];
-        if (den > 1e-12 * std::max(f[3] * f[0], 1e-300)) {
-          const double beta = (f[0] * f[4] - f[1] * f[2]) / den, alpha = (f[2] - beta * f[1]) / f[0];
-          for (const double end : {alpha, alpha + beta * len})
-            if (end > 0.05 && end < 0.95) anchors.push_back(end);
-        }
+        if (end0) anchors.push_back(tmin[sh]);
+        if (end1) anchors.push_back(tmax[sh]);
       } else {
         const double tc = 0.5 * (tmin[sh] + tmax[sh]);
         const double hb = pile_small_brick(radius, options.h_near);

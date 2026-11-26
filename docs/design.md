@@ -2628,6 +2628,22 @@ flexibility in the table by mistake 1.021 / 1.015 / 0.989, so the element matter
 **Step 4 done** (the study's own meshes were not run through the C++: its findings are reproduced by
 the patch-against-model test and the solid-pile judge).
 
+Along the pile: refinement only at a head or tip (2026-11-26). `patch_cuts` took the outermost
+surface points of a layer as the pile's ends in it, so every layer the pile passed through was refined
+to `h_near` at both its faces; the pile's extent along a layer is now where its axis enters and leaves
+it (the fitted line taken to the pile's ends), and only a head or tip inside a layer is refined and
+anchored. With `h_along` 0.5 the test patch has 1,440 small bricks (2,304 before). The judge again
+(log `pile_judge2_20261126.log`), the default rule, bricks of R / 2, R / 3, R / 4: head sideways 1.007 /
+1.015 / 1.014, rocking 0.988 / 0.991 / 0.991, settlement 1.028 / 1.028 / 1.025 of the solid pile's
+(before: 1.015-1.025, 1.000-1.004, 1.037-1.040); a quarter brick: 0.92 at R / 2, 0.98 at R / 3 and
+R / 4. So small bricks as long as the pile's segments are enough for the pile's response.
+A lesson for reading the tables above: the soil's flexibility on the pile's DOFs alone (no beam) is
+not comparable between layouts along the pile. With small nodes only at the pile nodes' levels each
+pile node is a disc of its own in the soil (the head sideways term 4.5e-5, the mid-pile one 2.2e-5);
+with small nodes between them the tie's cubic interpolation links neighbouring pile nodes through the
+soil nodes (3.4e-5, 1.3e-5). With the beam's own stiffness added the two agree within about 1 %. The
+judge is the pile's response; the size tables above were measured with the earlier cuts.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

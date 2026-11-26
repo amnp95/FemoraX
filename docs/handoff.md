@@ -1513,3 +1513,11 @@ no idea tested yet). No plan for the element is approved yet.
   `nonlin9.py`, `neighbour.py` in the study folder): two flat slices of the same size (fine and coarse)
   with the real soil law, the softening curve against p / (su D), the chain fitted to it.
 - The node's second full check passed (2026-11-26, on 8e53da5: vista-cpu-debug 366, release 369, ubsan 363; log /work/08189/amnp95/femorax_logs/check_20261126_gg_piles2.log).
+- `patch_cuts` refines along the pile only at a head or tip inside a layer (2026-11-26); the solid-pile
+  judge rerun: the default rule within 1.5 % (head), 1.2 % (rotation), 2.8 % (settlement). Note: compare
+  pile responses (beam included), never the soil-alone flexibility terms across different layouts along
+  the pile (docs/design.md). No full check after this commit (the node's ran on 8e53da5). NEXT: step 5;
+  notes for it: FemoraX's PIMY starts in stage 1 from `initial_state`; host elements take state as
+  `PointArray{base, 1, NSTATE}`; a slab one brick thick with the displacement along the pile fixed is
+  the slice; fully integrated bricks may lock at the limit load with the J2 flow (try SSPbrick for the
+  fine slice, compare the limit with Randolph & Houlsby's 9.1 to 11.9 su D).
