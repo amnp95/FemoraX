@@ -1263,3 +1263,14 @@ no idea tested yet). No plan for the element is approved yet.
   measurement would have to be redone or parametrized; the ring of material points remains the idea for
   that), many cycles, two lateral directions at once (the slider is scalar so far), groups, other
   element sizes and pile positions, dynamics. No plan for the element is approved yet.
+- The nonlinear spring on 1 m elements (`nonlin7.py`, `nonlin8.py`; the pile on a grid line). With the
+  curve as first defined (the coarse slice elastic): 1.04, 1.07, 1.11, 1.11 (head) at 50 to 300 kN: too
+  soft, because 1 m elements carry 80 % of the slice's flexibility and soften themselves (their softest
+  point 0.36 G0), which was counted twice. Refined rule: softening(p) = (the fine slice's secant
+  flexibility - the coarse slice's secant flexibility at the same force) / (the same, elastic), the coarse
+  slice pushed with the same nonlinear law. Then 1 m elements: head 1.00, 1.02, 1.04, 1.05, moment 1.01
+  to 1.04; 2 m elements: head 1.00, 1.005, 1.03, 1.03, moment 1.00 to 1.015 (hardly changed: there the
+  coarse slice carries 31 % and softens little).
+- Two pages for the user in the study folder: `embedded_beam_explained.html` (overview) and
+  `embedded_beam_step_by_step.html` (one example in 18 steps, with figures of the meshes, the surface
+  points, the flexibility tables, the slice and the slider; `make_figs.py`, `make_html2.py`).
