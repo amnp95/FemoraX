@@ -3,7 +3,9 @@
 #include <Eigen/Dense>
 #include <Eigen/Sparse>
 
+#include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include "io/h5.hpp"
 #include "physics/elements/ssp_brick.hpp"
@@ -19,7 +21,9 @@ template <class Brick>
 PileSlicePush slab_push(const std::vector<std::array<double, 3>>& x, const std::vector<BrickNodes>& bricks,
                         const PressureIndependMultiYieldInput& soil, const std::vector<std::int32_t>& section,
                         const std::vector<char>& held, int axis, const std::array<double, 3>& dir, double thickness,
-                        const std::vector<double>& steps) {
+                        const std::vector<double>& steps, const std::vector<double>* load = nullptr) {
+  // With `load` (a force on every DOF for a unit force per length) the steps are forces per length and
+  // nothing is moved by hand; without it they are the section's displacements.
   const std::size_t nn = x.size(), ne = bricks.size();
   if (held.size() != nn || axis < 0 || axis > 2 || !(thickness > 0.0)) throw io::ModelError("pile interface: a slice's input is inconsistent");
   typename Brick::Params prm{};
@@ -75,10 +79,15 @@ PileSlicePush slab_push(const std::vector<std::array<double, 3>>& x, const std::
       Eigen::VectorXd r(nf);
       double reaction = 0.0;
       for (std::size_t g = 0; g < 3 * nn; ++g) {
-        if (eq[g] >= 0) r(eq[g]) = f[g];
+        if (eq[g] >= 0) r(eq[g]) = f[g] - (load ? lambda * (*load)[g] : 0.0);
         else reaction += f[g] * f[g];
       }
-      if (it == 0) reference = std::max(r.norm(), std::sqrt(reaction));
+      if (it == 0) {
+        double applied = 0.0;
+        if (load)
+          for (const double v : *load) applied += lambda * lambda * v * v;
+        reference = std::max({r.norm(), std::sqrt(reaction), std::sqrt(applied)});
+      }
       if (r.norm() <= 1e-9 * std::max(reference, 1e-300)) {
         converged = true;
         break;
@@ -120,12 +129,18 @@ PileSlicePush slab_push(const std::vector<std::array<double, 3>>& x, const std::
       out.complete = false;
       break;
     }
-    const double lambda = target;
-    double force = 0.0;
-    for (const auto n : section)
-      for (std::size_t k = 0; k < 3; ++k) force += f[3 * static_cast<std::size_t>(n) + k] * dir[k];
-    out.y.push_back(lambda);
-    out.p.push_back(force / thickness);
+    if (load) {
+      double work = 0.0;
+      for (std::size_t g = 0; g < 3 * nn; ++g) work += (*load)[g] * u[g];
+      out.y.push_back(work / thickness);  // the weighted mean displacement along dir
+      out.p.push_back(target);
+    } else {
+      double force = 0.0;
+      for (const auto n : section)
+        for (std::size_t k = 0; k < 3; ++k) force += f[3 * static_cast<std::size_t>(n) + k] * dir[k];
+      out.y.push_back(target);
+      out.p.push_back(force / thickness);
+    }
   }
   return out;
 }
@@ -138,6 +153,58 @@ PileSlicePush pile_slab_push(const std::vector<std::array<double, 3>>& x, const 
                              const std::vector<double>& steps, PileSoilElement element) {
   if (element == PileSoilElement::SSPbrick) return slab_push<SSPbrick<Mat>>(x, bricks, soil, section, held, axis, dir, thickness, steps);
   return slab_push<StdBrick<Mat>>(x, bricks, soil, section, held, axis, dir, thickness, steps);
+}
+
+PileSlicePush pile_slab_load(const std::vector<std::array<double, 3>>& x, const std::vector<BrickNodes>& bricks,
+                             const PressureIndependMultiYieldInput& soil, const std::vector<PileMeanWeight>& mean,
+                             const std::vector<char>& held, int axis, const std::array<double, 3>& dir, double thickness,
+                             const std::vector<double>& forces, PileSoilElement element) {
+  std::vector<double> load(3 * x.size(), 0.0);
+  for (const auto& m : mean) {
+    if (m.node < 0 || static_cast<std::size_t>(m.node) >= x.size()) throw io::ModelError("pile interface: a slice's mean names a node the slab does not have");
+    for (std::size_t k = 0; k < 3; ++k) load[3 * static_cast<std::size_t>(m.node) + k] += thickness * m.weight * dir[k];
+  }
+  if (element == PileSoilElement::SSPbrick) return slab_push<SSPbrick<Mat>>(x, bricks, soil, {}, held, axis, dir, thickness, forces, &load);
+  return slab_push<StdBrick<Mat>>(x, bricks, soil, {}, held, axis, dir, thickness, forces, &load);
+}
+
+std::vector<PileMeanWeight> pile_section_mean(const std::vector<PileSurfacePoint>& points, const std::vector<BrickNodes>& bricks) {
+  std::vector<std::pair<std::int32_t, double>> terms;
+  double total = 0.0;
+  for (const auto& p : points) {
+    if (p.brick < 0) continue;
+    total += p.weight;
+    for (std::size_t a = 0; a < 8; ++a) terms.emplace_back(bricks[static_cast<std::size_t>(p.brick)][a], p.weight * p.N[a]);
+  }
+  if (!(total > 0.0)) throw io::ModelError("pile interface: a pile section outside every brick has no mean");
+  std::sort(terms.begin(), terms.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::vector<PileMeanWeight> out;
+  for (const auto& t : terms) {
+    if (out.empty() || out.back().node != t.first) out.push_back({t.first, 0.0});
+    out.back().weight += t.second / total;
+  }
+  return out;
+}
+
+PileSoftening pile_softening(const PileSlicePush& fine, const PileSlicePush& coarse) {
+  // Both start with a small, elastic step. The coarse displacement at the fine curve's forces by
+  // interpolation (beyond the coarse curve's last force: its last secant).
+  if (fine.y.size() < 2 || coarse.y.size() < 2) throw io::ModelError("pile interface: a softening curve needs two points or more of each slice");
+  const double elastic = fine.y[0] / fine.p[0] - coarse.y[0] / coarse.p[0];
+  if (!(elastic > 0.0)) throw io::ModelError("pile interface: the fine slice is not softer than the coarse one");
+  PileSoftening out;
+  for (std::size_t i = 0; i < fine.p.size(); ++i) {
+    const double p = fine.p[i];
+    std::size_t j = 1;
+    while (j + 1 < coarse.p.size() && coarse.p[j] < p) ++j;
+    double yc;
+    if (p <= coarse.p[0]) yc = coarse.y[0] * p / coarse.p[0];
+    else if (p > coarse.p.back()) yc = coarse.y.back() * p / coarse.p.back();
+    else yc = coarse.y[j - 1] + (coarse.y[j] - coarse.y[j - 1]) * (p - coarse.p[j - 1]) / (coarse.p[j] - coarse.p[j - 1]);
+    out.p.push_back(p);
+    out.factor.push_back((fine.y[i] / p - yc / p) / elastic);
+  }
+  return out;
 }
 
 }  // namespace femorax::compile

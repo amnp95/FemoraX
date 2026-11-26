@@ -33,4 +33,26 @@ PileSlicePush pile_slab_push(const std::vector<std::array<double, 3>>& x, const 
                              const std::vector<char>& held, int axis, const std::array<double, 3>& dir, double thickness,
                              const std::vector<double>& steps, PileSoilElement element = PileSoilElement::StdBrick);
 
+// The coarse slice: the slab's own bricks, loaded through the mean displacement of the pile's section
+// (as the spring loads the model's bricks through the shadow). forces: rising forces per length; the
+// result's y is the mean displacement along dir.
+struct PileMeanWeight {
+  std::int32_t node = -1;
+  double weight = 0.0;
+};
+// The mean over the pile's surface points (those in a brick): weights adding up to one.
+std::vector<PileMeanWeight> pile_section_mean(const std::vector<PileSurfacePoint>& points, const std::vector<BrickNodes>& bricks);
+PileSlicePush pile_slab_load(const std::vector<std::array<double, 3>>& x, const std::vector<BrickNodes>& bricks,
+                             const PressureIndependMultiYieldInput& soil, const std::vector<PileMeanWeight>& mean,
+                             const std::vector<char>& held, int axis, const std::array<double, 3>& dir, double thickness,
+                             const std::vector<double>& forces, PileSoilElement element = PileSoilElement::StdBrick);
+
+// The softening of the missing flexibility with the force per length: at each force of the fine curve,
+// (the fine slice's secant flexibility - the coarse slice's at the same force) / (the same in the first,
+// elastic step). 1 at small forces, rising as the soil the coarse bricks cannot resolve yields.
+struct PileSoftening {
+  std::vector<double> p, factor;
+};
+PileSoftening pile_softening(const PileSlicePush& fine, const PileSlicePush& coarse);
+
 }  // namespace femorax::compile
