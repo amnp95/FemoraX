@@ -229,4 +229,88 @@ TEST(PileRun, AStaticPushOnThePilesHeadGivesTheHostsAnswer) {
   EXPECT_NEAR(row[5], host(4), 1e-8 * std::abs(host(4)) + 1e-14);
 }
 
+// An explicit run: the same model with masses (the soil's density, the pile's 2.5 t/m3), strong
+// mass-proportional damping and a constant head force, stepped with CentralDifference: it settles
+// at the static answer of the run above (the spring's force in the explicit kernels, the stable step
+// with the spring accepted).
+TEST(PileRun, AnExplicitRunSettlesAtTheStaticAnswer) {
+  const double H = 10.0;
+  auto setup = [&](bool explicit_stage, const std::string& file) {
+    Model m = pile_model();
+    m.elements[1].beam.density = 2.5;
+    femorax::compile::add_pile_springs(m);
+    femorax::io::RayleighRegion reg;
+    reg.id = "all";
+    reg.alphaM = 40.0;
+    for (const auto& g : m.elements)
+      for (const auto t : g.tags) reg.elements.push_back(t);
+    m.rayleigh.push_back(reg);
+    m.simple_series.push_back({5, explicit_stage ? false : true, 1.0, {}});  // Constant / Linear
+    femorax::io::PlainPattern pl;
+    pl.tag = 9;
+    pl.series = 5;
+    pl.node = {1000};
+    pl.dof = {1};
+    pl.value = {H};
+    m.plain_patterns.push_back(pl);
+    femorax::io::NodeRecorder nr;
+    nr.file = file;
+    nr.response = femorax::io::NodeResponse::Disp;
+    nr.time = true;
+    nr.precision = 17;
+    nr.nodes = {1000};
+    nr.dofs = {1, 2, 3, 4, 5, 6};
+    m.recorders.push_back({"d", nr, {}});
+    m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
+    m.process.push_back({"1", "", femorax::io::PatternStep{9}});
+    femorax::io::AnalysisStep st;
+    st.name = explicit_stage ? "shake" : "push";
+    st.numberer = "Plain";
+    st.system = "BandGeneral";
+    if (explicit_stage) {
+      st.type = femorax::io::AnalysisType::Transient;
+      st.integrator = femorax::io::Integrator::CentralDifference;
+      st.dt = 2.0e-5;
+      st.num_steps = 60000;
+    } else {
+      st.type = femorax::io::AnalysisType::Static;
+      st.num_steps = 1;
+      st.integrator = femorax::io::Integrator::LoadControl;
+      st.load_increment = 1.0;
+      st.algorithm = femorax::io::Algorithm::Newton;
+      st.test_type = femorax::io::TestType::NormDispIncr;
+      st.test_tol = 1e-14;
+      st.test_max_iter = 10;
+      st.solver_max_iterations = 20000;
+    }
+    m.process.push_back({"2", "", st});
+    return m;
+  };
+  const fs::path dir = fs::temp_directory_path() / ("femorax_test_pile_run_" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  const auto last_row = [](const std::string& file) {
+    std::ifstream in(file);
+    std::vector<double> row;
+    for (std::string line; std::getline(in, line);) {
+      std::istringstream ss(line);
+      std::vector<double> r;
+      for (double v; ss >> v;) r.push_back(v);
+      if (!r.empty()) row = r;
+    }
+    return row;
+  };
+  femorax::exec::RunOptions o;
+  o.verbose = false;
+  const std::string fs_ = (dir / "static.txt").string(), fe_ = (dir / "explicit.txt").string();
+  femorax::exec::run_model(setup(false, fs_), o);
+  femorax::exec::run_model(setup(true, fe_), o);
+  const auto rs = last_row(fs_), re = last_row(fe_);
+  ASSERT_EQ(rs.size(), 7u);
+  ASSERT_EQ(re.size(), 7u);
+  std::printf("[pile run] explicit after %.2f s: head %.6e against the static %.6e (%.2e); rotation %.6e against %.6e\n", re[0], re[1], rs[1],
+              std::abs(re[1] - rs[1]) / std::abs(rs[1]), re[5], rs[5]);
+  EXPECT_NEAR(re[1], rs[1], 1e-4 * std::abs(rs[1]));
+  EXPECT_NEAR(re[5], rs[5], 1e-4 * std::abs(rs[5]));
+}
+
 }  // namespace

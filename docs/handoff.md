@@ -1597,3 +1597,4 @@ no idea tested yet). No plan for the element is approved yet.
   `add_pile_springs`; a static push through `run_model` equals the host's answer to 6e-14
   (`tests/unit/test_pile_run.cpp`). NEXT: 8d (an explicit run: the stable step with the spring, against
   a host recurrence or a long-time static limit), the sliders in the setup, 8e, then 8f on a gh node.
+- The full check passed on f9aea0d (2026-11-27: vista-cpu-debug 379, release 382, ubsan 376).

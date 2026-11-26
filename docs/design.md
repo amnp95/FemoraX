@@ -2882,6 +2882,15 @@ instantiates every registered pair with 24-value arrays: it now skips elements w
 Not yet: the sliders in the setup (PressureIndependMultiYield soil: slices, chains, neighbour factors);
 explicit runs and the stable step (8d); implicit dynamics (8e); the H200 (8f); size classes 32 and 64.
 
+Step 8d, first part (2026-11-27): an explicit run (`PileRun.AnExplicitRunSettlesAtTheStaticAnswer`): the
+same model with masses (soil 2 t/m3, the pile 2.5 t/m3 with its rotary inertia), alphaM 40 on every
+element, a constant 10 kN head force, CentralDifference at 2e-5 s for 1.2 s: it settles at the static
+run's head displacement within 3.5e-12 and its rotation likewise. The stage's stable step is 7.15e-5 s
+with the spring; the pile's own elements (0.5 m, c = 3,460 m/s) allow about 0.58 L / c = 8.4e-5 s, so
+the spring's element bound lowers the step by about 15 % here, partly its conservatism (the row-sum
+bound was 2.7 times the exact eigenvalue in `PileSpring.AsAnElement`): an exact element eigenvalue at
+the start of a stage would recover most of it, if a model shows the step to matter.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two
