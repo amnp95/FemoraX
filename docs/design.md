@@ -2751,6 +2751,23 @@ the two directions independent (a first version: a load at 45 degrees yields eac
 "two lateral directions at once" stays on the list). Next: the pile's run-time form (the banded
 table, the Newton on the sliders' stretches: step 0) as physics with fixed sizes, then the kernels.
 
+Step 7 done (2026-11-26): the pile's run-time form as physics. `physics/interfaces/pile_spring.hpp`,
+`PileSpring<NN>` (NN: a compile-time bucket of pile nodes, n used, as the fiber sections' classes; the
+band `kPileBand` = 2 nodes): Params hold the banded factor L (18 values a row), the pile's frame, the
+banded S = E^T K_b E (`setup`, once) and a chain per slider (2 a node: the two lateral axes); state:
+the chains' parts and a convergence flag (as the force beam's). `compute(params, committed, trial, gap,
+lambda)`: lambda = K_b gap without sliders; with them Newton on the stretches g from the committed
+ones, F = g - chain(E^T K_b gap - S g), (I + C S) dg = -F by banded elimination without pivoting, then
+lambda = K_b (gap - E g). Memory for NN = 64: Params about 68 KB (the chains 14 KB, L 55 KB), state
+14 KB a buffer. Tests (`test_pile_spring`, 7 nodes, a random banded factor): S against the dense
+E^T K E and zero outside its band; without sliders K_b gap (1e-12); along a path with reversals (to
++1, -1, back to 0, to +1) every step converges, lambda = K (gap - E g) (1e-10), each chain's stretch
+is its own update under its own force, the committed state is untouched, the lateral force falls
+below 0.8 of the elastic one, a force stays at zero gap, and the force at the second +1 equals the
+first's. Not yet: the tangent for implicit stages (K_b - K_b E (I + C S)^-1 C E^T K_b), the host
+function that fills Params from `PileSpringTable` and the chains, and step 8 (how a pile becomes a
+batch entry in the kernels: an architectural change, to be proposed to the user first).
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

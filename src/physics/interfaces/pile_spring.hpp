@@ -1,0 +1,159 @@
+#pragma once
+
+// The spring of the pile-soil interface (docs/design.md, "Embedded piles", steps 0 and 7): between the
+// 6 DOFs of each pile node and its shadow (the soil's mean motion there) the pile's stiffness table
+// K_b = L L^T (the Cholesky factor of the missing soil's stiffness, cut to a band of kPileBand nodes
+// along the pile), in series with a slider at each node and lateral direction (slider_chain.hpp).
+//   forces on the pile nodes:  lambda = K_b (gap - E g),      gap = pile node - shadow (6 values a node),
+//   g: the sliders' stretches (2 a node, along the pile's two lateral axes e1, e2; E puts them on the
+//   nodes' translations), each the chain's stretch under its own force lambda_lat = E^T lambda.
+// The unknowns are the stretches alone: Newton on F(g) = g - chain(E^T K_b gap - S g) with
+// S = E^T K_b E (banded), (I + C S) dg = -F, C the moving parts' compliances. No slider: lambda = K_b gap.
+//
+// Not a port: FemoraX's own (OpenSees has no counterpart). Sizes are compile-time buckets, as the fiber
+// sections': NN pile nodes at most, n of them used.
+//
+// State (NSTATE doubles per buffer; zeros are the unloaded pile): per slider its chain's parts, then one
+// flag (0, or -1 when the Newton iteration did not converge: checked like the force beam's).
+
+#include "physics/common/strided.hpp"
+#include "physics/interfaces/slider_chain.hpp"
+#include "physics/macros.hpp"
+
+namespace femorax {
+
+inline constexpr int kPileBand = 2;  // nodes on each side that a node's spring is linked to
+
+template <int NN>
+struct PileSpring {
+  using Chain = SliderChain<kPileSliderParts>;
+  static constexpr int MAX_NODES = NN;
+  static constexpr int NDOF = 6 * NN;
+  static constexpr int LW = 6 * (kPileBand + 1);   // entries of a row of L
+  static constexpr int NS = 2 * NN;                // sliders
+  static constexpr int SB = 2 * kPileBand + 1;     // half band of S in sliders
+  static constexpr int NSTATE = NS * Chain::NSTATE + 1;
+  static constexpr int FLAG = NS * Chain::NSTATE;
+
+  struct Params {
+    int n;                    // pile nodes used
+    int sliders;              // 0: the elastic spring only
+    double e[3][3];           // the pile's frame: e[0] its axis, e[1], e[2] the lateral axes
+    double L[NDOF * LW];      // row i: columns first_column(i) .. i
+    double S[NS * (2 * SB + 1)];  // row q: columns q - SB .. q + SB (setup() fills it)
+    Chain::Params chain[NS];  // slider 2 a + d: node a, lateral axis e[d + 1]
+  };
+
+  FEMORAX_HD static int first_column(int i) {
+    const int a = i / 6 - kPileBand;
+    return a > 0 ? 6 * a : 0;
+  }
+  // w = L^T v, then y = L w: y = K_b v (v, w, y of 6 n values; w is work memory).
+  FEMORAX_HD static void apply_table(const Params& p, const double* v, double* w, double* y) {
+    const int nd = 6 * p.n;
+    for (int j = 0; j < nd; ++j) w[j] = 0.0;
+    for (int i = 0; i < nd; ++i) {
+      const int j0 = first_column(i);
+      for (int j = j0; j <= i; ++j) w[j] += p.L[i * LW + (j - j0)] * v[i];
+    }
+    for (int i = 0; i < nd; ++i) {
+      const int j0 = first_column(i);
+      double s = 0.0;
+      for (int j = j0; j <= i; ++j) s += p.L[i * LW + (j - j0)] * w[j];
+      y[i] = s;
+    }
+  }
+  // S = E^T K_b E from L and the frame (once, on the host, after L and e are set).
+  FEMORAX_HD static void setup(Params& p) {
+    const int nd = 6 * p.n, ns = 2 * p.n;
+    for (int k = 0; k < NS * (2 * SB + 1); ++k) p.S[k] = 0.0;
+    double v[NDOF], w[NDOF], y[NDOF];
+    for (int q = 0; q < ns; ++q) {
+      for (int i = 0; i < nd; ++i) v[i] = 0.0;
+      for (int k = 0; k < 3; ++k) v[6 * (q / 2) + k] = p.e[q % 2 + 1][k];
+      apply_table(p, v, w, y);
+      for (int r = (q - SB > 0 ? q - SB : 0); r <= q + SB && r < ns; ++r) {
+        double s = 0.0;
+        for (int k = 0; k < 3; ++k) s += p.e[r % 2 + 1][k] * y[6 * (r / 2) + k];
+        p.S[r * (2 * SB + 1) + (q - r + SB)] = s;
+      }
+    }
+  }
+
+  // The forces on the pile nodes (6 n values; the shadows take the opposite) from the gap.
+  FEMORAX_HD static void compute(const Params& p, Strided<const double> committed, Strided<double> trial, const double* gap,
+                                 double* lambda) {
+    const int nd = 6 * p.n, ns = 2 * p.n, W = 2 * SB + 1;
+    double base[NDOF], w[NDOF];
+    apply_table(p, gap, w, base);
+    for (int k = 0; k < NSTATE; ++k) trial[k] = committed[k];
+    trial[FLAG] = 0.0;
+    if (!p.sliders) {
+      for (int i = 0; i < nd; ++i) lambda[i] = base[i];
+      return;
+    }
+    double g[NS], lat0[NS], f[NS], comp[NS], A[NS * (2 * SB + 1)];
+    double scale = 0.0;
+    for (int i = 0; i < nd; ++i) scale = gap[i] > scale ? gap[i] : (-gap[i] > scale ? -gap[i] : scale);
+    for (int q = 0; q < ns; ++q) {
+      lat0[q] = 0.0;
+      f[q] = 0.0;
+      for (int k = 0; k < 3; ++k) lat0[q] += p.e[q % 2 + 1][k] * base[6 * (q / 2) + k];
+      g[q] = 0.0;
+      for (int j = 0; j < Chain::NSTATE; ++j) g[q] += committed[q * Chain::NSTATE + j];  // start from the committed stretches
+    }
+    for (int q = 0; q < ns; ++q) scale = g[q] > scale ? g[q] : (-g[q] > scale ? -g[q] : scale);
+    bool converged = false;
+    for (int it = 0; it < 40; ++it) {
+      double worst = 0.0;
+      for (int q = 0; q < ns; ++q) {
+        double force = lat0[q];
+        for (int r = (q - SB > 0 ? q - SB : 0); r <= q + SB && r < ns; ++r) force -= p.S[q * W + (r - q + SB)] * g[r];
+        double stretch;
+        Chain::update(p.chain[q], Strided<const double>{&committed[q * Chain::NSTATE], committed.stride},
+                      Strided<double>{&trial[q * Chain::NSTATE], trial.stride}, force, stretch, comp[q]);
+        f[q] = g[q] - stretch;
+        const double af = f[q] < 0 ? -f[q] : f[q];
+        worst = af > worst ? af : worst;
+      }
+      if (worst <= 1e-12 * scale) {
+        converged = true;
+        break;
+      }
+      // (I + C S) dg = -F, banded, no pivoting (similar to a symmetric positive definite matrix).
+      for (int q = 0; q < ns; ++q)
+        for (int c = 0; c < W; ++c) A[q * W + c] = comp[q] * p.S[q * W + c] + (c == SB ? 1.0 : 0.0);
+      for (int q = 0; q < ns; ++q) f[q] = -f[q];
+      for (int k = 0; k < ns; ++k) {
+        const double piv = A[k * W + SB];
+        for (int r = k + 1; r <= k + SB && r < ns; ++r) {
+          const double m = A[r * W + (k - r + SB)] / piv;
+          if (m == 0.0) continue;
+          for (int c = k; c <= k + SB && c < ns; ++c) A[r * W + (c - r + SB)] -= m * A[k * W + (c - k + SB)];
+          f[r] -= m * f[k];
+        }
+      }
+      for (int k = ns - 1; k >= 0; --k) {
+        double s = f[k];
+        for (int c = k + 1; c <= k + SB && c < ns; ++c) s -= A[k * W + (c - k + SB)] * f[c];
+        f[k] = s / A[k * W + SB];
+      }
+      for (int q = 0; q < ns; ++q) g[q] += f[q];
+    }
+    if (!converged) trial[FLAG] = -1.0;
+    // lambda = base - K_b E g, with g the chains' stretches of the last evaluation.
+    double v[NDOF], y[NDOF];
+    for (int i = 0; i < nd; ++i) v[i] = 0.0;
+    for (int q = 0; q < ns; ++q) {
+      double s = 0.0;
+      for (int j = 0; j < Chain::NSTATE; ++j) s += trial[q * Chain::NSTATE + j];
+      for (int k = 0; k < 3; ++k) v[6 * (q / 2) + k] += p.e[q % 2 + 1][k] * s;
+    }
+    apply_table(p, v, w, y);
+    for (int i = 0; i < nd; ++i) lambda[i] = base[i] - y[i];
+  }
+
+  FEMORAX_HD static bool converged(Strided<const double> state) { return state[FLAG] >= 0.0; }
+};
+
+}  // namespace femorax

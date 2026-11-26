@@ -1550,3 +1550,11 @@ no idea tested yet). No plan for the element is approved yet.
   reference with yielding and reversals; then step 8 (registry, kernels: needs a plan for how a pile
   (many beam nodes and shadows) becomes a batch entry: propose to the user first, it is an
   architectural change of the kernels).
+- Step 7 done (2026-11-26): `src/physics/interfaces/pile_spring.hpp` (`PileSpring<NN>`), `tests/unit/
+  test_pile_spring.cpp`. NEXT, in this order: (1) the slice's limit load (open, step 5); (2) the tangent
+  operator of PileSpring; (3) the host function filling its Params; (4) THE PLAN FOR STEP 8, to propose
+  to the user before any kernel code: a pile is not an element of a batch today (variable node count,
+  its shadows are constraint slots: the shadows' 6 values as slots of the constraint machinery, the
+  spring as a batch of PileSpring<NN> "elements" whose DOFs are n pile nodes x 6 + n shadows x 6); how
+  gather / scatter, state commit, the stable step (no mass, no stiffness added to the step: check) and
+  the operator fit the existing kernels; the H200 check.

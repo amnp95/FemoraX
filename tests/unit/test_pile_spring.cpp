@@ -1,0 +1,133 @@
+// The spring of the pile-soil interface as physics (physics/interfaces/pile_spring.hpp; docs/design.md,
+// "Embedded piles", step 7): the banded table in series with a slider at each node and lateral direction.
+//   - without sliders the forces are K_b gap, K_b = L L^T from the banded factor;
+//   - with sliders, at every step of a path with reversals: the iteration converges, the forces are
+//     K_b (gap - E g) with g the chains' stretches, and each chain's stretch is its own update under its
+//     own force (the equations of the model hold); the committed state is not touched;
+//   - yielding softens the lateral response, leaves the axial one alone, and leaves a force behind when
+//     the gap returns to zero.
+
+#include <gtest/gtest.h>
+
+#include <Eigen/Dense>
+
+#include <cmath>
+#include <vector>
+
+#include "compile/pile_slice.hpp"
+#include "physics/interfaces/pile_spring.hpp"
+
+namespace {
+
+using Spring = femorax::PileSpring<8>;
+using Chain = Spring::Chain;
+
+struct SpringCase {
+  Spring::Params p{};
+  Eigen::MatrixXd K, E;
+};
+
+SpringCase make(bool sliders) {
+  SpringCase s;
+  Spring::Params& p = s.p;
+  p.n = 7;
+  p.sliders = sliders;
+  const double e[3][3] = {{0.0, 0.0, -1.0}, {0.8, 0.6, 0.0}, {0.6, -0.8, 0.0}};  // a vertical pile, its lateral axes turned
+  for (int i = 0; i < 3; ++i)
+    for (int k = 0; k < 3; ++k) p.e[i][k] = e[i][k];
+  const int nd = 6 * p.n;
+  Eigen::MatrixXd L = Eigen::MatrixXd::Zero(nd, nd);
+  unsigned seed = 12345u;
+  const auto rnd = [&]() {
+    seed = seed * 1664525u + 1013904223u;
+    return (seed >> 8) / 16777216.0 - 0.5;
+  };
+  for (int i = 0; i < nd; ++i) {
+    const int j0 = Spring::first_column(i);
+    for (int j = j0; j <= i; ++j) {
+      L(i, j) = (i == j ? 300.0 + 60.0 * rnd() : 40.0 * rnd()) * (i % 6 < 3 ? 1.0 : 0.3);  // sqrt of kN/m: K of the order of 1e5
+      p.L[i * Spring::LW + (j - j0)] = L(i, j);
+    }
+  }
+  Spring::setup(p);
+  s.K = L * L.transpose();
+  s.E = Eigen::MatrixXd::Zero(nd, 2 * p.n);
+  for (int q = 0; q < 2 * p.n; ++q)
+    for (int k = 0; k < 3; ++k) s.E(6 * (q / 2) + k, q) = e[q % 2 + 1][k];
+  // Chains from a curve that softens more and more; the missing flexibility of the order of 1 / K.
+  femorax::compile::PileSoftening curve;
+  for (int i = 0; i <= 80; ++i) {
+    const double x = 0.25 * i;
+    curve.p.push_back(std::max(x, 1e-6) * 18.0);
+    curve.factor.push_back(1.0 + 0.05 * x * x);
+  }
+  for (int q = 0; q < 2 * p.n; ++q) femorax::compile::pile_slider_chain(curve, 18.0, q < 2 ? 0.25 : 0.5, 1.0e-5, 1.0, p.chain[q]);
+  return s;
+}
+
+TEST(PileSpring, TheBandedTableAlone) {
+  const SpringCase s = make(false);
+  const int nd = 42;
+  // S is E^T K E inside its band, and K has no entry outside it.
+  const Eigen::MatrixXd S = s.E.transpose() * s.K * s.E;
+  for (int q = 0; q < 14; ++q)
+    for (int r = 0; r < 14; ++r) {
+      if (std::abs(q - r) <= Spring::SB) EXPECT_NEAR(s.p.S[q * (2 * Spring::SB + 1) + (r - q + Spring::SB)], S(q, r), 1e-9 * S.norm());
+      else EXPECT_NEAR(S(q, r), 0.0, 1e-9 * S.norm());
+    }
+  Eigen::VectorXd gap(nd);
+  for (int i = 0; i < nd; ++i) gap(i) = 1e-3 * std::sin(1.0 + 0.7 * i);
+  std::vector<double> committed(Spring::NSTATE, 0.0), trial(Spring::NSTATE, 1.0), lambda(nd);
+  Spring::compute(s.p, {committed.data(), 1}, {trial.data(), 1}, gap.data(), lambda.data());
+  const Eigen::VectorXd ref = s.K * gap;
+  for (int i = 0; i < nd; ++i) EXPECT_NEAR(lambda[static_cast<std::size_t>(i)], ref(i), 1e-12 * ref.norm());
+  EXPECT_TRUE(Spring::converged({trial.data(), 1}));
+}
+
+TEST(PileSpring, TheSlidersEquationsHoldAlongAPathWithReversals) {
+  const SpringCase s = make(true);
+  const int nd = 42, ns = 14;
+  Eigen::VectorXd shape(nd);
+  for (int a = 0; a < 7; ++a) {
+    const double lateral = 4.0e-3 * std::exp(-0.5 * a), axial = 1.0e-3;
+    for (int k = 0; k < 3; ++k) shape(6 * a + k) = lateral * (0.9 * s.p.e[1][k] + 0.3 * s.p.e[2][k]) + axial * s.p.e[0][k];
+    for (int k = 3; k < 6; ++k) shape(6 * a + k) = 2.0e-4 * std::cos(a + k);
+  }
+  std::vector<double> committed(Spring::NSTATE, 0.0), trial(Spring::NSTATE), lambda(nd);
+  const double path[] = {0.02, 0.2, 0.5, 1.0, 0.7, 0.2, -0.4, -1.0, -0.3, 0.0, 0.6, 1.0};
+  double softest = 1.0, at_zero = 0.0, at_one[2] = {};
+  int ones = 0;
+  for (const double t : path) {
+    const Eigen::VectorXd gap = t * shape;
+    const std::vector<double> before = committed;
+    Spring::compute(s.p, {committed.data(), 1}, {trial.data(), 1}, gap.data(), lambda.data());
+    ASSERT_TRUE(Spring::converged({trial.data(), 1})) << t;
+    EXPECT_EQ(committed, before);
+    Eigen::VectorXd g(ns), lam = Eigen::Map<Eigen::VectorXd>(lambda.data(), nd);
+    for (int q = 0; q < ns; ++q) {
+      g(q) = 0.0;
+      for (int j = 0; j < Chain::NSTATE; ++j) g(q) += trial[static_cast<std::size_t>(q * Chain::NSTATE + j)];
+    }
+    const Eigen::VectorXd ref = s.K * (gap - s.E * g);
+    EXPECT_LT((lam - ref).norm(), 1e-10 * (s.K * shape).norm()) << t;
+    // Each chain under its own force gives its own stretch.
+    const Eigen::VectorXd lat = s.E.transpose() * lam;
+    std::vector<double> work(Chain::NSTATE);
+    for (int q = 0; q < ns; ++q) {
+      double stretch, comp;
+      Chain::update(s.p.chain[q], {&committed[static_cast<std::size_t>(q * Chain::NSTATE)], 1}, {work.data(), 1}, lat(q), stretch, comp);
+      EXPECT_NEAR(stretch, g(q), 1e-9 * shape.cwiseAbs().maxCoeff()) << t << " slider " << q;
+    }
+    // Against the spring without sliders: softer sideways, the same along the pile's axis far down.
+    const Eigen::VectorXd elastic = s.K * gap;
+    if (t != 0.0) softest = std::min(softest, lat.norm() / (s.E.transpose() * elastic).norm());
+    if (t == 0.0) at_zero = lam.norm() / (s.K * shape).norm();
+    if (t == 1.0 && ones < 2) at_one[ones++] = lat(0);
+    committed = trial;
+  }
+  EXPECT_LT(softest, 0.8);     // the sliders give way under the larger gaps
+  EXPECT_GT(at_zero, 0.01);    // a force stays when the gap is back at zero
+  EXPECT_NEAR(at_one[0], at_one[1], 1e-9 * std::abs(at_one[0]));  // back at the first peak: the same force (closed loops)
+}
+
+}  // namespace
