@@ -2801,6 +2801,31 @@ host has a block of yielding soil (`PileSoilBlock`, `compile/pile_slice.hpp`). O
 a monotonic push, the patch the whole model, the reference a beam tied to the fine mesh (not a solid
 pile): cycles, two directions, groups and layers remain for step 10.
 
+**Step 8, the plan (approved by the user, 2026-11-26).** The spring runs in the real solver through
+what exists:
+- *The shadows are virtual nodes* (6 DOFs, no mass, the pile node's place) whose values are constraint
+  slots, their rows the weights of `pile_shadows` (the machinery of "Exact constraints": expand /
+  contract; a new generator beside the embedded node's).
+- *Each pile's spring is one element* of a batch: `PileSpringElement<NN>` (NN pile nodes at most: size
+  classes 16, 32, 64, later 128, as the fiber sections'), its nodes the pile's nodes then their shadows
+  (2 NN nodes of 6 DOFs; unused ones padded and scattered nowhere), its Params the spring's (one
+  parameter set a pile), its state the sliders' (`POINT_STATE`, committed and swapped like material
+  state), the force through the beams' flat kernel and the operator through `operator_apply` /
+  `tangent_apply` (the beams' element-operator path), the convergence flag checked like the force
+  beam's. No mass. It needs no material: a material kind of its own with one empty entry.
+- *The stable step:* the spring adds stiffness between the pile and the soil's mean; its element bound
+  uses K_b (the elastic table: the stiffest response) with its nodes' shares of the nodal and element
+  masses; to be measured against the beam's own step (the Python study: the spring did not lower it).
+- *The setup* (`compile/pile_setup`): from an interface in memory (`io::PileInterface`: the pile's beam
+  elements, the radius, options) to the virtual nodes, their rows and each pile's Params (steps 1 to
+  7), with the refusals (inclined piles, PressureDependMultiYield around a pile, piles longer than the
+  largest class); the model file's text is asked separately (step 9).
+- *Sub-steps (one commit each):* (a) the element wrapper as physics, with tests against `PileSpring`;
+  (b) the setup in memory and the virtual nodes in the DOF numbering; (c) registry, batches, the
+  explicit run against a host recurrence; (d) the stable step; (e) the implicit operator and Newmark
+  against the host model of `PileYield`; (f) the H200; then step 9.
+The node's full check passed on 8442a12 (vista-cpu-debug 374, release 377, ubsan 371).
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

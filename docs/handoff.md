@@ -1561,3 +1561,5 @@ no idea tested yet). No plan for the element is approved yet.
 - The whole chain with yielding soil judged on the host (2026-11-26): the sliders keep the head within
   1 % to half the load and 6.3 % at 150 kN, moments within 4 % (docs/design.md). `pile_tie`,
   `PileSoilBlock` added. The plan for step 8 (kernels) is to be proposed to the user next.
+- Step 8's plan approved by the user (2026-11-26; docs/design.md, "Step 8, the plan"); the full check
+  passed on 8442a12 (374 / 377 / 371). NEXT: 8a, the element wrapper `PileSpringElement<NN>`.
