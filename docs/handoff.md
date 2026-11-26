@@ -1605,3 +1605,12 @@ no idea tested yet). No plan for the element is approved yet.
   clay (time-discretization level). NEXT: 8f, the H200 run of every PileRun / PileSpring test on a gh node
   (with FEMORAX_MODULES for gcc 13.2 + cuda 12.6, see CLAUDE.md); then step 9, the schema text (ask the user).
 - The full check passed on the sliders-follow-the-stage commit (2026-11-27: vista-cpu-debug 382, release 385, ubsan 379). This node's work still owes its H200 run (8f).
+- Where the embedded pile stands (end of the 2026-11-27 gg session), next in order:
+  1. 8f on a gh node: build vista-cuda-hopper90 (FEMORAX_MODULES with gcc 13.2 / cuda 12.6), run
+     PileRun.* and PileSpring.*, watch for nvcc warning 20013 in pile_spring*.hpp, no_material.hpp.
+  2. Size classes 32 and 64 pile nodes (today more than 16 nodes is refused): PileSpringEntry<NN>
+     picked by the group (an `accepts` hook as the beams' point counts), io's node count per class.
+  3. The neighbour factor in the setup (all piles of an interface; per lateral axis, the in-line
+     neighbours; pile_neighbour_table costs ~2 min per soil in release: compute once per soil).
+  4. Step 9: the schema text for the interface (ask the user with the exact text), reader, fixtures.
+  5. Step 10: system tests against fine FemoraX models (solid piles), groups, layers, shaking.
