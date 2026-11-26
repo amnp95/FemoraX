@@ -2768,6 +2768,16 @@ first's. Not yet: the tangent for implicit stages (K_b - K_b E (I + C S)^-1 C E^
 function that fills Params from `PileSpringTable` and the chains, and step 8 (how a pile becomes a
 batch entry in the kernels: an architectural change, to be proposed to the user first).
 
+The spring's tangent and its parameters from a table (2026-11-26): `PileSpring::tangent_apply`
+(dlambda = K_b dgap - K_b E (I + C S)^-1 C E^T K_b dgap at the forces of a computed state; test: equal
+to the finite difference of `compute` within 1e-5 on the way up and after a reversal, symmetric to
+1e-10, positive definite, softer than the elastic table) and `pile_spring_params<Spring>(table,
+pile_nodes)` (`compile/pile_table.hpp`: the banded factor, the frame and S from a `PileSpringTable`
+cut to the run-time band; a table with entries outside the band is refused; test: the physics gives
+the table's forces for the patch's real table, 1e-11). What steps 5 to 7 still lack together: a
+yielding fine model in 3D to judge the whole chain (slices, neighbour factor, sliders) in FemoraX,
+as the Python study did; it needs the host slab solver in 3D with the pile's beam, or the kernels.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

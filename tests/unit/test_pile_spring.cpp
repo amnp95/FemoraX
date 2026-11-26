@@ -130,4 +130,43 @@ TEST(PileSpring, TheSlidersEquationsHoldAlongAPathWithReversals) {
   EXPECT_NEAR(at_one[0], at_one[1], 1e-9 * std::abs(at_one[0]));  // back at the first peak: the same force (closed loops)
 }
 
+// The tangent is the derivative of the forces, elastic and with sliders moving, and it is symmetric.
+TEST(PileSpring, TheTangentIsTheForcesDerivative) {
+  const SpringCase s = make(true);
+  const int nd = 42;
+  Eigen::VectorXd shape(nd);
+  for (int a = 0; a < 7; ++a) {
+    for (int k = 0; k < 3; ++k) shape(6 * a + k) = 4.0e-3 * std::exp(-0.5 * a) * (0.9 * s.p.e[1][k] + 0.3 * s.p.e[2][k]) + 1.0e-3 * s.p.e[0][k];
+    for (int k = 3; k < 6; ++k) shape(6 * a + k) = 2.0e-4 * std::cos(a + k);
+  }
+  std::vector<double> committed(Spring::NSTATE, 0.0), trial(Spring::NSTATE), work(Spring::NSTATE), lambda(nd), lp(nd), lm(nd), col(nd);
+  // A committed state on the way up, then a state after a reversal.
+  Eigen::VectorXd g0 = 0.8 * shape;
+  Spring::compute(s.p, {committed.data(), 1}, {trial.data(), 1}, g0.data(), lambda.data());
+  committed = trial;
+  for (const double t : {1.0, 0.37}) {
+    const Eigen::VectorXd gap = t * shape;
+    Spring::compute(s.p, {committed.data(), 1}, {trial.data(), 1}, gap.data(), lambda.data());
+    Eigen::MatrixXd T(nd, nd), FD(nd, nd);
+    for (int j = 0; j < nd; ++j) {
+      Eigen::VectorXd d = Eigen::VectorXd::Zero(nd);
+      d(j) = 1.0;
+      Spring::tangent_apply(s.p, {committed.data(), 1}, lambda.data(), d.data(), col.data());
+      const double h = 1e-9;
+      Eigen::VectorXd gp = gap + h * d, gm = gap - h * d;
+      Spring::compute(s.p, {committed.data(), 1}, {work.data(), 1}, gp.data(), lp.data());
+      Spring::compute(s.p, {committed.data(), 1}, {work.data(), 1}, gm.data(), lm.data());
+      for (int i = 0; i < nd; ++i) {
+        T(i, j) = col[static_cast<std::size_t>(i)];
+        FD(i, j) = (lp[static_cast<std::size_t>(i)] - lm[static_cast<std::size_t>(i)]) / (2.0 * h);
+      }
+    }
+    EXPECT_LT((T - FD).norm(), 1e-5 * T.norm()) << t;
+    EXPECT_LT((T - T.transpose()).norm(), 1e-10 * T.norm()) << t;
+    EXPECT_GT((s.K - T).norm(), 1e-3 * s.K.norm()) << t;  // softer than the elastic table
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> eig(0.5 * (T + T.transpose()));
+    EXPECT_GT(eig.eigenvalues().minCoeff(), 0.0) << t;
+  }
+}
+
 }  // namespace

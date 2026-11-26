@@ -14,6 +14,7 @@
 // displacements x, y, z and rotations about x, y, z), stored by rows.
 
 #include <cstdint>
+#include <stdexcept>
 #include <vector>
 
 #include "compile/pile_interface.hpp"
@@ -76,6 +77,30 @@ struct PileSpringTable {
 };
 PileSpringTable pile_spring_table(const std::vector<double>& fine, const std::vector<double>& coarse,
                                   std::size_t pile_node_count, int band_nodes);
+
+// A spring table as the run-time physics' parameters (physics/interfaces/pile_spring.hpp): the banded
+// factor, the pile's frame and S; the sliders' chains are the caller's to fill (params.chain,
+// params.sliders). The table must have been cut to kPileBand nodes or fewer.
+template <class Spring>
+typename Spring::Params pile_spring_params(const PileSpringTable& table, const std::vector<Point3>& pile_nodes) {
+  typename Spring::Params p{};
+  const std::size_t n = pile_nodes.size();
+  if (table.n != 6 * n || n < 2 || n > static_cast<std::size_t>(Spring::MAX_NODES))
+    throw std::invalid_argument("pile interface: a spring table of another size than its pile, or a pile with more nodes than the size class");
+  p.n = static_cast<int>(n);
+  p.sliders = 0;
+  pile_frame(pile_nodes.front(), pile_nodes.back(), p.e);
+  for (std::size_t i = 0; i < 6 * n; ++i) {
+    const auto j0 = static_cast<std::size_t>(Spring::first_column(static_cast<int>(i)));
+    for (std::size_t j = 0; j <= i; ++j) {
+      const double v = table.L[i * 6 * n + j];
+      if (j >= j0) p.L[i * static_cast<std::size_t>(Spring::LW) + (j - j0)] = v;
+      else if (v != 0.0) throw std::invalid_argument("pile interface: a spring table with entries outside the band of the run-time form");
+    }
+  }
+  Spring::setup(p);
+  return p;
+}
 
 // The mesh nodes of a refinement that lie on its cut faces (for `held` above).
 std::vector<std::int32_t> held_mesh_nodes(const PatchRefinement& refinement);

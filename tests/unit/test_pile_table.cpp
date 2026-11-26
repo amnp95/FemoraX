@@ -22,6 +22,7 @@
 #include "compile/pile_patch.hpp"
 #include "compile/pile_table.hpp"
 #include "physics/elements/std_brick.hpp"
+#include "physics/interfaces/pile_spring.hpp"
 #include "physics/materials/elastic_isotropic.hpp"
 
 namespace {
@@ -192,6 +193,19 @@ TEST(PileTable, TheTableMakesTheCoarsePatchAnswerAsTheFineOne) {
             if (std::abs(i / 6 - j / 6) > band) {
               EXPECT_EQ(K(i, j), 0.0);
             }
+      if (band == femorax::kPileBand) {
+        // The table as the run-time physics' parameters: the same forces.
+        using Spring = femorax::PileSpring<8>;
+        const Spring::Params prm = femorax::compile::pile_spring_params<Spring>(t, pile);
+        Eigen::VectorXd gap(n);
+        for (Eigen::Index i = 0; i < n; ++i) gap(i) = 1e-3 * std::sin(0.3 + 0.9 * static_cast<double>(i));
+        std::vector<double> committed(Spring::NSTATE, 0.0), trial(Spring::NSTATE), lambda(static_cast<std::size_t>(n));
+        Spring::compute(prm, {committed.data(), 1}, {trial.data(), 1}, gap.data(), lambda.data());
+        const Eigen::VectorXd ref = K * gap;
+        for (Eigen::Index i = 0; i < n; ++i) EXPECT_NEAR(lambda[static_cast<std::size_t>(i)], ref(i), 1e-11 * ref.norm());
+      } else if (band < 0) {
+        EXPECT_THROW(femorax::compile::pile_spring_params<femorax::PileSpring<8>>(t, pile), std::invalid_argument);
+      }
       const Eigen::VectorXd q = on_table(K.inverse());
       head[col] = q(0) / q_true(0);
       down[col] = q(2) / q_true(2);

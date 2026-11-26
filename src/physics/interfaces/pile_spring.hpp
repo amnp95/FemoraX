@@ -153,6 +153,53 @@ struct PileSpring {
     for (int i = 0; i < nd; ++i) lambda[i] = base[i] - y[i];
   }
 
+  // The tangent at a computed state: dlambda = K_b dgap - K_b E (I + C S)^-1 C E^T K_b dgap, C the
+  // compliances of the parts that move at the forces `lambda` (the result of compute for the same
+  // committed state). Symmetric positive semi-definite (K_b^-1 + E C E^T, inverted).
+  FEMORAX_HD static void tangent_apply(const Params& p, Strided<const double> committed, const double* lambda, const double* dgap,
+                                       double* dlambda) {
+    const int nd = 6 * p.n, ns = 2 * p.n, W = 2 * SB + 1;
+    double base[NDOF], w[NDOF];
+    apply_table(p, dgap, w, base);
+    if (!p.sliders) {
+      for (int i = 0; i < nd; ++i) dlambda[i] = base[i];
+      return;
+    }
+    double f[NS], comp[NS], A[NS * (2 * SB + 1)], scratch[Chain::NSTATE];
+    for (int q = 0; q < ns; ++q) {
+      double force = 0.0, rate = 0.0, stretch;
+      for (int k = 0; k < 3; ++k) {
+        force += p.e[q % 2 + 1][k] * lambda[6 * (q / 2) + k];
+        rate += p.e[q % 2 + 1][k] * base[6 * (q / 2) + k];
+      }
+      Chain::update(p.chain[q], Strided<const double>{&committed[q * Chain::NSTATE], committed.stride}, Strided<double>{scratch, 1}, force,
+                    stretch, comp[q]);
+      f[q] = comp[q] * rate;  // C E^T K_b dgap
+    }
+    for (int q = 0; q < ns; ++q)
+      for (int c = 0; c < W; ++c) A[q * W + c] = comp[q] * p.S[q * W + c] + (c == SB ? 1.0 : 0.0);
+    for (int k = 0; k < ns; ++k) {
+      const double piv = A[k * W + SB];
+      for (int r = k + 1; r <= k + SB && r < ns; ++r) {
+        const double m = A[r * W + (k - r + SB)] / piv;
+        if (m == 0.0) continue;
+        for (int c = k; c <= k + SB && c < ns; ++c) A[r * W + (c - r + SB)] -= m * A[k * W + (c - k + SB)];
+        f[r] -= m * f[k];
+      }
+    }
+    for (int k = ns - 1; k >= 0; --k) {
+      double sum = f[k];
+      for (int c = k + 1; c <= k + SB && c < ns; ++c) sum -= A[k * W + (c - k + SB)] * f[c];
+      f[k] = sum / A[k * W + SB];
+    }
+    double v[NDOF], y[NDOF];
+    for (int i = 0; i < nd; ++i) v[i] = 0.0;
+    for (int q = 0; q < ns; ++q)
+      for (int k = 0; k < 3; ++k) v[6 * (q / 2) + k] += p.e[q % 2 + 1][k] * f[q];
+    apply_table(p, v, w, y);
+    for (int i = 0; i < nd; ++i) dlambda[i] = base[i] - y[i];
+  }
+
   FEMORAX_HD static bool converged(Strided<const double> state) { return state[FLAG] >= 0.0; }
 };
 
