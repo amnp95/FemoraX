@@ -10,14 +10,19 @@
 #include <gtest/gtest.h>
 
 #include <Eigen/Dense>
+#include <Eigen/Sparse>
 
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <utility>
 #include <vector>
 
 #include "compile/pile_interface.hpp"
 #include "compile/pile_patch.hpp"
 #include "compile/pile_table.hpp"
+#include "physics/elements/std_brick.hpp"
+#include "physics/materials/elastic_isotropic.hpp"
 
 namespace {
 
@@ -214,6 +219,138 @@ TEST(PileTable, DISABLED_SmallBrickSizes) {
       const Case c = flexibilities(30.0e3, false, h, 0.5, rule);
       std::printf("[pile sizes] %-13s h_near %.3f: %6zu small bricks; head sideways %.5e, rocking %.5e, axial %.5e, mid-pile sideways %.5e\n", name, h, c.small_bricks, c.fine(0, 0),
                   c.fine(4, 4), c.fine(2, 2), c.fine(18, 18));
+      std::fflush(stdout);
+    }
+}
+
+// The judge: the same pile made of solid elements on a mesh fitted to its circle (a square core, a ring
+// to the circle, rings out to the box; the bricks inside the circle above the tip have the pile's
+// material), its head section held rigid: the 6 x 6 flexibility of the head. Box 3 x 3 x 5, sides and
+// bottom held, the pile from z = 5 to z = 2 at the centre, as in the tests above.
+Eigen::MatrixXd solid_pile_head_flexibility(int n, int nr1, int nr2, int nz, double Esoil, double Epile, std::size_t* count) {
+  const double R = 0.3, W = 1.5, a = 0.5 * R, H = 5.0, tip = 2.0, pi = M_PI;
+  const int na = 4 * n, nk = nr1 + nr2;
+  std::vector<std::array<double, 2>> xy;
+  for (int p = 0; p <= n; ++p)
+    for (int q = 0; q <= n; ++q) xy.push_back({-a + 2 * a * p / n, -a + 2 * a * q / n});
+  const auto core = [&](int p, int q) { return p * (n + 1) + q; };
+  const auto unit = [&](int j, double x, double y) {  // (x, y) of side 0 turned to the side of j
+    switch ((j / n) % 4) {
+      case 0: return std::array<double, 2>{x, y};
+      case 1: return std::array<double, 2>{-y, x};
+      case 2: return std::array<double, 2>{-x, -y};
+      default: return std::array<double, 2>{y, -x};
+    }
+  };
+  const auto ring = [&](int k, int j) {  // k = 0: the core's boundary; k = nr1: the circle; k = nk: the box
+    j = ((j % na) + na) % na;
+    if (k == 0) {
+      const int side = j / n, i = j % n;
+      return side == 0 ? core(n, i) : side == 1 ? core(n - i, n) : side == 2 ? core(0, n - i) : core(i, 0);
+    }
+    return (n + 1) * (n + 1) + (k - 1) * na + j;
+  };
+  for (int k = 1; k <= nk; ++k)
+    for (int j = 0; j < na; ++j) {
+      const double t = -1.0 + 2.0 * (j % n) / n, phi = t * pi / 4;
+      const auto c0 = unit(j, a, a * t), c1 = unit(j, R * std::cos(phi), R * std::sin(phi)), c2 = unit(j, W, W * t);
+      if (k <= nr1) {
+        const double s = static_cast<double>(k) / nr1;
+        xy.push_back({(1 - s) * c0[0] + s * c1[0], (1 - s) * c0[1] + s * c1[1]});
+      } else {
+        const double s = std::pow(static_cast<double>(k - nr1) / nr2, 1.7);
+        xy.push_back({(1 - s) * c1[0] + s * c2[0], (1 - s) * c1[1] + s * c2[1]});
+      }
+    }
+  struct Quad {
+    int v[4];
+    bool inside;
+  };
+  std::vector<Quad> quads;
+  for (int p = 0; p < n; ++p)
+    for (int q = 0; q < n; ++q) quads.push_back({{core(p, q), core(p + 1, q), core(p + 1, q + 1), core(p, q + 1)}, true});
+  for (int k = 1; k <= nk; ++k)
+    for (int j = 0; j < na; ++j) quads.push_back({{ring(k - 1, j), ring(k, j), ring(k, j + 1), ring(k - 1, j + 1)}, k <= nr1});
+  const int np = static_cast<int>(xy.size());
+  using Brick = femorax::StdBrick<femorax::ElasticIsotropic>;
+  std::vector<Eigen::Triplet<double>> ks;
+  for (int l = 0; l < nz; ++l) {
+    const double z0 = H * l / nz, z1 = H * (l + 1) / nz;
+    for (const auto& qd : quads) {
+      Brick::Params prm{};
+      const bool pile = qd.inside && 0.5 * (z0 + z1) > tip;
+      prm.mat.E = pile ? Epile : Esoil;
+      prm.mat.v = pile ? 0.2 : 0.3;
+      prm.massType = 1;
+      double xe[8][3], u[24] = {}, v[24] = {}, fe[24], Ke[24][24];
+      int id[8];
+      for (int c = 0; c < 8; ++c) {
+        id[c] = (c < 4 ? l : l + 1) * np + qd.v[c % 4];
+        xe[c][0] = 1.5 + xy[static_cast<std::size_t>(qd.v[c % 4])][0];
+        xe[c][1] = 1.5 + xy[static_cast<std::size_t>(qd.v[c % 4])][1];
+        xe[c][2] = c < 4 ? z0 : z1;
+      }
+      Brick::compute<true>(prm, femorax::Rayleigh{}, xe, u, v, {}, {}, fe, Ke);
+      for (int i = 0; i < 24; ++i)
+        for (int j = 0; j < 24; ++j) ks.emplace_back(3 * id[i / 3] + i % 3, 3 * id[j / 3] + j % 3, Ke[i][j]);
+    }
+  }
+  if (count) *count = quads.size() * static_cast<std::size_t>(nz);
+  const int nn = np * (nz + 1);
+  Eigen::SparseMatrix<double> Ks(3 * nn, 3 * nn);
+  Ks.setFromTriplets(ks.begin(), ks.end());
+  // u = T [the head's 6 values; the free nodes].
+  const int n_in = (n + 1) * (n + 1) + nr1 * na, n_box0 = (n + 1) * (n + 1) + (nk - 1) * na;
+  std::vector<int> free_of(static_cast<std::size_t>(nn), -1);
+  int nf = 0;
+  std::vector<Eigen::Triplet<double>> tt;
+  for (int l = 0; l <= nz; ++l)
+    for (int q = 0; q < np; ++q) {
+      const int node = l * np + q;
+      if (l == nz && q < n_in) {  // the head section: U + theta x r
+        const double rx = xy[static_cast<std::size_t>(q)][0], ry = xy[static_cast<std::size_t>(q)][1];
+        for (int k = 0; k < 3; ++k) tt.emplace_back(3 * node + k, k, 1.0);
+        tt.emplace_back(3 * node + 0, 5, -ry);
+        tt.emplace_back(3 * node + 1, 5, rx);
+        tt.emplace_back(3 * node + 2, 3, ry);
+        tt.emplace_back(3 * node + 2, 4, -rx);
+      } else if (l > 0 && q < n_box0) {
+        free_of[static_cast<std::size_t>(node)] = nf;
+        for (int k = 0; k < 3; ++k) tt.emplace_back(3 * node + k, 6 + 3 * nf + k, 1.0);
+        ++nf;
+      }
+    }
+  Eigen::SparseMatrix<double> T(3 * nn, 6 + 3 * nf);
+  T.setFromTriplets(tt.begin(), tt.end());
+  const Eigen::SparseMatrix<double> K = T.transpose() * Ks * T;
+  Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt(K);
+  Eigen::MatrixXd rhs = Eigen::MatrixXd::Zero(6 + 3 * nf, 6);
+  rhs.topRows(6).setIdentity();
+  return ldlt.solve(rhs).topRows(6);
+}
+
+TEST(PileTable, DISABLED_ASolidPileJudgesTheTieRules) {
+  const double Es = 30.0e3, Ep = 30.0e6, R = 0.3, A = M_PI * R * R, I = M_PI * R * R * R * R / 4.0;
+  std::vector<Point3> pile;
+  for (int i = 0; i <= 6; ++i) pile.push_back({1.5, 1.5, 5.0 - 0.5 * i});
+  const Eigen::MatrixXd Kb = beam_stiffness(pile, Ep * A, Ep * I, Ep / 2.4 * 2.0 * I);
+  Eigen::MatrixXd truth;
+  const int meshes[][4] = {{3, 2, 6, 30}, {4, 2, 8, 40}, {6, 3, 10, 50}};
+  for (const auto& m : meshes) {
+    std::size_t count = 0;
+    truth = solid_pile_head_flexibility(m[0], m[1], m[2], m[3], Es, Ep, &count);
+    std::printf("[pile judge] solid pile, %6zu bricks (%d around): head sideways %.5e, rocking %.5e, settlement %.5e, sideways-rocking %.5e\n", count, 4 * m[0], truth(0, 0), truth(4, 4),
+                truth(2, 2), std::abs(truth(0, 4)));
+    std::fflush(stdout);
+  }
+  using femorax::compile::PileTieRule;
+  const std::pair<PileTieRule, const char*> rules[] = {{PileTieRule::Within, "within R"}, {PileTieRule::QuarterBrick, "quarter brick"}, {PileTieRule::HalfBrick, "half brick"}, {PileTieRule::Mean, "mean"}};
+  for (const auto& [rule, name] : rules)
+    for (const double h : {0.15, 0.1, 0.075}) {
+      const Case c = flexibilities(Es, false, h, 0.5, rule);
+      const Eigen::MatrixXd G = (Kb + c.fine.inverse()).inverse();
+      std::printf("[pile judge] beam on the fine patch, %-13s bricks of %.3f: over the solid pile's: head sideways %.3f, rocking %.3f, settlement %.3f, sideways-rocking %.3f\n", name, h,
+                  G(0, 0) / truth(0, 0), G(4, 4) / truth(4, 4), G(2, 2) / truth(2, 2), std::abs(G(0, 4)) / std::abs(truth(0, 4)));
       std::fflush(stdout);
     }
 }

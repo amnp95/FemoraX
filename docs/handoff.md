@@ -1494,3 +1494,8 @@ no idea tested yet). No plan for the element is approved yet.
   judge (a FemoraX model: pile of stdBricks sharing nodes with the soil, against beam + table on the
   coarse mesh, in a test with Eigen or through run_model once the kernels exist), then step 5. The two
   PileTable tests take 36 s in a debug build (ten fine condensations): shorten if the check gets slow.
+- The solid-pile judge is done (2026-11-26): the default tie rule (the mean) is within 2.5 % (head), 0.4 %
+  (rotation), 4 % (settlement) of a solid pile on a fitted mesh at every small-brick size; table in
+  docs/design.md ("The judge"). NEXT: what is left of step 4 (a patch cut from a larger mesh with one
+  ring; pile nodes above the ground; SSPbrick as the coarse element; the study's case through the C++),
+  then step 5 (the slice curves with FemoraX's PIMY).

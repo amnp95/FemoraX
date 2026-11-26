@@ -2577,6 +2577,31 @@ The same test pile with the default (bricks of R / 2 across the pile): head side
 model's head displacement / settlement, the whole table 1.000000, a band of 2 nodes 0.998 / 0.994 and
 0.999 / 0.994, a band of 1 node 0.955 / 0.972 and 0.974 / 0.965.
 
+**The judge: a pile of solid elements (2026-11-26, `PileTable.DISABLED_ASolidPileJudgesTheTieRules`,
+release build, 150 s; log `/work/08189/amnp95/femorax_logs/pile_judge_20261126.log`).** The same pile
+(0.6 m, 3 m long, 30 GPa, free tip) as stdBricks on a mesh fitted to its circle (a square core, rings
+to the circle and out to the 3 x 3 x 5 box; the head section rigid), sharing its nodes with the soil
+(30 MPa): the head's flexibility with 3,150 / 7,040 / 17,400 bricks: sideways 1.538 / 1.556 / 1.565
+e-5, rocking 9.75 / 9.71 / 9.65 e-6, settlement 6.48 / 6.54 / 6.57 e-6 (converged within about 1 %).
+The Euler-Bernoulli beam on the fine patch's soil, over the solid pile's (finest mesh), head sideways /
+rocking / settlement:
+
+| rule | bricks of R / 2 | R / 3 | R / 4 |
+|---|---|---|---|
+| within R | 1.098 / 1.043 / 1.125 | 1.061 / 1.023 / 1.077 | 1.063 / 1.025 / 1.075 |
+| a quarter brick more | 0.931 / 0.954 / 0.952 | 0.988 / 0.985 / 1.002 | 0.985 / 0.983 / 0.999 |
+| half a brick more (the study's) | 0.931 / 0.954 / 0.952 | 0.988 / 0.985 / 1.002 | 0.946 / 0.962 / 0.960 |
+| the mean (the default) | 1.015 / 1.000 / 1.039 | 1.025 / 1.004 / 1.040 | 1.025 / 1.004 / 1.037 |
+
+So in the pile's response the errors are smaller than in the soil's flexibility alone, as expected:
+the default is within 2.5 % of the solid pile in the head's displacement, 0.4 % in its rotation and
+4 % in the settlement at every brick size, R / 2 included; "a quarter brick more" is as close with
+bricks of R / 3 or R / 4 (within 2 %, one condensation instead of two) but 5 to 7 % stiff at R / 2;
+the study's rule jumps between sizes; "within R" is 6 to 12 % soft. The default stands
+(`PileTieRule::Mean` with bricks of R / 2 to R / 3); the cheaper candidate for later is
+`QuarterBrick` with R / 3. This is one short, nearly rigid pile in uniform elastic soil: a slender
+pile and layers are for step 10's system tests.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two
