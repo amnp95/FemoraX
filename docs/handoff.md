@@ -1376,3 +1376,12 @@ no idea tested yet). No plan for the element is approved yet.
   Femora, generates the surface points and does all the setup (patches, the fine mesh of small bricks,
   the tables, the softening curves): this replaces the earlier decision that Femora generates the
   points. Femora writes only the interface (beam elements, candidate bricks, radius).
+- The combined test, stage A, complete (`final_A.log`; worst pile / mean of the nine, ratio to the true
+  model: sideways head, largest moment, settlement): the rigid tie 0.170 / 0.235, 0.321 / 0.618, 0.292 /
+  0.439; (1) all nine measured together in a 12 m patch (201,342 unknowns, 861 s; a 582 x 582 table, no
+  negative eigenvalue) 1.003 / 1.001, 0.997 / 0.999, 0.996 / 0.997; (2) the same without pile-to-pile
+  terms 1.042 / 1.019, 0.975 / 0.995, 0.973 / 0.998; (3) each pile alone in its own 6 m patch (36 s for
+  the nine) 1.056 / 1.034, 0.981 / 0.998, 1.046 / 1.012. So for elastic soil each pile's table can be
+  measured alone. Next: stage B (yielding soil, shaking) and the two-disc neighbour test, then the plan
+  rewritten (any brick mesh and layout, free tips, small-brick fine mesh, per-pile tables, grouping by
+  Femora's interfaces, points and setup in FemoraX).
