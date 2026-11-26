@@ -142,10 +142,73 @@ std::vector<PileOfInterface> add_pile_shadows(io::Model& model) {
 #include <set>
 
 #include "compile/pile_patch.hpp"
+#include "compile/pile_slice.hpp"
 #include "compile/pile_table.hpp"
 #include "physics/elements/pile_spring_element.hpp"
 
 namespace femorax::compile {
+
+namespace {
+
+PressureIndependMultiYieldInput pimy_input(const io::PressureIndependMultiYieldData& d) {
+  PressureIndependMultiYieldInput in{};
+  in.rho = d.rho;
+  in.refShearModul = d.refShearModul;
+  in.refBulkModul = d.refBulkModul;
+  in.cohesi = d.cohesi;
+  in.peakShearStra = d.peakShearStra;
+  in.frictionAng = d.frictionAng;
+  in.refPress = d.refPress;
+  in.pressDependCoe = d.pressDependCoe;
+  in.numberOfYieldSurf = d.noYieldSurf < 0 ? -d.noYieldSurf : d.noYieldSurf;
+  in.gredu = d.noYieldSurf < 0 ? d.pairs.data() : nullptr;
+  return in;
+}
+
+// The softening curve (pile_softening) of a section of radius R in a slab of 3 x 3 bricks of plan size
+// b, one brick thick, the section at the centre: the fine slab refined (R / 2 across), the coarse one
+// loaded through the section's mean; pushed to 7 % of the diameter.
+PileSoftening softening_of(const PressureIndependMultiYieldInput& soil, double R, double b, PileSoilElement element) {
+  std::vector<std::array<double, 3>> x;
+  for (int i = 0; i <= 3; ++i)
+    for (int j = 0; j <= 3; ++j)
+      for (int k = 0; k <= 1; ++k) x.push_back({b * i, b * j, b * k});
+  std::vector<BrickNodes> bricks;
+  const auto id = [](int i, int j, int k) { return static_cast<std::int32_t>((i * 4 + j) * 2 + k); };
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j)
+      bricks.push_back({id(i, j, 0), id(i + 1, j, 0), id(i + 1, j + 1, 0), id(i, j + 1, 0), id(i, j, 1), id(i + 1, j, 1), id(i + 1, j + 1, 1), id(i, j + 1, 1)});
+  std::vector<Brick8> geo(bricks.size());
+  for (std::size_t e = 0; e < geo.size(); ++e)
+    for (std::size_t a = 0; a < 8; ++a) geo[e][a] = x[static_cast<std::size_t>(bricks[e][a])];
+  const std::vector<Point3> sp{{1.5 * b, 1.5 * b, b}, {1.5 * b, 1.5 * b, 0.0}};
+  auto pts = pile_surface_points(sp, R, 12, 3);
+  locate_surface_points(BrickSearch(geo), pts);
+  std::vector<std::int32_t> patch(bricks.size());
+  for (std::size_t e = 0; e < patch.size(); ++e) patch[e] = static_cast<std::int32_t>(e);
+  const BrickSheets sheets = brick_sheets(bricks);
+  PatchCutOptions opt;
+  opt.h_near = 0.5 * R;
+  opt.h_along = b;
+  const PatchRefinement r = refine_patch(x, bricks, patch, sheets, patch_cuts(x, bricks, patch, sheets, sp, R, pts, opt));
+  std::vector<std::int32_t> section;
+  for (const auto& t : pile_tied_nodes(r.x, sp, R, 0.25 * pile_small_brick(R, opt.h_near) + 1e-9 * R)) section.push_back(t.node);
+  const auto side = [&](const std::array<double, 3>& p) {
+    return p[0] < 1e-9 * b || p[0] > 3.0 * b * (1 - 1e-9) || p[1] < 1e-9 * b || p[1] > 3.0 * b * (1 - 1e-9);
+  };
+  std::vector<char> held_f(r.x.size()), held_c(x.size());
+  for (std::size_t q = 0; q < r.x.size(); ++q) held_f[q] = side(r.x[q]);
+  for (std::size_t q = 0; q < x.size(); ++q) held_c[q] = side(x[q]);
+  const double D = 2.0 * R;
+  std::vector<double> steps{1e-7 * D};
+  for (int i = 1; i <= 24; ++i) steps.push_back(1e-6 * D + 0.067 * D * (i / 24.0) * (i / 24.0));
+  const PileSlicePush fine = pile_slab_push(r.x, r.bricks, soil, section, held_f, 2, {1.0, 0.0, 0.0}, b, steps);
+  if (fine.y.size() < 3) throw io::ModelError("pile interface: the fine slice of a soil did not converge");
+  const PileSlicePush coarse = pile_slab_load(x, bricks, soil, pile_section_mean(pts, bricks), held_c, 2, {1.0, 0.0, 0.0}, b, fine.p, element);
+  return pile_softening(fine, coarse);
+}
+
+}  // namespace
 
 std::vector<PileOfInterface> add_pile_springs(io::Model& model) {
   std::vector<PileOfInterface> piles = add_pile_shadows(model);
@@ -186,6 +249,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model) {
     std::vector<Brick8> geo;
     std::vector<double> E_all, nu_all;
     std::vector<io::ElementType> type_all;
+    std::vector<const io::NDMaterial*> mat_all;
     const auto take = [&](const io::ElementGroup& g, std::size_t e) {
       BrickNodes b{};
       Brick8 bx{};
@@ -210,6 +274,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model) {
       E_all.push_back(E);
       nu_all.push_back(nu);
       type_all.push_back(g.type);
+      mat_all.push_back(&mt);
     };
     const auto is_brick = [](io::ElementType t) { return t == io::ElementType::StdBrick || t == io::ElementType::SSPbrick; };
     if (face.bricks.empty()) {
@@ -269,7 +334,59 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model) {
     const auto coarse = pile_coarse_flexibility(x, bricks, patch, E, nu, held_mesh_nodes(r), pile_shadows(pile.x, face.radius, pts, bricks), n,
                                                 *types.begin() == io::ElementType::SSPbrick ? PileSoilElement::SSPbrick : PileSoilElement::StdBrick);
     const PileSpringTable table = pile_spring_table(fine, coarse, n, kPileBand);
-    const Elem::Params params = pile_spring_params<Elem::Spring>(table, pile.x);
+    Elem::Params params = pile_spring_params<Elem::Spring>(table, pile.x);
+    // The sliders, at the pile nodes in PressureIndependMultiYield soil (the brick that holds the node).
+    {
+      const double D = 2.0 * face.radius;
+      const PileSoilElement element = *types.begin() == io::ElementType::SSPbrick ? PileSoilElement::SSPbrick : PileSoilElement::StdBrick;
+      const BrickSearch search(geo);
+      std::map<std::int32_t, PileSoftening> curve_of;  // by material tag
+      const auto nd = static_cast<std::size_t>(6 * n);
+      for (std::size_t a = 0; a < n; ++a) {
+        Point3 xi{};
+        std::array<double, 8> N{};
+        const std::int32_t b = search.locate(pile.x[a], xi, N);
+        if (b < 0) continue;  // above the ground: no soil, no slider
+        const io::NDMaterial& mt = *mat_all[static_cast<std::size_t>(b)];
+        const auto* pi = std::get_if<io::PressureIndependMultiYieldData>(&mt.data);
+        if (!pi) continue;  // elastic soil: the spring alone
+        if (pi->frictionAng != 0.0 || pi->cohesi <= 0.0)
+          throw io::UnsupportedComponent("unsupported component: " + name + ": PressureIndependMultiYield " + std::to_string(mt.tag) +
+                                         " has a friction angle; the slider is fitted to a cohesive soil so far");
+        auto it = curve_of.find(mt.tag);
+        if (it == curve_of.end()) {
+          // The plan size of the brick holding the node, perpendicular to the pile.
+          double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+          for (const auto& c : geo[static_cast<std::size_t>(b)])
+            for (std::size_t q = 0; q < 3; ++q) {
+              lo[q] = std::min(lo[q], c[q]);
+              hi[q] = std::max(hi[q], c[q]);
+            }
+          double sz = 0.0;
+          for (int d = 1; d <= 2; ++d) {
+            double ext = 0.0;
+            for (std::size_t q = 0; q < 3; ++q) ext += std::abs(params.e[d][q]) * (hi[q] - lo[q]);
+            sz += 0.5 * ext;
+          }
+          it = curve_of.emplace(mt.tag, softening_of(pimy_input(*pi), face.radius, sz, element)).first;
+        }
+        double trib = 0.0;
+        for (const std::size_t s2 : {a > 0 ? a - 1 : n, a})
+          if (s2 + 1 < n) {
+            double len = 0.0;
+            for (std::size_t q = 0; q < 3; ++q) len += (pile.x[s2 + 1][q] - pile.x[s2][q]) * (pile.x[s2 + 1][q] - pile.x[s2][q]);
+            trib += 0.5 * std::sqrt(len);
+          }
+        for (int d = 0; d < 2; ++d) {
+          double F0 = 0.0;
+          for (std::size_t i = 0; i < 3; ++i)
+            for (std::size_t j = 0; j < 3; ++j)
+              F0 += params.e[d + 1][i] * params.e[d + 1][j] * (fine[(6 * a + i) * nd + 6 * a + j] - coarse[(6 * a + i) * nd + 6 * a + j]);
+          if (F0 > 0.0) pile_slider_chain(it->second, pi->cohesi * D, trib, F0, 1.0, params.chain[2 * a + static_cast<std::size_t>(d)]);
+        }
+        params.sliders = 1;
+      }
+    }
     io::ElementGroup g;
     g.id = "pile_spring_" + std::to_string(k);
     g.type = io::ElementType::PileSpring;

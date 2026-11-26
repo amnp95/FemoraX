@@ -2891,6 +2891,20 @@ the spring's element bound lowers the step by about 15 % here, partly its conser
 bound was 2.7 times the exact eigenvalue in `PileSpring.AsAnElement`): an exact element eigenvalue at
 the start of a stage would recover most of it, if a model shows the step to matter.
 
+The sliders in the setup (2026-11-27): `add_pile_springs` fits a chain per pile node and lateral axis
+when the brick holding the node is PressureIndependMultiYield: the softening curve of that soil from a
+fine and a coarse slab of 3 x 3 bricks of the node's brick's plan size, one brick thick (once per
+material), the chain from it with the node's tributary length and its missing flexibility in that
+axis; no neighbour factor yet (1); a friction angle refused (the curve is fitted to cohesive soil).
+Test (`PileRun.YieldingClayAroundThePileSoftensTheHead`, the pile in the 3 x 3 x 5 grid, clay of
+30 kPa, G 11.5 MPa, the material stage switched to plastic, a head force in six LoadControl steps):
+the head at 25 / 75 / 150 kN 0.424 / 1.535 / 4.016 mm against 0.393 / 1.178 / 2.356 mm with elastic
+soil of the same moduli; PileYield's host model (the pile at the block's centre, the beam tied to the
+refined yielding block) gave 0.39 and 3.93 mm at 25 and 150 kN. 4 s in a release build.
+Open: the sliders act from the start, also while the soil's material stage is elastic (gravity): the
+spring should stay elastic until the stage switches (the stage is a parameter of the soil material,
+not of the spring: to be passed to the spring's Params by the stage action).
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

@@ -313,4 +313,93 @@ TEST(PileRun, AnExplicitRunSettlesAtTheStaticAnswer) {
   EXPECT_NEAR(re[5], rs[5], 1e-4 * std::abs(rs[5]));
 }
 
+// Yielding clay around the pile (PressureIndependMultiYield, cohesion 30 kPa, G 11.5 MPa as the elastic
+// runs): the setup fits the sliders to slices of that soil; a head force in six LoadControl steps to
+// 150 kN through run_model, against the same model with ElasticIsotropic soil of the same moduli. At
+// small loads both agree; at 150 kN the soil (bricks and sliders) yields and the head moves further.
+// For orientation: PileYield's host model (a pile at the centre of the same block) gave 3.93 mm at
+// 150 kN with a beam tied to the refined yielding block, 3.68 mm with the sliders.
+TEST(PileRun, YieldingClayAroundThePileSoftensTheHead) {
+  const double G = Esoil / (2.0 * (1.0 + nusoil)), K = Esoil / (3.0 * (1.0 - 2.0 * nusoil));
+  auto setup = [&](bool yielding, const std::string& file) {
+    Model m = pile_model();
+    if (yielding) {
+      femorax::io::PressureIndependMultiYieldData d;
+      d.rho = 2.0;
+      d.refShearModul = G;
+      d.refBulkModul = K;
+      d.cohesi = 30.0;
+      d.peakShearStra = 0.1;
+      d.frictionAng = 0.0;
+      d.noYieldSurf = 20;
+      m.materials[0].data = d;
+    }
+    const auto piles = femorax::compile::add_pile_springs(m);
+    Spring::Params sp;
+    std::memcpy(&sp, m.elements.back().element_params.data(), sizeof(sp));
+    EXPECT_EQ(sp.sliders, yielding ? 1 : 0);
+    m.simple_series.push_back({5, true, 1.0, {}});
+    femorax::io::PlainPattern pl;
+    pl.tag = 9;
+    pl.series = 5;
+    pl.node = {1000};
+    pl.dof = {1};
+    pl.value = {150.0};
+    m.plain_patterns.push_back(pl);
+    femorax::io::NodeRecorder nr;
+    nr.file = file;
+    nr.response = femorax::io::NodeResponse::Disp;
+    nr.time = true;
+    nr.precision = 17;
+    nr.nodes = {1000};
+    nr.dofs = {1, 2, 3, 4, 5, 6};
+    m.recorders.push_back({"d", nr, {}});
+    m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
+    if (yielding) m.process.push_back({"s", "", femorax::io::UpdateMaterialStageStep{{1}, 1}});
+    m.process.push_back({"1", "", femorax::io::PatternStep{9}});
+    femorax::io::AnalysisStep st;
+    st.name = "push";
+    st.type = femorax::io::AnalysisType::Static;
+    st.num_steps = 6;
+    st.integrator = femorax::io::Integrator::LoadControl;
+    st.load_increment = 1.0 / 6.0;
+    st.algorithm = femorax::io::Algorithm::Newton;
+    st.numberer = "Plain";
+    st.system = "BandGeneral";
+    st.test_type = femorax::io::TestType::NormDispIncr;
+    st.test_tol = 1e-10;
+    st.test_max_iter = 40;
+    st.solver_max_iterations = 20000;
+    m.process.push_back({"2", "", st});
+    return m;
+  };
+  const fs::path dir = fs::temp_directory_path() / ("femorax_test_pile_run_" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  const auto rows_of = [](const std::string& file) {
+    std::ifstream in(file);
+    std::vector<std::vector<double>> rows;
+    for (std::string line; std::getline(in, line);) {
+      std::istringstream ss(line);
+      std::vector<double> r;
+      for (double v; ss >> v;) r.push_back(v);
+      if (!r.empty()) rows.push_back(r);
+    }
+    return rows;
+  };
+  femorax::exec::RunOptions o;
+  o.verbose = false;
+  const std::string fe_ = (dir / "elastic.txt").string(), fy_ = (dir / "yielding.txt").string();
+  femorax::exec::run_model(setup(false, fe_), o);
+  femorax::exec::run_model(setup(true, fy_), o);
+  const auto re = rows_of(fe_), ry = rows_of(fy_);
+  ASSERT_EQ(re.size(), 6u);
+  ASSERT_EQ(ry.size(), 6u);
+  for (std::size_t k = 0; k < 6; ++k)
+    std::printf("[pile run] %5.0f kN: head %.4f mm with yielding clay, %.4f mm elastic (ratio %.3f)\n", 25.0 * static_cast<double>(k + 1),
+                1e3 * ry[k][1], 1e3 * re[k][1], ry[k][1] / re[k][1]);
+  EXPECT_LT(ry[0][1] / re[0][1], 1.25);
+  EXPECT_GT(ry[5][1] / re[5][1], 1.3);
+  for (std::size_t k = 1; k < 6; ++k) EXPECT_GE(ry[k][1] / re[k][1], ry[k - 1][1] / re[k - 1][1] - 1e-9);
+}
+
 }  // namespace
