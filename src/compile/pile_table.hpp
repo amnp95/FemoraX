@@ -27,6 +27,25 @@ std::vector<double> pile_fine_flexibility(const PatchRefinement& refinement, con
                                           const std::vector<double>& nu, const std::vector<Point3>& pile_nodes,
                                           const std::vector<PileTiedNode>& tied);
 
+// Which small nodes count as inside the pile. The pile is round and the small bricks are not, so the
+// tied nodes form a staircase circle: with the nodes within R it is a little thin (the soil comes out
+// too soft), with the nodes within R + a quarter brick a little fat (too stiff), each by about the
+// same amount, first order in the brick's size (docs/design.md, "The cuts placed on the pile").
+// Mean, the default, is the mean of those two flexibilities: within 1.5 % of the limit for bricks of
+// R / 2 to R / 6 in the head's sideways term, at the price of two condensations a pile. The others stay
+// for comparisons and for a later choice (smaller bricks, a fitted tie, weights at the rim).
+enum class PileTieRule {
+  Mean,          // the mean of Within and QuarterBrick (the default)
+  Within,        // nodes within R
+  QuarterBrick,  // nodes within R + a quarter of a small brick
+  HalfBrick,     // nodes within R + half a small brick (the rule of the Python study)
+};
+// The fine flexibility with the tied nodes chosen by a rule. small_brick: the small bricks' size across
+// the pile (pile_small_brick).
+std::vector<double> pile_fine_flexibility(const PatchRefinement& refinement, const std::vector<double>& E,
+                                          const std::vector<double>& nu, const std::vector<Point3>& pile_nodes,
+                                          double radius, double small_brick, PileTieRule rule = PileTieRule::Mean);
+
 // The patch's own bricks: F = P K^-1 P^T, P the shadows' weights (their brick_node ids are mesh nodes;
 // every pile node must have a shadow), the mesh nodes in `held` fixed.
 std::vector<double> pile_coarse_flexibility(const std::vector<std::array<double, 3>>& mesh_x,

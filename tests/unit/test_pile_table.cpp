@@ -29,7 +29,8 @@ struct Case {
   std::size_t small_bricks = 0;
 };
 
-Case flexibilities(double Esoil, bool distort, double h_near = 0.2, double h_along = 0.5, double margin_factor = 0.25) {
+Case flexibilities(double Esoil, bool distort, double h_near = 0.2, double h_along = 0.5,
+                   femorax::compile::PileTieRule rule = femorax::compile::PileTieRule::Mean) {
   const int nx = 3, ny = 3, nz = 5;
   std::vector<std::array<double, 3>> x;
   for (int i = 0; i <= nx; ++i)
@@ -64,13 +65,11 @@ Case flexibilities(double Esoil, bool distort, double h_near = 0.2, double h_alo
   // The patch is the whole mesh here: hold its sides and its bottom, as a patch cut from a larger mesh.
   for (std::size_t n = 0; n < r.x.size(); ++n)
     r.on_cut[n] = r.x[n][0] < 1e-9 || r.x[n][0] > nx - 1e-9 || r.x[n][1] < 1e-9 || r.x[n][1] > ny - 1e-9 || r.x[n][2] < 1e-9;
-  // The margin in small bricks across the pile (their size: R / ceil(R / h_near)).
-  const auto tied = femorax::compile::pile_tied_nodes(r.x, pile, R, margin_factor * R / std::ceil(R / opt.h_near - 1e-9) + 1e-9);
   const std::vector<double> E(bricks.size(), Esoil), nu(bricks.size(), 0.3);
   Case c;
   c.small_bricks = r.bricks.size();
   const auto n = static_cast<Eigen::Index>(6 * pile.size());
-  const auto ff = femorax::compile::pile_fine_flexibility(r, E, nu, pile, tied);
+  const auto ff = femorax::compile::pile_fine_flexibility(r, E, nu, pile, R, femorax::compile::pile_small_brick(R, opt.h_near), rule);
   const auto shadows = femorax::compile::pile_shadows(pile, R, pts, bricks);
   const auto fc = femorax::compile::pile_coarse_flexibility(x, bricks, patch, E, nu, femorax::compile::held_mesh_nodes(r), shadows, pile.size());
   c.fine = Eigen::Map<const Eigen::MatrixXd>(ff.data(), n, n);
@@ -96,6 +95,13 @@ TEST(PileTable, TheTwoFlexibilitiesOfAPileInItsPatch) {
       for (Eigen::Index k = 0; k < 3; ++k) EXPECT_GT(c.fine(6 * a + k, 6 * a + k), c.coarse(6 * a + k, 6 * a + k)) << "node " << a << " direction " << k;
     EXPECT_GT(ed.eigenvalues().minCoeff(), 0.0);
     if (!distort) {
+      // The default rule for the nodes inside the pile is the mean of a thin and a fat staircase circle:
+      // the thin one (nodes within R) leaves the soil softer at the head than the fat one (a quarter
+      // brick more).
+      const Case thin = flexibilities(30.0e3, false, 0.2, 0.5, femorax::compile::PileTieRule::Within);
+      const Case fat = flexibilities(30.0e3, false, 0.2, 0.5, femorax::compile::PileTieRule::QuarterBrick);
+      EXPECT_LT((0.5 * (thin.fine + fat.fine) - c.fine).norm(), 1e-14 * c.fine.norm());
+      for (Eigen::Index k = 0; k < 3; ++k) EXPECT_GT(thin.fine(k, k), 1.05 * fat.fine(k, k)) << "direction " << k;
       // The square patch with the pile at its centre: x as y.
       for (Eigen::Index a = 0; a < 7; ++a) {
         EXPECT_NEAR(c.fine(6 * a, 6 * a), c.fine(6 * a + 1, 6 * a + 1), 1e-6 * c.fine(6 * a, 6 * a));
@@ -201,11 +207,13 @@ TEST(PileTable, TheTableMakesTheCoarsePatchAnswerAsTheFineOne) {
 // How fine, and whether cubes are needed: the fine flexibility's head terms for several small-brick
 // sizes (a measurement; run with --gtest_also_run_disabled_tests).
 TEST(PileTable, DISABLED_SmallBrickSizes) {
-  for (const double mf : {0.0, 0.25, 0.5})
+  using femorax::compile::PileTieRule;
+  const std::pair<PileTieRule, const char*> rules[] = {{PileTieRule::Within, "within R"}, {PileTieRule::QuarterBrick, "quarter brick"}, {PileTieRule::HalfBrick, "half brick"}, {PileTieRule::Mean, "mean"}};
+  for (const auto& [rule, name] : rules)
     for (const double h : {0.15, 0.1, 0.075, 0.06, 0.05}) {
-      const Case c = flexibilities(30.0e3, false, h, 0.5, mf);
-      std::printf("[pile sizes] margin %.2f bricks, h_near %.3f: %6zu small bricks; head sideways %.5e, rocking %.5e, axial %.5e, mid-pile sideways %.5e\n", mf, h, c.small_bricks,
-                  c.fine(0, 0), c.fine(4, 4), c.fine(2, 2), c.fine(18, 18));
+      const Case c = flexibilities(30.0e3, false, h, 0.5, rule);
+      std::printf("[pile sizes] %-13s h_near %.3f: %6zu small bricks; head sideways %.5e, rocking %.5e, axial %.5e, mid-pile sideways %.5e\n", name, h, c.small_bricks, c.fine(0, 0),
+                  c.fine(4, 4), c.fine(2, 2), c.fine(18, 18));
       std::fflush(stdout);
     }
 }

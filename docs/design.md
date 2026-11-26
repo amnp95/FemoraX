@@ -2564,6 +2564,19 @@ bricks at the head and the tip). Until then the tests use a quarter brick. These
 soil's flexibility; in a pile's response they are diluted by the pile's own flexibility (the study:
 heads within 2 % of a fitted mesh with R / 3 to R / 2), to be measured the same way.
 
+**Decided with the user (2026-11-26): the mean of the two rules is the default, the others stay
+open.** `PileTieRule` (`compile/pile_table.hpp`): `Mean` (the default: the mean of the fine
+flexibilities with the nodes within R and within R + a quarter brick; two condensations a pile),
+`Within`, `QuarterBrick`, `HalfBrick` (the Python study's rule), chosen by an argument of
+`pile_fine_flexibility`, so a later choice (smaller bricks with one rule, a tie fitted to the circle,
+weights at the rim nodes) is one more value, and each can be compared in
+`PileTable.DISABLED_SmallBrickSizes`. Still to do: the judge, a pile of solid elements in FemoraX
+(head displacement, rotation, settlement), which may change the default; the rocking and axial terms.
+The same test pile with the default (bricks of R / 2 across the pile): head sideways, fine / coarse
+2.9 (straight bricks) and 3.3 (distorted); the rigid tie gives 0.37 / 0.48 and 0.35 / 0.41 of the fine
+model's head displacement / settlement, the whole table 1.000000, a band of 2 nodes 0.998 / 0.994 and
+0.999 / 0.994, a band of 1 node 0.955 / 0.972 and 0.974 / 0.965.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

@@ -1488,3 +1488,9 @@ no idea tested yet). No plan for the element is approved yet.
   (head sideways). NEXT: decide the rule with a solid-pile FemoraX model as the judge (head sideways,
   rocking, axial), then the study's case through the C++. Measurement: `PileTable.DISABLED_SmallBrickSizes`
   (release build, 110 s).
+- Decided with the user (2026-11-26): the default for "which small nodes are inside the pile" is the mean
+  of two rules (`PileTieRule::Mean`), the other rules kept as options for later comparisons. Done in
+  `pile_fine_flexibility(refinement, E, nu, pile_nodes, radius, small_brick, rule)`. NEXT: the solid-pile
+  judge (a FemoraX model: pile of stdBricks sharing nodes with the soil, against beam + table on the
+  coarse mesh, in a test with Eigen or through run_model once the kernels exist), then step 5. The two
+  PileTable tests take 36 s in a debug build (ten fine condensations): shorten if the check gets slow.

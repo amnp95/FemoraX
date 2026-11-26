@@ -134,6 +134,25 @@ std::vector<double> pile_fine_flexibility(const PatchRefinement& r, const std::v
   return rows_of(dense.solve(Eigen::MatrixXd::Identity(b, b)));
 }
 
+std::vector<double> pile_fine_flexibility(const PatchRefinement& r, const std::vector<double>& E,
+                                          const std::vector<double>& nu, const std::vector<Point3>& pile_nodes,
+                                          double radius, double small_brick, PileTieRule rule) {
+  const auto with_margin = [&](double bricks) {
+    // A node on the limit itself (the cuts put nodes at R) is inside: a small tolerance.
+    return pile_fine_flexibility(r, E, nu, pile_nodes, pile_tied_nodes(r.x, pile_nodes, radius, bricks * small_brick + 1e-9 * radius));
+  };
+  switch (rule) {
+    case PileTieRule::Within: return with_margin(0.0);
+    case PileTieRule::QuarterBrick: return with_margin(0.25);
+    case PileTieRule::HalfBrick: return with_margin(0.5);
+    case PileTieRule::Mean: break;
+  }
+  std::vector<double> thin = with_margin(0.0);
+  const std::vector<double> fat = with_margin(0.25);
+  for (std::size_t i = 0; i < thin.size(); ++i) thin[i] = 0.5 * (thin[i] + fat[i]);
+  return thin;
+}
+
 PileSpringTable pile_spring_table(const std::vector<double>& fine, const std::vector<double>& coarse,
                                   std::size_t pile_node_count, int band_nodes) {
   const std::size_t n = 6 * pile_node_count;

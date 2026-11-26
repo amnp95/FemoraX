@@ -347,8 +347,9 @@ std::vector<std::vector<double>> patch_cuts(const std::vector<std::array<double,
         }
       } else {
         const double tc = 0.5 * (tmin[sh] + tmax[sh]);
-        const int m = std::max(1, static_cast<int>(std::ceil(radius / options.h_near - 1e-9)));
-        const double dt = radius / m / L[sh];
+        const double hb = pile_small_brick(radius, options.h_near);
+        const int m = static_cast<int>(std::lround(radius / hb));
+        const double dt = hb / L[sh];
         for (int k = -(m + 1); k <= m + 1; ++k) {
           const double t = tc + k * dt;
           if (t > 0.3 * dt && t < 1.0 - 0.3 * dt) anchors.push_back(t);
@@ -388,6 +389,11 @@ std::vector<std::vector<double>> patch_cuts(const std::vector<std::array<double,
     }
   }
   return cuts;
+}
+
+double pile_small_brick(double radius, double h_near) {
+  if (!(radius > 0.0) || !(h_near > 0.0)) throw io::ModelError("pile interface: a pile's radius and its small bricks' size must be positive");
+  return radius / std::max(1.0, std::ceil(radius / h_near - 1e-9));
 }
 
 std::vector<PileTiedNode> pile_tied_nodes(const std::vector<std::array<double, 3>>& x,

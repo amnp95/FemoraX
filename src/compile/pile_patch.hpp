@@ -74,6 +74,9 @@ std::vector<std::vector<double>> patch_cuts(const std::vector<std::array<double,
                                             const std::vector<Point3>& pile_nodes, double radius,
                                             const std::vector<PileSurfacePoint>& points, const PatchCutOptions& options);
 
+// The size of the small bricks across the pile that patch_cuts makes: R / m, m = ceil(R / h_near).
+double pile_small_brick(double radius, double h_near);
+
 // The small nodes that move with the pile's cross-sections: those within radius + margin of the axis,
 // between the pile's first and last node (the tip section included). x = axis point + r.
 struct PileTiedNode {
