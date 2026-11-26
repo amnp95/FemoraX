@@ -402,4 +402,109 @@ TEST(PileRun, YieldingClayAroundThePileSoftensTheHead) {
   for (std::size_t k = 1; k < 6; ++k) EXPECT_GE(ry[k][1] / re[k][1], ry[k - 1][1] / re[k - 1][1] - 1e-9);
 }
 
+// Implicit dynamics (step 8e): Newmark with Newton (the spring's tangent in the matrix-free operator)
+// against CentralDifference at a fifth of its step, a sudden head force of 100 kN with light
+// mass-proportional damping over 0.1 s, elastic and yielding clay (the sliders' tangent in Newton):
+// the two head histories agree within the schemes' time-discretization error.
+TEST(PileRun, NewmarkFollowsCentralDifference) {
+  const double G = Esoil / (2.0 * (1.0 + nusoil)), K = Esoil / (3.0 * (1.0 - 2.0 * nusoil));
+  for (const bool yielding : {false, true}) {
+    auto setup = [&](bool explicit_stage, const std::string& file) {
+      Model m = pile_model();
+      m.elements[1].beam.density = 2.5;
+      if (yielding) {
+        femorax::io::PressureIndependMultiYieldData d;
+        d.rho = 2.0;
+        d.refShearModul = G;
+        d.refBulkModul = K;
+        d.cohesi = 30.0;
+        d.peakShearStra = 0.1;
+        d.noYieldSurf = 20;
+        m.materials[0].data = d;
+      }
+      femorax::compile::add_pile_springs(m);
+      femorax::io::RayleighRegion reg;
+      reg.id = "all";
+      reg.alphaM = 5.0;
+      for (const auto& g : m.elements)
+        for (const auto t : g.tags) reg.elements.push_back(t);
+      m.rayleigh.push_back(reg);
+      m.simple_series.push_back({5, false, 1.0, {}});
+      femorax::io::PlainPattern pl;
+      pl.tag = 9;
+      pl.series = 5;
+      pl.node = {1000};
+      pl.dof = {1};
+      pl.value = {100.0};
+      m.plain_patterns.push_back(pl);
+      femorax::io::NodeRecorder nr;
+      nr.file = file;
+      nr.response = femorax::io::NodeResponse::Disp;
+      nr.time = true;
+      nr.precision = 17;
+      nr.nodes = {1000};
+      nr.dofs = {1, 2, 3, 4, 5, 6};
+      m.recorders.push_back({"d", nr, {}});
+      m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
+      if (yielding) m.process.push_back({"s", "", femorax::io::UpdateMaterialStageStep{{1}, 1}});
+      m.process.push_back({"1", "", femorax::io::PatternStep{9}});
+      femorax::io::AnalysisStep st;
+      st.name = "shake";
+      st.type = femorax::io::AnalysisType::Transient;
+      st.numberer = "Plain";
+      st.system = "BandGeneral";
+      if (explicit_stage) {
+        st.integrator = femorax::io::Integrator::CentralDifference;
+        st.dt = 2.0e-5;
+        st.num_steps = 5000;
+      } else {
+        st.integrator = femorax::io::Integrator::Newmark;
+        st.gamma = 0.5;
+        st.beta = 0.25;
+        st.dt = 1.0e-4;
+        st.num_steps = 1000;
+        st.algorithm = femorax::io::Algorithm::Newton;
+        st.test_type = femorax::io::TestType::NormDispIncr;
+        st.test_tol = 1e-12;
+        st.test_max_iter = 40;
+        st.solver_max_iterations = 20000;
+      }
+      m.process.push_back({"2", "", st});
+      return m;
+    };
+    const fs::path dir = fs::temp_directory_path() / ("femorax_test_pile_run_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    const auto rows_of = [](const std::string& file) {
+      std::ifstream in(file);
+      std::vector<std::vector<double>> rows;
+      for (std::string line; std::getline(in, line);) {
+        std::istringstream ss(line);
+        std::vector<double> r;
+        for (double v; ss >> v;) r.push_back(v);
+        if (!r.empty()) rows.push_back(r);
+      }
+      return rows;
+    };
+    femorax::exec::RunOptions o;
+    o.verbose = false;
+    const std::string fi = (dir / "newmark.txt").string(), fx = (dir / "central.txt").string();
+    femorax::exec::run_model(setup(false, fi), o);
+    femorax::exec::run_model(setup(true, fx), o);
+    const auto ri = rows_of(fi), rx = rows_of(fx);
+    ASSERT_EQ(ri.size(), 1000u);
+    ASSERT_EQ(rx.size(), 5000u);
+    double peak = 0.0, diff = 0.0;
+    for (std::size_t k = 0; k < ri.size(); ++k) {
+      const auto& a = ri[k];
+      const auto& b = rx[5 * k + 4];
+      ASSERT_NEAR(a[0], b[0], 1e-9);
+      peak = std::max(peak, std::abs(a[1]));
+      diff = std::max(diff, std::abs(a[1] - b[1]));
+    }
+    std::printf("[pile run] %s clay: Newmark against CentralDifference over 0.1 s: %.2e of the peak head displacement %.4f mm\n",
+                yielding ? "yielding" : "elastic", diff / peak, 1e3 * peak);
+    EXPECT_LT(diff / peak, 3e-2);  // halving both steps: 1.97e-2 -> 7.95e-3 over 0.2 s (elastic)
+  }
+}
+
 }  // namespace

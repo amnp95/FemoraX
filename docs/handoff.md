@@ -1601,3 +1601,6 @@ no idea tested yet). No plan for the element is approved yet.
 - Sliders in the setup (2026-11-27): PIMY soil around a pile gets fitted chains; a yielding push through
   run_model gives 4.02 mm at 150 kN (the fine host model 3.93). OPEN: the sliders act in the elastic
   material stage too; the neighbour factor is not applied yet; friction angle refused.
+- Step 8e (2026-11-27): Newmark with Newton follows CentralDifference for the pile, elastic and yielding
+  clay (time-discretization level). NEXT: 8f, the H200 run of every PileRun / PileSpring test on a gh node
+  (with FEMORAX_MODULES for gcc 13.2 + cuda 12.6, see CLAUDE.md); then step 9, the schema text (ask the user).

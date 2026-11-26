@@ -2905,6 +2905,15 @@ Open: the sliders act from the start, also while the soil's material stage is el
 spring should stay elastic until the stage switches (the stage is a parameter of the soil material,
 not of the spring: to be passed to the spring's Params by the stage action).
 
+Step 8e (2026-11-27): implicit dynamics (`PileRun.NewmarkFollowsCentralDifference`): a sudden 100 kN
+head force, alphaM 5, 0.1 s; Newmark with Newton at 1e-4 s (the spring's tangent, and with yielding
+clay the sliders' tangent, in the matrix-free operator) against CentralDifference at 2e-5 s: the head
+histories within 1.7e-2 of the peak (elastic, 2.76 mm) and 7.9e-3 (yielding clay, 4.23 mm); halving
+both steps takes the elastic difference over 0.2 s from 1.97e-2 to 7.95e-3, so it is the schemes'
+time discretization. Every Newton iteration converged at NormDispIncr 1e-12. Not a comparison with
+an independent host recurrence (the static runs are: 6e-14); the explicit kernels and the implicit
+operator agree with each other.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two
