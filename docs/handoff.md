@@ -1586,3 +1586,4 @@ no idea tested yet). No plan for the element is approved yet.
   shadows -> virtual nodes + weighted DOFs; patch, table (soil E, nu from the bricks' materials:
   ElasticIsotropic, or PIMY's G and K), slices and chains for PIMY, neighbour factors; refusals), then
   8c. Places that test `embedded_nodes.empty()` for refusals (LTS, recorders) need `weighted_dofs` too.
+- The full check passed on f792ec9 (2026-11-26: vista-cpu-debug 376, release 379, ubsan 373; log check_20261126_gg_piles6.log). No GPU check owed yet: nothing of the interface runs in a kernel (the element is not registered); the H200 check comes with 8c to 8f.
