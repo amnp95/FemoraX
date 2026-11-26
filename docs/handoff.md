@@ -1316,3 +1316,21 @@ no idea tested yet). No plan for the element is approved yet.
   (3 %, 4 %); the rigid tie 0.92-0.96 and 5.6 / 2.8. Moments compared at the beam models' 16 depths (0 to
   7.5 m): the pile is clamped at its base in this test, and the solid pile's moment reaches 91 kN m just
   above the base against 70 at 7.5 m (a beam model should report the base node's moment too).
+- **Nonlinear soil under shaking, the coarse model explicit** (2026-11-26, gg node; `nldyn_truth.py`,
+  `nldyn_coarse.py`, plots `nldyn_4.png`, `nldyn_4_m20.png`). Shear column, base Ricker 5 Hz with peak
+  4 m/s2; the soil with memory (nested surfaces, su 30 kPa) in the fine and the coarse elements. True
+  model: the tied beam in the fine mesh, Newmark dt 2.5 ms, a fixed-matrix iteration with Anderson (3.5
+  iterations a step, 33,120 unknowns, 4.5 minutes); peak head 14.6 mm, peak moment 197 kN m (about a third
+  below four times the elastic test's). Coarse: central differences, lumped masses, dt 25 microseconds
+  (48,000 steps; the beam's own limit 77), the elastic table with a slider in series at each depth, now a
+  chain of spring-and-friction parts fitted to the slice curve (series Iwan: any number of reversals; the
+  spring forces by Newton on 96 values, 1.8 iterations a step); stiffness-proportional damping on the
+  soil elements only. Peak head, peak moment, rms of the head and moment histories: 1 m elements 0.987,
+  1.000, 0.6 %, 1.4 % (the elastic spring 0.982, 1.021, 0.7 %, 4.5 %); 2 m: 0.965, 1.088, 1.9 %, 4.8 %
+  (0.965, 1.112, 2.0 %, 6.6 %). The soil drags the pile here and the yielding is mostly in the soil mass,
+  so the slider changes little. With a 20 t mass on the pile head (inertial loading from above): 1 m
+  1.013, 0.999, 1.1 %, 4.1 % (elastic spring 0.957, 1.018, 1.9 %, 5.0 %); 2 m 0.956, 1.078, 1.8 %, 5.4 %
+  (0.904, 1.104, 3.5 %, 7.0 %). Stable throughout at the beam's step.
+  Materials tested so far: the hyperbolic law and the nested-surface plasticity of the same backbone
+  (pressure-independent, PIMY-like), in the test scripts' own code, not FemoraX's. Pressure-dependent
+  strength (a curve per depth) and degrading soils (the curve changing during the run) are open.
