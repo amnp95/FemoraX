@@ -1306,3 +1306,13 @@ no idea tested yet). No plan for the element is approved yet.
   (all four discs pushed together through the fine and the coarse flat slices; 20-25 % softer): head
   0.990 / 0.977 / 0.934, moment 1.010 / 0.999 / 0.979. Open: piles of a group carrying different loads
   (the group curve assumes equal loads), larger groups.
+- **The pile of solid elements as the true model** (asked by the user, 2026-11-25; `solid_dyn.py`,
+  `solid_dyn2.py`): concrete bricks sharing their nodes with the soil, the beam models given the mesh's
+  section (a 16-sided polygon: 0.95 of the circle's inertia). Static, 100 kN: head 1.6584 / 1.6848 /
+  1.6899 mm with 32 / 64 / 96 layers of solids (200,736 unknowns at 96); the beam tied to the hole 1.6669
+  (0.986 of the 96-layer solid), moment 49.63 against 50.08 kN m. The travelling-wave test against the
+  64-layer solid pile (139,968 unknowns, 9 minutes): the tied beam: peak head 0.998, peak moment 0.990,
+  histories within 0.2 % and 1.6 %; coarse 2 m with the spring 0.970, 1.044 (5 %, 8 %); 1 m 0.986, 1.001
+  (3 %, 4 %); the rigid tie 0.92-0.96 and 5.6 / 2.8. Moments compared at the beam models' 16 depths (0 to
+  7.5 m): the pile is clamped at its base in this test, and the solid pile's moment reaches 91 kN m just
+  above the base against 70 at 7.5 m (a beam model should report the base node's moment too).
