@@ -1334,3 +1334,23 @@ no idea tested yet). No plan for the element is approved yet.
   Materials tested so far: the hyperbolic law and the nested-surface plasticity of the same backbone
   (pressure-independent, PIMY-like), in the test scripts' own code, not FemoraX's. Pressure-dependent
   strength (a curve per depth) and degrading soils (the curve changing during the run) are open.
+- **A first plan for the element was proposed and not approved** (2026-11-26): the user's models have
+  irregular all-brick meshes, piles with free tips (as the Hercules example), irregular pile layouts,
+  layers sloping through a group and piles of different lengths, so a first version limited to regular
+  meshes and a tile generator for the fine mesh is too narrow. Three tests of the general route (elastic):
+  (1) `freetip.py`: a 5 m pile with a free tip in an 8 m deep block (the tip section carries the hole's
+  base nodes; soil fills the hole below): 2 m elements with a 3 x 3 patch: head 0.996, moment 1.001, tip
+  movement 1.016, axial settlement 0.991 (rigid tie 0.27, 0.63, the tip's sign wrong, 0.34); 1 m: 0.988,
+  1.003, 0.992, 0.992; the pile's own element as patch 0.87, 1.00, 0.735, 0.914. No tip points needed:
+  the end bearing is in the measured table. (2) `stair.py`: the fine mesh as plain small bricks (a tensor
+  grid fine near the pile), every node within R + hf / 2 above the tip tied to the pile's section,
+  against the fitted mesh: hf = R/2: 0.983 / 0.990 / 0.986 (head, moment, settlement); R/3: 1.016 /
+  1.010 / 1.017; R/4: 0.987 / 0.991 / 0.987; R/6: 1.002 / 1.000 / 1.000 (nodes within R only: 1.05-1.11,
+  too soft). (3) `stairN.py`: three piles at (0.6, 0.9), (-1.3, 0.4), (0.2, -1.5), 5 / 3 / 6.5 m, free
+  tips, in a 12 m block with 2 m elements, true model and patch (8 m) of small bricks (10 cm): the group
+  table: heads 0.995-1.000, moments 1.001-1.003, settlements 0.995-0.996 (rigid tie 0.36-0.41,
+  0.45-0.90, 0.24-0.29); without pile-to-pile terms 1.00-1.03, 1.02-1.04, 1.00-1.015; no negative
+  eigenvalue. So the general route is: refine the model's own elements near the piles and tie the fine
+  nodes in each pile's circle (plus half a fine element). Still to test: distorted coarse elements (needs
+  a general host search in the test code), sloping layers, inclined piles, these with nonlinear soil.
+  The plan is to be rewritten around this route.
