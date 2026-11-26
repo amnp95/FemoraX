@@ -20,7 +20,7 @@ namespace femorax::compile {
 struct PileSlicePush {
   std::vector<double> y;  // the section's displacement at each converged step
   std::vector<double> p;  // the soil's force on it per length of pile
-  bool complete = true;   // false when a step did not converge (the curve stops before it)
+  bool complete = true;   // false when a step did not converge even cut in 1,024 parts (the curve stops before it)
 };
 
 // x, bricks: the slab (any brick mesh); axis: the global direction across the slab (0, 1 or 2), in which

@@ -43,7 +43,8 @@ PileSlicePush slab_push(const std::vector<std::array<double, 3>>& x, const std::
   std::vector<double> u(3 * nn, 0.0), f(3 * nn);
   PileSlicePush out;
   std::vector<Eigen::Triplet<double>> kt;
-  for (const double lambda : steps) {
+  // Newton from the current u (and the committed state) to the section's displacement lambda.
+  const auto solve_to = [&](double lambda) {
     for (const auto n : section)
       for (std::size_t k = 0; k < 3; ++k) u[3 * static_cast<std::size_t>(n) + k] = lambda * dir[k];
     bool converged = false;
@@ -90,11 +91,36 @@ PileSlicePush slab_push(const std::vector<std::array<double, 3>>& x, const std::
       for (std::size_t g = 0; g < 3 * nn; ++g)
         if (eq[g] >= 0) u[g] += du(eq[g]);
     }
-    if (!converged) {
+    return converged;
+  };
+  // A step that does not converge is cut in halves (from the last converged state), up to ten times.
+  double reached = 0.0;
+  std::vector<double> u_reached = u;
+  for (const double target : steps) {
+    double to = target;
+    int cuts = 0;
+    bool failed = false;
+    while (true) {
+      if (solve_to(to)) {
+        committed = trial;
+        reached = to;
+        u_reached = u;
+        if (to == target) break;
+        to = target;
+      } else {
+        u = u_reached;
+        if (++cuts > 10) {
+          failed = true;
+          break;
+        }
+        to = 0.5 * (reached + to);
+      }
+    }
+    if (failed) {
       out.complete = false;
       break;
     }
-    committed = trial;
+    const double lambda = target;
     double force = 0.0;
     for (const auto n : section)
       for (std::size_t k = 0; k < 3; ++k) force += f[3 * static_cast<std::size_t>(n) + k] * dir[k];

@@ -91,6 +91,35 @@ TEST(PileSlice, ASectionPushedThroughYieldingClay) {
   std::printf("[pile slice]   y %.5f m: p %.2f kN/m = %.2f su D, secant / elastic %.3f\n", c.y.back(), c.p.back(), c.p.back() / (su * D), c.p.back() / c.y.back() / k0);
 }
 
+// The soil law itself in the slice's conditions: one brick in simple shear, plane strain. With no
+// friction angle the octahedral strength is 2 sqrt(2) / 3 of the cohesion, so the largest shear stress
+// is 2 / sqrt(3) of it (1.155 c): the strength the slice's limit load is to be compared with.
+TEST(PileSlice, OneBrickInSimpleShearReachesTheSoilsStrength) {
+  const double su = 30.0, G = 30.0e3 / 2.6;
+  const std::vector<std::array<double, 3>> x{{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}};
+  const std::vector<BrickNodes> bricks{{0, 1, 2, 3, 4, 5, 6, 7}};
+  femorax::PressureIndependMultiYieldInput soil{};
+  soil.refShearModul = G;
+  soil.refBulkModul = G * 2.6 / (3.0 * 0.4);
+  soil.cohesi = su;
+  soil.peakShearStra = 0.1;
+  soil.refPress = 100.0;
+  soil.numberOfYieldSurf = 20;
+  std::vector<double> steps;
+  for (int i = 1; i <= 60; ++i) steps.push_back(0.005 * i);  // shear strains to 0.3
+  // The face y = 1 slides along x over the held face y = 0; nothing moves along z.
+  for (const auto element : {femorax::compile::PileSoilElement::StdBrick, femorax::compile::PileSoilElement::SSPbrick}) {
+    const auto c = femorax::compile::pile_slab_push(x, bricks, soil, {2, 3, 6, 7}, {1, 1, 0, 0, 1, 1, 0, 0}, 2, {1.0, 0.0, 0.0}, 1.0, steps, element);
+    ASSERT_EQ(c.y.size(), steps.size());
+    const auto first = femorax::compile::pile_slab_push(x, bricks, soil, {2, 3, 6, 7}, {1, 1, 0, 0, 1, 1, 0, 0}, 2, {1.0, 0.0, 0.0}, 1.0, {1e-7}, element);
+    EXPECT_NEAR(first.p[0] / first.y[0], G, 1e-3 * G);  // a very small shear: the shear modulus
+    EXPECT_NEAR(c.p.back(), 2.0 / std::sqrt(3.0) * su, 0.005 * su);
+    EXPECT_NEAR(c.p[49], c.p.back(), 0.005 * su);  // flat at the end (25 % against 30 %)
+    std::printf("[pile slice] one brick in simple shear: tau / c = %.4f at 2 %%, %.4f at 5 %%, %.4f at 10 %%, %.4f at 30 %% (2 / sqrt(3) = 1.1547)\n", c.p[3] / su, c.p[9] / su, c.p[19] / su,
+                c.p.back() / su);
+  }
+}
+
 // A measurement: the two elements, two sizes, pushed to 60 mm (10 % of the diameter).
 TEST(PileSlice, DISABLED_TheLimitLoadByElement) {
   const double su = 30.0, D = 0.6, G = 30.0e3 / 2.6;
