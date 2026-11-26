@@ -1366,3 +1366,13 @@ no idea tested yet). No plan for the element is approved yet.
   all nine together with the full table and (2) without pile-to-pile terms: see `final_A.log` (the 12 m
   patch was still computing when this was written). Stage B (the same model with yielding soil and
   shaking) is not started.
+- **Decisions with the user (2026-11-26) for the element's plan:** (1) grouping is the user's, through
+  Femora's interfaces: one interface names the pile beam elements and the soil bricks that may be
+  involved, and all piles of one interface are considered together; a pile in an interface of its own is
+  alone. Proposed additions on FemoraX's side (not yet confirmed one by one): a warning when piles of
+  different interfaces are closer than the distance at which they affect each other; inside an interface
+  no joint patch for all piles but a neighbour share that fades with distance (to be measured with two
+  discs in a slice; the elastic table per pile alone, as the combined test supports). (2) FemoraX, not
+  Femora, generates the surface points and does all the setup (patches, the fine mesh of small bricks,
+  the tables, the softening curves): this replaces the earlier decision that Femora generates the
+  points. Femora writes only the interface (beam elements, candidate bricks, radius).
