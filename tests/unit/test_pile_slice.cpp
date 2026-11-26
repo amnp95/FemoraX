@@ -20,7 +20,8 @@ namespace {
 using femorax::compile::BrickNodes;
 using femorax::compile::Point3;
 
-femorax::compile::PileSlicePush push(double G, double su, const std::vector<double>& steps, std::size_t* count = nullptr) {
+femorax::compile::PileSlicePush push(double G, double su, const std::vector<double>& steps, std::size_t* count = nullptr, double h_near = 0.15,
+                                     femorax::compile::PileSoilElement element = femorax::compile::PileSoilElement::StdBrick) {
   const int nx = 5, ny = 5;
   std::vector<std::array<double, 3>> x;
   for (int i = 0; i <= nx; ++i)
@@ -42,7 +43,7 @@ femorax::compile::PileSlicePush push(double G, double su, const std::vector<doub
   for (std::size_t b = 0; b < patch.size(); ++b) patch[b] = static_cast<std::int32_t>(b);
   const auto sheets = femorax::compile::brick_sheets(bricks);
   femorax::compile::PatchCutOptions opt;
-  opt.h_near = 0.15;
+  opt.h_near = h_near;
   opt.h_along = 1.0;
   const auto r = femorax::compile::refine_patch(x, bricks, patch, sheets, femorax::compile::patch_cuts(x, bricks, patch, sheets, pile, R, pts, opt));
   if (count) *count = r.bricks.size();
@@ -61,7 +62,7 @@ femorax::compile::PileSlicePush push(double G, double su, const std::vector<doub
   soil.pressDependCoe = 0.0;
   soil.numberOfYieldSurf = 20;
   soil.gredu = nullptr;
-  return femorax::compile::pile_slab_push(r.x, r.bricks, soil, section, held, 2, {1.0, 0.0, 0.0}, 1.0, steps);
+  return femorax::compile::pile_slab_push(r.x, r.bricks, soil, section, held, 2, {1.0, 0.0, 0.0}, 1.0, steps, element);
 }
 
 TEST(PileSlice, ASectionPushedThroughYieldingClay) {
@@ -87,6 +88,22 @@ TEST(PileSlice, ASectionPushedThroughYieldingClay) {
   std::printf("[pile slice] %zu small bricks, %zu of %zu steps; elastic stiffness %.4e kN/m per m (%.2f G)\n", count, c.y.size(), steps.size(), k0, k0 / G);
   for (std::size_t i = 0; i < c.y.size(); i += 3) std::printf("[pile slice]   y %.5f m: p %.2f kN/m = %.2f su D, secant / elastic %.3f\n", c.y[i], c.p[i], c.p[i] / (su * D), c.p[i] / c.y[i] / k0);
   std::printf("[pile slice]   y %.5f m: p %.2f kN/m = %.2f su D, secant / elastic %.3f\n", c.y.back(), c.p.back(), c.p.back() / (su * D), c.p.back() / c.y.back() / k0);
+}
+
+// A measurement: the two elements, two sizes, pushed to 60 mm (10 % of the diameter).
+TEST(PileSlice, DISABLED_TheLimitLoadByElement) {
+  const double su = 30.0, D = 0.6, G = 30.0e3 / 2.6;
+  std::vector<double> steps;
+  for (int i = 1; i <= 60; ++i) steps.push_back(0.06 * std::pow(i / 60.0, 2));
+  for (const auto element : {femorax::compile::PileSoilElement::StdBrick, femorax::compile::PileSoilElement::SSPbrick})
+    for (const double h : {0.15, 0.1, 0.075}) {
+      std::size_t count = 0;
+      const auto c = push(G, su, steps, &count, h, element);
+      std::printf("[pile slice] %s, bricks of %.3f (%zu), %zu of 60 steps:", element == femorax::compile::PileSoilElement::SSPbrick ? "SSPbrick" : "stdBrick", h, count, c.y.size());
+      for (std::size_t i = 9; i < c.y.size(); i += 10) std::printf("  %.1f mm: %.2f", 1e3 * c.y[i], c.p[i] / (su * D));
+      std::printf("  (su D)\n");
+      std::fflush(stdout);
+    }
 }
 
 }  // namespace

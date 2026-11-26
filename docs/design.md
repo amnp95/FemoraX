@@ -2664,6 +2664,20 @@ for the slice and say what the model's own elements do (the user's models have t
 run): a line search or smaller steps; (iii) the coarse slice (loaded through the shadow's weights) and
 the softening curve; (iv) the chain fitted to it (step 7).
 
+The limit load by element (2026-11-26, `PileSlice.DISABLED_TheLimitLoadByElement`, release build, 45 s;
+`pile_slab_push` takes the slab's element): pushed to 60 mm (10 % of the diameter), p in su D at 1.7 /
+6.7 / 15 / 27 / 42 / 60 mm: stdBrick with bricks of R / 2: 4.4 / 10.6 / 15.3 / 19.0 / 21.9 / (stopped);
+R / 3: 4.2 / 9.9 / 14.1 / 17.3 / 19.7 / 21.7; R / 4: 4.2 / 9.7 / 13.7 / 16.8 / 19.0 / 20.9; SSPbrick,
+R / 2: 4.4 / 10.6 / 15.5 / 19.4 / 22.5 / 25.1; R / 4: 4.2 / 9.8 / 13.9 / 17.1 / 19.5 / (stopped). So it
+is **not** locking of the fully integrated brick (SSPbrick gives the same or more), and the force is
+still rising at 21 su D, above the 13.8 of the theory. Not explained yet. To check next, in this order:
+the slab's bricks away from the section (they grow to the slab's 1 m bricks within about one diameter,
+where the flow mechanism of the limit load lies: a uniform fine slab); the section's staircase (the
+tied nodes reach R + a quarter brick); the material's strength in plane strain against its cohesion
+(one element in simple shear); the slab's sides (2.2 m from the section, held). Until then the curve is
+trustworthy only in its early part (it agrees between elements and sizes within 3 % up to about
+7 mm, 10 su D).
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

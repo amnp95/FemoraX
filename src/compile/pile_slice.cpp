@@ -6,22 +6,25 @@
 #include <cmath>
 
 #include "io/h5.hpp"
+#include "physics/elements/ssp_brick.hpp"
 #include "physics/elements/std_brick.hpp"
 
 namespace femorax::compile {
 
-PileSlicePush pile_slab_push(const std::vector<std::array<double, 3>>& x, const std::vector<BrickNodes>& bricks,
-                             const PressureIndependMultiYieldInput& soil, const std::vector<std::int32_t>& section,
-                             const std::vector<char>& held, int axis, const std::array<double, 3>& dir, double thickness,
-                             const std::vector<double>& steps) {
-  using Mat = PressureIndependMultiYield<20>;
-  using Brick = StdBrick<Mat>;
+namespace {
+
+using Mat = PressureIndependMultiYield<20>;
+
+template <class Brick>
+PileSlicePush slab_push(const std::vector<std::array<double, 3>>& x, const std::vector<BrickNodes>& bricks,
+                        const PressureIndependMultiYieldInput& soil, const std::vector<std::int32_t>& section,
+                        const std::vector<char>& held, int axis, const std::array<double, 3>& dir, double thickness,
+                        const std::vector<double>& steps) {
   const std::size_t nn = x.size(), ne = bricks.size();
   if (held.size() != nn || axis < 0 || axis > 2 || !(thickness > 0.0)) throw io::ModelError("pile interface: a slice's input is inconsistent");
-  Brick::Params prm{};
+  typename Brick::Params prm{};
   if (Mat::setup(soil, prm.mat) != Mat::Ok) throw io::ModelError("pile interface: the soil of a slice is not a valid PressureIndependMultiYield material");
   prm.mat.loadStage = 1;
-  prm.massType = 1;
   std::vector<char> in_section(nn, 0);
   for (const auto n : section) in_section[static_cast<std::size_t>(n)] = 1;
   std::vector<int> eq(3 * nn, -1);
@@ -32,10 +35,10 @@ PileSlicePush pile_slab_push(const std::vector<std::array<double, 3>>& x, const 
   std::vector<char> active(ne, 0);
   for (std::size_t e = 0; e < ne; ++e)
     for (const auto n : bricks[e]) active[e] = active[e] || !in_section[static_cast<std::size_t>(n)];
-  const std::size_t ns = static_cast<std::size_t>(Mat::NSTATE), per = 8 * ns;
+  const std::size_t ns = static_cast<std::size_t>(Mat::NSTATE), ngp = static_cast<std::size_t>(Brick::NGP), per = ngp * ns;
   std::vector<double> committed(ne * per), trial(ne * per);
   for (std::size_t e = 0; e < ne; ++e)
-    for (std::size_t g = 0; g < 8; ++g) Mat::initial_state(prm.mat, Strided<double>{committed.data() + e * per + g * ns, 1});
+    for (std::size_t g = 0; g < ngp; ++g) Mat::initial_state(prm.mat, Strided<double>{committed.data() + e * per + g * ns, 1});
   trial = committed;
   std::vector<double> u(3 * nn, 0.0), f(3 * nn);
   PileSlicePush out;
@@ -56,7 +59,7 @@ PileSlicePush pile_slab_push(const std::vector<std::array<double, 3>>& x, const 
             xe[a][k] = x[static_cast<std::size_t>(bricks[e][a])][k];
             ue[3 * a + k] = u[3 * static_cast<std::size_t>(bricks[e][a]) + k];
           }
-        Brick::compute<true>(prm, Rayleigh{}, xe, ue, ve, PointArray<const double>{committed.data() + e * per, 1, static_cast<int>(ns)},
+        Brick::template compute<true>(prm, Rayleigh{}, xe, ue, ve, PointArray<const double>{committed.data() + e * per, 1, static_cast<int>(ns)},
                              PointArray<double>{trial.data() + e * per, 1, static_cast<int>(ns)}, fe, Ke);
         for (std::size_t i = 0; i < 24; ++i) {
           const std::size_t gi = 3 * static_cast<std::size_t>(bricks[e][i / 3]) + i % 3;
@@ -99,6 +102,16 @@ PileSlicePush pile_slab_push(const std::vector<std::array<double, 3>>& x, const 
     out.p.push_back(force / thickness);
   }
   return out;
+}
+
+}  // namespace
+
+PileSlicePush pile_slab_push(const std::vector<std::array<double, 3>>& x, const std::vector<BrickNodes>& bricks,
+                             const PressureIndependMultiYieldInput& soil, const std::vector<std::int32_t>& section,
+                             const std::vector<char>& held, int axis, const std::array<double, 3>& dir, double thickness,
+                             const std::vector<double>& steps, PileSoilElement element) {
+  if (element == PileSoilElement::SSPbrick) return slab_push<SSPbrick<Mat>>(x, bricks, soil, section, held, axis, dir, thickness, steps);
+  return slab_push<StdBrick<Mat>>(x, bricks, soil, section, held, axis, dir, thickness, steps);
 }
 
 }  // namespace femorax::compile

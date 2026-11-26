@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "compile/pile_patch.hpp"
+#include "compile/pile_table.hpp"
 #include "physics/materials/pressure_independ_multi_yield.hpp"
 
 namespace femorax::compile {
@@ -25,10 +26,11 @@ struct PileSlicePush {
 // x, bricks: the slab (any brick mesh); axis: the global direction across the slab (0, 1 or 2), in which
 // no node moves; section: the nodes that move with the pile, by `steps` (rising displacements) along the
 // unit vector dir (perpendicular to axis); held[node]: 1 for the nodes that do not move; thickness: the
-// slab's, to give the force per length.
+// slab's, to give the force per length; element: the slab's element (stdBrick's eight points lock under
+// the soil's volume-preserving plastic flow; SSPbrick's one point does not).
 PileSlicePush pile_slab_push(const std::vector<std::array<double, 3>>& x, const std::vector<BrickNodes>& bricks,
                              const PressureIndependMultiYieldInput& soil, const std::vector<std::int32_t>& section,
                              const std::vector<char>& held, int axis, const std::array<double, 3>& dir, double thickness,
-                             const std::vector<double>& steps);
+                             const std::vector<double>& steps, PileSoilElement element = PileSoilElement::StdBrick);
 
 }  // namespace femorax::compile

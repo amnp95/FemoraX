@@ -1527,3 +1527,7 @@ no idea tested yet). No plan for the element is approved yet.
   docs/design.md "Step 5, first part" (locking of stdBrick under plastic flow: try SSPbrick; Newton's
   convergence near the limit; then the coarse slice and the softening curve). No full check after this
   commit (new host setup code and a test; debug build, the test and physics_purity only).
+- The slice with SSPbrick gives the same curve as with stdBrick (2026-11-26): the too-high force is NOT
+  locking. FIRST THING NEXT SESSION: find why the slice passes 13.8 su D (docs/design.md, "The limit
+  load by element": a uniform fine slab; the staircase section; one element in simple shear against the
+  cohesion; the held sides). Measurement: `PileSlice.DISABLED_TheLimitLoadByElement` (release, 45 s).
