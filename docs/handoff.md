@@ -1404,3 +1404,19 @@ no idea tested yet). No plan for the element is approved yet.
   negative) side by side. A plane-strain slice overstates interaction and its range; the law is the same
   in push and pull, so no front / shadow difference. Suggested distance for grouping and for the warning:
   about 4 to 6 pile widths.
+- **The combined test with strong distortion and yielding soil** (2026-11-26, `final_B.py`, `final_B2.py`,
+  logs `final_B_full.log`, `final_B2.log`): the nine-pile model with the coarse bricks shifted 6-31 cm
+  sideways and the layer boundaries up to 28 cm at the piles; the fine mesh an exact refinement of the
+  coarse bricks (the mapping trilinear inside each brick); nested-surface soil, G0 from E 10 / 30 / 80
+  MPa, su 15 / 30 / 60 kPa; true model 228,081 unknowns (14 minutes to factorize; each push 10-35
+  fixed-matrix iterations, 14-48 s). Coarse: each pile's table alone (nine 6 m patches and their slice
+  curves, 65 s), series slider chains per depth with that depth's strength. Worst pile / mean, ratio to
+  the true model. Elastic: head 1.055 / 1.041, moment 1.034 / 1.004, settlement 1.039 / 1.014 (the rigid
+  tie: head 0.151 / 0.207). Yielding, 25 / 50 / 100 kN on each head (true heads up to 18 mm): the elastic
+  spring: head 0.942, 0.835, 0.588 (worst); the slider with the single-pile curve: head 1.053 / 1.026,
+  1.043 / 1.006, 0.864 / 0.936, moment 0.980, 0.965, 0.897 (worst); with each pile's curve multiplied by
+  the neighbour test's extra softening, rho(spacing, x) ^ cos^2(angle to the push) over its neighbours:
+  head 1.060 / 1.034, 1.059 / 1.025, 0.917 / 0.990 (piles 0.92-1.07), moment 1.026, 1.027, 0.900 (worst).
+  Found on the way: the two flat slices behind a softening curve must have the same size (the coarse one
+  was 8 m against the fine one's 6 m: 5-16 % too soft). Not done: this model under shaking (the true
+  model's cost in the test code: every residual takes about 5 s).
