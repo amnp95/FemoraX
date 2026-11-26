@@ -8,6 +8,7 @@
 #include <map>
 
 #include "io/h5.hpp"
+#include "physics/elements/ssp_brick.hpp"
 #include "physics/elements/std_brick.hpp"
 #include "physics/materials/elastic_isotropic.hpp"
 
@@ -20,20 +21,25 @@ using Triplet = Eigen::Triplet<double>;
 using Brick = StdBrick<ElasticIsotropic>;
 
 // One brick's stiffness from the element's own physics, added at its nodes' rows (3 per node).
-void add_brick(const std::vector<std::array<double, 3>>& x, const BrickNodes& b, double E, double nu,
-               std::vector<Triplet>& out) {
-  Brick::Params p{};
+template <class Element>
+void add_element(const std::vector<std::array<double, 3>>& x, const BrickNodes& b, double E, double nu,
+                 std::vector<Triplet>& out) {
+  typename Element::Params p{};
   p.mat.E = E;
   p.mat.v = nu;
   p.mat.rho = 0.0;
-  p.massType = 1;
   double xe[8][3], u[24] = {}, v[24] = {}, fe[24], Ke[24][24];
   for (std::size_t a = 0; a < 8; ++a)
     for (std::size_t k = 0; k < 3; ++k) xe[a][k] = x[static_cast<std::size_t>(b[a])][k];
-  Brick::compute<true>(p, Rayleigh{}, xe, u, v, {}, {}, fe, Ke);
+  Element::template compute<true>(p, Rayleigh{}, xe, u, v, {}, {}, fe, Ke);
   for (int i = 0; i < 24; ++i)
     for (int j = 0; j < 24; ++j)
       out.emplace_back(3 * b[static_cast<std::size_t>(i / 3)] + i % 3, 3 * b[static_cast<std::size_t>(j / 3)] + j % 3, Ke[i][j]);
+}
+void add_brick(const std::vector<std::array<double, 3>>& x, const BrickNodes& b, double E, double nu,
+               std::vector<Triplet>& out, PileSoilElement element = PileSoilElement::StdBrick) {
+  if (element == PileSoilElement::SSPbrick) add_element<SSPbrick<ElasticIsotropic>>(x, b, E, nu, out);
+  else add_element<Brick>(x, b, E, nu, out);
 }
 
 std::vector<double> rows_of(const Eigen::MatrixXd& F) {
@@ -229,7 +235,8 @@ std::vector<double> pile_coarse_flexibility(const std::vector<std::array<double,
                                             const std::vector<BrickNodes>& mesh_bricks,
                                             const std::vector<std::int32_t>& patch, const std::vector<double>& E,
                                             const std::vector<double>& nu, const std::vector<std::int32_t>& held,
-                                            const std::vector<PileShadow>& shadows, std::size_t pile_node_count) {
+                                            const std::vector<PileShadow>& shadows, std::size_t pile_node_count,
+                                            PileSoilElement element) {
   check_soil(E, nu, patch.size());
   // The patch's free nodes, numbered in order of their mesh ids.
   std::map<std::int32_t, std::int32_t> local;
@@ -241,7 +248,7 @@ std::vector<double> pile_coarse_flexibility(const std::vector<std::array<double,
   std::vector<Triplet> ks;
   for (std::size_t l = 0; l < patch.size(); ++l) {
     std::vector<Triplet> el;
-    add_brick(mesh_x, mesh_bricks[static_cast<std::size_t>(patch[l])], E[l], nu[l], el);
+    add_brick(mesh_x, mesh_bricks[static_cast<std::size_t>(patch[l])], E[l], nu[l], el, element);
     for (const auto& t : el) {
       const auto i = local.find(t.row() / 3), j = local.find(t.col() / 3);
       if (i != local.end() && j != local.end()) ks.emplace_back(3 * i->second + t.row() % 3, 3 * j->second + t.col() % 3, t.value());

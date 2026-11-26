@@ -50,13 +50,19 @@ std::vector<double> pile_fine_flexibility(const PatchRefinement& refinement, con
                                           double radius, double small_brick, PileTieRule rule = PileTieRule::Mean,
                                           const std::vector<char>* embedded_segments = nullptr);
 
+// The element of the model's own bricks. The coarse flexibility must come from the element the run
+// uses (SSPbrick's one point with its stabilization is softer than stdBrick's eight points); the fine
+// patch always uses stdBrick.
+enum class PileSoilElement { StdBrick, SSPbrick };
+
 // The patch's own bricks: F = P K^-1 P^T, P the shadows' weights (their brick_node ids are mesh nodes),
 // the mesh nodes in `held` fixed.
 std::vector<double> pile_coarse_flexibility(const std::vector<std::array<double, 3>>& mesh_x,
                                             const std::vector<BrickNodes>& mesh_bricks,
                                             const std::vector<std::int32_t>& patch, const std::vector<double>& E,
                                             const std::vector<double>& nu, const std::vector<std::int32_t>& held,
-                                            const std::vector<PileShadow>& shadows, std::size_t pile_node_count);
+                                            const std::vector<PileShadow>& shadows, std::size_t pile_node_count,
+                                            PileSoilElement element = PileSoilElement::StdBrick);
 
 // The spring table of a pile: K = (fine - coarse)^-1 between its nodes' 6 DOFs and their shadows, as its
 // Cholesky factor cut to a band along the pile: K_b = L_b L_b^T, positive definite whatever is dropped

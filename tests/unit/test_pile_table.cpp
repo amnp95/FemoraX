@@ -315,7 +315,8 @@ TEST(PileTable, APatchWithOneRingStandsForTheWholeModel) {
   const Eigen::Index n = 42;
   const auto matrix = [&](const std::vector<double>& v) { return Eigen::MatrixXd(Eigen::Map<const Eigen::MatrixXd>(v.data(), n, n)); };
   // The two flexibilities on a set of bricks; whole: the model itself (its sides and bottom held).
-  const auto measure = [&](const std::vector<std::int32_t>& patch, bool whole, Eigen::MatrixXd& fine, Eigen::MatrixXd& coarse) {
+  const auto measure = [&](const std::vector<std::int32_t>& patch, bool whole, Eigen::MatrixXd& fine, Eigen::MatrixXd& coarse,
+                           femorax::compile::PileSoilElement element = femorax::compile::PileSoilElement::StdBrick) {
     std::vector<BrickNodes> pb;
     for (const auto b : patch) pb.push_back(bricks[static_cast<std::size_t>(b)]);
     const auto sheets = femorax::compile::brick_sheets(pb);
@@ -329,7 +330,7 @@ TEST(PileTable, APatchWithOneRingStandsForTheWholeModel) {
     }
     const std::vector<double> E(patch.size(), Es), nu(patch.size(), 0.3);
     fine = matrix(femorax::compile::pile_fine_flexibility(r, E, nu, pile, R, hb, rule));
-    coarse = matrix(femorax::compile::pile_coarse_flexibility(x, bricks, patch, E, nu, femorax::compile::held_mesh_nodes(r), shadows, pile.size()));
+    coarse = matrix(femorax::compile::pile_coarse_flexibility(x, bricks, patch, E, nu, femorax::compile::held_mesh_nodes(r), shadows, pile.size(), element));
   };
   std::vector<std::int32_t> all(bricks.size());
   for (std::size_t b = 0; b < all.size(); ++b) all[b] = static_cast<std::int32_t>(b);
@@ -354,6 +355,23 @@ TEST(PileTable, APatchWithOneRingStandsForTheWholeModel) {
   }
   std::printf("[pile table] the pile on the model's coarse bricks, head sideways / rocking / settlement over the refined model's: rigid tie %.3f / %.3f / %.3f; table from the pile's own %zu bricks %.3f / %.3f / %.3f; one ring (%zu bricks) %.3f / %.3f / %.3f; two rings (%zu) %.3f / %.3f / %.3f\n",
               glue(0, 0) / truth(0, 0), glue(4, 4) / truth(4, 4), glue(2, 2) / truth(2, 2), size[0], head[0], rock[0], down[0], size[1], head[1], rock[1], down[1], size[2], head[2], rock[2], down[2]);
+  // A model of SSPbrick elements: the coarse flexibilities from SSPbrick (the fine patch stays stdBrick).
+  // With stdBrick's coarse flexibility in the table instead, the wrong element shows.
+  {
+    const auto ssp = femorax::compile::PileSoilElement::SSPbrick;
+    Eigen::MatrixXd unused, coarse_model_ssp, fine, coarse_ssp, coarse_std;
+    measure(all, true, unused, coarse_model_ssp, ssp);
+    const auto patch = femorax::compile::patch_bricks(bricks, seed, 1);
+    measure(patch, false, fine, coarse_ssp, ssp);
+    measure(patch, false, fine, coarse_std);
+    const Eigen::MatrixXd G = (Kb + (coarse_model_ssp + (fine - coarse_ssp)).inverse()).inverse();
+    const Eigen::MatrixXd Gwrong = (Kb + (coarse_model_ssp + (fine - coarse_std)).inverse()).inverse();
+    const Eigen::MatrixXd Gglue = (Kb + (coarse_model_ssp + 1e-9 * fine_model.diagonal().maxCoeff() * Eigen::MatrixXd::Identity(n, n)).inverse()).inverse();
+    std::printf("[pile table] the same with SSPbrick as the model's element: rigid tie %.3f / %.3f / %.3f; one ring %.3f / %.3f / %.3f; one ring with stdBrick's coarse flexibility in the table %.3f / %.3f / %.3f\n",
+                Gglue(0, 0) / truth(0, 0), Gglue(4, 4) / truth(4, 4), Gglue(2, 2) / truth(2, 2), G(0, 0) / truth(0, 0), G(4, 4) / truth(4, 4), G(2, 2) / truth(2, 2), Gwrong(0, 0) / truth(0, 0),
+                Gwrong(4, 4) / truth(4, 4), Gwrong(2, 2) / truth(2, 2));
+    for (const double v : {G(0, 0) / truth(0, 0), G(4, 4) / truth(4, 4), G(2, 2) / truth(2, 2)}) EXPECT_NEAR(v, 1.0, 0.03);
+  }
   EXPECT_EQ(size[1], 36u);  // 3 x 3 columns, the pile's three layers and one below its tip
   for (const double v : {head[1], rock[1], down[1]}) EXPECT_NEAR(v, 1.0, 0.03);
   for (const double v : {head[2], rock[2], down[2]}) EXPECT_NEAR(v, 1.0, 0.015);

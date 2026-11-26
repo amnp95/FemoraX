@@ -2620,6 +2620,14 @@ ground surface is best (Femora's side; to be said in the schema text). Test
 spring on its two upper nodes, and the table of its embedded part equals the table of the same pile
 cut off at the surface (1e-8).
 
+The model's own element in the coarse flexibility (2026-11-26): `PileSoilElement` (StdBrick, SSPbrick),
+an argument of `pile_coarse_flexibility`; the fine patch always uses stdBrick. The 5 x 5 x 7 model with
+SSPbrick as its element, the table from a patch with one ring: 0.997 / 1.000 / 0.979 of the refined
+model's head sideways / rocking / settlement (rigid tie 0.48 / 0.33 / 0.54); with stdBrick's coarse
+flexibility in the table by mistake 1.021 / 1.015 / 0.989, so the element matters by about 2 % here.
+**Step 4 done** (the study's own meshes were not run through the C++: its findings are reproduced by
+the patch-against-model test and the solid-pile judge).
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

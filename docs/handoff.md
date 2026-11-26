@@ -1508,3 +1508,7 @@ no idea tested yet). No plan for the element is approved yet.
   element: pass the element type, use SSPbrick's stiffness), one of the study's cases through the C++
   (optional: the patch-against-model and judge tests already reproduce its findings). Then step 5: the
   slice curves with FemoraX's PressureIndependMultiYield.
+- Step 4 done (2026-11-26): SSPbrick as the model's element in the coarse flexibility (`PileSoilElement`).
+  NEXT: step 5, the slice curves with FemoraX's PressureIndependMultiYield (the Python: `nonlin8.py`,
+  `nonlin9.py`, `neighbour.py` in the study folder): two flat slices of the same size (fine and coarse)
+  with the real soil law, the softening curve against p / (su D), the chain fitted to it.
