@@ -2384,9 +2384,10 @@ the coarse bricks cannot resolve, measured before the run:
   the two flexibilities (Eigen), the banded table; the slice curves with FemoraX's own material
   functions; the neighbour factors and the warning; equal cases solved once, patches in parallel, the
   result saved to a file beside the model and reused.
-- *Kernels:* a spring element between a pile node and its shadow (with its band neighbours), its
-  slider state in the committed / trial buffers like material state; explicit and implicit stages
-  (its tangent in the matrix-free operator). No mass.
+- *Kernels:* per pile, the banded Cholesky factor of its stiffness table between the pile nodes and
+  their shadows, and the sliders' state in the committed / trial buffers like material state (step 0
+  below gives the run-time form); explicit and implicit stages (its tangent in the matrix-free
+  operator). No mass.
 - *Model file:* an interface group (asked with the exact text at that step; a minor version).
 
 **To settle in the Python tests before any kernel (step 0):** a run-time form without a solve per
@@ -2401,6 +2402,25 @@ warning; (7) the spring element with slider, physics; (8) registry, kernels, exp
 FemoraX models (single pile, group, layers, free tips, distorted bricks, a cycle, shaking; within
 10 %); (11) reuse, parallel setup, the saved setup file, a benchmark with many piles; (12)
 deviations, support table.
+
+Step 0 done (2026-11-26, in the Python tests; `final_B3.py` to `final_B5.py`, `nldyn_coarse2.py`):
+- *The table cut down.* Banding the missing flexibility itself is not safe: with free tips it loses
+  positive definiteness (8 to 21 negative eigenvalues of 582 in the nine-pile model for bands of 1 m and
+  0.5 m) and the axial response with it (settlement 0.58 to 1.38 of the true one); keeping the axial
+  and torsional parts whole but apart from the lateral ones costs 16 % in the settlement (the cross
+  terms matter in distorted bricks). What works: each pile's **stiffness** table (the inverse of its
+  missing flexibility), its Cholesky factor cut to a band along the pile, K_b = L_b L_b^T: positive
+  definite whatever is dropped. Nine-pile model, worst pile (head, moment, settlement; elastic): whole
+  table 1.055, 1.034, 1.039; band of 3 nodes (1.5 m) 1.051, 1.025, 1.042; 2 nodes 1.056, 1.030, 1.050;
+  1 node 1.069, 1.044, 1.056; 0 nodes 1.070, 1.074, 1.262. With yielding soil the band changes nothing
+  (100 kN: head 0.916 to 0.926, moment 0.897 to 0.898). Default: 2 nodes.
+- *The run-time form.* Forces lambda = K_b (gap - E g), g the sliders' stretches (one value per depth
+  and lateral direction), each a chain function of its own force: Newton on g alone, (I + C S) dg = -F
+  with S = E^T K_b E (banded) and C the active chain compliances. In the explicit shaking test with
+  yielding soil and the head mass: the same results as the dense form (1 m elements: head 1.018,
+  moment 0.998; 2 m: 0.961, 1.078) with 0.89 Newton steps a time step. Per pile and step: two products
+  with the banded factor and a banded solve of one unknown per depth, of the order of one brick's work;
+  memory about 15 KB a pile.
 
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a

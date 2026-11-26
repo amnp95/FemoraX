@@ -1424,3 +1424,7 @@ no idea tested yet). No plan for the element is approved yet.
   code, PDMY around piles refused in the first version, straight bonded piles first): docs/design.md,
   "Embedded piles"; CLAUDE.md records the Eigen exception. Next: step 0 (a run-time form without a solve
   per pile and step; the band with yielding soil and shaking), in the Python tests.
+- Step 0 of the pile-soil interface's plan done (2026-11-26, Python): the table as the banded Cholesky
+  factor of each pile's stiffness (2 nodes), and the run-time form with the sliders' stretches as the
+  only unknowns (docs/design.md, "Embedded piles", "Step 0 done"). Next: step 1 in FemoraX (surface
+  points and the search of their brick for any hexahedron; host code, with unit tests).
