@@ -1291,3 +1291,18 @@ no idea tested yet). No plan for the element is approved yet.
   elements): see `nonlin5b.log`; the cycle: peak 5.456 against 5.713 mm (0.955), left at zero load 1.236
   against 1.340 mm, energy lost 0.921, the largest difference over the path 4.5 % of the peak (3.9 % with
   the first curve; the coarse soil is kept elastic in that test).
+- **Shaking with a travelling wave** (`dyn2.py`: the block as a shear column, its sides free sideways,
+  the base shaken with a 5 Hz Ricker pulse; the column's own frequency about 2.5 Hz; elastic, 5 % damping,
+  Newmark; the elastic table measured with the same side conditions). Peak head, peak moment, and the rms
+  difference of the head and moment histories over the true peak: 2 m elements with the spring 0.97,
+  1.05, 5 %, 8 %; 1 m elements 0.99, 1.01, 2.5 %, 3 %; the rigid tie 0.92-0.96, 5.7 and 2.8, 46-54 % and
+  118-230 % (it also changes the soil column's motion: the surface history is 46-56 % off). Plot
+  `dyn2_5Hz.png`.
+- **A group in nonlinear soil** (`nlgroup.py`, `nlgroup2.py`: four piles 2 m apart in an 8 m block, 2 m
+  elements, each pile in the middle of its own element, the same load on each head, 52,464 unknowns in
+  the true model). With the single-pile curve: head 0.964 / 0.935 / 0.874, moment 0.983 / 0.961 / 0.934
+  at 50 / 100 / 200 kN (the elastic spring 0.89 / 0.79 / 0.63; the rigid tie 0.21 / 0.18 / 0.14): too
+  stiff, the soil between the piles being strained by all of them. With the curve measured for the group
+  (all four discs pushed together through the fine and the coarse flat slices; 20-25 % softer): head
+  0.990 / 0.977 / 0.934, moment 1.010 / 0.999 / 0.979. Open: piles of a group carrying different loads
+  (the group curve assumes equal loads), larger groups.
