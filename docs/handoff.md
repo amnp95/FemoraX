@@ -1580,3 +1580,9 @@ no idea tested yet). No plan for the element is approved yet.
   dof, terms; their `LinearConstraint` rows with exact = false in `dof_numbering.cpp`), add one
   PileSpring element a pile with its Params held by the compile step.
 - The full check passed on 2194a64 (2026-11-26: vista-cpu-debug 375, release 378, ubsan 372; log check_20261126_gg_piles5.log).
+- Step 8b, first part (2026-11-26): `io::WeightedDof` / `Model::weighted_dofs` and their rows in
+  `dof_numbering.cpp`. NEXT: `compile/pile_setup.{hpp,cpp}` (`io::PileInterface` in memory: pile beam
+  element tags in order or as a set to be chained, radius, options; per pile: nodes, surface points,
+  shadows -> virtual nodes + weighted DOFs; patch, table (soil E, nu from the bricks' materials:
+  ElasticIsotropic, or PIMY's G and K), slices and chains for PIMY, neighbour factors; refusals), then
+  8c. Places that test `embedded_nodes.empty()` for refusals (LTS, recorders) need `weighted_dofs` too.

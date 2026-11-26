@@ -305,6 +305,60 @@ TEST(LinearConstraints, NumberingGivesConstrainedDofsSlotsAndRowsInEquations) {
   }
 }
 
+// A virtual node whose six values are weighted sums of a brick's nodal displacements (the shadows of
+// the pile-soil interface): six slots with those rows; a term on a fixed DOF drops out.
+TEST(LinearConstraints, WeightedDofsGetSlotsWithTheirRows) {
+  femorax::io::Model m;
+  double xe[8][3];
+  distorted(xe);
+  for (int i = 0; i < 8; ++i) {
+    m.nodes.tags.push_back(1 + i);
+    m.nodes.ndf.push_back(3);
+    m.nodes.coords.insert(m.nodes.coords.end(), {xe[i][0], xe[i][1], xe[i][2]});
+  }
+  m.nodes.tags.push_back(200);  // the virtual node
+  m.nodes.ndf.push_back(6);
+  m.nodes.coords.insert(m.nodes.coords.end(), {0.5, 0.5, 0.5});
+  m.materials.push_back({1, femorax::io::ElasticIsotropicData{1e5, 0.3, 2.0}, {}});
+  femorax::io::ElementGroup g;
+  g.id = "soil";
+  g.type = femorax::io::ElementType::StdBrick;
+  g.material = 1;
+  g.lumped = true;
+  g.tags = {7};
+  g.connectivity = {1, 2, 3, 4, 5, 6, 7, 8};
+  m.elements.push_back(g);
+  m.fix.node = {1};
+  m.fix.dof = {1};  // node 1, x
+  for (int d = 0; d < 6; ++d) {
+    femorax::io::WeightedDof w;
+    w.node = 200;
+    w.dof = d;
+    for (int a = 0; a < 8; ++a) w.terms.push_back({1 + a, d % 3, d < 3 ? 0.125 : (a < 4 ? -0.25 : 0.25)});  // a mean, and a difference
+    m.weighted_dofs.push_back(w);
+  }
+  const auto n = femorax::compile::number_dofs(m, femorax::compile::file_order(m));
+  EXPECT_EQ(n.num_equations, 23);
+  EXPECT_EQ(n.num_constrained(), 6);
+  for (int d = 0; d < 6; ++d) {
+    const auto terms = n.con_start[d + 1] - n.con_start[d];
+    EXPECT_EQ(terms, d % 3 == 0 ? 7 : 8);  // the fixed DOF's term is dropped
+    double sum = 0.0;
+    for (auto k = n.con_start[d]; k < n.con_start[d + 1]; ++k) sum += n.con_weight[static_cast<std::size_t>(k)];
+    EXPECT_NEAR(sum, d == 0 ? 0.875 : (d < 3 ? 1.0 : (d == 3 ? 0.25 : 0.0)), 1e-15);
+  }
+  // A weighted DOF the node does not have, and one that is also fixed, are refused.
+  auto bad = m;
+  bad.weighted_dofs[0].terms[0].dof = 4;
+  EXPECT_THROW(femorax::compile::number_dofs(bad, femorax::compile::file_order(bad)), femorax::io::ModelError);
+  bad = m;
+  bad.fix.node.push_back(200);
+  bad.fix.dof.push_back(2);
+  EXPECT_THROW(femorax::compile::number_dofs(bad, femorax::compile::file_order(bad)), femorax::io::ModelError);
+  // The compile step takes the model (a node without mass or element, on slots).
+  EXPECT_NO_THROW(femorax::compile::compile_model(m, femorax::compile::CompileOptions{}));
+}
+
 TEST(LinearConstraints, EmbeddedNodeInABrickElementOfTheModel) {
   femorax::io::Model m;
   double xe[8][3];

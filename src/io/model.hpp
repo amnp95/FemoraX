@@ -218,6 +218,20 @@ struct EmbeddedNode {
   std::array<std::int32_t, 4> corners{0, 0, 0, 0};
 };
 
+// A DOF whose value is a fixed weighted sum of other nodes' DOFs. In memory only (no schema): made by
+// the compile step's setup of the pile-soil interface for the shadows of the pile nodes (docs/design.md,
+// "Embedded piles", step 8): virtual nodes whose six values are the soil's mean motion.
+struct WeightedDof {
+  std::int32_t node = 0;  // tag
+  int dof = 0;            // 0-based
+  struct Term {
+    std::int32_t node = 0;
+    int dof = 0;
+    double weight = 0.0;
+  };
+  std::vector<Term> terms;
+};
+
 struct EqualDof {
   std::vector<std::int32_t> retained, constrained, dof;
   // equalDOF command of each row (schema 0.2), or empty: each (retained, constrained) pair
@@ -428,6 +442,7 @@ struct Model {
   std::vector<RigidLink> rigid_links;
   std::vector<RigidDiaphragm> rigid_diaphragms;
   std::vector<EmbeddedNode> embedded_nodes;
+  std::vector<WeightedDof> weighted_dofs;  // in memory only
   std::vector<RayleighRegion> rayleigh;
   std::vector<UniformDampingRegion> uniform;  // the last region of an element wins
   std::vector<PathSeries> time_series;

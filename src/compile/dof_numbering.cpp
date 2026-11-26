@@ -428,6 +428,25 @@ DofNumbering number_dofs(const io::Model& model, const std::vector<std::int32_t>
         embedded_in_hex8(host, xe, out.dof_offset[c], coords(en.node), en.rot, lin, what);
       }
     }
+    // Weighted sums given directly (the shadows of the pile-soil interface). Not exact rows for the
+    // explicit mass: their nodes carry none.
+    for (const auto& w : model.weighted_dofs) {
+      const std::string what = "weighted DOF " + std::to_string(w.dof + 1) + " of node " + std::to_string(w.node);
+      const auto has_dof = [&](std::int32_t tag, int dof) {
+        if (dof < 0 || dof >= out.ndf[static_cast<std::size_t>(node_of(tag, what))])
+          invalid(what + ": node " + std::to_string(tag) + " has no DOF " + std::to_string(dof + 1));
+      };
+      has_dof(w.node, w.dof);
+      LinearConstraint c;
+      c.dof = out.dof_offset[node_of(w.node, what)] + w.dof;
+      c.source = what;
+      c.exact = false;
+      for (const auto& t : w.terms) {
+        has_dof(t.node, t.dof);
+        c.terms.emplace_back(out.dof_offset[node_of(t.node, what)] + t.dof, t.weight);
+      }
+      lin.push_back(std::move(c));
+    }
   }
   const ResolvedConstraints rc = resolve_constraints(ndof, lin);
   std::vector<char> constrained(static_cast<std::size_t>(ndof), 0);

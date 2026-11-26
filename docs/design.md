@@ -2838,6 +2838,14 @@ operator's, the initial operator the table's; the omega^2 bound is above the exa
 times it here: a row-sum bound; an exact eigenvalue at the start of a stage if it ever sets the step).
 Next: 8b (the setup in memory, the virtual nodes in the DOF numbering).
 
+Step 8b, first part (2026-11-26): `io::WeightedDof` and `Model::weighted_dofs` (in memory only: a
+node's DOF as a weighted sum of other nodes' DOFs) and their rows in `number_dofs` (constraint slots,
+not exact rows for the explicit mass: the shadows carry none; a DOF the node does not have, a
+weighted DOF that is also fixed, are refused). Test (`LinearConstraints.WeightedDofsGetSlotsWithTheir
+Rows`): a virtual 6-DOF node on a brick's nodes gets six slots with its rows, a term on a fixed DOF
+dropped; the compile step takes the model. Next: `compile/pile_setup` (an interface in memory to the
+virtual nodes, their weighted DOFs and each pile's Params), then 8c.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two
