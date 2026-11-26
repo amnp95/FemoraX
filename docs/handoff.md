@@ -1248,3 +1248,18 @@ no idea tested yet). No plan for the element is approved yet.
   Not done: cyclic loading (the law tested has no memory: a plastic soil model is needed in the test
   code), layers of different strength, pressure-dependent strength, a pile off the box centre, coarser
   and finer boxes, groups.
+- Layers of different strength (`nonlin5.py`: su 15 / 30 / 60 kPa, the one slice curve used at each depth
+  with that depth's strength): head 1.01-1.04, moment 1.00-1.02 at 50 to 300 kN (true head 17.3 mm at 300 kN,
+  the top spring softened 10.7 times; the elastic spring 0.30).
+- **Cyclic loading** (`nonlin6.py`): the true model's soil with memory (nested yield surfaces: parallel
+  elastic - perfectly plastic parts on the same hyperbolic backbone; a fixed-matrix iteration with
+  Anderson acceleration, 7-16 iterations a step); the coarse model's spring = the elastic table with, at
+  each depth, a slider in series whose first loading is the slice curve and which turns by Masing's rule
+  (the coarse soil kept elastic). One cycle of +-200 kN in 50 kN steps: head at the peak 5.49 against
+  5.71 mm (0.96), left at zero load 1.25 against 1.34 mm, the energy lost 650 against 699 J (0.93), the
+  largest difference over the whole path 3.9 % of the peak (the elastic spring: 42 %, no loop); moments
+  within 3-7 %. Plot `nonlinear_results.png`; the explanation page has a section on it.
+  Open: pressure-dependent and degrading soils (the curve then changes during the run: the slice
+  measurement would have to be redone or parametrized; the ring of material points remains the idea for
+  that), many cycles, two lateral directions at once (the slider is scalar so far), groups, other
+  element sizes and pile positions, dynamics. No plan for the element is approved yet.
