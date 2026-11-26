@@ -1391,3 +1391,16 @@ no idea tested yet). No plan for the element is approved yet.
   the layer boundaries 10-18 cm, at the five piles near the middle lines less than 5 cm. So the combined
   test has distorted bricks and layers changing across the group only mildly; to rerun with a mapping
   that is strong at every pile before the claim "distorted bricks" is relied on.
+- **The neighbour test** (2026-11-26, `neighbour.py`: two discs in a 14 m x 10 m flat slice of small
+  elements (5 cm), the hyperbolic soil, pushed together; the movement for the same force on a disc, pair
+  over single, at p / (su D) = 0.5, 2, 4, 6, 8; the elastic interaction is the first value): in line with
+  the push (front and rear disc equal with this law): 1.5 D: 1.68, 1.77, 2.02, 2.65, 3.95; 2 D: 1.60,
+  1.66, 1.82, 2.23, 3.18; 3 D: 1.47, 1.50, 1.58, 1.73, 2.15; 4 D: 1.37, 1.39, 1.42, 1.48, 1.63; 6 D: 1.23,
+  1.24, 1.25, 1.25, 1.28; 8 D: 1.13, 1.14, 1.14, 1.14, 1.15. Side by side: 1.5 D: 1.52 falling to 1.48;
+  2 D: 1.42 to 1.27; 3 D: 1.28 to 1.12; 4 D: 1.19 to 1.05; 6 D: 1.06 to 0.99; 8 D: 0.97 to 0.95. So the
+  extra softening from yielding (beyond the elastic interaction, which the coarse mesh carries) exists
+  only for neighbours in line with the push: +22 % / +140 % at 1.5 D (p / (su D) = 4 / 8), +15 % / +100 %
+  at 2 D, +8 % / +47 % at 3 D, +4 % / +19 % at 4 D, +2 % / +4 % at 6 D, +1 % / +2 % at 8 D; none (slightly
+  negative) side by side. A plane-strain slice overstates interaction and its range; the law is the same
+  in push and pull, so no front / shadow difference. Suggested distance for grouping and for the warning:
+  about 4 to 6 pile widths.
