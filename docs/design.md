@@ -2678,6 +2678,37 @@ tied nodes reach R + a quarter brick); the material's strength in plane strain a
 trustworthy only in its early part (it agrees between elements and sizes within 3 % up to about
 7 mm, 10 su D).
 
+Step 5, the rest (2026-11-26). (a) The slice solver cuts a step that does not converge (halves from the
+last converged state, up to ten times). (b) The soil law alone: one brick in simple shear, plane strain,
+gives the shear modulus at a very small strain and 2 / sqrt(3) of the cohesion at 30 %, flat at the end
+(stdBrick and SSPbrick): the material's strength is the theory's. (c) The coarse slice
+(`pile_slab_load`: the slab's own bricks loaded through the section's mean, `pile_section_mean`) and
+the softening curve (`pile_softening`: (fine secant flexibility - coarse at the same force) / (the same,
+elastic)). A 0.6 m section in 1 m bricks, clay of 30 kPa: the coarse bricks have 61 % of the fine
+slice's elastic flexibility; softening 1.17 / 1.73 / 2.68 / 3.96 / 5.48 at 1.5 / 4.9 / 8.4 / 11.4 / 13.9
+su D (`PileSlice.TheMissingFlexibilitySoftensWithTheForce`).
+(d) **The limit load, what is known.** With a soil that reaches its strength at 1 % strain
+(`DISABLED_TheLimitLoadWithAStiffBackbone`, `...WithVerySmallBricks`; stdBrick, p in su D at 3.3 /
+7.5 / 13.3 / 20.8 / 30 mm):
+
+| small bricks | 3.3 mm | 7.5 mm | 13.3 mm | 20.8 mm | 30 mm |
+|---|---|---|---|---|---|
+| R / 3 (676 bricks) | 7.30 | 11.49 | 14.45 | 16.83 | 18.80 |
+| R / 6 (1,600) | 7.00 | 10.76 | 13.40 | 15.47 | 17.09 |
+| R / 12 (3,600; 9 minutes) | 6.99 | 10.53 | 13.00 | 14.90 | 16.31 |
+
+The growth of the bricks away from the section changes it by under 2 % and SSPbrick gives the same
+within 1.5 %. So the excess over the theory's 13.8 su D is mostly the small bricks' size, converging
+slowly (about first order: the limit of the sequence near 15.7 at 30 mm), and a remainder of about
+14 % that is not explained (the force still rises with the displacement). In numbers that matter: at
+forces up to 10 su D the curve with bricks of R / 3 is within 7 % of the finest one (4 % up to 7 su D);
+at 14 su D and above it is 10 to 15 % high. **Consequence, to tell the user:** the slider's curve is
+good for moderate yielding and too strong near the limit load, on the side of a pile that is too
+stiff there; a fine FemoraX model with the same bricks has the same excess (it is the element's and
+the mesh's, not the method's). Options for later: finer slices with an extrapolation in the brick
+size (slices are per soil and pile size, not per pile), or a cap at the theory's limit.
+**Step 5 done as far as the curve; its limit-load accuracy is open.**
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

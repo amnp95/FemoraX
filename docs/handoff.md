@@ -1532,3 +1532,9 @@ no idea tested yet). No plan for the element is approved yet.
   load by element": a uniform fine slab; the staircase section; one element in simple shear against the
   cohesion; the held sides). Measurement: `PileSlice.DISABLED_TheLimitLoadByElement` (release, 45 s).
 - A third measurement was added but did NOT finish in 7 minutes (2026-11-26, the node's end): `PileSlice.DISABLED_AUniformFineSlab` (growth 0.5 / 0.15 / 0: small bricks everywhere; run it detached with a log, release build, give it 20 minutes or use a 3 x 3 m slab). It is the first check of why the slice passes 13.8 su D.
+- Step 5 done as far as the curve (2026-11-26): `pile_slab_load`, `pile_section_mean`, `pile_softening`;
+  the slice solver cuts failed steps; the soil law's strength checked on one brick. The slice's limit
+  load: mostly the small bricks' size (R / 3: 18.8, R / 6: 17.1, R / 12: 16.3 su D at 30 mm, theory 13.8),
+  about 14 % unexplained; the curve is within 7 % up to 10 su D (docs/design.md, "Step 5, the rest").
+  NEXT: step 6 (the neighbour factor from two sections in a slice; the warning), step 7 (the chain of
+  spring-and-friction parts fitted to the softening curve, physics). Logs: pile_slice_*_20261126.log.
