@@ -2602,6 +2602,15 @@ the study's rule jumps between sizes; "within R" is 6 to 12 % soft. The default 
 `QuarterBrick` with R / 3. This is one short, nearly rigid pile in uniform elastic soil: a slender
 pile and layers are for step 10's system tests.
 
+The patch against the whole model (2026-11-26, `PileTable.APatchWithOneRingStandsForTheWholeModel`): a
+5 x 5 x 7 model of 1 m bricks, the pile off the centre of its brick column, 3 m long with a free tip.
+The pile on the model's coarse bricks through a table measured on a patch only, head sideways /
+rocking / settlement over the same pile on the whole model refined: rigid tie 0.45 / 0.32 / 0.52; the
+table from the pile's own 3 bricks 0.85 / 0.93 / 0.96; with one ring (36 bricks) 0.997 / 1.000 / 0.978;
+with two rings (125 bricks) 1.000 / 1.000 / 0.996. The study's numbers (one ring within 1 %, the own
+bricks alone 12 to 15 % stiff in the head) reproduced by the C++; the settlement with one ring is 2 %
+short. One ring stays the default.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

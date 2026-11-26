@@ -1499,3 +1499,7 @@ no idea tested yet). No plan for the element is approved yet.
   docs/design.md ("The judge"). NEXT: what is left of step 4 (a patch cut from a larger mesh with one
   ring; pile nodes above the ground; SSPbrick as the coarse element; the study's case through the C++),
   then step 5 (the slice curves with FemoraX's PIMY).
+- The patch-against-model test is in (2026-11-26): one ring within 0.3 % (head), 2.2 % (settlement) of the
+  whole model refined. Left in step 4: pile nodes above the ground (a free length: the table over the
+  embedded nodes only), SSPbrick as the coarse element, one of the study's cases through the C++. Then
+  step 5.

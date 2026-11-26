@@ -223,6 +223,84 @@ TEST(PileTable, DISABLED_SmallBrickSizes) {
     }
 }
 
+// The patch against the whole model. A 5 x 5 x 7 model of 1 m bricks (sides and bottom held), the pile off
+// the centre of its brick column, 3 m long from the ground with a free tip. The reference: the pile on
+// the whole model refined. The method: the pile on the whole model's coarse bricks through a table
+// measured on a patch only (the pile's bricks and rings of neighbours, cut from the model).
+TEST(PileTable, APatchWithOneRingStandsForTheWholeModel) {
+  const int nx = 5, ny = 5, nz = 7;
+  std::vector<std::array<double, 3>> x;
+  for (int i = 0; i <= nx; ++i)
+    for (int j = 0; j <= ny; ++j)
+      for (int k = 0; k <= nz; ++k) x.push_back({1.0 * i, 1.0 * j, 1.0 * k});
+  std::vector<BrickNodes> bricks;
+  const auto id = [&](int i, int j, int k) { return static_cast<std::int32_t>((i * (ny + 1) + j) * (nz + 1) + k); };
+  for (int i = 0; i < nx; ++i)
+    for (int j = 0; j < ny; ++j)
+      for (int k = 0; k < nz; ++k)
+        bricks.push_back({id(i, j, k), id(i + 1, j, k), id(i + 1, j + 1, k), id(i, j + 1, k), id(i, j, k + 1), id(i + 1, j, k + 1), id(i + 1, j + 1, k + 1), id(i, j + 1, k + 1)});
+  const double R = 0.3, Es = 30.0e3, Ep = 30.0e6;
+  std::vector<Point3> pile;
+  for (int i = 0; i <= 6; ++i) pile.push_back({2.42, 2.57, 7.0 - 0.5 * i});
+  std::vector<femorax::compile::Brick8> geo(bricks.size());
+  for (std::size_t b = 0; b < geo.size(); ++b)
+    for (std::size_t a = 0; a < 8; ++a) geo[b][a] = x[static_cast<std::size_t>(bricks[b][a])];
+  auto pts = femorax::compile::pile_surface_points(pile, R, 12, 3);
+  femorax::compile::locate_surface_points(femorax::compile::BrickSearch(geo), pts);
+  const auto shadows = femorax::compile::pile_shadows(pile, R, pts, bricks);
+  femorax::compile::PatchCutOptions opt;
+  opt.h_near = 0.3;  // one small brick to the radius: enough to compare a patch with the whole model
+  opt.h_along = 0.5;
+  const double hb = femorax::compile::pile_small_brick(R, opt.h_near);
+  const auto rule = femorax::compile::PileTieRule::QuarterBrick;
+  const Eigen::Index n = 42;
+  const auto matrix = [&](const std::vector<double>& v) { return Eigen::MatrixXd(Eigen::Map<const Eigen::MatrixXd>(v.data(), n, n)); };
+  // The two flexibilities on a set of bricks; whole: the model itself (its sides and bottom held).
+  const auto measure = [&](const std::vector<std::int32_t>& patch, bool whole, Eigen::MatrixXd& fine, Eigen::MatrixXd& coarse) {
+    std::vector<BrickNodes> pb;
+    for (const auto b : patch) pb.push_back(bricks[static_cast<std::size_t>(b)]);
+    const auto sheets = femorax::compile::brick_sheets(pb);
+    auto r = femorax::compile::refine_patch(x, bricks, patch, sheets, femorax::compile::patch_cuts(x, bricks, patch, sheets, pile, R, pts, opt));
+    for (std::size_t q = 0; q < r.x.size(); ++q) {
+      const bool model_side = r.x[q][0] < 1e-9 || r.x[q][0] > nx - 1e-9 || r.x[q][1] < 1e-9 || r.x[q][1] > ny - 1e-9 || r.x[q][2] < 1e-9;
+      if (whole) {
+        EXPECT_EQ(r.on_cut[q], 0);
+      }
+      if (model_side) r.on_cut[q] = 1;
+    }
+    const std::vector<double> E(patch.size(), Es), nu(patch.size(), 0.3);
+    fine = matrix(femorax::compile::pile_fine_flexibility(r, E, nu, pile, R, hb, rule));
+    coarse = matrix(femorax::compile::pile_coarse_flexibility(x, bricks, patch, E, nu, femorax::compile::held_mesh_nodes(r), shadows, pile.size()));
+  };
+  std::vector<std::int32_t> all(bricks.size());
+  for (std::size_t b = 0; b < all.size(); ++b) all[b] = static_cast<std::int32_t>(b);
+  Eigen::MatrixXd fine_model, coarse_model;
+  measure(all, true, fine_model, coarse_model);
+  const Eigen::MatrixXd Kb = beam_stiffness(pile, Ep * M_PI * R * R, Ep * M_PI * R * R * R * R / 4.0, Ep / 2.4 * M_PI * R * R * R * R / 2.0);
+  const Eigen::MatrixXd truth = (Kb + fine_model.inverse()).inverse();
+  const Eigen::MatrixXd glue = (Kb + (coarse_model + 1e-9 * fine_model.diagonal().maxCoeff() * Eigen::MatrixXd::Identity(n, n)).inverse()).inverse();
+  std::vector<std::int32_t> seed;
+  for (const auto& p : pts) seed.push_back(p.brick);
+  double head[3] = {}, down[3] = {}, rock[3] = {};
+  std::size_t size[3] = {};
+  for (int rings = 0; rings < 3; ++rings) {
+    const auto patch = femorax::compile::patch_bricks(bricks, seed, rings);
+    size[rings] = patch.size();
+    Eigen::MatrixXd fine, coarse;
+    measure(patch, false, fine, coarse);
+    const Eigen::MatrixXd G = (Kb + (coarse_model + (fine - coarse)).inverse()).inverse();  // the model's coarse bricks and the patch's table
+    head[rings] = G(0, 0) / truth(0, 0);
+    rock[rings] = G(4, 4) / truth(4, 4);
+    down[rings] = G(2, 2) / truth(2, 2);
+  }
+  std::printf("[pile table] the pile on the model's coarse bricks, head sideways / rocking / settlement over the refined model's: rigid tie %.3f / %.3f / %.3f; table from the pile's own %zu bricks %.3f / %.3f / %.3f; one ring (%zu bricks) %.3f / %.3f / %.3f; two rings (%zu) %.3f / %.3f / %.3f\n",
+              glue(0, 0) / truth(0, 0), glue(4, 4) / truth(4, 4), glue(2, 2) / truth(2, 2), size[0], head[0], rock[0], down[0], size[1], head[1], rock[1], down[1], size[2], head[2], rock[2], down[2]);
+  EXPECT_EQ(size[1], 36u);  // 3 x 3 columns, the pile's three layers and one below its tip
+  for (const double v : {head[1], rock[1], down[1]}) EXPECT_NEAR(v, 1.0, 0.03);
+  for (const double v : {head[2], rock[2], down[2]}) EXPECT_NEAR(v, 1.0, 0.015);
+  EXPECT_LT(glue(0, 0) / truth(0, 0), 0.8);
+}
+
 // The judge: the same pile made of solid elements on a mesh fitted to its circle (a square core, a ring
 // to the circle, rings out to the box; the bricks inside the circle above the tip have the pile's
 // material), its head section held rigid: the 6 x 6 flexibility of the head. Box 3 x 3 x 5, sides and
