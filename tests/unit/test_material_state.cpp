@@ -170,7 +170,10 @@ struct Reference {
       for (std::int32_t e = 0; e < b.count; ++e) {
         double fe[24];
         registry::for_each_pair([&]<class E, class M>(int index) {
-          if (index == b.pair) element<typename E::template Element<typename M::Material>>(bi, b, e, u, v, stage, fe);
+          using Elem = typename E::template Element<typename M::Material>;
+          if constexpr (Elem::NDOF <= 24) {  // the solids this test runs; larger elements are never its batches
+            if (index == b.pair) element<Elem>(bi, b, e, u, v, stage, fe);
+          }
         });
         for (int k = 0; k < 24; ++k) {
           const auto q = b.eq[k * P + e];

@@ -16,6 +16,7 @@
 
 #include <array>
 #include <cstdint>
+#include <set>
 #include <vector>
 
 #include "compile/pile_interface.hpp"
@@ -50,10 +51,12 @@ struct PatchRefinement {
                                           // (where the patch is held); the mesh's own boundary is 0
 };
 // mesh_x, mesh_bricks: the whole mesh; patch: sorted brick indices; sheets: brick_sheets of the patch's
-// bricks in the order of `patch`.
+// bricks in the order of `patch`; held_faces: faces (their four node ids, sorted) to hold too, as the
+// model's fixed faces.
 PatchRefinement refine_patch(const std::vector<std::array<double, 3>>& mesh_x, const std::vector<BrickNodes>& mesh_bricks,
                              const std::vector<std::int32_t>& patch, const BrickSheets& sheets,
-                             const std::vector<std::vector<double>>& cuts);
+                             const std::vector<std::vector<double>>& cuts,
+                             const std::set<std::array<std::int32_t, 4>>* held_faces = nullptr);
 
 // The cuts of every sheet of a pile's patch: small bricks of h_near across the pile where it crosses a
 // layer (its surface points' extent in the layer, plus half a small brick), of h_along along it (h_near

@@ -29,3 +29,18 @@ struct PileOfInterface {
 std::vector<PileOfInterface> add_pile_shadows(io::Model& model);
 
 }  // namespace femorax::compile
+
+namespace femorax::compile {
+
+// Step 8b, the rest: add_pile_shadows, then each pile's spring: its patch (its bricks and one ring of
+// neighbours; the model's fixed faces held), the patch refined (small bricks of R / 2 across the pile,
+// the pile's shortest segment along it), the two flexibilities with the default tie rule, the table cut
+// to the run-time band, and one element of type PileSpring (its nodes the pile's and their shadows,
+// padded to the size class by repeating the last; its parameters the PileSpring Params as bytes) with
+// one material without data. The soil's moduli from the bricks' materials: ElasticIsotropic, or a
+// PressureIndependMultiYield's G and K (its yielding not yet: the elastic spring). Refused: a
+// PressureDependMultiYield brick in a patch, bricks of both element types in one patch, a pile with more
+// nodes than the size class (io::kPileSpringNodes).
+std::vector<PileOfInterface> add_pile_springs(io::Model& model);
+
+}  // namespace femorax::compile

@@ -1,0 +1,232 @@
+// The pile-soil interface through the solver (docs/design.md, "Embedded piles", step 8c): a model with
+// soil bricks and a pile of beam elements, its interface set up by add_pile_springs, run by run_model.
+//   - a static push on the pile's head gives the host's answer for the same pieces: the beam on the
+//     model's coarse bricks through the setup's spring table, (Kb + (Fc + K_b^-1)^-1)^-1 f, with Fc the
+//     bricks' flexibility on the shadows.
+
+#include <gtest/gtest.h>
+
+#include <Eigen/Dense>
+
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+#include "compile/pile_interface.hpp"
+#include "compile/pile_setup.hpp"
+#include "compile/pile_table.hpp"
+#include "exec/explicit_analysis.hpp"
+#include "exec/runtime.hpp"
+#include "physics/elements/pile_spring_element.hpp"
+
+namespace {
+
+namespace fs = std::filesystem;
+using femorax::io::Model;
+using femorax::compile::Point3;
+using Spring = femorax::PileSpring<femorax::io::kPileSpringNodes>;
+
+constexpr int nx = 3, ny = 3, nz = 5;
+constexpr double R = 0.3, Esoil = 30.0e3, nusoil = 0.3, Ep = 30.0e6;
+
+int sid(int i, int j, int k) { return 1 + (i * (ny + 1) + j) * (nz + 1) + k; }
+
+Model pile_model() {
+  Model m;
+  for (int i = 0; i <= nx; ++i)
+    for (int j = 0; j <= ny; ++j)
+      for (int k = 0; k <= nz; ++k) {
+        m.nodes.tags.push_back(sid(i, j, k));
+        m.nodes.ndf.push_back(3);
+        m.nodes.coords.insert(m.nodes.coords.end(), {1.0 * i, 1.0 * j, 1.0 * k});
+        if (i == 0 || i == nx || j == 0 || j == ny || k == 0)
+          for (int d = 1; d <= 3; ++d) {
+            m.fix.node.push_back(sid(i, j, k));
+            m.fix.dof.push_back(d);
+          }
+      }
+  m.materials.push_back({1, femorax::io::ElasticIsotropicData{Esoil, nusoil, 2.0}, {}});
+  const double A = M_PI * R * R, I = M_PI * R * R * R * R / 4.0;
+  m.materials.push_back({2, femorax::io::ElasticSection3dData{Ep, A, I, I, Ep / 2.4, 2.0 * I}, {}});
+  femorax::io::ElementGroup soil;
+  soil.id = "soil";
+  soil.type = femorax::io::ElementType::StdBrick;
+  soil.material = 1;
+  soil.lumped = true;
+  int tag = 1;
+  for (int i = 0; i < nx; ++i)
+    for (int j = 0; j < ny; ++j)
+      for (int k = 0; k < nz; ++k) {
+        soil.tags.push_back(tag++);
+        soil.connectivity.insert(soil.connectivity.end(), {sid(i, j, k), sid(i + 1, j, k), sid(i + 1, j + 1, k), sid(i, j + 1, k), sid(i, j, k + 1),
+                                                           sid(i + 1, j, k + 1), sid(i + 1, j + 1, k + 1), sid(i, j + 1, k + 1)});
+      }
+  m.elements.push_back(soil);
+  for (int a = 0; a <= 6; ++a) {  // from the ground surface down to z = 2, a free tip
+    m.nodes.tags.push_back(1000 + a);
+    m.nodes.ndf.push_back(6);
+    m.nodes.coords.insert(m.nodes.coords.end(), {1.45, 1.55, 5.0 - 0.5 * a});
+  }
+  femorax::io::ElementGroup beam;
+  beam.id = "pile";
+  beam.type = femorax::io::ElementType::DispBeamColumn;
+  beam.material = 2;
+  beam.beam.vecxz = {1.0, 0.0, 0.0};
+  beam.beam.points = 3;
+  femorax::io::PileInterface face;
+  face.radius = R;
+  for (int s = 0; s < 6; ++s) {
+    beam.tags.push_back(500 + s);
+    beam.connectivity.insert(beam.connectivity.end(), {1000 + s, 1001 + s});
+    face.elements.push_back(500 + s);
+  }
+  m.elements.push_back(beam);
+  m.pile_interfaces.push_back(face);
+  return m;
+}
+
+// The pile's Euler-Bernoulli stiffness in global DOFs (a dispBeamColumn of an elastic section is exact).
+Eigen::MatrixXd beam_stiffness(const std::vector<Point3>& pile) {
+  const double A = M_PI * R * R, I = M_PI * R * R * R * R / 4.0, EA = Ep * A, EI = Ep * I, GJ = Ep / 2.4 * 2.0 * I;
+  double e[3][3];
+  femorax::compile::pile_frame(pile.front(), pile.back(), e);
+  Eigen::MatrixXd Rm = Eigen::MatrixXd::Zero(12, 12);
+  for (int blk = 0; blk < 4; ++blk)
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) Rm(3 * blk + i, 3 * blk + j) = e[i][j];
+  const auto n = static_cast<Eigen::Index>(6 * pile.size());
+  Eigen::MatrixXd K = Eigen::MatrixXd::Zero(n, n);
+  for (std::size_t sg = 0; sg + 1 < pile.size(); ++sg) {
+    const double h = std::abs(pile[sg + 1][2] - pile[sg][2]);
+    Eigen::MatrixXd k = Eigen::MatrixXd::Zero(12, 12);
+    k(0, 0) = k(6, 6) = EA / h;
+    k(0, 6) = k(6, 0) = -EA / h;
+    k(3, 3) = k(9, 9) = GJ / h;
+    k(3, 9) = k(9, 3) = -GJ / h;
+    const double b[4][4] = {{12, 6 * h, -12, 6 * h}, {6 * h, 4 * h * h, -6 * h, 2 * h * h}, {-12, -6 * h, 12, -6 * h}, {6 * h, 2 * h * h, -6 * h, 4 * h * h}};
+    const int iv[4] = {1, 5, 7, 11}, iw[4] = {2, 4, 8, 10};
+    const double sw[4] = {1.0, -1.0, 1.0, -1.0};
+    for (int i = 0; i < 4; ++i)
+      for (int j = 0; j < 4; ++j) {
+        k(iv[i], iv[j]) += EI / (h * h * h) * b[i][j];
+        k(iw[i], iw[j]) += EI / (h * h * h) * sw[i] * sw[j] * b[i][j];
+      }
+    K.block(static_cast<Eigen::Index>(6 * sg), static_cast<Eigen::Index>(6 * sg), 12, 12) += Rm.transpose() * k * Rm;
+  }
+  return K;
+}
+
+TEST(PileRun, AStaticPushOnThePilesHeadGivesTheHostsAnswer) {
+  Model m = pile_model();
+  const Model plain = m;  // before the setup: for the host's coarse flexibility
+  const auto piles = femorax::compile::add_pile_springs(m);
+  ASSERT_EQ(piles.size(), 1u);
+  const auto& pile = piles[0];
+  const auto n = static_cast<Eigen::Index>(6 * pile.nodes.size());
+  // The spring's table as the setup made it.
+  const auto& g = m.elements.back();
+  ASSERT_EQ(g.type, femorax::io::ElementType::PileSpring);
+  Spring::Params sp;
+  ASSERT_EQ(g.element_params.size(), sizeof(sp));
+  std::memcpy(&sp, g.element_params.data(), sizeof(sp));
+  ASSERT_EQ(sp.n, 7);
+  Eigen::MatrixXd Kt(n, n);
+  std::vector<double> d(static_cast<std::size_t>(n)), w(static_cast<std::size_t>(Spring::NDOF)), col(static_cast<std::size_t>(n));
+  for (Eigen::Index j = 0; j < n; ++j) {
+    std::fill(d.begin(), d.end(), 0.0);
+    d[static_cast<std::size_t>(j)] = 1.0;
+    Spring::apply_table(sp, d.data(), w.data(), col.data());
+    for (Eigen::Index i = 0; i < n; ++i) Kt(i, j) = col[static_cast<std::size_t>(i)];
+  }
+  // The model's bricks' flexibility on the shadows (every brick, the fixed nodes held).
+  std::vector<std::array<double, 3>> x;
+  for (std::size_t i = 0; i < plain.nodes.tags.size(); ++i) x.push_back({plain.nodes.coords[3 * i], plain.nodes.coords[3 * i + 1], plain.nodes.coords[3 * i + 2]});
+  std::vector<femorax::compile::BrickNodes> bricks;
+  std::vector<femorax::compile::Brick8> geo;
+  const auto& soil = plain.elements[0];
+  for (std::size_t e = 0; e < soil.tags.size(); ++e) {
+    femorax::compile::BrickNodes b{};
+    femorax::compile::Brick8 bx{};
+    for (std::size_t a = 0; a < 8; ++a) {
+      b[a] = soil.connectivity[8 * e + a] - 1;  // node tags 1.. are indices 0..
+      bx[a] = x[static_cast<std::size_t>(b[a])];
+    }
+    bricks.push_back(b);
+    geo.push_back(bx);
+  }
+  auto pts = femorax::compile::pile_surface_points(pile.x, R, 12, 3);
+  femorax::compile::locate_surface_points(femorax::compile::BrickSearch(geo), pts);
+  std::vector<std::int32_t> all(bricks.size()), held;
+  for (std::size_t b = 0; b < all.size(); ++b) all[b] = static_cast<std::int32_t>(b);
+  for (std::size_t r = 0; r < plain.fix.node.size(); r += 3) held.push_back(plain.fix.node[r] - 1);
+  const std::vector<double> E(bricks.size(), Esoil), nu(bricks.size(), nusoil);
+  const auto fc = femorax::compile::pile_coarse_flexibility(x, bricks, all, E, nu, held, femorax::compile::pile_shadows(pile.x, R, pts, bricks),
+                                                            pile.nodes.size());
+  const Eigen::MatrixXd Fc = Eigen::Map<const Eigen::MatrixXd>(fc.data(), n, n);
+  const Eigen::MatrixXd Kb = beam_stiffness(pile.x);
+  const double H = 10.0;
+  Eigen::VectorXd f = Eigen::VectorXd::Zero(n);
+  f(0) = H;
+  const Eigen::VectorXd host = (Kb + (Fc + Kt.inverse()).inverse()).ldlt().solve(f);
+
+  // The run: one LoadControl step with the head force.
+  m.simple_series.push_back({5, true, 1.0, {}});
+  femorax::io::PlainPattern pl;
+  pl.tag = 9;
+  pl.series = 5;
+  pl.node = {1000};
+  pl.dof = {1};
+  pl.value = {H};
+  m.plain_patterns.push_back(pl);
+  const fs::path dir = fs::temp_directory_path() / ("femorax_test_pile_run_" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  femorax::io::NodeRecorder nr;
+  nr.file = (dir / "head.txt").string();
+  nr.response = femorax::io::NodeResponse::Disp;
+  nr.time = true;
+  nr.precision = 17;
+  nr.nodes = {1000};
+  nr.dofs = {1, 2, 3, 4, 5, 6};
+  m.recorders.push_back({"d", nr, {}});
+  m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
+  m.process.push_back({"1", "", femorax::io::PatternStep{9}});
+  femorax::io::AnalysisStep st;
+  st.name = "push";
+  st.type = femorax::io::AnalysisType::Static;
+  st.num_steps = 1;
+  st.integrator = femorax::io::Integrator::LoadControl;
+  st.load_increment = 1.0;
+  st.algorithm = femorax::io::Algorithm::Newton;
+  st.numberer = "Plain";
+  st.system = "BandGeneral";
+  st.test_type = femorax::io::TestType::NormDispIncr;
+  st.test_tol = 1e-14;
+  st.test_max_iter = 10;
+  st.solver_max_iterations = 20000;  // a static stage with Jacobi: the small-model direct solver's case
+  m.process.push_back({"2", "", st});
+  femorax::exec::RunOptions o;
+  o.verbose = false;
+  femorax::exec::run_model(m, o);
+  std::ifstream in(nr.file);
+  std::vector<double> row;
+  for (std::string line; std::getline(in, line);) {
+    std::istringstream ss(line);
+    std::vector<double> r;
+    for (double v; ss >> v;) r.push_back(v);
+    if (!r.empty()) row = r;
+  }
+  ASSERT_EQ(row.size(), 7u);
+  std::printf("[pile run] head sideways: run %.6e, host %.6e (%.3e); rotation run %.6e host %.6e\n", row[1], host(0),
+              std::abs(row[1] - host(0)) / std::abs(host(0)), row[5], host(4));
+  EXPECT_NEAR(row[1], host(0), 1e-8 * std::abs(host(0)));
+  EXPECT_NEAR(row[5], host(4), 1e-8 * std::abs(host(4)) + 1e-14);
+}
+
+}  // namespace

@@ -17,6 +17,7 @@
 #include "physics/explicit_stability.hpp"
 #include "physics/interfaces/pile_spring.hpp"
 #include "physics/macros.hpp"
+#include "physics/materials/no_material.hpp"
 #include "physics/operators/element_operator.hpp"
 
 namespace femorax {
@@ -33,6 +34,7 @@ constexpr std::array<int, N> all_six() {
 template <int NN>
 struct PileSpringElement {
   using Spring = PileSpring<NN>;
+  using Material = NoMaterial;
   static constexpr int NDM = 3, NNODE = 2 * NN, NEXTRA = 0, NGP = 1, NDOF = 12 * NN, HALF = 6 * NN;
   static constexpr std::array<int, NNODE> NODE_NDF = detail::all_six<static_cast<std::size_t>(NNODE)>();
   static constexpr int POINT_STATE = Spring::NSTATE;

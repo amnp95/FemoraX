@@ -1593,3 +1593,7 @@ no idea tested yet). No plan for the element is approved yet.
   from its G and K), the chains from slices for PIMY bricks (refuse PDMY), the neighbour factor over
   the interface's piles; then the spring element (a new element type in memory, with its Params held
   per pile) and 8c.
+- Step 8b done, 8c first part (2026-11-27, gg node): the spring element in the registry and the setup
+  `add_pile_springs`; a static push through `run_model` equals the host's answer to 6e-14
+  (`tests/unit/test_pile_run.cpp`). NEXT: 8d (an explicit run: the stable step with the spring, against
+  a host recurrence or a long-time static limit), the sliders in the setup, 8e, then 8f on a gh node.

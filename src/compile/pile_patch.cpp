@@ -140,7 +140,8 @@ std::array<std::int32_t, 4> face_key(const BrickNodes& b, int f) {
 
 PatchRefinement refine_patch(const std::vector<std::array<double, 3>>& mesh_x, const std::vector<BrickNodes>& mesh_bricks,
                              const std::vector<std::int32_t>& patch, const BrickSheets& sheets,
-                             const std::vector<std::vector<double>>& cuts) {
+                             const std::vector<std::vector<double>>& cuts,
+                             const std::set<std::array<std::int32_t, 4>>* held_faces) {
   const std::size_t np = patch.size();
   if (sheets.sheet.size() != 3 * np || cuts.size() != static_cast<std::size_t>(sheets.count))
     throw io::ModelError("pile interface: the sheets or their cuts do not belong to this patch");
@@ -204,7 +205,7 @@ PatchRefinement refine_patch(const std::vector<std::array<double, 3>>& mesh_x, c
     bool cut[6];
     for (int f = 0; f < 6; ++f) {
       const auto it = outside.find(face_key(cb, f));
-      cut[f] = it != outside.end() && it->second > 0;
+      cut[f] = (it != outside.end() && it->second > 0) || (held_faces && held_faces->count(face_key(cb, f)) > 0);
     }
     const std::size_t n0 = t[0].size(), n1 = t[1].size(), n2 = t[2].size();
     std::vector<std::int32_t> id(n0 * n1 * n2);

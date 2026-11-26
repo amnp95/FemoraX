@@ -2859,6 +2859,29 @@ ground: the two upper shadows fixed; a branching pile, a brick in the interface 
 refused. Next: the rest of 8b (each pile's table and chains from its patch, the soil's moduli from the
 bricks' materials; the spring elements added to the model in memory), then 8c.
 
+Step 8b done and 8c, first part (2026-11-27): the spring in the solver. In memory:
+`io::ElementType::PileSpring` (2 x `io::kPileSpringNodes` = 32 nodes: the class of 16 pile nodes
+first), `io::NoMaterialData`, `ElementGroup::element_params` (the element's own parameters as bytes).
+Physics: `physics/materials/no_material.hpp` (`NoMaterial`, `MaterialKind::None`, accepted by
+`CompatiblePair`). Registry: `NoMaterialEntry` (29 material entries: one more generated kernel unit)
+and `PileSpringEntry` (its Params copied from the group's bytes). The setup,
+`compile/pile_setup.hpp`, `add_pile_springs(model)`: the shadows, then for each pile its patch (one
+ring; faces whose four nodes have their translations fixed in the model are held, an option of
+`refine_patch`), the refinement (R / 2 across, the shortest segment along), the fine flexibility with
+the default tie rule, the coarse one with the model's element, the table in the run-time band, and one
+`PileSpring` element (the pile's nodes and their shadows, padded by repeating the last) with one
+material without data; soil moduli from ElasticIsotropic or PressureIndependMultiYield (G, K: its
+yielding not yet), PressureDependMultiYield refused, mixed brick types refused, more than 16 pile
+nodes refused. Test (`PileRun.AStaticPushOnThePilesHeadGivesTheHostsAnswer`): the 0.6 m pile in a
+3 x 3 x 5 grid of 1 m bricks with fixed sides and base, a 10 kN push on the head in one LoadControl
+step through `run_model`: the head's displacement and rotation equal the host's (Kb + (Fc + K_b^-1)^-1)^-1 f
+for the same table within 6e-14. The static stage needs `solver_max_iterations` 20,000 (GMRES with
+Jacobi on a small stiff system: the small-model direct solver's case again). `test_material_state`
+instantiates every registered pair with 24-value arrays: it now skips elements with more DOFs
+(gcc's release build flagged the bounds).
+Not yet: the sliders in the setup (PressureIndependMultiYield soil: slices, chains, neighbour factors);
+explicit runs and the stable step (8d); implicit dynamics (8e); the H200 (8f); size classes 32 and 64.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

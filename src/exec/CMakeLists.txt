@@ -3,7 +3,7 @@
 # parallel (internal_force_batch.hpp; nvcc compiled them in one file for 14 minutes). The count
 # matches batch_impl::kSplitUnits.
 set(_femorax_pair_units)
-foreach(k RANGE 0 27)
+foreach(k RANGE 0 28)
   set(_unit "${CMAKE_CURRENT_BINARY_DIR}/internal_force_pairs_${k}.cpp")
   file(CONFIGURE OUTPUT "${_unit}" CONTENT
        "#include \"exec/internal_force_batch.hpp\"\nnamespace femorax::exec::batch_impl {\ntemplate void register_batches<${k}>(BatchFactory*);\n}\n")

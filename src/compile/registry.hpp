@@ -27,6 +27,8 @@
 #include "physics/elements/ssp_brick.hpp"
 #include "physics/elements/std_brick.hpp"
 #include "physics/materials/elastic_isotropic.hpp"
+#include "physics/elements/pile_spring_element.hpp"
+#include "physics/materials/no_material.hpp"
 #include "physics/materials/pressure_depend_multi_yield.hpp"
 #include "physics/materials/pressure_independ_multi_yield.hpp"
 #include "physics/sections/elastic_section_3d.hpp"
@@ -403,6 +405,14 @@ struct UniformDampedEntry {
 template <class M>
 inline constexpr bool is_damped_entry = requires { M::filters; };
 
+// No material: the pile-soil spring's partner (one entry; the spring's parameters are its group's).
+struct NoMaterialEntry {
+  using Material = NoMaterial;
+  static constexpr const char* name = "None";
+  static bool matches(const io::NDMaterial& m) { return std::holds_alternative<io::NoMaterialData>(m.data); }
+  static Material::Params params(const io::NDMaterial&) { return {}; }
+};
+
 using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSection3dEntry<32>, FiberSection3dEntry<128>, FiberSection3dEntry<256>,
                            SectionAggregatorEntry<ElasticSection3dEntry, SectionResponse::VY, SectionResponse::VZ>,
                            SectionAggregatorEntry<FiberSection3dEntry<32>, SectionResponse::VY, SectionResponse::VZ>,
@@ -418,7 +428,7 @@ using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSe
                            UniformDampedEntry<PressureIndependMultiYieldEntry<20>, 32>,
                            UniformDampedEntry<ElasticSection3dEntry, 8>, UniformDampedEntry<FiberSection3dEntry<32>, 8>,
                            UniformDampedEntry<FiberSection3dEntry<128>, 8>,
-                           UniformDampedEntry<FiberSection3dEntry<256>, 8>>;
+                           UniformDampedEntry<FiberSection3dEntry<256>, 8>, NoMaterialEntry>;
 
 // The smallest bucket that holds the material's surfaces.
 template <int NS>
@@ -459,9 +469,27 @@ struct TrussSection3dEntry {
   }
 };
 
+// The pile-soil spring (docs/design.md, "Embedded piles", step 8): one element a pile, made by the
+// compile step's setup; its parameters are the group's bytes (the setup's PileSpring Params).
+struct PileSpringEntry {
+  template <class Mat>
+  using Element = PileSpringElement<io::kPileSpringNodes>;
+  static constexpr io::ElementType type = io::ElementType::PileSpring;
+  static constexpr MaterialKind kind = MaterialKind::None;
+  static constexpr const char* name = "pileSpring";
+  template <class Mat>
+  static typename Element<Mat>::Params params(const io::ElementGroup& g, const typename Mat::Params&) {
+    typename Element<Mat>::Params p{};
+    if (g.element_params.size() != sizeof(p))
+      throw io::ModelError("pile interface: the spring parameters of group " + g.id + " have the wrong size");
+    std::memcpy(&p, g.element_params.data(), sizeof(p));
+    return p;
+  }
+};
+
 using Elements = TypeList<StdBrickEntry, SSPbrickEntry, DispBeam3dEntry<2>, DispBeam3dEntry<3>, DispBeam3dEntry<4>,
                           DispBeam3dEntry<5>, ForceBeam3dEntry<3>, ForceBeam3dEntry<4>, ForceBeam3dEntry<5>,
-                          ForceBeam3dEntry<6>, ForceBeam3dEntry<7>, TrussSection3dEntry<3>, TrussSection3dEntry<6>>;
+                          ForceBeam3dEntry<6>, ForceBeam3dEntry<7>, TrussSection3dEntry<3>, TrussSection3dEntry<6>, PileSpringEntry>;
 
 // Whether an element entry is paired with a material entry at all (an entry may narrow its
 // materials with `takes`; every other pair of matching kinds is formed).

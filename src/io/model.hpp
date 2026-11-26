@@ -130,10 +130,13 @@ struct ParallelSectionData {
   std::vector<std::shared_ptr<const NDMaterial>> sections;
 };
 
+// No material: the pile-soil spring's (its parameters are its element group's own).
+struct NoMaterialData {};
+
 struct NDMaterial {
   std::int32_t tag = 0;
   std::variant<ElasticIsotropicData, PressureDependMultiYieldData, PressureIndependMultiYieldData,
-               ElasticSection3dData, FiberSection3dData, AggregatorSectionData, ParallelSectionData>
+               ElasticSection3dData, FiberSection3dData, AggregatorSectionData, ParallelSectionData, NoMaterialData>
       data;
   Metadata meta;
 };
@@ -143,7 +146,9 @@ const char* material_type_name(const NDMaterial& m);
 bool has_material_stage(const NDMaterial& m);
 
 // ---------------------------------------------------------------------------
-enum class ElementType { StdBrick, SSPbrick, DispBeamColumn, ForceBeamColumn, TrussSection };
+enum class ElementType { StdBrick, SSPbrick, DispBeamColumn, ForceBeamColumn, TrussSection, PileSpring };
+// The pile-soil spring (docs/design.md, "Embedded piles"): made by the compile step's setup, in memory only.
+inline constexpr int kPileSpringNodes = 16;  // pile nodes of the spring element's size class
 // The beam-column elements (two 6-DOF nodes, a section and a transformation).
 inline bool is_beam(ElementType t) { return t == ElementType::DispBeamColumn || t == ElementType::ForceBeamColumn; }
 // The elements whose "material" is a section (the sections' tag space).
@@ -158,6 +163,8 @@ struct ElementGroup {
   std::int32_t material = 0;            // tag of an NDMaterial
   std::array<double, 3> body_force{};   // b1 b2 b3
   bool lumped = false;                  // stdBrick -lumped; SSPbrick always lumps
+  // The element's own parameters as bytes (the pile-soil spring's, made by the setup; in memory only).
+  std::vector<unsigned char> element_params;
   // dispBeamColumn (docs/design.md, "Beams"): its geomTransf, the number of integration
   // points, and the mass: the section's geometry times `density` (mass per volume, with the
   // rotary inertia), or `mass_per_length` when it is >= 0 (OpenSees' -mass; the rotary inertia

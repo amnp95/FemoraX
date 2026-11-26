@@ -24,6 +24,7 @@ const char* to_string(ElementType t) {
     case ElementType::DispBeamColumn: return "dispBeamColumn";
     case ElementType::ForceBeamColumn: return "forceBeamColumn";
     case ElementType::TrussSection: return "trussSection";
+    case ElementType::PileSpring: return "pileSpring";
   }
   return "?";
 }
@@ -35,6 +36,7 @@ const char* material_type_name(const NDMaterial& m) {
   if (std::holds_alternative<FiberSection3dData>(m.data)) return "FiberSection3d";
   if (std::holds_alternative<AggregatorSectionData>(m.data)) return "SectionAggregator";
   if (std::holds_alternative<ParallelSectionData>(m.data)) return "ParallelSection";
+  if (std::holds_alternative<NoMaterialData>(m.data)) return "None";
   return "PressureIndependMultiYield";
 }
 
@@ -55,6 +57,7 @@ int node_count(ElementType t) {
     case ElementType::DispBeamColumn:
     case ElementType::ForceBeamColumn:
     case ElementType::TrussSection: return 2;
+    case ElementType::PileSpring: return 2 * kPileSpringNodes;
   }
   return 0;
 }

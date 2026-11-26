@@ -1,6 +1,7 @@
 #include "compile/pile_setup.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <cmath>
 #include <map>
 #include <string>
@@ -134,6 +135,158 @@ std::vector<PileOfInterface> add_pile_shadows(io::Model& model) {
       if (!seen[n]) throw io::ModelError(name + ": its beam elements form a closed loop at node " + std::to_string(n));
   }
   return out;
+}
+
+}  // namespace femorax::compile
+
+#include <set>
+
+#include "compile/pile_patch.hpp"
+#include "compile/pile_table.hpp"
+#include "physics/elements/pile_spring_element.hpp"
+
+namespace femorax::compile {
+
+std::vector<PileOfInterface> add_pile_springs(io::Model& model) {
+  std::vector<PileOfInterface> piles = add_pile_shadows(model);
+  if (piles.empty()) return piles;
+  using Elem = PileSpringElement<io::kPileSpringNodes>;
+  // The model's nodes by index, and their tags.
+  std::unordered_map<std::int32_t, std::int32_t> index_of;
+  std::vector<std::array<double, 3>> x(model.nodes.tags.size());
+  for (std::size_t i = 0; i < model.nodes.tags.size(); ++i) {
+    index_of[model.nodes.tags[i]] = static_cast<std::int32_t>(i);
+    x[i] = {model.nodes.coords[3 * i], model.nodes.coords[3 * i + 1], model.nodes.coords[3 * i + 2]};
+  }
+  // Nodes whose three translations are fixed: their faces are held in the patch problems.
+  std::unordered_map<std::int32_t, int> fixed_count;
+  for (std::size_t r = 0; r < model.fix.node.size(); ++r)
+    if (model.fix.dof[r] >= 1 && model.fix.dof[r] <= 3) ++fixed_count[index_of.at(model.fix.node[r])];
+  std::unordered_map<std::int32_t, const io::NDMaterial*> material_at;
+  std::int32_t none_tag = 0, next_element = 0;
+  for (const auto& mt : model.materials) {
+    material_at[mt.tag] = &mt;
+    none_tag = std::max(none_tag, mt.tag);
+  }
+  ++none_tag;
+  for (const auto& g : model.elements)
+    for (const auto t : g.tags) next_element = std::max(next_element, t);
+  ++next_element;
+
+  for (std::size_t k = 0; k < piles.size(); ++k) {
+    PileOfInterface& pile = piles[k];
+    const io::PileInterface& face = model.pile_interfaces[pile.interface];
+    const std::string name = "pile interface " + std::to_string(pile.interface) + ", the pile from node " + std::to_string(pile.nodes.front());
+    const std::size_t n = pile.nodes.size();
+    if (n > static_cast<std::size_t>(io::kPileSpringNodes))
+      throw io::UnsupportedComponent("unsupported component: " + name + " has " + std::to_string(n) + " nodes, more than the " +
+                                     std::to_string(io::kPileSpringNodes) + " of the spring's size class so far");
+    // The interface's bricks (as add_pile_shadows takes them), by node index, with their soil.
+    std::vector<BrickNodes> bricks;
+    std::vector<Brick8> geo;
+    std::vector<double> E_all, nu_all;
+    std::vector<io::ElementType> type_all;
+    const auto take = [&](const io::ElementGroup& g, std::size_t e) {
+      BrickNodes b{};
+      Brick8 bx{};
+      for (std::size_t a = 0; a < 8; ++a) {
+        b[a] = index_of.at(g.connectivity[8 * e + a]);
+        bx[a] = x[static_cast<std::size_t>(b[a])];
+      }
+      const io::NDMaterial& mt = *material_at.at(g.material);
+      double E = 0.0, nu = 0.0;
+      if (const auto* el = std::get_if<io::ElasticIsotropicData>(&mt.data)) {
+        E = el->E;
+        nu = el->nu;
+      } else if (const auto* pi = std::get_if<io::PressureIndependMultiYieldData>(&mt.data)) {
+        const double G = pi->refShearModul, K = pi->refBulkModul;
+        E = 9.0 * K * G / (3.0 * K + G);
+        nu = (3.0 * K - 2.0 * G) / (2.0 * (3.0 * K + G));
+      } else {
+        E = -1.0;  // refused if the brick is in a patch
+      }
+      bricks.push_back(b);
+      geo.push_back(bx);
+      E_all.push_back(E);
+      nu_all.push_back(nu);
+      type_all.push_back(g.type);
+    };
+    const auto is_brick = [](io::ElementType t) { return t == io::ElementType::StdBrick || t == io::ElementType::SSPbrick; };
+    if (face.bricks.empty()) {
+      for (const auto& g : model.elements)
+        if (is_brick(g.type))
+          for (std::size_t e = 0; e < g.tags.size(); ++e) take(g, e);
+    } else {
+      std::unordered_map<std::int32_t, std::pair<std::size_t, std::size_t>> at;
+      for (std::size_t g = 0; g < model.elements.size(); ++g)
+        for (std::size_t e = 0; e < model.elements[g].tags.size(); ++e) at[model.elements[g].tags[e]] = {g, e};
+      for (const auto t : face.bricks) take(model.elements[at.at(t).first], at.at(t).second);
+    }
+    auto pts = pile_surface_points(pile.x, face.radius, 12, 3);
+    locate_surface_points(BrickSearch(geo), pts);
+    std::vector<std::int32_t> seed;
+    for (const auto& p : pts)
+      if (p.brick >= 0) seed.push_back(p.brick);
+    const std::vector<std::int32_t> patch = patch_bricks(bricks, seed, 1);
+    std::vector<BrickNodes> pb;
+    std::vector<double> E, nu;
+    std::set<io::ElementType> types;
+    std::set<std::array<std::int32_t, 4>> held_faces;
+    static constexpr int faces[6][4] = {{0, 3, 7, 4}, {1, 2, 6, 5}, {0, 1, 5, 4}, {3, 2, 6, 7}, {0, 1, 2, 3}, {4, 5, 6, 7}};
+    for (const auto b : patch) {
+      const auto i = static_cast<std::size_t>(b);
+      if (E_all[i] < 0.0)
+        throw io::UnsupportedComponent("unsupported component: " + name + ": a brick of its patch has a soil other than ElasticIsotropic "
+                                       "or PressureIndependMultiYield (PressureDependMultiYield around a pile is refused)");
+      pb.push_back(bricks[i]);
+      E.push_back(E_all[i]);
+      nu.push_back(nu_all[i]);
+      types.insert(type_all[i]);
+      for (const auto& f : faces) {
+        std::array<std::int32_t, 4> key{};
+        bool all = true;
+        for (std::size_t q = 0; q < 4; ++q) {
+          key[q] = bricks[i][static_cast<std::size_t>(f[q])];
+          const auto it = fixed_count.find(key[q]);
+          all = all && it != fixed_count.end() && it->second >= 3;
+        }
+        std::sort(key.begin(), key.end());
+        if (all) held_faces.insert(key);
+      }
+    }
+    if (types.size() != 1) throw io::UnsupportedComponent("unsupported component: " + name + ": its patch mixes stdBrick and SSPbrick elements");
+    const BrickSheets sheets = brick_sheets(pb);
+    PatchCutOptions opt;
+    opt.h_near = 0.5 * face.radius;
+    opt.h_along = 1e300;
+    for (std::size_t a = 0; a + 1 < n; ++a) {
+      double len = 0.0;
+      for (std::size_t q = 0; q < 3; ++q) len += (pile.x[a + 1][q] - pile.x[a][q]) * (pile.x[a + 1][q] - pile.x[a][q]);
+      opt.h_along = std::min(opt.h_along, std::sqrt(len));
+    }
+    const PatchRefinement r = refine_patch(x, bricks, patch, sheets, patch_cuts(x, bricks, patch, sheets, pile.x, face.radius, pts, opt), &held_faces);
+    const auto fine = pile_fine_flexibility(r, E, nu, pile.x, face.radius, pile_small_brick(face.radius, opt.h_near), PileTieRule::Mean, &pile.embedded);
+    const auto coarse = pile_coarse_flexibility(x, bricks, patch, E, nu, held_mesh_nodes(r), pile_shadows(pile.x, face.radius, pts, bricks), n,
+                                                *types.begin() == io::ElementType::SSPbrick ? PileSoilElement::SSPbrick : PileSoilElement::StdBrick);
+    const PileSpringTable table = pile_spring_table(fine, coarse, n, kPileBand);
+    const Elem::Params params = pile_spring_params<Elem::Spring>(table, pile.x);
+    io::ElementGroup g;
+    g.id = "pile_spring_" + std::to_string(k);
+    g.type = io::ElementType::PileSpring;
+    g.material = none_tag;
+    g.tags = {next_element++};
+    for (int half = 0; half < 2; ++half)
+      for (std::size_t a = 0; a < static_cast<std::size_t>(io::kPileSpringNodes); ++a) {
+        const auto& list = half == 0 ? pile.nodes : pile.shadows;
+        g.connectivity.push_back(list[std::min(a, n - 1)]);
+      }
+    g.element_params.resize(sizeof(Elem::Params));
+    std::memcpy(g.element_params.data(), &params, sizeof(Elem::Params));
+    model.elements.push_back(std::move(g));
+  }
+  // Last: pointers into the materials table were held above.
+  model.materials.push_back({none_tag, io::NoMaterialData{}, {}});
+  return piles;
 }
 
 }  // namespace femorax::compile
