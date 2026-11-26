@@ -257,6 +257,68 @@ TEST(PileSlice, DISABLED_TheNeighbourTableOfAClay) {
   }
 }
 
+// The slider's chain: fitted to a softening curve it gives that curve on first loading, and after
+// reversals Masing's curves, from its committed state only.
+TEST(PileSlice, TheSlidersChainFollowsItsCurveAndMasingsRules) {
+  using Chain = femorax::SliderChain<femorax::kPileSliderParts>;
+  const double cD = 18.0, trib = 0.5, F0 = 2.0e-5;
+  femorax::compile::PileSoftening curve;
+  for (int i = 0; i <= 80; ++i) {
+    const double x = 0.25 * i;  // to 20 c D
+    curve.p.push_back(std::max(x, 1e-6) * cD);
+    curve.factor.push_back(1.0 + 0.05 * x * x);  // softens more and more
+  }
+  Chain::Params chain;
+  femorax::compile::pile_slider_chain(curve, cD, trib, F0, 1.0, chain);
+  const auto backbone = [&](double f) {  // the curve's stretch beyond the spring's, at its thresholds exactly
+    const double x = f / (cD * trib);
+    return 0.05 * x * x * F0 * f;
+  };
+  const double xk[] = {0.5, 1.0, 2.0, 4.0, 6.0, 10.0, 15.0};
+  std::vector<double> zero(Chain::NSTATE, 0.0), a(Chain::NSTATE), b(Chain::NSTATE), c(Chain::NSTATE);
+  double stretch, compliance;
+  for (const double x : xk) {
+    const double f = x * cD * trib;
+    Chain::update(chain, {zero.data(), 1}, {a.data(), 1}, f, stretch, compliance);
+    EXPECT_NEAR(stretch, backbone(f), 1e-12 * backbone(f)) << x;
+    Chain::update(chain, {zero.data(), 1}, {b.data(), 1}, -f, stretch, compliance);
+    EXPECT_NEAR(stretch, -backbone(f), 1e-12 * backbone(f)) << x;
+  }
+  for (const double z : zero) EXPECT_EQ(z, 0.0);  // the committed state is not touched
+  // Loaded to 10 c D, committed there, then unloaded and reversed: the stretch at f is
+  // h(fa) - 2 h((fa - f) / 2) (Masing), and h(fa) again when reloaded to fa.
+  const double fa = 10.0 * cD * trib;
+  Chain::update(chain, {zero.data(), 1}, {a.data(), 1}, fa, stretch, compliance);
+  const double ha = stretch;
+  for (const double x : {8.0, 6.0, 2.0, -2.0, -6.0, -10.0}) {
+    const double f = x * cD * trib;
+    Chain::update(chain, {a.data(), 1}, {b.data(), 1}, f, stretch, compliance);
+    EXPECT_NEAR(stretch, ha - 2.0 * backbone(0.5 * (fa - f)), 1e-12 * ha) << x;
+  }
+  // The tangent compliance is the stretch's derivative (away from the thresholds, where it jumps).
+  for (const double x : {7.3, 3.1, -4.7, -9.2}) {
+    const double f = x * cD * trib, df = 1e-6 * fa;
+    double s0, s1, s2, c0, cc;
+    Chain::update(chain, {a.data(), 1}, {c.data(), 1}, f, s0, c0);
+    Chain::update(chain, {a.data(), 1}, {c.data(), 1}, f - df, s1, cc);
+    Chain::update(chain, {a.data(), 1}, {c.data(), 1}, f + df, s2, cc);
+    EXPECT_NEAR(c0, (s2 - s1) / (2.0 * df), 1e-8 * F0 + 1e-6 * c0) << x;
+  }
+  Chain::update(chain, {a.data(), 1}, {b.data(), 1}, -fa, stretch, compliance);
+  EXPECT_NEAR(stretch, -ha, 1e-12 * ha);  // the loop closes
+  Chain::update(chain, {b.data(), 1}, {c.data(), 1}, fa, stretch, compliance);
+  EXPECT_NEAR(stretch, ha, 1e-12 * ha);
+  // A small cycle inside a large one changes nothing after it is closed.
+  Chain::update(chain, {a.data(), 1}, {b.data(), 1}, 0.6 * fa, stretch, compliance);
+  Chain::update(chain, {b.data(), 1}, {c.data(), 1}, fa, stretch, compliance);
+  EXPECT_NEAR(stretch, ha, 1e-12 * ha);
+  // A neighbour's factor adds to the first-loading stretch.
+  Chain::Params softer;
+  femorax::compile::pile_slider_chain(curve, cD, trib, F0, 1.2, softer);
+  Chain::update(softer, {zero.data(), 1}, {b.data(), 1}, fa, stretch, compliance);
+  EXPECT_NEAR(stretch, (1.2 * (1.0 + 0.05 * 100.0) - 1.0) * F0 * fa, 1e-12 * ha * 10);
+}
+
 // The soil law itself in the slice's conditions: one brick in simple shear, plane strain. With no
 // friction angle the octahedral strength is 2 sqrt(2) / 3 of the cohesion, so the largest shear stress
 // is 2 / sqrt(3) of it (1.155 c): the strength the slice's limit load is to be compared with.

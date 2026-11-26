@@ -2736,6 +2736,21 @@ missing flexibility at high loads; noted, not modelled. Not yet: the warning for
 interfaces closer than 4 to 6 diameters (with the reader, step 9); the table per soil computed at
 setup and reused (step 11); the limit-load caveat of step 5 applies to these slices too.
 
+Step 7, first part (2026-11-26): the slider's chain. Physics: `physics/interfaces/slider_chain.hpp`,
+`SliderChain<NP>` (NP parts in series, each a spring of compliance c_j beside a friction block of
+threshold lam_j; state: the parts' stretches; `update(params, committed, trial, force, stretch,
+compliance)`), FemoraX's own, no OpenSees counterpart. The fit (host):
+`pile_slider_chain(curve, cohesion x diameter, tributary length, missing flexibility, neighbour factor,
+chain)`: 14 parts joining at 0, 0.25, 0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 15 c D, their compliances the
+increases of the slope of (factor - 1) F0 x force. Test: on first loading the chain's stretch is the
+curve's at its thresholds (1e-12), in both directions; after a reversal Masing's curve
+h(fa) - 2 h((fa - f) / 2); the loop closes; a small cycle inside a large one leaves no trace once
+closed; the tangent compliance is the stretch's derivative; the committed state is not touched; a
+neighbour factor scales the first-loading stretch. One slider per pile node and lateral direction,
+the two directions independent (a first version: a load at 45 degrees yields each direction alone;
+"two lateral directions at once" stays on the list). Next: the pile's run-time form (the banded
+table, the Newton on the sliders' stretches: step 0) as physics with fixed sizes, then the kernels.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

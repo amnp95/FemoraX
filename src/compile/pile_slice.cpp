@@ -296,6 +296,34 @@ PileNeighbourTable pile_neighbour_table(const PressureIndependMultiYieldInput& s
   return out;
 }
 
+void pile_slider_chain(const PileSoftening& curve, double cohesion_times_diameter, double tributary, double missing_flexibility,
+                       double neighbour, SliderChain<kPileSliderParts>::Params& chain) {
+  if (curve.p.size() < 2 || curve.p.size() != curve.factor.size() || !(cohesion_times_diameter > 0.0) || !(tributary > 0.0) ||
+      !(missing_flexibility > 0.0) || !(neighbour > 0.0))
+    throw io::ModelError("pile interface: a slider's chain needs a softening curve and positive sizes");
+  // Forces per length over cohesion x diameter at which parts join.
+  static constexpr double xk[kPileSliderParts + 1] = {0.0, 0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0, 19.0};
+  const auto factor_at = [&](double p) {
+    if (p <= curve.p.front()) return curve.factor.front();
+    for (std::size_t i = 1; i < curve.p.size(); ++i)
+      if (curve.p[i] >= p) return curve.factor[i - 1] + (curve.factor[i] - curve.factor[i - 1]) * (p - curve.p[i - 1]) / (curve.p[i] - curve.p[i - 1]);
+    return curve.factor.back();
+  };
+  double force[kPileSliderParts + 1], stretch[kPileSliderParts + 1];
+  for (int k = 0; k <= kPileSliderParts; ++k) {
+    const double p = xk[k] * cohesion_times_diameter;
+    force[k] = p * tributary;
+    stretch[k] = std::max(neighbour * factor_at(p) - 1.0, 0.0) * missing_flexibility * force[k];  // beyond the elastic spring
+  }
+  double before = 0.0;
+  for (int k = 0; k < kPileSliderParts; ++k) {
+    const double slope = (stretch[k + 1] - stretch[k]) / (force[k + 1] - force[k]);
+    chain.c[k] = std::max(slope - before, 0.0);
+    chain.lam[k] = force[k];
+    before += chain.c[k];
+  }
+}
+
 double pile_neighbour_factor(const PileNeighbourTable& t, double spacing, double force, double cos2) {
   const std::size_t ns = t.spacing.size(), nf = t.force.size();
   if (ns == 0 || nf == 0 || t.factor.size() != ns * nf) throw io::ModelError("pile interface: an empty neighbour table");

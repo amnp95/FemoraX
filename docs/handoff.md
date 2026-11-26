@@ -1543,3 +1543,10 @@ no idea tested yet). No plan for the element is approved yet.
   spring-and-friction parts fitted to a softening curve and the run-time form of step 0 (physics:
   `src/physics`, framework-free: the banded factor products and the Newton on the sliders' stretches),
   with tests against the Python study's run-time numbers (`nldyn_coarse2.py`, `final_B5.py`).
+- Step 7, first part (2026-11-26): `src/physics/interfaces/slider_chain.hpp` (new physics folder) and
+  `pile_slider_chain` (the fit). NEXT: the pile's run-time form as physics (per pile: forces
+  lambda = K_b (gap - E g), Newton on g with (I + C S) dg = -F, S = E^T K_b E; compile-time sizes: a
+  bucket of pile nodes, the band of 2 nodes; decide dense or banded solve), a test against a dense host
+  reference with yielding and reversals; then step 8 (registry, kernels: needs a plan for how a pile
+  (many beam nodes and shadows) becomes a batch entry: propose to the user first, it is an
+  architectural change of the kernels).

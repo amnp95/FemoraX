@@ -13,6 +13,7 @@
 
 #include "compile/pile_patch.hpp"
 #include "compile/pile_table.hpp"
+#include "physics/interfaces/slider_chain.hpp"
 #include "physics/materials/pressure_independ_multi_yield.hpp"
 
 namespace femorax::compile {
@@ -56,6 +57,17 @@ struct PileSoftening {
   std::vector<double> p, factor;
 };
 PileSoftening pile_softening(const PileSlicePush& fine, const PileSlicePush& coarse);
+
+// Step 7, the fit: the chain (physics/interfaces/slider_chain.hpp) of a pile node and lateral direction
+// from a softening curve. The node's spring alone gives the stretch F0 x force (F0: the missing
+// flexibility's own term for that node and direction); the soil's yielding adds
+// (factor(p) - 1) F0 x force, p the force per length (force / tributary length). The chain's thresholds
+// are that curve's points at fixed multiples of cohesion x diameter, and each part's compliance the
+// increase of the curve's slope there (a decrease is left out: the chain can only soften). neighbour:
+// a factor on the curve (pile_neighbour_factor over the pile's neighbours), 1 for a pile alone.
+// Beyond the curve's last force its last factor is used.
+void pile_slider_chain(const PileSoftening& curve, double cohesion_times_diameter, double tributary, double missing_flexibility,
+                       double neighbour, SliderChain<kPileSliderParts>::Params& chain);
 
 // Step 6: a neighbour in line with the load softens a pile further once the soil yields. The elastic
 // part of that is carried by the model's own bricks; what is tabulated is the rest: two sections a
