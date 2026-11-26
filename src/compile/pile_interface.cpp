@@ -190,4 +190,81 @@ void locate_surface_points(const BrickSearch& search, std::vector<PileSurfacePoi
   for (auto& p : points) p.brick = search.locate(p.x, p.xi, p.N);
 }
 
+std::vector<PileShadow> pile_shadows(const std::vector<Point3>& nodes, double radius,
+                                     const std::vector<PileSurfacePoint>& points,
+                                     const std::vector<std::array<std::int32_t, 8>>& brick_nodes,
+                                     std::vector<std::int32_t>* left_out) {
+  const std::size_t nn = nodes.size(), nseg = nn - 1;
+  double e[3][3];
+  pile_frame(nodes.front(), nodes.back(), e);
+  // A segment is embedded when all its points are in a brick.
+  std::vector<int> count(nseg, 0), found(nseg, 0);
+  for (const auto& p : points) {
+    const auto sg = static_cast<std::size_t>(p.segment);
+    if (sg >= nseg) throw io::ModelError("pile interface: a surface point names a segment the pile does not have");
+    ++count[sg];
+    if (p.brick >= 0) {
+      if (static_cast<std::size_t>(p.brick) >= brick_nodes.size())
+        throw io::ModelError("pile interface: a surface point names a brick that is not in the list");
+      ++found[sg];
+    }
+  }
+  std::vector<char> embedded(nseg, 0);
+  for (std::size_t sg = 0; sg < nseg; ++sg) {
+    embedded[sg] = count[sg] > 0 && found[sg] == count[sg];
+    if (!embedded[sg] && left_out) left_out->push_back(static_cast<std::int32_t>(sg));
+  }
+  // Accumulate, per node: D, and the sums of w psi N (translations) and w psi (r x .) N (rotations),
+  // keyed by brick node.
+  struct Acc {
+    double D = 0.0;
+    std::vector<std::pair<std::int32_t, std::array<double, 4>>> terms;  // brick node -> (w psi N, then its r_x, r_y, r_z multiples)
+  };
+  std::vector<Acc> acc(nn);
+  for (const auto& p : points) {
+    const auto sg = static_cast<std::size_t>(p.segment);
+    if (!embedded[sg]) continue;
+    const double N1 = 1.0 - p.s, N2 = p.s;
+    const double phi[2] = {N1, N2}, psi[2] = {2.0 * N1 - N2, 2.0 * N2 - N1};
+    for (std::size_t end = 0; end < 2; ++end) {
+      Acc& a = acc[sg + end];
+      a.D += p.weight * phi[end];
+      const double f = p.weight * psi[end];
+      for (std::size_t c = 0; c < 8; ++c)
+        a.terms.push_back({brick_nodes[static_cast<std::size_t>(p.brick)][c], {f * p.N[c], f * p.N[c] * p.r[0], f * p.N[c] * p.r[1], f * p.N[c] * p.r[2]}});
+    }
+  }
+  // omega = Jinv m, Jinv = (2 / R^2) (I - e e^T / 2), m = sum w psi (r x u) / D.
+  double Jinv[3][3];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) Jinv[i][j] = 2.0 / (radius * radius) * ((i == j ? 1.0 : 0.0) - 0.5 * e[0][i] * e[0][j]);
+  std::vector<PileShadow> out;
+  for (std::size_t n = 0; n < nn; ++n) {
+    Acc& a = acc[n];
+    if (!(a.D > 0.0)) continue;
+    std::sort(a.terms.begin(), a.terms.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+    PileShadow sh;
+    sh.node = static_cast<std::int32_t>(n);
+    for (std::size_t i = 0; i < a.terms.size();) {
+      std::array<double, 4> sum{};
+      std::size_t j = i;
+      for (; j < a.terms.size() && a.terms[j].first == a.terms[i].first; ++j)
+        for (std::size_t k = 0; k < 4; ++k) sum[k] += a.terms[j].second[k];  // merged in a fixed (sorted) order
+      const std::int32_t node = a.terms[i].first;
+      for (std::int8_t d = 0; d < 3; ++d) sh.rows[static_cast<std::size_t>(d)].push_back({node, d, sum[0] / a.D});
+      // (r x u)_i = eps_ijk r_j u_k: the multiple of u_k in component i is eps_ijk r_j; then Jinv.
+      const double rx[3] = {sum[1] / a.D, sum[2] / a.D, sum[3] / a.D};
+      const double cross[3][3] = {{0.0, -rx[2], rx[1]}, {rx[2], 0.0, -rx[0]}, {-rx[1], rx[0], 0.0}};  // cross[i][k]
+      for (std::size_t i2 = 0; i2 < 3; ++i2)
+        for (std::int8_t k = 0; k < 3; ++k) {
+          const double wgt = Jinv[i2][0] * cross[0][k] + Jinv[i2][1] * cross[1][k] + Jinv[i2][2] * cross[2][k];
+          if (wgt != 0.0) sh.rows[3 + i2].push_back({node, k, wgt});
+        }
+      i = j;
+    }
+    out.push_back(std::move(sh));
+  }
+  return out;
+}
+
 }  // namespace femorax::compile

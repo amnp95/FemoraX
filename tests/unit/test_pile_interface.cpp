@@ -169,6 +169,98 @@ TEST(PileInterface, APointOnASharedFaceGoesToTheLowerIndex) {
   EXPECT_NEAR(xi[0], 0.0, 1e-13);
 }
 
+// The shadows under a displacement field given at the bricks' nodes: U and omega of every pile node.
+template <class Map, class Field>
+void shadows_under(Map map, Field u, const std::vector<Point3>& nodes, double R,
+                   std::vector<int>& which, std::vector<std::array<double, 6>>& value) {
+  const auto bricks = grid(4, 4, 4, 2.0, {-4.0, -4.0, -8.0}, map);
+  std::vector<std::array<std::int32_t, 8>> ids(bricks.size());
+  std::vector<Point3> at;  // one id per brick corner (not merged: the same value at coinciding corners)
+  for (std::size_t b = 0; b < bricks.size(); ++b)
+    for (std::size_t a = 0; a < 8; ++a) {
+      ids[b][a] = static_cast<std::int32_t>(at.size());
+      at.push_back(bricks[b][a]);
+    }
+  auto pts = femorax::compile::pile_surface_points(nodes, R, 12, 3);
+  femorax::compile::locate_surface_points(BrickSearch(bricks), pts);
+  for (const auto& sh : femorax::compile::pile_shadows(nodes, R, pts, ids)) {
+    std::array<double, 6> v{};
+    for (std::size_t r = 0; r < 6; ++r)
+      for (const auto& t : sh.rows[r]) v[r] += t.weight * u(at[static_cast<std::size_t>(t.brick_node)])[static_cast<std::size_t>(t.dir)];
+    which.push_back(sh.node);
+    value.push_back(v);
+  }
+}
+
+TEST(PileInterface, ARigidMotionOfTheSoilGivesEveryShadowThatMotion) {
+  const Point3 a{0.013, -0.007, 0.004}, W{0.002, -0.003, 0.0015};  // translation and small rotation
+  const auto rigid = [&](const Point3& x) { return Point3{a[0] + W[1] * x[2] - W[2] * x[1], a[1] + W[2] * x[0] - W[0] * x[2], a[2] + W[0] * x[1] - W[1] * x[0]}; };
+  for (int distort = 0; distort < 2; ++distort)
+    for (const auto& nodes : {pile({0.24, -0.03, -0.4}, {0.24, -0.03, -6.9}, 13), pile({-1.9, 0.3, -0.5}, {-0.6, 1.1, -5.5}, 9)}) {
+      std::vector<int> which;
+      std::vector<std::array<double, 6>> v;
+      if (distort) shadows_under(distorted, rigid, nodes, 0.3, which, v);
+      else shadows_under(same, rigid, nodes, 0.3, which, v);
+      ASSERT_EQ(which.size(), nodes.size());
+      for (std::size_t i = 0; i < which.size(); ++i) {
+        const Point3 ex = rigid(nodes[static_cast<std::size_t>(which[i])]);
+        for (std::size_t k = 0; k < 3; ++k) {
+          EXPECT_NEAR(v[i][k], ex[k], 2e-14) << "node " << which[i];
+          EXPECT_NEAR(v[i][3 + k], W[k], 2e-14) << "node " << which[i];
+        }
+      }
+    }
+}
+
+TEST(PileInterface, AUniformStrainIsReproducedNodeByNode) {
+  // u = E x with a symmetric E: the mean displacement is E x_a at every node (a field linear along
+  // the pile), and the mean rotation is -e x (E e): the turn of the cross-section that follows a
+  // shear between the pile's axis and its transverse directions.
+  const double E[3][3] = {{1.0e-3, 4.0e-4, -3.0e-4}, {4.0e-4, -2.0e-3, 6.0e-4}, {-3.0e-4, 6.0e-4, 5.0e-4}};
+  const auto strain = [&](const Point3& x) { return Point3{E[0][0] * x[0] + E[0][1] * x[1] + E[0][2] * x[2], E[1][0] * x[0] + E[1][1] * x[1] + E[1][2] * x[2], E[2][0] * x[0] + E[2][1] * x[1] + E[2][2] * x[2]}; };
+  for (const auto& nodes : {pile({0.24, -0.03, -0.4}, {0.24, -0.03, -6.9}, 13), pile({-1.9, 0.3, -0.5}, {-0.6, 1.1, -5.5}, 9)}) {
+    std::vector<int> which;
+    std::vector<std::array<double, 6>> v;
+    shadows_under(distorted, strain, nodes, 0.3, which, v);
+    double e[3][3];
+    femorax::compile::pile_frame(nodes.front(), nodes.back(), e);
+    const Point3 Ee = strain({e[0][0], e[0][1], e[0][2]});
+    const Point3 w{-(e[0][1] * Ee[2] - e[0][2] * Ee[1]), -(e[0][2] * Ee[0] - e[0][0] * Ee[2]), -(e[0][0] * Ee[1] - e[0][1] * Ee[0])};
+    for (std::size_t i = 0; i < which.size(); ++i) {
+      const Point3 ex = strain(nodes[static_cast<std::size_t>(which[i])]);
+      for (std::size_t k = 0; k < 3; ++k) {
+        EXPECT_NEAR(v[i][k], ex[k], 1e-15) << "node " << which[i];
+        EXPECT_NEAR(v[i][3 + k], w[k], 1e-15) << "node " << which[i];
+      }
+    }
+  }
+}
+
+TEST(PileInterface, OnlyThePartInTheSoilHasShadows) {
+  const auto bricks = grid(3, 3, 3, 2.0, {-3.0, -3.0, -6.0}, same);  // the ground surface at z = 0
+  std::vector<std::array<std::int32_t, 8>> ids(bricks.size());
+  for (std::size_t b = 0; b < bricks.size(); ++b)
+    for (std::size_t a = 0; a < 8; ++a) ids[b][a] = static_cast<std::int32_t>(8 * b + a);
+  const auto nodes = pile({0.4, 0.2, 1.25}, {0.4, 0.2, -4.75}, 12);  // nodes every 0.5 m; the ground cuts the third segment
+  auto pts = femorax::compile::pile_surface_points(nodes, 0.3, 8, 2);
+  femorax::compile::locate_surface_points(BrickSearch(bricks), pts);
+  std::vector<std::int32_t> left_out;
+  const auto sh = femorax::compile::pile_shadows(nodes, 0.3, pts, ids, &left_out);
+  EXPECT_EQ(left_out, (std::vector<std::int32_t>{0, 1, 2}));  // two above the ground, one cut by it
+  ASSERT_EQ(sh.size(), 10u);                                    // nodes 3 to 12
+  EXPECT_EQ(sh.front().node, 3);
+  EXPECT_EQ(sh.back().node, 12);
+  for (const auto& s : sh)
+    for (std::size_t r = 0; r < 3; ++r) {
+      double sum = 0.0;
+      for (const auto& t : s.rows[r]) {
+        EXPECT_EQ(t.dir, static_cast<std::int8_t>(r));
+        sum += t.weight;
+      }
+      EXPECT_NEAR(sum, 1.0, 1e-13);  // a mean
+    }
+}
+
 TEST(PileInterface, BadInputIsRefused) {
   using femorax::compile::pile_surface_points;
   using femorax::io::ModelError;

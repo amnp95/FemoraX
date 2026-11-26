@@ -1433,3 +1433,9 @@ no idea tested yet). No plan for the element is approved yet.
   LinearConstraints tests and physics_purity. Next: step 2 (each pile node's shadow as weighted sums of
   soil DOFs, through the constraint machinery: hat weights along the pile, the mean displacement and the
   mean rotation over the surface).
+- Step 2 of the pile-soil interface done (2026-11-26, gg node): `pile_shadows` (the local dual mean; the
+  Python study's combined small case gives the same numbers with it: `final.py` with DUAL=1,
+  `final_B_small_dual.log`). 10 PileInterface tests. Check: vista-cpu-debug, the new tests,
+  LinearConstraints, physics_purity. Not yet wired into the DOF numbering (the shadows become virtual
+  nodes with slots when the kernels arrive, step 8). Next: step 3 (patches and their refinement into
+  small bricks), step 4 (Eigen in the compile target, the two flexibilities, the banded Cholesky table).

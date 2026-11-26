@@ -2432,6 +2432,22 @@ cylinder of vertical and inclined piles; every point found in straight and in st
 bricks, its shape functions mapping the brick's nodes back to it within 1e-12 and 1e-10; the part above
 the ground in no brick; the shared-face rule; bad input refused.
 
+Step 2 done (2026-11-26): `pile_shadows` in the same header: each pile node's shadow, the soil's mean
+displacement U and mean rotation omega over the surface near the node, as weighted sums of the
+bricks' nodal displacements: U_a = sum w psi_a u / D_a, omega_a = (2 / R^2)(I - e e^T / 2) sum w psi_a
+(r x u) / D_a, with psi_a the dual of the hat function (2 N_own - N_other in each segment) and D_a the
+hat's own integral. Chosen over the L2 projection onto the hats of the study (the inverse of a matrix
+of the whole pile, so every shadow depending on every brick along the pile): the dual has the hat's
+support (about 180 weights a node, 2 KB) and still reproduces any field linear along the pile node by
+node. The spring table is measured with whichever mean is used, so the method is unchanged: the
+study's small combined case gives the same numbers to three digits with either (elastic 1.013 / 0.980
+/ 0.981; yielding 1.041, 1.070, 1.093). A segment is embedded when all its points lie in a brick; a
+node without an embedded segment has no shadow (a free length above the ground). Tests: a rigid
+motion of the soil gives every shadow that translation and rotation (2e-14; vertical and inclined
+piles, straight and distorted bricks); a uniform strain gives U = E x_a and omega = -e x (E e) (1e-15);
+a pile standing out of the ground has shadows on its embedded nodes only, their translation weights
+summing to one. Needs at least two Gauss points along a segment.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

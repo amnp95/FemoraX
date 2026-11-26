@@ -68,4 +68,32 @@ class BrickSearch {
 
 void locate_surface_points(const BrickSearch& search, std::vector<PileSurfacePoint>& points);
 
+// Step 2: the shadow of a pile node: the soil's mean displacement and mean rotation over the pile's
+// surface near that node, each a weighted sum of the displacements of the bricks' nodes.
+//   U_a     = sum_p w_p psi_a(p) u(p) / D_a,                 D_a = sum_p w_p phi_a(p),
+//   omega_a = (2 / R^2) (I - e e^T / 2) sum_p w_p psi_a(p) r_p x u(p) / D_a      (e: the pile's axis),
+// phi_a the hat function of node a along the pile and psi_a its dual (2 N_own - N_other in each
+// segment): psi_a has the hat's support, and sum_p w psi_a phi_b = D_a for b = a and 0 otherwise, so
+// any field that varies linearly along the pile is reproduced node by node. A rigid motion of the
+// soil gives every shadow that motion exactly; no table of the whole pile is needed for it.
+// A segment counts as embedded only when every one of its points lies in a brick (the others are
+// returned in `left_out`); a node with no embedded segment has no shadow.
+struct PileShadow {
+  std::int32_t node = -1;  // index of the pile node
+  // rows 0-2: U (global x, y, z), rows 3-5: omega; terms (brick node, direction 0-2, weight)
+  struct Term {
+    std::int32_t brick_node;
+    std::int8_t dir;
+    double weight;
+  };
+  std::array<std::vector<Term>, 6> rows;
+};
+// brick_nodes[b][a]: an id of node a of brick b (the same id for a node shared by several bricks:
+// its terms are merged). The points must come from pile_surface_points with n_along >= 2 and the same
+// nodes, radius and n_around, located with locate_surface_points.
+std::vector<PileShadow> pile_shadows(const std::vector<Point3>& nodes, double radius,
+                                     const std::vector<PileSurfacePoint>& points,
+                                     const std::vector<std::array<std::int32_t, 8>>& brick_nodes,
+                                     std::vector<std::int32_t>* left_out = nullptr);
+
 }  // namespace femorax::compile
