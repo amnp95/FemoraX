@@ -384,7 +384,17 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model) {
               F0 += params.e[d + 1][i] * params.e[d + 1][j] * (fine[(6 * a + i) * nd + 6 * a + j] - coarse[(6 * a + i) * nd + 6 * a + j]);
           if (F0 > 0.0) pile_slider_chain(it->second, pi->cohesi * D, trib, F0, 1.0, params.chain[2 * a + static_cast<std::size_t>(d)]);
         }
-        params.sliders = 1;
+        // The sliders act once this soil's material stage is plastic (set_material_stage).
+        const auto mi = static_cast<int>(&mt - model.materials.data());
+        int slot = -1;
+        for (int i = 0; i < Elem::Spring::NSOILS && slot < 0; ++i)
+          if (params.slider_material[i] == mi) slot = i;
+        for (int i = 0; i < Elem::Spring::NSOILS && slot < 0; ++i)
+          if (params.slider_material[i] < 0) slot = i;
+        if (slot < 0)
+          throw io::UnsupportedComponent("unsupported component: " + name + ": its sliders follow more than " +
+                                         std::to_string(Elem::Spring::NSOILS) + " soils");
+        params.slider_material[slot] = mi;
       }
     }
     io::ElementGroup g;

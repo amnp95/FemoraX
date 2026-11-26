@@ -2901,9 +2901,13 @@ Test (`PileRun.YieldingClayAroundThePileSoftensTheHead`, the pile in the 3 x 3 x
 the head at 25 / 75 / 150 kN 0.424 / 1.535 / 4.016 mm against 0.393 / 1.178 / 2.356 mm with elastic
 soil of the same moduli; PileYield's host model (the pile at the block's centre, the beam tied to the
 refined yielding block) gave 0.39 and 3.93 mm at 25 and 150 kN. 4 s in a release build.
-Open: the sliders act from the start, also while the soil's material stage is elastic (gravity): the
-spring should stay elastic until the stage switches (the stage is a parameter of the soil material,
-not of the spring: to be passed to the spring's Params by the stage action).
+The sliders follow the soil's material stage (2026-11-27): the spring's Params name the soils its
+sliders were fitted to (`slider_material`, up to `kPileSliderSoils` = 4, the model's material
+indices), and the element's own `set_material_stage` (called by the batches' stage update for an
+element that has it) turns the sliders on while any of them is plastic. So in the elastic stage
+(gravity) the spring is elastic, as the soil is; tested: the yielding-clay model without the switch
+gives the elastic run within 1e-9. The chains start from zero stretch at the switch, whatever the
+lateral force then (normally near zero after gravity).
 
 Step 8e (2026-11-27): implicit dynamics (`PileRun.NewmarkFollowsCentralDifference`): a sudden 100 kN
 head force, alphaM 5, 0.1 s; Newmark with Newton at 1e-4 s (the spring's tangent, and with yielding

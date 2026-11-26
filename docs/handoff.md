@@ -1599,8 +1599,9 @@ no idea tested yet). No plan for the element is approved yet.
   a host recurrence or a long-time static limit), the sliders in the setup, 8e, then 8f on a gh node.
 - The full check passed on f9aea0d (2026-11-27: vista-cpu-debug 379, release 382, ubsan 376).
 - Sliders in the setup (2026-11-27): PIMY soil around a pile gets fitted chains; a yielding push through
-  run_model gives 4.02 mm at 150 kN (the fine host model 3.93). OPEN: the sliders act in the elastic
-  material stage too; the neighbour factor is not applied yet; friction angle refused.
+  run_model gives 4.02 mm at 150 kN (the fine host model 3.93). The sliders now follow the soil's
+  material stage (off while elastic). OPEN: the neighbour factor is not applied yet; friction angle refused.
 - Step 8e (2026-11-27): Newmark with Newton follows CentralDifference for the pile, elastic and yielding
   clay (time-discretization level). NEXT: 8f, the H200 run of every PileRun / PileSpring test on a gh node
   (with FEMORAX_MODULES for gcc 13.2 + cuda 12.6, see CLAUDE.md); then step 9, the schema text (ask the user).
+- The full check passed on the sliders-follow-the-stage commit (2026-11-27: vista-cpu-debug 382, release 385, ubsan 379). This node's work still owes its H200 run (8f).

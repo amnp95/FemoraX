@@ -504,6 +504,16 @@ struct TypedBatch final : InternalForce::Batch {
         upload_replay_params();
       }
       return any;
+    } else if constexpr (requires(typename Elem::Params q) { Elem::set_material_stage(q, 0, 0); }) {
+      // An element that follows a material's stage itself (the pile spring's sliders).
+      bool any = false;
+      for (auto& hp : host_params) any = Elem::set_material_stage(hp.p, material, stage) || any;
+      if (any) {
+        auto m = Kokkos::create_mirror_view(b.params);
+        for (std::size_t i = 0; i < host_params.size(); ++i) m(i) = host_params[i];
+        Kokkos::deep_copy(b.params, m);
+      }
+      return any;
     } else {
       (void)material;
       (void)stage;

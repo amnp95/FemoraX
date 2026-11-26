@@ -100,6 +100,10 @@ typename Spring::Params pile_spring_params(const PileSpringTable& table, const s
     throw std::invalid_argument("pile interface: a spring table of another size than its pile, or a pile with more nodes than the size class");
   p.n = static_cast<int>(n);
   p.sliders = 0;
+  for (int i = 0; i < Spring::NSOILS; ++i) {
+    p.slider_material[i] = -1;
+    p.slider_stage[i] = 0;
+  }
   pile_frame(pile_nodes.front(), pile_nodes.back(), p.e);
   for (std::size_t i = 0; i < 6 * n; ++i) {
     const auto j0 = static_cast<std::size_t>(Spring::first_column(static_cast<int>(i)));

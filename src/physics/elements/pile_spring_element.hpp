@@ -50,6 +50,22 @@ struct PileSpringElement {
 
   using Params = typename Spring::Params;
 
+  // updateMaterialStage of the model's material `material`: the sliders follow the soils they were
+  // fitted to (Params::slider_material). Returns whether this element follows that material.
+  static bool set_material_stage(Params& p, int material, int stage) {
+    bool any = false, plastic = false;
+    for (int i = 0; i < kPileSliderSoils; ++i) {
+      if (p.slider_material[i] < 0) continue;
+      if (p.slider_material[i] == material) {
+        p.slider_stage[i] = stage;
+        any = true;
+      }
+      plastic = plastic || p.slider_stage[i] == 1;
+    }
+    if (any) p.sliders = plastic ? 1 : 0;
+    return any;
+  }
+
   FEMORAX_HD static void gap_of(const Params& p, const double* ue, double* gap) {
     for (int i = 0; i < 6 * p.n; ++i) gap[i] = ue[i] - ue[HALF + i];
   }

@@ -317,11 +317,12 @@ TEST(PileRun, AnExplicitRunSettlesAtTheStaticAnswer) {
 // runs): the setup fits the sliders to slices of that soil; a head force in six LoadControl steps to
 // 150 kN through run_model, against the same model with ElasticIsotropic soil of the same moduli. At
 // small loads both agree; at 150 kN the soil (bricks and sliders) yields and the head moves further.
+// Without the switch to the plastic stage both stay elastic: the elastic run (the sliders follow the stage).
 // For orientation: PileYield's host model (a pile at the centre of the same block) gave 3.93 mm at
 // 150 kN with a beam tied to the refined yielding block, 3.68 mm with the sliders.
 TEST(PileRun, YieldingClayAroundThePileSoftensTheHead) {
   const double G = Esoil / (2.0 * (1.0 + nusoil)), K = Esoil / (3.0 * (1.0 - 2.0 * nusoil));
-  auto setup = [&](bool yielding, const std::string& file) {
+  auto setup = [&](bool yielding, const std::string& file, bool plastic = true) {
     Model m = pile_model();
     if (yielding) {
       femorax::io::PressureIndependMultiYieldData d;
@@ -337,7 +338,8 @@ TEST(PileRun, YieldingClayAroundThePileSoftensTheHead) {
     const auto piles = femorax::compile::add_pile_springs(m);
     Spring::Params sp;
     std::memcpy(&sp, m.elements.back().element_params.data(), sizeof(sp));
-    EXPECT_EQ(sp.sliders, yielding ? 1 : 0);
+    EXPECT_EQ(sp.sliders, 0);  // on with the plastic stage
+    EXPECT_EQ(sp.slider_material[0], yielding ? 0 : -1);
     m.simple_series.push_back({5, true, 1.0, {}});
     femorax::io::PlainPattern pl;
     pl.tag = 9;
@@ -355,7 +357,7 @@ TEST(PileRun, YieldingClayAroundThePileSoftensTheHead) {
     nr.dofs = {1, 2, 3, 4, 5, 6};
     m.recorders.push_back({"d", nr, {}});
     m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
-    if (yielding) m.process.push_back({"s", "", femorax::io::UpdateMaterialStageStep{{1}, 1}});
+    if (yielding && plastic) m.process.push_back({"s", "", femorax::io::UpdateMaterialStageStep{{1}, 1}});
     m.process.push_back({"1", "", femorax::io::PatternStep{9}});
     femorax::io::AnalysisStep st;
     st.name = "push";
@@ -391,7 +393,12 @@ TEST(PileRun, YieldingClayAroundThePileSoftensTheHead) {
   const std::string fe_ = (dir / "elastic.txt").string(), fy_ = (dir / "yielding.txt").string();
   femorax::exec::run_model(setup(false, fe_), o);
   femorax::exec::run_model(setup(true, fy_), o);
-  const auto re = rows_of(fe_), ry = rows_of(fy_);
+  const std::string f0_ = (dir / "elastic_stage.txt").string();
+  femorax::exec::run_model(setup(true, f0_, false), o);
+  const auto re = rows_of(fe_), ry = rows_of(fy_), r0 = rows_of(f0_);
+  ASSERT_EQ(r0.size(), 6u);
+  // Without the switch to the plastic stage the soil and the sliders stay elastic: the elastic run.
+  for (std::size_t k = 0; k < r0.size(); ++k) EXPECT_NEAR(r0[k][1], re[k][1], 1e-9 * std::abs(re[k][1]));
   ASSERT_EQ(re.size(), 6u);
   ASSERT_EQ(ry.size(), 6u);
   for (std::size_t k = 0; k < 6; ++k)

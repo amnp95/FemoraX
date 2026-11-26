@@ -24,6 +24,8 @@ namespace femorax {
 
 inline constexpr int kPileBand = 2;  // nodes on each side that a node's spring is linked to
 
+inline constexpr int kPileSliderSoils = 4;  // soils a pile's sliders can follow
+
 template <int NN>
 struct PileSpring {
   using Chain = SliderChain<kPileSliderParts>;
@@ -31,6 +33,7 @@ struct PileSpring {
   static constexpr int NDOF = 6 * NN;
   static constexpr int LW = 6 * (kPileBand + 1);   // entries of a row of L
   static constexpr int NS = 2 * NN;                // sliders
+  static constexpr int NSOILS = kPileSliderSoils;  // soils the sliders can follow
   static constexpr int SB = 2 * kPileBand + 1;     // half band of S in sliders
   static constexpr int NSTATE = NS * Chain::NSTATE + 1;
   static constexpr int FLAG = NS * Chain::NSTATE;
@@ -38,6 +41,10 @@ struct PileSpring {
   struct Params {
     int n;                    // pile nodes used
     int sliders;              // 0: the elastic spring only
+    // The soils whose material stage switches the sliders on (the model's material indices, -1 unused):
+    // the sliders act while any of them is in its plastic stage (1), as the soil around the pile does.
+    int slider_material[kPileSliderSoils];
+    int slider_stage[kPileSliderSoils];
     double e[3][3];           // the pile's frame: e[0] its axis, e[1], e[2] the lateral axes
     double L[NDOF * LW];      // row i: columns first_column(i) .. i
     double S[NS * (2 * SB + 1)];  // row q: columns q - SB .. q + SB (setup() fills it)
