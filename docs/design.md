@@ -2460,6 +2460,19 @@ is reported as twisted (to be cut symmetrically). Tests (`test_pile_patch`): the
 valid orders and distorted, and the flips align every brick's direction within a sheet; a band of
 bricks closed with a half turn has two twisted sheets.
 
+Step 3, second part done (2026-11-26): `refine_patch` in the same header: given the cuts of every sheet
+(positions from 0 to 1 in the sheet's orientation; symmetric in a twisted sheet), each brick of the
+patch is cut into small bricks with its own shape functions, so the small bricks fill the patch
+exactly whatever its shape; nodes on shared faces are merged (by position, 1e-9 of the patch's size);
+each small brick knows its parent (its soil), each small node the mesh node at its place, and whether
+it lies on a face shared with a brick outside the patch (held in the patch problems) as against the
+mesh's own boundary (free: the ground surface). Tests: with uneven cuts, another number per sheet,
+bricks numbered in other orders and distorted: the counts of small bricks and merged nodes, each
+brick's small bricks adding up to its volume (1e-12), every small brick the right way round, the
+mesh's nodes kept bit for bit; a corner patch of a larger grid holds exactly the nodes of its three
+cut sides; bad cuts refused. Next: the choice of the cuts (fine across the piles near them, coarse
+elsewhere) and the small nodes tied to each pile.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

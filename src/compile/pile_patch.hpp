@@ -34,6 +34,25 @@ struct BrickSheets {
 };
 BrickSheets brick_sheets(const std::vector<BrickNodes>& bricks);
 
+// The refinement of a patch into small bricks. cuts[s]: where sheet s is cut, 0 = t_0 < t_1 < ... < 1 in
+// the sheet's orientation (a brick whose direction is flipped is cut at 1 - t); a twisted sheet needs
+// symmetric cuts. Every small brick lies inside one brick of the patch (its `parent`) and has the
+// parent's shape functions restricted to it, so the small bricks fill the patch exactly and nodes on
+// shared faces coincide (they are merged).
+struct PatchRefinement {
+  std::vector<std::array<double, 3>> x;   // the small nodes
+  std::vector<BrickNodes> bricks;         // the small bricks, node ids into x (stdBrick order)
+  std::vector<std::int32_t> parent;       // [small brick]: its brick, an index into `patch`
+  std::vector<std::int32_t> coarse_node;  // [small node]: the mesh node at the same place, or -1
+  std::vector<std::int8_t> on_cut;        // [small node]: 1 on a face shared with a brick outside the patch
+                                          // (where the patch is held); the mesh's own boundary is 0
+};
+// mesh_x, mesh_bricks: the whole mesh; patch: sorted brick indices; sheets: brick_sheets of the patch's
+// bricks in the order of `patch`.
+PatchRefinement refine_patch(const std::vector<std::array<double, 3>>& mesh_x, const std::vector<BrickNodes>& mesh_bricks,
+                             const std::vector<std::int32_t>& patch, const BrickSheets& sheets,
+                             const std::vector<std::vector<double>>& cuts);
+
 // The two nodes (local indices) of the four edges of local direction d, each from its - end to its + end.
 inline constexpr int kBrickEdges[3][4][2] = {{{0, 1}, {3, 2}, {4, 5}, {7, 6}},
                                             {{0, 3}, {1, 2}, {4, 7}, {5, 6}},

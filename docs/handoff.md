@@ -1446,3 +1446,10 @@ no idea tested yet). No plan for the element is approved yet.
   nodes, which small nodes are tied to which pile (the circle plus half a small brick, above the tip),
   and which lie on the faces where the patch was cut from the mesh (fixed) as against the mesh's own
   boundary (free, as the ground surface).
+- Step 3, second part, done (2026-11-26, gg node): `refine_patch` (`src/compile/pile_patch.{hpp,cpp}`), 6
+  PilePatch tests. Check: vista-cpu-debug, the PilePatch / PileInterface / LinearConstraints tests,
+  physics_purity. Next (step 3, last part): `patch_cuts` (per sheet: small bricks of R/3 to R/2 where a
+  pile crosses the layer, growing away from it; along the pile the beam's node spacing) and
+  `pile_tied_nodes` (small nodes within R + half a small brick of the axis, between head and tip); then
+  step 4 (Eigen in the compile target, the small bricks' stiffness from the stdBrick physics, the two
+  flexibilities, the banded Cholesky table, against the study's stored numbers).
