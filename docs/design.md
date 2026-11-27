@@ -2972,6 +2972,24 @@ refuse Delta >= 2 h (as now). Still to do: the yielding part (sliders), and a wa
 segment. (A 3 m pile of 20 segments seemed to take the setup more than 15 minutes; that run had the
 size-class edit's self-calling node_count, so it is not a measurement: to be timed again.)
 
+The neighbour factor and the warnings in the setup (2026-11-27). `add_pile_springs(model, options)`:
+for a pile node in yielding clay, every other pile of the same interface whose axis passes within
+6 D at that depth multiplies the node's softening curve by `pile_neighbour_factor` (spacing, force,
+cos^2 of the angle between the line to it and the slider's axis), per lateral axis, before the chain
+is fitted; the neighbour table is computed once per soil (`pile_neighbour_table` at 2, 3, 4, 6 D and
+2 to 10 c D, about 2 minutes in a release build) or given by `PileSetupOptions::neighbour_table`
+(tests). Warnings in `PileOfInterface::warnings`: piles of different interfaces closer than 6 D (they
+do not soften each other), and a node spacing above 1.5 times the soil bricks' size along the pile or
+above a quarter of the active length D (E_pile / E_soil)^(2/7) (elastic sections only). Also fixed:
+the setup looked soil materials up by tag in the shared table, where a section of the same tag
+(sections have their own tag space) could have been taken for the soil. Tests:
+`PileRun.NeighboursInLineSoftenEachOthersSliders` (two piles 3 D apart in x, a synthetic table: the
+chains along x twice as compliant with both piles in one interface, those along y unchanged; two
+interfaces: no factor and the warning), `PileRun.ANodeSpacingOutsideTheRuleIsWarned`. Not yet: a run
+of a pile group with the real table against a fine yielding model (step 10); the warnings printed by
+the run (they are returned; there is no caller in the run yet, since the reader has no interface:
+step 9).
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

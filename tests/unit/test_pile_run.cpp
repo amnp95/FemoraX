@@ -557,4 +557,99 @@ TEST(PileRun, LongerPilesTakeTheLargerSizeClasses) {
   }
 }
 
+// Two piles of one interface 3 diameters apart in x, in yielding clay: the setup softens each pile's
+// slider along x (the line of the two piles) by the neighbour factor and leaves the slider along y as
+// it is (cos^2 = 0). The same piles in two interfaces get no factor and a warning instead. A synthetic
+// neighbour table (factor 2 up to 4 D, 1 at 6 D) keeps the test fast.
+Model two_piles(bool one_interface) {
+  Model m = pile_model();
+  const double G = Esoil / (2.0 * (1.0 + nusoil)), K = Esoil / (3.0 * (1.0 - 2.0 * nusoil));
+  femorax::io::PressureIndependMultiYieldData d;
+  d.rho = 2.0;
+  d.refShearModul = G;
+  d.refBulkModul = K;
+  d.cohesi = 30.0;
+  d.peakShearStra = 0.1;
+  d.noYieldSurf = 20;
+  m.materials[0].data = d;
+  // Move the first pile to x = 0.6 and add a second at x = 2.4 (y as the first).
+  for (std::size_t i = 0; i < m.nodes.tags.size(); ++i)
+    if (m.nodes.tags[i] >= 1000) m.nodes.coords[3 * i] = 0.6;
+  auto& beam = m.elements[1];
+  femorax::io::PileInterface second;
+  second.radius = R;
+  for (int a = 0; a <= 6; ++a) {
+    m.nodes.tags.push_back(2000 + a);
+    m.nodes.ndf.push_back(6);
+    m.nodes.coords.insert(m.nodes.coords.end(), {2.4, 1.55, 5.0 - 0.5 * a});
+  }
+  for (int sg = 0; sg < 6; ++sg) {
+    beam.tags.push_back(600 + sg);
+    beam.connectivity.insert(beam.connectivity.end(), {2000 + sg, 2001 + sg});
+    (one_interface ? m.pile_interfaces[0] : second).elements.push_back(600 + sg);
+  }
+  if (!one_interface) m.pile_interfaces.push_back(second);
+  return m;
+}
+
+TEST(PileRun, NeighboursInLineSoftenEachOthersSliders) {
+  femorax::compile::PileNeighbourTable table;
+  table.spacing = {2.0, 4.0, 6.0};
+  table.force = {1.0, 30.0};
+  table.factor = {2.0, 2.0, 2.0, 2.0, 1.0, 1.0};
+  femorax::compile::PileSetupOptions opt;
+  opt.neighbour_table = &table;
+  // The total compliance of a pile node's chains along x and y, for the pile from node 1000.
+  const auto compliance = [&](bool one_interface, std::vector<std::string>& warnings) {
+    Model m = two_piles(one_interface);
+    const auto piles = femorax::compile::add_pile_springs(m, opt);
+    EXPECT_EQ(piles.size(), 2u);
+    for (const auto& p : piles)
+      for (const auto& w : p.warnings) warnings.push_back(w);
+    std::array<double, 2> c{};  // x, y, summed over the nodes
+    for (const auto& g : m.elements) {
+      if (g.type != femorax::io::ElementType::PileSpring || g.connectivity.front() != 1000) continue;
+      Spring::Params sp;
+      std::memcpy(&sp, g.element_params.data(), sizeof(sp));
+      for (int a = 0; a < sp.n; ++a)
+        for (int dd = 0; dd < 2; ++dd) {
+          const int axis = std::abs(sp.e[dd + 1][0]) > 0.5 ? 0 : 1;
+          for (const double v : sp.chain[2 * a + dd].c) c[static_cast<std::size_t>(axis)] += v;
+        }
+    }
+    return c;
+  };
+  std::vector<std::string> w_one, w_two;
+  const auto one = compliance(true, w_one), two = compliance(false, w_two);
+  std::printf("[pile run] neighbours: chain compliance along x %.4e (one interface) / %.4e (two), along y %.4e / %.4e\n", one[0], two[0], one[1],
+              two[1]);
+  EXPECT_GT(one[0], 1.5 * two[0]);
+  EXPECT_NEAR(one[1], two[1], 1e-9 * two[1]);
+  EXPECT_TRUE(w_one.empty());
+  ASSERT_FALSE(w_two.empty());
+  EXPECT_NE(w_two.front().find("do not soften each other"), std::string::npos);
+}
+
+// The node-spacing rule as a warning: the test pile (0.5 m nodes, a quarter of its active length is
+// 1.08 m) gets none; a pile 100 times softer (active length 1.16 m) gets one.
+TEST(PileRun, ANodeSpacingOutsideTheRuleIsWarned) {
+  for (const bool soft : {false, true}) {
+    Model m = pile_model();
+    auto& sec = std::get<femorax::io::ElasticSection3dData>(m.materials[1].data);
+    if (soft) {
+      sec.E /= 100.0;
+      sec.G /= 100.0;
+    }
+    const auto piles = femorax::compile::add_pile_springs(m);
+    ASSERT_EQ(piles.size(), 1u);
+    if (soft) {
+      ASSERT_EQ(piles[0].warnings.size(), 1u);
+      std::printf("[pile run] %s\n", piles[0].warnings[0].c_str());
+      EXPECT_NE(piles[0].warnings[0].find("active length"), std::string::npos);
+    } else {
+      EXPECT_TRUE(piles[0].warnings.empty());
+    }
+  }
+}
+
 }  // namespace

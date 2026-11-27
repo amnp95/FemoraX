@@ -210,9 +210,57 @@ PileSoftening softening_of(const PressureIndependMultiYieldInput& soil, double R
 
 }  // namespace
 
-std::vector<PileOfInterface> add_pile_springs(io::Model& model) {
+namespace {
+
+// The vector from x to the axis of a pile (its first to last node), perpendicular to the axis e0 of the
+// pile at x; false when x is beyond the other pile's ends along its axis.
+bool to_axis(const Point3& x, const std::vector<Point3>& other, const double e0[3], double r[3]) {
+  double u[3], len = 0.0;
+  for (int q = 0; q < 3; ++q) {
+    u[q] = other.back()[static_cast<std::size_t>(q)] - other.front()[static_cast<std::size_t>(q)];
+    len += u[q] * u[q];
+  }
+  len = std::sqrt(len);
+  if (!(len > 0.0)) return false;
+  double t = 0.0;
+  for (int q = 0; q < 3; ++q) {
+    u[q] /= len;
+    t += (x[static_cast<std::size_t>(q)] - other.front()[static_cast<std::size_t>(q)]) * u[q];
+  }
+  if (t < -1e-9 * len || t > len * (1.0 + 1e-9)) return false;
+  double along = 0.0;
+  for (int q = 0; q < 3; ++q) {
+    r[q] = other.front()[static_cast<std::size_t>(q)] + t * u[q] - x[static_cast<std::size_t>(q)];
+    along += r[q] * e0[q];
+  }
+  for (int q = 0; q < 3; ++q) r[q] -= along * e0[q];
+  return true;
+}
+
+}  // namespace
+
+std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupOptions& options) {
   std::vector<PileOfInterface> piles = add_pile_shadows(model);
   if (piles.empty()) return piles;
+  // Piles of different interfaces closer than 6 diameters: they do not see each other's yielding.
+  for (std::size_t i = 0; i < piles.size(); ++i)
+    for (std::size_t j = i + 1; j < piles.size(); ++j) {
+      if (piles[i].interface == piles[j].interface) continue;
+      const double D = 2.0 * std::max(model.pile_interfaces[piles[i].interface].radius, model.pile_interfaces[piles[j].interface].radius);
+      double e[3][3];
+      pile_frame(piles[i].x.front(), piles[i].x.back(), e);
+      double closest = 1e300;
+      for (const auto& xa : piles[i].x) {
+        double r[3];
+        if (to_axis(xa, piles[j].x, e[0], r)) closest = std::min(closest, std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]));
+      }
+      if (closest < 6.0 * D)
+        piles[i].warnings.push_back("the pile from node " + std::to_string(piles[i].nodes.front()) + " (interface " + std::to_string(piles[i].interface) +
+                                    ") is " + std::to_string(closest / D) + " diameters from the pile from node " + std::to_string(piles[j].nodes.front()) +
+                                    " of interface " + std::to_string(piles[j].interface) +
+                                    ": piles of different interfaces do not soften each other; put them in one interface");
+    }
+  std::map<std::int32_t, PileNeighbourTable> neighbour_tables;  // by soil material tag
   // The model's nodes by index, and their tags.
   std::unordered_map<std::int32_t, std::int32_t> index_of;
   std::vector<std::array<double, 3>> x(model.nodes.tags.size());
@@ -227,7 +275,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model) {
   std::unordered_map<std::int32_t, const io::NDMaterial*> material_at;
   std::int32_t none_tag = 0, next_element = 0;
   for (const auto& mt : model.materials) {
-    material_at[mt.tag] = &mt;
+    if (!io::is_section(mt)) material_at[mt.tag] = &mt;  // sections have a tag space of their own
     none_tag = std::max(none_tag, mt.tag);
   }
   ++none_tag;
@@ -335,6 +383,47 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model) {
     const auto coarse = pile_coarse_flexibility(x, bricks, patch, E, nu, held_mesh_nodes(r), pile_shadows(pile.x, face.radius, pts, bricks), n,
                                                 *types.begin() == io::ElementType::SSPbrick ? PileSoilElement::SSPbrick : PileSoilElement::StdBrick);
     const PileSpringTable table = pile_spring_table(fine, coarse, n, kPileBand);
+    // The node-spacing study's rule (docs/design.md, "The node-spacing study"): a warning, not a refusal.
+    {
+      double e[3][3];
+      pile_frame(pile.x.front(), pile.x.back(), e);
+      double delta = 0.0, h = 1e300, Es = 0.0;
+      for (std::size_t a = 0; a + 1 < n; ++a) {
+        double len = 0.0;
+        for (std::size_t q = 0; q < 3; ++q) len += (pile.x[a + 1][q] - pile.x[a][q]) * (pile.x[a + 1][q] - pile.x[a][q]);
+        if (pile.embedded[a]) delta = std::max(delta, std::sqrt(len));
+      }
+      for (std::size_t i = 0; i < patch.size(); ++i) {
+        double lo = 1e300, hi = -1e300;
+        for (const auto& c : geo[static_cast<std::size_t>(patch[i])]) {
+          const double t = c[0] * e[0][0] + c[1] * e[0][1] + c[2] * e[0][2];
+          lo = std::min(lo, t);
+          hi = std::max(hi, t);
+        }
+        h = std::min(h, hi - lo);
+        Es += E[i] / static_cast<double>(patch.size());
+      }
+      const double D = 2.0 * face.radius;
+      std::string why;
+      if (delta > 1.5 * h) why = "longer than 1.5 times the soil bricks' size along the pile (" + std::to_string(h) + ")";
+      // The active length, for a pile of an elastic section.
+      for (const auto& g : model.elements) {
+        if (std::find(g.tags.begin(), g.tags.end(), face.elements.front()) == g.tags.end()) continue;
+        for (const auto& mt : model.materials)
+          if (mt.tag == g.material && io::is_section(mt))
+            if (const auto* es = std::get_if<io::ElasticSection3dData>(&mt.data)) {
+              const double Ep = es->E * std::min(es->Iz, es->Iy) / (M_PI * D * D * D * D / 64.0);
+              const double La = D * std::pow(Ep / Es, 2.0 / 7.0);
+              if (delta > 0.25 * La)
+                why += std::string(why.empty() ? "" : ", and ") + "longer than a quarter of the pile's active length D (E_pile / E_soil)^(2/7) = " +
+                       std::to_string(La);
+            }
+        break;
+      }
+      if (!why.empty())
+        pile.warnings.push_back(name + ": its node spacing " + std::to_string(delta) + " is " + why +
+                                "; the soil's reaction along it may be off by more than about 4 % (docs/design.md, the node-spacing study)");
+    }
     const auto build = [&]<int NN>() {
       using Elem = PileSpringElement<NN>;
       typename Elem::Params params = pile_spring_params<typename Elem::Spring>(table, pile.x);
@@ -385,7 +474,34 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model) {
             for (std::size_t i = 0; i < 3; ++i)
               for (std::size_t j = 0; j < 3; ++j)
                 F0 += params.e[d + 1][i] * params.e[d + 1][j] * (fine[(6 * a + i) * nd + 6 * a + j] - coarse[(6 * a + i) * nd + 6 * a + j]);
-            if (F0 > 0.0) pile_slider_chain(it->second, pi->cohesi * D, trib, F0, 1.0, params.chain[2 * a + static_cast<std::size_t>(d)]);
+            if (!(F0 > 0.0)) continue;
+            // The neighbours of this interface at this depth, each in line with this axis by cos^2.
+            PileSoftening curve = it->second;
+            if (options.neighbours) {
+              std::vector<std::pair<double, double>> near;  // spacing in diameters, cos^2
+              for (std::size_t m = 0; m < piles.size(); ++m) {
+                if (m == k || piles[m].interface != pile.interface) continue;
+                double rv[3];
+                if (!to_axis(pile.x[a], piles[m].x, params.e[0], rv)) continue;
+                const double dist = std::sqrt(rv[0] * rv[0] + rv[1] * rv[1] + rv[2] * rv[2]);
+                if (!(dist > 0.0) || dist >= 6.0 * D) continue;
+                double c = 0.0;
+                for (int q = 0; q < 3; ++q) c += rv[q] * params.e[d + 1][q];
+                near.push_back({dist / D, c * c / (dist * dist)});
+              }
+              if (!near.empty()) {
+                const PileNeighbourTable* table_n = options.neighbour_table;
+                if (!table_n) {
+                  auto tn = neighbour_tables.find(mt.tag);
+                  if (tn == neighbour_tables.end())
+                    tn = neighbour_tables.emplace(mt.tag, pile_neighbour_table(pimy_input(*pi), {2.0, 3.0, 4.0, 6.0}, {2.0, 4.0, 6.0, 8.0, 10.0})).first;
+                  table_n = &tn->second;
+                }
+                for (std::size_t i = 0; i < curve.p.size(); ++i)
+                  for (const auto& [sp, c2] : near) curve.factor[i] *= pile_neighbour_factor(*table_n, sp, curve.p[i] / (pi->cohesi * D), c2);
+              }
+            }
+            pile_slider_chain(curve, pi->cohesi * D, trib, F0, 1.0, params.chain[2 * a + static_cast<std::size_t>(d)]);
           }
           // The sliders act once this soil's material stage is plastic (set_material_stage).
           const auto mi = static_cast<int>(&mt - model.materials.data());

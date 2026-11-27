@@ -8,9 +8,11 @@
 // Host code; nothing here uses Kokkos.
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "compile/pile_interface.hpp"
+#include "compile/pile_slice.hpp"
 #include "io/model.hpp"
 
 namespace femorax::compile {
@@ -21,6 +23,7 @@ struct PileOfInterface {
   std::vector<std::int32_t> shadows;  // the virtual nodes' tags, one per pile node
   std::vector<Point3> x;              // the pile nodes' coordinates
   std::vector<char> embedded;         // [segment]: wholly in the soil
+  std::vector<std::string> warnings;  // from add_pile_springs: the node spacing, piles of other interfaces nearby
 };
 
 // Adds the virtual nodes, their weighted DOFs and the fixes to `model`; returns the piles. Refused: a
@@ -40,9 +43,21 @@ namespace femorax::compile {
 // one material without data. The soil's moduli from the bricks' materials: ElasticIsotropic, or a
 // PressureIndependMultiYield's G and K, with the sliders fitted to
 // slices of that soil (a slab of 3 x 3 of the node's brick's plan size; cohesive soils only: a friction
-// angle is refused; no neighbour factor yet). Refused: a
+// angle is refused). Piles of one interface soften each other's sliders by the neighbour factor (step 6:
+// each neighbour's in-line part, cos^2 of the angle between the line of the two piles and the slider's
+// axis). Warnings (PileOfInterface::warnings): piles of different interfaces closer than 6 diameters
+// (they do not see each other's yielding), and a node spacing outside the node-spacing study's rule
+// (docs/design.md: longer than a quarter of the pile's active length D (E_pile / E_soil)^(2/7), elastic
+// sections only, or than 1.5 times the soil bricks' size along the pile). Refused: a
 // PressureDependMultiYield brick in a patch, bricks of both element types in one patch, a pile with more
 // nodes than the size class (io::kPileSpringNodes).
-std::vector<PileOfInterface> add_pile_springs(io::Model& model);
+struct PileSetupOptions {
+  // The neighbour factor (step 6) for piles of one interface in yielding soil: on by default.
+  bool neighbours = true;
+  // A neighbour table for every soil (tests); without one it is computed once per soil
+  // (pile_neighbour_table at 2, 3, 4, 6 D and 2 to 10 c D: about 2 minutes in a release build).
+  const PileNeighbourTable* neighbour_table = nullptr;
+};
+std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupOptions& options = {});
 
 }  // namespace femorax::compile
