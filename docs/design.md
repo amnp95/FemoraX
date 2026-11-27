@@ -2918,6 +2918,21 @@ time discretization. Every Newton iteration converged at NormDispIncr 1e-12. Not
 an independent host recurrence (the static runs are: 6e-14); the explicit kernels and the implicit
 operator agree with each other.
 
+**The pile's node spacing, a dimensionless rule (added to the plan with the user, 2026-11-27; before
+step 10).** The spring acts at the pile's nodes only (one table row and one slider per node, as p-y
+springs), so the node spacing Delta sets how finely the soil reaction is resolved, and the pile's
+elements set the explicit step (pile step / soil step about 0.58 (Delta / h) (Vp / c_pile)). The
+procedure does not depend on the beam's section (elastic or fiber, displacement or force beam: the
+table is the soil's alone, the tie a fixed cubic shape between rigid discs), so the rule is about
+the soil and the geometry. Candidate: Delta about 1 to 2 D, near the soil brick size h, and at least
+4 nodes over the pile's active length (Randolph 1981: about D (E_pile / E_soil)^(2/7)); evidence so far
+two points of the Python study (1 m elements of a 0.6 m pile in 1 m bricks: head 1.02, moment 1.00;
+2 m: 0.96, 1.08). The study, in FemoraX against fine models: Delta / D = 0.5, 1, 1.5, 2, 3; h / D = 1
+to 4; two stiffness contrasts E_pile / E_soil; elastic and yielding clay; lateral head loads (head,
+largest moment and its depth). Then the rule in the setup: a warning naming the pile when its spacing
+is outside it. Also to test in step 10: a pile that yields itself (a fiber section in a force beam)
+against a fine model; so far every comparison had an elastic pile.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

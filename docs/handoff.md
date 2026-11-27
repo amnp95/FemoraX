@@ -1612,5 +1612,8 @@ no idea tested yet). No plan for the element is approved yet.
      picked by the group (an `accepts` hook as the beams' point counts), io's node count per class.
   3. The neighbour factor in the setup (all piles of an interface; per lateral axis, the in-line
      neighbours; pile_neighbour_table costs ~2 min per soil in release: compute once per soil).
+  3b. The node-spacing study (docs/design.md, "The pile's node spacing"): Delta / D 0.5-3, h / D 1-4,
+     two stiffness contrasts, elastic and yielding clay, against fine models; then a warning in the
+     setup. Also a force-beam pile with the spring (only displacement beams tested so far).
   4. Step 9: the schema text for the interface (ask the user with the exact text), reader, fixtures.
   5. Step 10: system tests against fine FemoraX models (solid piles), groups, layers, shaking.
