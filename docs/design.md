@@ -3206,10 +3206,14 @@ node one 2-vector; Newton on 2 unknowns per node instead of 1, coupled within th
 it is today's chain, so every axis-aligned result stays. It changes the spring's run-time form, so it
 waits for approval.
 
-**Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
-soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
-beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two
-lateral directions at once, pressure-dependent and degrading soils, gaps: later.
+**Known weak spots (from the tests, updated 2026-11-27):** heavy yielding near the soil's limit load (the
+slices' limit load is about 14 % high: 5-13 % stiff in the head at the largest loads, more in a soft
+layer); loads at an angle to the sliders' axes (4-10 % stiff at 45 degrees: the resultant slider is
+proposed); piles near a fixed boundary and pile pairs under shaking (6-25 % high in the moment, mostly
+the coarse soil's motion near the wall); bricks narrower than the pile (8-9 % high, the rigid tie as
+good: warned); pressure-dependent and degrading soils, friction, gaps: refused or later. Shaken, in
+groups, in layers, through a cycle and in distorted bricks the spring stays within 0.2-14 % in the
+moments where the rigid tie is 1.4-3.8 times too high.
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
