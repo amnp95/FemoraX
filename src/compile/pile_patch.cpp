@@ -456,7 +456,7 @@ double pile_small_brick(double radius, double h_near) {
 
 std::vector<PileTiedNode> pile_tied_nodes(const std::vector<std::array<double, 3>>& x,
                                           const std::vector<Point3>& pile_nodes, double radius, double margin,
-                                          const std::vector<char>* embedded_segments) {
+                                          const std::vector<char>* embedded_segments, double end_tolerance) {
   if (pile_nodes.size() < 2 || !(radius > 0.0) || !(margin >= 0.0))
     throw io::ModelError("pile interface: a pile needs two nodes or more and a positive radius");
   double e[3][3];
@@ -467,7 +467,7 @@ std::vector<PileTiedNode> pile_tied_nodes(const std::vector<std::array<double, 3
     at[n] = (pile_nodes[n][0] - a[0]) * e[0][0] + (pile_nodes[n][1] - a[1]) * e[0][1] + (pile_nodes[n][2] - a[2]) * e[0][2];
   for (std::size_t n = 0; n + 1 < at.size(); ++n)
     if (!(at[n + 1] > at[n])) throw io::ModelError("pile interface: the nodes of a pile must follow each other along its axis");
-  const double tol = 1e-9 * at.back();
+  const double tol = std::max(1e-9 * at.back(), end_tolerance);
   std::vector<PileTiedNode> out;
   for (std::size_t i = 0; i < x.size(); ++i) {
     const double d[3] = {x[i][0] - a[0], x[i][1] - a[1], x[i][2] - a[2]};

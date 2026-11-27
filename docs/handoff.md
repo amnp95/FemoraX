@@ -1664,3 +1664,9 @@ no idea tested yet). No plan for the element is approved yet.
   profile the run itself next time.
 - 2026-11-27, last: 20 m and 30 m piles (`PileShake.DISABLED_A20mPile`, `DISABLED_A30mPile`): the same excess as the 6 m pile
   (spring 1.07 / 1.11-1.13 in head / moment elastic, 1.10 / 1.11 yielding); it does not grow with the length.
+- 2026-11-27, night 2 (gg node): the profile suite (`tests/unit/test_pile_profiles.cpp`, docs/design.md "The connections
+  along the pile"): the spring is the one connection that follows the fine model's displacement, moment and shear profiles
+  (within 3 %, no zig-zag); the ties (shadow, OpenSees' mortar, rigid) zig-zag with two pile nodes a brick, the point-by-point
+  bond locks, an interface material fits one mesh only. Fixed in the setup: the tip section on distorted bricks, the
+  floor for a missing flexibility that is not positive. Open, to propose to the user: the run-time band (one brick, or the
+  whole table when floored). Not yet: shaking profiles, yielding soil profiles, the H200.

@@ -472,6 +472,10 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
     const std::vector<double>& fine = cached->second.first;
     const std::vector<double>& coarse = cached->second.second;
     const PileSpringTable table = pile_spring_table(fine, coarse, n, kPileBand);
+    if (table.floored > 0)
+      pile.warnings.push_back("pile interface " + std::to_string(pile.interface) + ", the pile from node " + std::to_string(pile.nodes.front()) + ": in " +
+                              std::to_string(table.floored) + " of its motions the soil bricks around it are already as soft as the fine soil; the spring is "
+                              "nearly a tie in those motions (seen on distorted bricks with two pile nodes a brick)");
     // The node-spacing study's rule (docs/design.md, "The node-spacing study"): a warning, not a refusal.
     {
       double e[3][3];

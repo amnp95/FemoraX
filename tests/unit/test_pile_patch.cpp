@@ -263,6 +263,25 @@ TEST(PilePatch, OnlyTheFacesCutFromTheMeshAreHeld) {
 
 // A pile with a free tip in a 3 x 3 x 6 grid of 1 m bricks (the ground surface at z = 6): the cuts, the
 // small bricks and the nodes tied to the pile, with bricks in grid order and turned.
+// The end sections: a node a little beyond the tip (as the tip's layer of small nodes lies on distorted
+// bricks) belongs to the tip section with an end tolerance, and is left out without one; a node further
+// beyond is left out either way.
+TEST(PilePatch, NodesJustBeyondTheTipBelongToTheTipSection) {
+  const std::vector<femorax::compile::Point3> pile = {{0.0, 0.0, 3.0}, {0.0, 0.0, 2.0}, {0.0, 0.0, 1.0}};
+  const std::vector<std::array<double, 3>> x = {{0.1, 0.0, 1.0}, {0.1, 0.0, 0.98}, {0.0, 0.1, 0.9}, {0.0, 0.0, 3.02}};
+  const auto without = femorax::compile::pile_tied_nodes(x, pile, 0.3, 0.0);
+  ASSERT_EQ(without.size(), 1u);
+  EXPECT_EQ(without[0].node, 0);
+  const auto with = femorax::compile::pile_tied_nodes(x, pile, 0.3, 0.0, nullptr, 0.0375);
+  ASSERT_EQ(with.size(), 3u);  // nodes 0, 1 (0.02 beyond the tip) and 3 (0.02 above the head)
+  EXPECT_EQ(with[1].node, 1);
+  EXPECT_EQ(with[1].segment, 1);
+  EXPECT_DOUBLE_EQ(with[1].s, 1.0);
+  EXPECT_EQ(with[2].node, 3);
+  EXPECT_EQ(with[2].segment, 0);
+  EXPECT_DOUBLE_EQ(with[2].s, 0.0);
+}
+
 TEST(PilePatch, TheCutsAreFineAtThePileAndCoarseAway) {
   using femorax::compile::Point3;
   const double R = 0.3;

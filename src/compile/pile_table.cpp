@@ -178,7 +178,8 @@ std::vector<double> pile_fine_flexibility(const PatchRefinement& r, const std::v
                                           const std::vector<char>* embedded_segments) {
   const auto with_margin = [&](double bricks) {
     // A node on the limit itself (the cuts put nodes at R) is inside: a small tolerance.
-    return pile_fine_flexibility(r, E, nu, pile_nodes, pile_tied_nodes(r.x, pile_nodes, radius, bricks * small_brick + 1e-9 * radius, embedded_segments));
+    return pile_fine_flexibility(r, E, nu, pile_nodes,
+                                 pile_tied_nodes(r.x, pile_nodes, radius, bricks * small_brick + 1e-9 * radius, embedded_segments, 0.25 * small_brick));
   };
   switch (rule) {
     case PileTieRule::Within: return with_margin(0.0);
@@ -217,9 +218,32 @@ PileSpringTable pile_spring_table(const std::vector<double>& fine, const std::ve
       dF(i, j) = 0.5 * (Ff(I, J) - Fc(I, J) + Ff(J, I) - Fc(J, I));
     }
   const Eigen::LLT<Eigen::MatrixXd> missing(dF);
-  if (missing.info() != Eigen::Success)
-    throw io::ModelError("pile interface: the fine patch of a pile is not softer than its coarse bricks in every motion (the small bricks are too large, or the patch too small)");
-  Eigen::MatrixXd K = missing.solve(Eigen::MatrixXd::Identity(na, na));
+  Eigen::MatrixXd K;
+  if (missing.info() == Eigen::Success) {
+    K = missing.solve(Eigen::MatrixXd::Identity(na, na));
+  } else {
+    // In some motions the coarse bricks are already as soft as the fine soil (seen on distorted bricks
+    // with two pile nodes a brick: 1 to 3 motions of 150, -1e-4 of the largest value; docs/design.md,
+    // "The connections along the pile"). Nothing is missing there: the spring is made nearly a tie in
+    // those motions, their flexibility raised to kPileFlexibilityFloor times the fine soil's smallest
+    // (the spring then at most 1 / kPileFlexibilityFloor times the soil's stiffest response at the pile),
+    // instead of refusing the pile.
+    Eigen::MatrixXd Fa(na, na);
+    for (Eigen::Index i = 0; i < na; ++i)
+      for (Eigen::Index j = 0; j < na; ++j)
+        Fa(i, j) = 0.5 * (Ff(dofs[static_cast<std::size_t>(i)], dofs[static_cast<std::size_t>(j)]) + Ff(dofs[static_cast<std::size_t>(j)], dofs[static_cast<std::size_t>(i)]));
+    const double fine_min = Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd>(Fa, Eigen::EigenvaluesOnly).eigenvalues()(0);
+    if (!(fine_min > 0.0)) throw io::ModelError("pile interface: the fine patch's flexibility of a pile is not positive definite");
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(dF);
+    const Eigen::VectorXd& ev = es.eigenvalues();
+    const double floor = kPileFlexibilityFloor * fine_min;
+    Eigen::VectorXd inv(na);
+    for (Eigen::Index i = 0; i < na; ++i) {
+      if (ev(i) < floor) ++out.floored;
+      inv(i) = 1.0 / std::max(ev(i), floor);
+    }
+    K = es.eigenvectors() * inv.asDiagonal() * es.eigenvectors().transpose();
+  }
   K = 0.5 * (K + K.transpose()).eval();
   const Eigen::LLT<Eigen::MatrixXd> llt(K);
   if (llt.info() != Eigen::Success) throw io::ModelError("pile interface: the spring table of a pile is not positive definite");

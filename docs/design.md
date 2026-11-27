@@ -3315,6 +3315,57 @@ active length (about 4.3 m) a pile follows the soil. So the spring's excess does
 pile's length: 7 % in the head and 11-13 % in the moment, with the spring model's soil 4-6 % above the
 fine model's, as for the 6 m pile. The rigid tie's moment depends on where the largest moment is (1.33
 to 1.04 elastic, 0.86-0.93 yielding).
+**The connections along the pile (2026-11-27, asked by the user: the profiles of displacement, moment
+and shear with depth, not only the peaks; `tests/unit/test_pile_profiles.cpp`, release build; logs,
+CSV profiles and plots in `/work/08189/amnp95/femorax_logs/pile_profiles_20261127/`).** Every way of
+joining the same Euler-Bernoulli pile (0.6 m, 7.2 m long, free tip; E_pile / E_soil 1000 and 100) to the
+same coarse bricks of a 7.2 x 7.2 x 9.6 m elastic box, static head loads (sideways and axial), against
+the fine model (the box refined to R / 2 bricks near the pile, pile nodes every D / 4): FemoraX's spring;
+the shadow tie (the spring infinitely stiff); OpenSees' mortar tie, exactly (each pile DOF's surface
+integral of the gap, weighted by its own surface shape, zero: EmbeddedBeamInterfaceL / P's limit);
+the rigid tie of embedded nodes; and Turello's interaction surface, every surface point tied by springs
+k per area (k R / G = 1 and 10: an interface material; 1e4: the bond enforced point by point; 8 x 10 and
+16 x 20 points per segment). Bricks of h / D = 0.5, 1, 2, 4, straight and distorted, stdBrick and
+SSPbrick, two pile positions, node spacings D / 2 and D. Head / largest moment over the fine model's, the
+worst over the cases (lateral load):
+
+| connection | h / D 1 | h / D 2 | h / D 4 | shear profile |
+|---|---|---|---|---|
+| FemoraX spring | 0.97-1.03 / 1.00-1.08 | 0.97-1.02 / 0.99-1.06 | 0.91-1.05 / 0.95-1.06 | smooth (variation 1.0) |
+| shadow tie | 0.55-0.82 / 0.59-1.35 | 0.35-0.53 / 0.63-1.13 | 0.11-0.17 / 0.26-0.53 | zig-zag (variation up to 86) |
+| OpenSees mortar, exact | 0.63-0.83 / 0.57-1.17 | 0.47-0.64 / 0.69-1.28 | 0.14-0.21 / 0.25-0.73 | zig-zag with two nodes a brick (up to 24) |
+| rigid tie | 0.69-1.20 / 0.78-1.77 | 0.46-0.72 / 0.79-1.60 | 0.12-0.18 / 0.29-0.71 | zig-zag (up to 99) |
+| points, k R / G = 1 | 1.37-1.57 / 1.17-1.39 | 1.33-1.45 / 1.15-1.37 | 0.97-1.12 / 1.07-1.34 | smooth |
+| points, k R / G = 10 | 0.75-0.88 / 0.70-0.95 | 0.64-0.75 / 0.55-0.81 | 0.29-0.37 / 0.54-0.61 | smooth |
+| points, k R / G = 1e4 | 0.37-0.63 / 0.15-0.70 | 0.18-0.39 / 0.06-0.31 | 0.09-0.15 / 0.02-0.10 | locked |
+
+What it shows. (i) The zig-zag the user saw comes from tying a pile exactly to bricks that cannot follow it:
+with two pile nodes or more in a brick the pile's forces alternate from node to node (the shadow tie, the
+mortar tie and the rigid tie alike); more surface points change nothing (8 x 10 against 16 x 20). (ii) The
+point-by-point bond locks (head 0.1-0.6): more constraints than the bricks have motions; a 100-fold stiffer
+spring cuts the gap at the points only 10-fold. (iii) An interface material in series fits one mesh only:
+k R / G = 1 is right on bricks of 4 D and 35-57 % too soft on bricks of 1-2 D; k R / G = 10 is too stiff on
+all. The flexibility the connection must add depends on the mesh, which is what the spring measures.
+(iv) The spring follows the fine model's profiles within 3 % (moments 8 %) on bricks of 1-2 D, straight or
+distorted, stdBrick or SSPbrick; axially within 4 %; on bricks of 0.5 D within 6 % (warned).
+Found and fixed on the way (both in the setup; straight meshes keep their bits):
+- *The tip section on distorted bricks.* The cut through the tip follows the bricks' shape, so its small
+  nodes lie a little beyond the tip and the tie left them out: the tip turned almost freely (rocking
+  flexibility 0.84 against 1e-3; head 5-7 times too soft once the table was accepted). Nodes within a
+  quarter of a small brick beyond the head or the tip now belong to that end's section (`pile_tied_nodes`,
+  `end_tolerance`).
+- *A missing flexibility that is not positive in every motion.* On distorted bricks with two pile nodes a
+  brick the coarse bricks are as soft as the fine soil in 1 to 9 of 150 motions (-1e-4 of the largest
+  value), and the setup refused the pile. Those motions are now floored at kPileFlexibilityFloor (0.01)
+  times the fine soil's smallest flexibility: nearly a tie there, the spring at most 100 times the soil's
+  stiffest response at the pile; `PileSpringTable::floored`, and the setup warns.
+**Open, the run-time band (to propose to the user; it changes the spring's physics).** The table's band of
+2 pile nodes is too short when several pile nodes share a brick, and with floored motions: bricks of 4 D
+with nodes every D / 2 give the head 0.97 and the settlement 0.87 with the band against 0.98 and 0.98 with
+the whole table; distorted bricks of 1 D with nodes every D / 2 (floored) 1.15-1.23 against 0.99-1.02. The
+band should reach about one brick (nodes per brick + 1) and the floored cases need the whole table.
+Larger far-field bricks in the patch cost little (growth 0.5 to 0.25: 0.965 to 0.971).
+
 **Known weak spots (from the tests, updated 2026-11-27):** heavy yielding near the soil's limit load (the
 slices' limit load is about 14 % high: 5-13 % stiff in the head at the largest loads, more in a soft
 layer); loads at an angle to the sliders' axes (fixed: the slider in the lateral plane); piles near a fixed boundary and pile pairs under shaking (6-25 % high in the moment, mostly

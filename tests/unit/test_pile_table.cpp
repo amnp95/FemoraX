@@ -226,6 +226,42 @@ TEST(PileTable, TheTableMakesTheCoarsePatchAnswerAsTheFineOne) {
 
 // How fine, and whether cubes are needed: the fine flexibility's head terms for several small-brick
 // sizes (a measurement; run with --gtest_also_run_disabled_tests).
+// When the coarse bricks are as soft as the fine soil in a few motions (distorted bricks, docs/design.md
+// "The connections along the pile"), the table floors those motions instead of refusing the pile: the
+// motions where the missing flexibility is positive keep their springs, the floored ones get a spring of
+// 1 / (kPileFlexibilityFloor x the fine soil's smallest flexibility), and the table stays positive definite.
+TEST(PileTable, AMissingFlexibilityThatIsNotPositiveIsFloored) {
+  const std::size_t nn = 2, n = 12;
+  Eigen::MatrixXd Q = Eigen::MatrixXd::Random(12, 12);
+  Q = Eigen::HouseholderQR<Eigen::MatrixXd>(Q).householderQ();
+  Eigen::VectorXd fine_ev(12), missing_ev(12);
+  for (int i = 0; i < 12; ++i) {
+    fine_ev(i) = 1e-4 * (1.0 + i);
+    missing_ev(i) = 0.5e-4 * (1.0 + i);
+  }
+  missing_ev(0) = -1e-7;  // the coarse soil softer than the fine in one motion
+  const Eigen::MatrixXd Ff = Q * fine_ev.asDiagonal() * Q.transpose(), dF = Q * missing_ev.asDiagonal() * Q.transpose(), Fc = Ff - dF;
+  std::vector<double> fine(n * n), coarse(n * n);
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = 0; j < n; ++j) {
+      fine[i * n + j] = Ff(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(j));
+      coarse[i * n + j] = Fc(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(j));
+    }
+  const auto t = femorax::compile::pile_spring_table(fine, coarse, nn, -1);
+  EXPECT_EQ(t.floored, 1);
+  const Eigen::MatrixXd K = Eigen::Map<const Eigen::Matrix<double, 12, 12, Eigen::RowMajor>>(t.K.data());
+  const Eigen::MatrixXd Kq = Q.transpose() * K * Q;  // diagonal in the same motions
+  EXPECT_NEAR(Kq(0, 0), 1.0 / (femorax::compile::kPileFlexibilityFloor * 1e-4), 1e-6 * Kq(0, 0));
+  for (int i = 1; i < 12; ++i) EXPECT_NEAR(Kq(i, i), 1.0 / missing_ev(i), 1e-8 * Kq(i, i));
+  EXPECT_GT(Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd>(K).eigenvalues()(0), 0.0);
+  // A positive missing flexibility: nothing floored, the table its inverse.
+  missing_ev(0) = 0.5e-4;
+  const Eigen::MatrixXd dF2 = Q * missing_ev.asDiagonal() * Q.transpose(), Fc2 = Ff - dF2;
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = 0; j < n; ++j) coarse[i * n + j] = Fc2(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(j));
+  EXPECT_EQ(femorax::compile::pile_spring_table(fine, coarse, nn, -1).floored, 0);
+}
+
 TEST(PileTable, DISABLED_SmallBrickSizes) {
   using femorax::compile::PileTieRule;
   const std::pair<PileTieRule, const char*> rules[] = {{PileTieRule::Within, "within R"}, {PileTieRule::QuarterBrick, "quarter brick"}, {PileTieRule::HalfBrick, "half brick"}, {PileTieRule::Mean, "mean"}};

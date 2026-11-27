@@ -85,7 +85,12 @@ struct PileSpringTable {
   std::vector<double> L;  // lower triangle, by rows, n x n (zeros outside the band)
   std::vector<double> K;  // L L^T, by rows
   std::vector<char> active;  // [pile node]: 1 when the node has a spring (soil around it)
+  int floored = 0;           // motions where the coarse bricks were already as soft as the fine soil
 };
+// When the missing flexibility is not positive in every motion (the coarse bricks as soft as the fine
+// soil in a few motions), the motions below this fraction of the fine soil's smallest flexibility are
+// raised to it: a spring at most 100 times the soil's stiffest response at the pile, nearly a tie there.
+inline constexpr double kPileFlexibilityFloor = 1e-2;
 PileSpringTable pile_spring_table(const std::vector<double>& fine, const std::vector<double>& coarse,
                                   std::size_t pile_node_count, int band_nodes);
 

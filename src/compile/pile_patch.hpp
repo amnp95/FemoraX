@@ -109,9 +109,13 @@ struct PileTiedNode {
   double s = 0.0;             // 0 at the segment's first node, 1 at its second
   Point3 r{};                 // from the axis to the node (perpendicular to the axis)
 };
+// end_tolerance: nodes up to that far beyond the head or the tip along the axis belong to the end
+// section (on distorted bricks the cut through the tip follows the bricks' shape, so the tip's layer of
+// small nodes is not exactly on the tip's plane: without it the tip section can lose its nodes and turn
+// freely; docs/design.md, "The connections along the pile").
 std::vector<PileTiedNode> pile_tied_nodes(const std::vector<std::array<double, 3>>& x,
                                           const std::vector<Point3>& pile_nodes, double radius, double margin,
-                                          const std::vector<char>* embedded_segments = nullptr);
+                                          const std::vector<char>* embedded_segments = nullptr, double end_tolerance = 0.0);
 
 // The two nodes (local indices) of the four edges of local direction d, each from its - end to its + end.
 inline constexpr int kBrickEdges[3][4][2] = {{{0, 1}, {3, 2}, {4, 5}, {7, 6}},
