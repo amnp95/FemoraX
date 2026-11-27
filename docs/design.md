@@ -3098,6 +3098,25 @@ way) hardly changes it under shaking. Each pile's table is measured with the oth
 elastic interaction through the coarse bricks between them is what the group adds (the Python study:
 within 6 % for an irregular static group). Open: a group's tables measured together (one patch for
 neighbouring piles, the table across them), to be compared on this case.
+The same on coarse bricks of 0.5 m, smaller than the pile (`DISABLED_TwoPilesInLineOnSmallerBricks`,
+`DISABLED_OnePileOnSmallerBricks`; logs `pile_shake_group_small_20261127.log`), head / moment over the
+fine model's:
+
+| case | the spring | the rigid tie |
+|---|---|---|
+| one pile, elastic | 1.052 / 1.085 | 0.861 / 1.048 |
+| one pile, yielding | 1.072 / 1.092 | 0.839 / 0.910 |
+| two piles, elastic | 1.082 / 1.139 | 0.840 / 0.868 |
+| two piles, yielding | 1.115 / 1.168 | 0.825 / 0.804 |
+
+Two findings. (i) With bricks smaller than the pile the spring is 8-9 % high in the moment for one pile
+(on 1 m bricks: 0.2-6 %), and the rigid tie is about as good (5 % high to 9 % low): the method is for
+bricks larger than the pile (its premise: the coarse bricks cannot resolve the pile), so the setup
+should say so (a warning when the bricks are smaller than the diameter: to do). (ii) The group adds
+5-8 % on both brick sizes, so it is not the coarse soil between the piles: each pile's table measured
+with the other pile absent misses part of their near-field interaction under shaking (statically the
+same pair was within 1.4 % at a third of the load). The neighbour factor's setup with yielding soil took
+130 s here (`pile_neighbour_table`, once per soil): to be cached in the saved setup file.
 
 A pile group, step 10 (2026-11-27, `PileYield.DISABLED_TwoPilesInLine`, release build, a few minutes;
 log `pile_group_20261127.log`): two piles 2 m (3.3 D) apart in x in a 5 x 3 x 5 block of the clay, both

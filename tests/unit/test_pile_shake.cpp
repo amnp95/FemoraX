@@ -41,7 +41,8 @@ using namespace femorax::compile;
 // The box (set by each test; odd sizes put the pile at the centre of the middle brick column).
 int nx = 3, ny = 3, nz = 5;
 double pulse = 0.25;  // the base pulse's period
-std::vector<double> pile_dx = {0.0};  // the piles' x offsets from the box's centre (a group: several)
+std::vector<double> pile_dx = {0.0};
+double brick = 1.0;  // the coarse bricks' size  // the piles' x offsets from the box's centre (a group: several)
 constexpr double R = 0.3, Esoil = 30.0e3, nusoil = 0.3, rho_soil = 2.0, Ep = 30.0e6, rho_pile = 2.5, su = 30.0;
 constexpr std::int32_t kPileNode = 100000, kPileElem = 90000;
 
@@ -49,7 +50,7 @@ std::vector<std::array<double, 3>> grid_x() {
   std::vector<std::array<double, 3>> x;
   for (int i = 0; i <= nx; ++i)
     for (int j = 0; j <= ny; ++j)
-      for (int k = 0; k <= nz; ++k) x.push_back({1.0 * i, 1.0 * j, 1.0 * k});
+      for (int k = 0; k <= nz; ++k) x.push_back({brick * i, brick * j, brick * k});
   return x;
 }
 std::vector<BrickNodes> grid_bricks() {
@@ -63,11 +64,13 @@ std::vector<BrickNodes> grid_bricks() {
 }
 std::vector<Point3> pile_nodes(std::size_t pile = 0) {
   std::vector<Point3> p;
-  for (int a = 0; a <= 6; ++a) p.push_back({0.5 * nx + pile_dx[pile], 0.5 * ny, 1.0 * nz - 0.5 * a});
+  for (int a = 0; a <= 6; ++a) p.push_back({0.5 * nx * brick + pile_dx[pile] + (brick < 1.0 ? 0.25 : 0.0), 0.5 * ny * brick + (brick < 1.0 ? 0.25 : 0.0), nz * brick - 0.5 * a});
   return p;
 }
 std::int32_t pile_node_tag(std::size_t pile, std::size_t a) { return kPileNode + 100 * static_cast<std::int32_t>(pile) + static_cast<std::int32_t>(a); }
-bool on_side(const std::array<double, 3>& p) { return p[0] < 1e-9 || p[0] > nx - 1e-9 || p[1] < 1e-9 || p[1] > ny - 1e-9 || p[2] < 1e-9; }
+bool on_side(const std::array<double, 3>& p) {
+  return p[0] < 1e-9 || p[0] > nx * brick - 1e-9 || p[1] < 1e-9 || p[1] > ny * brick - 1e-9 || p[2] < 1e-9;
+}
 
 // Soil (tag 1), the pile's section (tag 2), the pile's beams and nodes; the soil's nodes and bricks
 // given (node tags 1.. in order).
@@ -289,10 +292,11 @@ Shake head_history(Model m, bool yielding, double dt, int steps, const std::stri
   return h;
 }
 
-void compare(int box, int depth, double period, double seconds, std::vector<double> dx = {0.0}) {
+void compare(int box, int depth, double period, double seconds, std::vector<double> dx = {0.0}, double brick_size = 1.0) {
   pile_dx = std::move(dx);
-  nx = ny = box;
-  nz = depth;
+  brick = brick_size;
+  nx = ny = static_cast<int>(std::lround(box / brick));
+  nz = static_cast<int>(std::lround(depth / brick));
   pulse = period;
   const fs::path dir = fs::temp_directory_path() / ("femorax_test_pile_shake_" + std::to_string(::getpid()));
   fs::create_directories(dir);
@@ -328,9 +332,9 @@ void compare(int box, int depth, double period, double seconds, std::vector<doub
     }
     const double hf = peak_of(fine.head), hm = peak_of(method.head), hr = peak_of(rigid.head);
     const double mf = peak_of(fine.moment), mm = peak_of(method.moment), mr = peak_of(rigid.moment);
-    std::printf("[pile shake] %d x %d x %d box, %zu piles, pulse %.2f s, %s clay: the head's peak (relative to the base) fine %.3f mm, the spring %.3f, the rigid tie %.3f; the largest "
+    std::printf("[pile shake] %d x %d x %d bricks of %.2f m, %zu piles, pulse %.2f s, %s clay: the head's peak (relative to the base) fine %.3f mm, the spring %.3f, the rigid tie %.3f; the largest "
                 "moment fine %.3f kN m, the spring %.3f (%.3f), the rigid tie %.3f (%.3f)\n",
-                nx, ny, nz, pile_dx.size(), pulse, what, 1e3 * hf, hm / hf, hr / hf, mf, mm, mm / mf, mr, mr / mf);
+                nx, ny, nz, brick, pile_dx.size(), pulse, what, 1e3 * hf, hm / hf, hr / hf, mf, mm, mm / mf, mr, mr / mf);
     std::fflush(stdout);
   }
 }
@@ -345,5 +349,13 @@ TEST(PileShake, DISABLED_ABiggerBoxAndALongerPulse) { compare(7, 7, 0.5, 1.2); }
 // head; the largest moment of either), the method with both piles in one interface (the neighbour
 // factor from the real table in yielding clay).
 TEST(PileShake, DISABLED_TwoPilesInLine) { compare(7, 7, 0.5, 1.2, {-1.0, 1.0}); }
+
+// The same group on coarse bricks of 0.5 m (the piles at the centres of their brick columns): whether
+// the group's extra error is the coarse soil's between the piles (it should then shrink) or the springs'.
+TEST(PileShake, DISABLED_TwoPilesInLineOnSmallerBricks) { compare(7, 7, 0.5, 1.2, {-1.0, 1.0}, 0.5); }
+
+// One pile on the same 0.5 m bricks (smaller than the pile's 0.6 m): the single pile's error there, to
+// tell the group's own part from the small bricks'.
+TEST(PileShake, DISABLED_OnePileOnSmallerBricks) { compare(7, 7, 0.5, 1.2, {0.0}, 0.5); }
 
 }  // namespace
