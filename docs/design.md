@@ -3198,7 +3198,10 @@ measured spring between the pile and the same average is what brings the moment 
 279 s (yielding) on one core; FemoraX with the spring and Newmark about 28 s each on one thread
 (57 s for both, setups included) and about 10 s each on 16 threads; FemoraX explicit (60,000 steps of
 2e-5 s) 4.9 s and 7.8 s on 32 threads. The penalty makes an explicit OpenSees run impractical (a stable
-step far below the pile's). The 0.5 m OpenSees run: 15 minutes for 240 steps.
+step far below the pile's). The 0.5 m OpenSees run: 15 minutes for 240 steps. On 0.25 m bricks (21,952 bricks, about
+66,000 equations) OpenSees' UmfPack stops at the first step ("numeric analysis returns -1", its
+out-of-memory code, with 200 GB of the node free: the 32-bit version's limit), so OpenSees cannot give
+that mesh's answer with this solver.
 
 **Step 9 done (2026-11-27, schema 1.12 approved by the user with the text below):** `/interfaces/piles/<index>`
 (`schema/v0/README.md` 3.6.1), the reader (1.12; 1.0 to 1.11 still read; `read_interfaces`: the
@@ -3255,11 +3258,33 @@ The same study after it: at 45 degrees 1.002 / 1.005 (50 kN), 0.984 / 0.983 (100
 the parts below the force's length move; the compliance is the stretch's derivative and symmetric); the
 path test's loop closes within 1e-4 (exactly only for loads of a fixed direction).
 
+A longer pile far from the walls under shaking (2026-11-27, `PileShake.DISABLED_ALongerPileFarFromTheWalls`,
+release build, 4 minutes on 64 threads; log `pile_shake_long_20261127.log`): a 6 m pile (10 D, 12 segments
+of 0.5 m; longer than its active length of about 4.3 m) at the centre of an 11 x 11 x 10 m box (5.5 m from
+each wall, 4 m below the tip), the 0.5 s pulse (near the layer's first mode, about 1.9 Hz: the head moves
+2.0 mm elastic and 8.7 mm yielding, three to four times as much as in the 7 m box). Peaks over the fine
+model's, head / largest moment / the ground 2.5 m from the pile (3 m from the walls):
+
+| clay | the spring | the rigid tie | the mortar tie |
+|---|---|---|---|
+| elastic (2.03 mm, 10.9 kN m, ground 1.56 mm) | 1.069 / 1.070 / 1.040 | 1.036 / 1.385 / 1.012 | 1.037 / 0.622 / - |
+| yielding (8.75 mm, 51.6 kN m, ground 6.81 mm) | 1.104 / 1.129 / 1.063 | 1.034 / 0.929 / 1.006 | 1.045 / 0.562 / - |
+
+A different picture from the short pile. For a long, flexible pile in a resonating layer the moments
+come mostly from the soil's own motion along the pile (kinematic interaction), and the rigid tie is
+much closer than for the short pile (1.39 and 0.93 in the moment, against 2.6-2.7), in yielding clay
+closer than the spring. The spring is 7 to 13 % high, and the soil around it moves 4 to 6 % more than
+the fine model's 2.5 m away, where the rigid tie's soil agrees within 1 %: through the spring the pile
+holds the soil around it back less than the real pile does. Not explained yet; to look at (handoff):
+whether the table, measured with loads on the pile alone, misses the pile's restraint of a soil that
+moves by itself (the spring's mean over the surface against the soil's motion between the shadows),
+and the same case with the pile's head mass (inertial loading) and a layer away from resonance.
 **Known weak spots (from the tests, updated 2026-11-27):** heavy yielding near the soil's limit load (the
 slices' limit load is about 14 % high: 5-13 % stiff in the head at the largest loads, more in a soft
 layer); loads at an angle to the sliders' axes (fixed: the slider in the lateral plane); piles near a fixed boundary and pile pairs under shaking (6-25 % high in the moment, mostly
 the coarse soil's motion near the wall); bricks narrower than the pile (8-9 % high, the rigid tie as
-good: warned); pressure-dependent and degrading soils, friction, gaps: refused or later. Shaken, in
+good: warned); a long flexible pile in a resonating layer (7-13 % high in the head and the moment, the
+rigid tie as good or better there: kinematic loading); pressure-dependent and degrading soils, friction, gaps: refused or later. Shaken, in
 groups, in layers, through a cycle and in distorted bricks the spring stays within 0.2-14 % in the
 moments where the rigid tie is 1.4-3.8 times too high.
 

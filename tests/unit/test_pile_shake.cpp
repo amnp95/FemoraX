@@ -44,6 +44,8 @@ double pulse = 0.25;  // the base pulse's period
 std::vector<double> pile_dx = {0.0};
 double brick = 1.0;  // the coarse bricks' size
 bool distort = false;
+int pile_segs = 6;  // the pile's segments of 0.5 m
+double ff_x = 1.0, ff_y = 1.0;  // the soil node recorded as the far field (m)
 bool implicit = false;  // Newmark with Newton (OpenSees' path) instead of CentralDifference  // the interior nodes moved by up to 0.12 bricks (smooth fields)  // the piles' x offsets from the box's centre (a group: several)
 constexpr double R = 0.3, Esoil = 30.0e3, nusoil = 0.3, rho_soil = 2.0, Ep = 30.0e6, rho_pile = 2.5, su = 30.0;
 constexpr std::int32_t kPileNode = 100000, kPileElem = 90000;
@@ -71,7 +73,7 @@ std::vector<BrickNodes> grid_bricks() {
 }
 std::vector<Point3> pile_nodes(std::size_t pile = 0) {
   std::vector<Point3> p;
-  for (int a = 0; a <= 6; ++a) p.push_back({0.5 * nx * brick + pile_dx[pile] + (brick < 1.0 ? 0.25 : 0.0), 0.5 * ny * brick + (brick < 1.0 ? 0.25 : 0.0), nz * brick - 0.5 * a});
+  for (int a = 0; a <= pile_segs; ++a) p.push_back({0.5 * nx * brick + pile_dx[pile] + (brick < 1.0 ? 0.25 : 0.0), 0.5 * ny * brick + (brick < 1.0 ? 0.25 : 0.0), nz * brick - 0.5 * a});
   return p;
 }
 std::int32_t pile_node_tag(std::size_t pile, std::size_t a) { return kPileNode + 100 * static_cast<std::int32_t>(pile) + static_cast<std::int32_t>(a); }
@@ -250,6 +252,7 @@ Model shaking_model(Kind kind, bool yielding) {
 struct Shake {
   std::vector<double> head;    // the head's x displacement, every step
   std::vector<double> moment;  // the largest bending moment along the pile, every step
+  double free_field = 0.0;     // the peak x displacement of the ground surface at (ff_x, ff_y)
 };
 
 // Runs a model through run_model under the base pulse: the head's x displacement and the largest
@@ -278,9 +281,26 @@ Shake head_history(Model m, bool yielding, double dt, int steps, const std::stri
   nr.time = true;
   nr.precision = 17;
   for (std::size_t p = 0; p < pile_dx.size(); ++p)
-    for (std::size_t a = 0; a <= 6; ++a) nr.nodes.push_back(pile_node_tag(p, a));
+    for (std::size_t a = 0; a <= static_cast<std::size_t>(pile_segs); ++a) nr.nodes.push_back(pile_node_tag(p, a));
   nr.dofs = {1, 5};
   m.recorders.push_back({"d", nr, {}});
+  {  // the far field: the soil node at (ff_x, ff_y, top), in every model (the refinement keeps the mesh's nodes)
+    std::int32_t ff = -1;
+    for (std::size_t i = 0; i < m.nodes.tags.size(); ++i)
+      if (m.nodes.ndf[i] == 3 && std::abs(m.nodes.coords[3 * i] - ff_x) < 1e-9 && std::abs(m.nodes.coords[3 * i + 1] - ff_y) < 1e-9 &&
+          std::abs(m.nodes.coords[3 * i + 2] - nz * brick) < 1e-9)
+        ff = m.nodes.tags[i];
+    if (ff >= 0) {
+      femorax::io::NodeRecorder fr;
+      fr.file = file + ".ff";
+      fr.response = femorax::io::NodeResponse::Disp;
+      fr.nodes = {ff};
+      fr.dofs = {1};
+      fr.precision = 17;
+      m.recorders.push_back({"ff", fr, {}});
+      m.process.push_back({"0f", "", femorax::io::RecorderStep{"ff"}});
+    }
+  }
   m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
   if (yielding) m.process.push_back({"s", "", femorax::io::UpdateMaterialStageStep{{1}, 1}});
   m.process.push_back({"1", "", femorax::io::PatternStep{2}});
@@ -312,16 +332,19 @@ Shake head_history(Model m, bool yielding, double dt, int steps, const std::stri
     std::istringstream ss(line);
     std::vector<double> r;
     for (double v; ss >> v;) r.push_back(v);
-    if (r.size() != 1 + 14 * pile_dx.size()) continue;
+    const std::size_t per = 2 * static_cast<std::size_t>(pile_segs + 1);
+    if (r.size() != 1 + per * pile_dx.size()) continue;
     h.head.push_back(r[1]);
     double mmax = 0.0;
     for (std::size_t p = 0; p < pile_dx.size(); ++p)
-      for (std::size_t a = 0; a < 6; ++a) {
-        const std::size_t off = 1 + 14 * p;
+      for (std::size_t a = 0; a < static_cast<std::size_t>(pile_segs); ++a) {
+        const std::size_t off = 1 + per * p;
         mmax = std::max(mmax, std::abs(EI * (r[off + 2 * a + 3] - r[off + 2 * a + 1]) / len));
       }
     h.moment.push_back(mmax);
   }
+  std::ifstream ffin(file + ".ff");
+  for (double v; ffin >> v;) h.free_field = std::max(h.free_field, std::abs(v));
   return h;
 }
 
@@ -385,6 +408,8 @@ void compare(int box, int depth, double period, double seconds, std::vector<doub
     std::printf("[pile shake] %d x %d x %d %sbricks of %.2f m, %zu piles, pulse %.2f s, %s clay: the head's peak (relative to the base) fine %.3f mm, the spring %.3f, the rigid tie %.3f; the largest "
                 "moment fine %.3f kN m, the spring %.3f (%.3f), the rigid tie %.3f (%.3f)\n",
                 nx, ny, nz, distort ? "distorted " : "", brick, pile_dx.size(), pulse, what, 1e3 * hf, hm / hf, hr / hf, mf, mm, mm / mf, mr, mr / mf);
+    std::printf("[pile shake] %s clay, the ground's peak at (%.1f, %.1f) m: fine %.3f mm, the spring's model %.3f, the rigid tie's %.3f\n", what, ff_x, ff_y,
+                1e3 * fine.free_field, method.free_field / fine.free_field, rigid.free_field / fine.free_field);
     std::fflush(stdout);
   }
 }
@@ -425,6 +450,17 @@ TEST(PileShake, DISABLED_OnePileOffCentre) { compare(9, 7, 0.5, 1.2, {-2.0}); }
 
 // The method through Newmark with Newton at 1e-3 s (OpenSees' path, for a speed comparison with
 // OpenSees' embedded beam interface on the same model): the peaks and the run's time, elastic and yielding.
+// A longer pile with distant walls: 6 m (10 D, longer than its active length of about 4.3 m) in an
+// 11 x 11 x 10 m box (5.5 m from each wall, 4 m below the tip): the slender pile's moments and the head.
+TEST(PileShake, DISABLED_ALongerPileFarFromTheWalls) {
+  pile_segs = 12;
+  ff_x = 3.0;  // 2.5 m from the pile, 3 m from the walls
+  ff_y = 5.0;
+  compare(11, 10, 0.5, 1.2);
+  pile_segs = 6;
+  ff_x = ff_y = 1.0;
+}
+
 TEST(PileShake, DISABLED_TheSpringWithNewmark) {
   nx = ny = nz = 7;
   pulse = 0.5;

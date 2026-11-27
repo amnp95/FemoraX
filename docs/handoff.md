@@ -1653,3 +1653,11 @@ no idea tested yet). No plan for the element is approved yet.
   gap later. Also done: OpenSees' embedded beam interface (Femora's) compared on the shaking model (tests/reference/
   embedded_beam_interface/, docs/design.md); a FemoraX mortar tie as a test case. Next: the GPU check (gh node), an
   independent fine reference (OpenSees with 0.25 m bricks), a longer pile in layered soil with distant boundaries.
+- 2026-11-27, end of the night: a longer pile (6 m, 10 D) in an 11 x 11 x 10 m box under shaking
+  (`PileShake.DISABLED_ALongerPileFarFromTheWalls`): the spring 7-13 % high in head and moment, the rigid tie 4 % / 39 %
+  (elastic) and 3 % / -7 % (yielding), the spring model's soil 2.5 m away 4-6 % above the fine model's (the rigid tie's
+  within 1 %). The open question for the next session (docs/design.md, the paragraph before "Known weak spots"): why the
+  spring restrains the soil less than the real pile under kinematic loading; try the same with a head mass and away from
+  the layer's resonance. OpenSees on 0.25 m bricks: UmfPack fails (its 32-bit limit), so no fine OpenSees reference.
+  The pile springs on many threads (+61 % on 144): a perf profile of the benchmark mixed in the other benchmarks' setup;
+  profile the run itself next time.
