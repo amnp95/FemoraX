@@ -27,6 +27,7 @@
 
 #include "compile/pile_interface.hpp"
 #include "compile/pile_patch.hpp"
+#include "compile/pile_setup.hpp"
 #include "compile/pile_table.hpp"
 #include "exec/explicit_analysis.hpp"
 #include "exec/runtime.hpp"
@@ -40,6 +41,7 @@ using namespace femorax::compile;
 // The box (set by each test; odd sizes put the pile at the centre of the middle brick column).
 int nx = 3, ny = 3, nz = 5;
 double pulse = 0.25;  // the base pulse's period
+std::vector<double> pile_dx = {0.0};  // the piles' x offsets from the box's centre (a group: several)
 constexpr double R = 0.3, Esoil = 30.0e3, nusoil = 0.3, rho_soil = 2.0, Ep = 30.0e6, rho_pile = 2.5, su = 30.0;
 constexpr std::int32_t kPileNode = 100000, kPileElem = 90000;
 
@@ -59,11 +61,12 @@ std::vector<BrickNodes> grid_bricks() {
         b.push_back({id(i, j, k), id(i + 1, j, k), id(i + 1, j + 1, k), id(i, j + 1, k), id(i, j, k + 1), id(i + 1, j, k + 1), id(i + 1, j + 1, k + 1), id(i, j + 1, k + 1)});
   return b;
 }
-std::vector<Point3> pile_nodes() {
+std::vector<Point3> pile_nodes(std::size_t pile = 0) {
   std::vector<Point3> p;
-  for (int a = 0; a <= 6; ++a) p.push_back({0.5 * nx, 0.5 * ny, 1.0 * nz - 0.5 * a});
+  for (int a = 0; a <= 6; ++a) p.push_back({0.5 * nx + pile_dx[pile], 0.5 * ny, 1.0 * nz - 0.5 * a});
   return p;
 }
+std::int32_t pile_node_tag(std::size_t pile, std::size_t a) { return kPileNode + 100 * static_cast<std::int32_t>(pile) + static_cast<std::int32_t>(a); }
 bool on_side(const std::array<double, 3>& p) { return p[0] < 1e-9 || p[0] > nx - 1e-9 || p[1] < 1e-9 || p[1] > ny - 1e-9 || p[2] < 1e-9; }
 
 // Soil (tag 1), the pile's section (tag 2), the pile's beams and nodes; the soil's nodes and bricks
@@ -106,12 +109,6 @@ Model base_model(const std::vector<std::array<double, 3>>& x, const std::vector<
     for (const auto n : bricks[e]) soil.connectivity.push_back(n + 1);
   }
   m.elements.push_back(soil);
-  const auto pile = pile_nodes();
-  for (std::size_t a = 0; a < pile.size(); ++a) {
-    m.nodes.tags.push_back(kPileNode + static_cast<std::int32_t>(a));
-    m.nodes.ndf.push_back(6);
-    m.nodes.coords.insert(m.nodes.coords.end(), {pile[a][0], pile[a][1], pile[a][2]});
-  }
   femorax::io::ElementGroup beam;
   beam.id = "pile";
   beam.type = femorax::io::ElementType::DispBeamColumn;
@@ -119,49 +116,74 @@ Model base_model(const std::vector<std::array<double, 3>>& x, const std::vector<
   beam.beam.vecxz = {1.0, 0.0, 0.0};
   beam.beam.points = 3;
   beam.beam.density = rho_pile;
-  for (std::size_t s = 0; s + 1 < pile.size(); ++s) {
-    beam.tags.push_back(kPileElem + static_cast<std::int32_t>(s));
-    beam.connectivity.insert(beam.connectivity.end(), {kPileNode + static_cast<std::int32_t>(s), kPileNode + static_cast<std::int32_t>(s + 1)});
+  for (std::size_t p = 0; p < pile_dx.size(); ++p) {
+    const auto pile = pile_nodes(p);
+    for (std::size_t a = 0; a < pile.size(); ++a) {
+      m.nodes.tags.push_back(pile_node_tag(p, a));
+      m.nodes.ndf.push_back(6);
+      m.nodes.coords.insert(m.nodes.coords.end(), {pile[a][0], pile[a][1], pile[a][2]});
+    }
+    for (std::size_t sg = 0; sg + 1 < pile.size(); ++sg) {
+      beam.tags.push_back(kPileElem + 100 * static_cast<std::int32_t>(p) + static_cast<std::int32_t>(sg));
+      beam.connectivity.insert(beam.connectivity.end(), {pile_node_tag(p, sg), pile_node_tag(p, sg + 1)});
+    }
   }
   m.elements.push_back(beam);
   return m;
 }
 
-enum class Kind { Method, Fine, RigidTie };
+enum class Kind { Method, Fine, RigidTie, MethodAlone };
 
 Model shaking_model(Kind kind, bool yielding) {
   const auto x0 = grid_x();
   const auto b0 = grid_bricks();
-  const auto pile = pile_nodes();
+  const std::size_t npile = pile_dx.size();
+  std::vector<Brick8> geo(b0.size());
+  for (std::size_t b = 0; b < geo.size(); ++b)
+    for (std::size_t a = 0; a < 8; ++a) geo[b][a] = x0[static_cast<std::size_t>(b0[b][a])];
+  const BrickSearch search(geo);
   Model m;
   if (kind == Kind::Fine) {
-    std::vector<Brick8> geo(b0.size());
-    for (std::size_t b = 0; b < geo.size(); ++b)
-      for (std::size_t a = 0; a < 8; ++a) geo[b][a] = x0[static_cast<std::size_t>(b0[b][a])];
-    auto pts = pile_surface_points(pile, R, 12, 3);
-    locate_surface_points(BrickSearch(geo), pts);
     std::vector<std::int32_t> all(b0.size());
     for (std::size_t b = 0; b < all.size(); ++b) all[b] = static_cast<std::int32_t>(b);
     const BrickSheets sheets = brick_sheets(b0);
     PatchCutOptions opt;
     opt.h_near = 0.5 * R;
     opt.h_along = 0.5;
-    PatchRefinement r = refine_patch(x0, b0, all, sheets, patch_cuts(x0, b0, all, sheets, pile, R, pts, opt));
-    const auto tied = pile_tied_nodes(r.x, pile, R, 0.25 * pile_small_brick(R, opt.h_near) + 1e-9);
-    const PileTie tie = pile_tie(r, pile, tied);
-    m = base_model(r.x, r.bricks, &tie.inside, yielding);
-    // Each tied node's three DOFs from the pile nodes' (the tie's columns below 6 x pile nodes).
-    const int nb = static_cast<int>(6 * pile.size());
-    std::vector<std::vector<femorax::io::WeightedDof::Term>> rows(3 * r.x.size());
-    std::vector<char> is_tied(r.x.size(), 0);
-    for (const auto& t : tied) is_tied[static_cast<std::size_t>(t.node)] = 1;
-    for (const auto& t : tie.T) {
-      const auto n = static_cast<std::size_t>(t.row / 3);
-      if (!is_tied[n] || t.col >= nb || t.value == 0.0) continue;
-      rows[static_cast<std::size_t>(t.row)].push_back({kPileNode + t.col / 6, t.col % 6, t.value});
+    std::vector<std::vector<double>> cuts;
+    for (std::size_t p = 0; p < npile; ++p) {
+      const auto pile = pile_nodes(p);
+      auto pts = pile_surface_points(pile, R, 12, 3);
+      locate_surface_points(search, pts);
+      const auto own = patch_cuts(x0, b0, all, sheets, pile, R, pts, opt);
+      cuts = cuts.empty() ? own : merge_patch_cuts(cuts, own, 0.45 * opt.h_near);
     }
+    PatchRefinement r = refine_patch(x0, b0, all, sheets, cuts);
+    // Each small node inside a pile's circle follows that pile (the tie's columns below 6 x its nodes).
+    std::vector<int> owner(r.x.size(), -1);
+    std::vector<std::vector<femorax::io::WeightedDof::Term>> rows(3 * r.x.size());
+    for (std::size_t p = 0; p < npile; ++p) {
+      const auto pile = pile_nodes(p);
+      const auto tied = pile_tied_nodes(r.x, pile, R, 0.25 * pile_small_brick(R, opt.h_near) + 1e-9);
+      for (const auto& t : tied) owner[static_cast<std::size_t>(t.node)] = static_cast<int>(p);
+      const PileTie tie = pile_tie(r, pile, tied);
+      const int nb = static_cast<int>(6 * pile.size());
+      for (const auto& t : tie.T) {
+        const auto n = static_cast<std::size_t>(t.row / 3);
+        if (owner[n] != static_cast<int>(p) || t.col >= nb || t.value == 0.0) continue;
+        rows[static_cast<std::size_t>(t.row)].push_back({pile_node_tag(p, static_cast<std::size_t>(t.col / 6)), t.col % 6, t.value});
+      }
+    }
+    std::vector<char> inside(r.bricks.size(), 0);
+    for (std::size_t b = 0; b < r.bricks.size(); ++b) {
+      const int o = owner[static_cast<std::size_t>(r.bricks[b][0])];
+      bool same = o >= 0;
+      for (const auto nd : r.bricks[b]) same = same && owner[static_cast<std::size_t>(nd)] == o;
+      inside[b] = same;
+    }
+    m = base_model(r.x, r.bricks, &inside, yielding);
     for (std::size_t n = 0; n < r.x.size(); ++n) {
-      if (!is_tied[n] || on_side(r.x[n])) continue;
+      if (owner[n] < 0 || on_side(r.x[n])) continue;
       for (int k = 0; k < 3; ++k) {
         femorax::io::WeightedDof w;
         w.node = static_cast<std::int32_t>(n + 1);
@@ -172,23 +194,26 @@ Model shaking_model(Kind kind, bool yielding) {
     }
   } else {
     m = base_model(x0, b0, nullptr, yielding);
-    if (kind == Kind::Method) {
-      femorax::io::PileInterface face;
+    if (kind == Kind::Method || kind == Kind::MethodAlone) {
+      femorax::io::PileInterface face;  // every pile in one interface: they soften each other
       face.radius = R;
       face.elements = m.elements[1].tags;
       m.pile_interfaces.push_back(face);
+      if (kind == Kind::MethodAlone) {  // set up here, without the neighbour factor
+        femorax::compile::PileSetupOptions po;
+        po.neighbours = false;
+        femorax::compile::add_pile_springs(m, po);
+      }
     } else {
       // The rigid tie: each pile node embedded (with its rotations) in the brick it stands in.
-      std::vector<Brick8> geo(b0.size());
-      for (std::size_t b = 0; b < geo.size(); ++b)
-        for (std::size_t a = 0; a < 8; ++a) geo[b][a] = x0[static_cast<std::size_t>(b0[b][a])];
-      const BrickSearch search(geo);
-      for (std::size_t a = 0; a < pile.size(); ++a) {
-        Point3 xi{};
-        std::array<double, 8> N{};
-        const std::int32_t b = search.locate(pile[a], xi, N);
-        if (b < 0) continue;
-        m.embedded_nodes.push_back({kPileNode + static_cast<std::int32_t>(a), b + 1, true});
+      for (std::size_t p = 0; p < npile; ++p) {
+        const auto pile = pile_nodes(p);
+        for (std::size_t a = 0; a < pile.size(); ++a) {
+          Point3 xi{};
+          std::array<double, 8> N{};
+          const std::int32_t b = search.locate(pile[a], xi, N);
+          if (b >= 0) m.embedded_nodes.push_back({pile_node_tag(p, a), b + 1, true});
+        }
       }
     }
   }
@@ -225,7 +250,8 @@ Shake head_history(Model m, bool yielding, double dt, int steps, const std::stri
   nr.response = femorax::io::NodeResponse::Disp;
   nr.time = true;
   nr.precision = 17;
-  for (int a = 0; a <= 6; ++a) nr.nodes.push_back(kPileNode + a);
+  for (std::size_t p = 0; p < pile_dx.size(); ++p)
+    for (std::size_t a = 0; a <= 6; ++a) nr.nodes.push_back(pile_node_tag(p, a));
   nr.dofs = {1, 5};
   m.recorders.push_back({"d", nr, {}});
   m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
@@ -250,16 +276,21 @@ Shake head_history(Model m, bool yielding, double dt, int steps, const std::stri
     std::istringstream ss(line);
     std::vector<double> r;
     for (double v; ss >> v;) r.push_back(v);
-    if (r.size() != 15) continue;
+    if (r.size() != 1 + 14 * pile_dx.size()) continue;
     h.head.push_back(r[1]);
     double mmax = 0.0;
-    for (int a = 0; a < 6; ++a) mmax = std::max(mmax, std::abs(EI * (r[static_cast<std::size_t>(2 * a + 4)] - r[static_cast<std::size_t>(2 * a + 2)]) / len));
+    for (std::size_t p = 0; p < pile_dx.size(); ++p)
+      for (std::size_t a = 0; a < 6; ++a) {
+        const std::size_t off = 1 + 14 * p;
+        mmax = std::max(mmax, std::abs(EI * (r[off + 2 * a + 3] - r[off + 2 * a + 1]) / len));
+      }
     h.moment.push_back(mmax);
   }
   return h;
 }
 
-void compare(int box, int depth, double period, double seconds) {
+void compare(int box, int depth, double period, double seconds, std::vector<double> dx = {0.0}) {
+  pile_dx = std::move(dx);
   nx = ny = box;
   nz = depth;
   pulse = period;
@@ -281,11 +312,25 @@ void compare(int box, int depth, double period, double seconds) {
       for (const double x : v) p = std::max(p, std::abs(x));
       return p;
     };
+    if (pile_dx.size() > 1 && yielding) {
+      const auto alone = head_history(shaking_model(Kind::MethodAlone, yielding), yielding, dt, steps, (dir / "alone.txt").string());
+      if (alone.head.size() == fine.head.size()) {
+        double ha = 0.0, ma = 0.0, hf0 = 0.0, mf0 = 0.0;
+        for (std::size_t k = 0; k < fine.head.size(); ++k) {
+          ha = std::max(ha, std::abs(alone.head[k]));
+          ma = std::max(ma, alone.moment[k]);
+          hf0 = std::max(hf0, std::abs(fine.head[k]));
+          mf0 = std::max(mf0, fine.moment[k]);
+        }
+        std::printf("[pile shake] %zu piles, yielding clay, the spring without the neighbour factor: head %.3f, moment %.3f of the fine model's\n",
+                    pile_dx.size(), ha / hf0, ma / mf0);
+      }
+    }
     const double hf = peak_of(fine.head), hm = peak_of(method.head), hr = peak_of(rigid.head);
     const double mf = peak_of(fine.moment), mm = peak_of(method.moment), mr = peak_of(rigid.moment);
-    std::printf("[pile shake] %d x %d x %d box, pulse %.2f s, %s clay: the head's peak (relative to the base) fine %.3f mm, the spring %.3f, the rigid tie %.3f; the largest "
+    std::printf("[pile shake] %d x %d x %d box, %zu piles, pulse %.2f s, %s clay: the head's peak (relative to the base) fine %.3f mm, the spring %.3f, the rigid tie %.3f; the largest "
                 "moment fine %.3f kN m, the spring %.3f (%.3f), the rigid tie %.3f (%.3f)\n",
-                nx, ny, nz, pulse, what, 1e3 * hf, hm / hf, hr / hf, mf, mm, mm / mf, mr, mr / mf);
+                nx, ny, nz, pile_dx.size(), pulse, what, 1e3 * hf, hm / hf, hr / hf, mf, mm, mm / mf, mr, mr / mf);
     std::fflush(stdout);
   }
 }
@@ -295,5 +340,10 @@ TEST(PileShake, DISABLED_TheSpringAgainstAFineModelUnderShaking) { compare(3, 5,
 // The same in a bigger box (7 x 7 x 7 m) under a longer pulse (0.5 s), whose waves the coarse bricks
 // resolve better: the open point of the small box's elastic moment.
 TEST(PileShake, DISABLED_ABiggerBoxAndALongerPulse) { compare(7, 7, 0.5, 1.2); }
+
+// A group under shaking: two piles 2 m (3.3 D) apart along the shaking in the 7 m box (the first pile's
+// head; the largest moment of either), the method with both piles in one interface (the neighbour
+// factor from the real table in yielding clay).
+TEST(PileShake, DISABLED_TwoPilesInLine) { compare(7, 7, 0.5, 1.2, {-1.0, 1.0}); }
 
 }  // namespace

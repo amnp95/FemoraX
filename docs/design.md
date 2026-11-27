@@ -3088,6 +3088,16 @@ peaks and moments are the measures. The small box's elastic 14.5 % in the moment
 
 So under shaking the spring gives the pile's moments within 6 % where the rigid tie overstates them 2.6
 to 2.7 times (the Python study: 2 to 6 times), and the head within 3 % (elastic) and 9 % (yielding).
+A group under shaking (`PileShake.DISABLED_TwoPilesInLine`, log `pile_shake_group2_20261127.log`): two
+piles 2 m (3.3 D) apart along the shaking in the same box, both in one interface; the first pile's head /
+the largest moment of either, over the fine model's: elastic, the spring 1.070 / 1.095, the rigid tie
+1.022 / 2.795; yielding, the spring 1.156 / 1.163 (without the neighbour factor 1.155 / 1.173), the rigid
+tie 1.027 / 2.557. So in a group the spring still removes almost all of the rigid tie's excess, but is
+soft by 7 to 16 %: more than for one pile, and the neighbour factor (fitted to piles pushed together one
+way) hardly changes it under shaking. Each pile's table is measured with the other pile absent; the
+elastic interaction through the coarse bricks between them is what the group adds (the Python study:
+within 6 % for an irregular static group). Open: a group's tables measured together (one patch for
+neighbouring piles, the table across them), to be compared on this case.
 
 A pile group, step 10 (2026-11-27, `PileYield.DISABLED_TwoPilesInLine`, release build, a few minutes;
 log `pile_group_20261127.log`): two piles 2 m (3.3 D) apart in x in a 5 x 3 x 5 block of the clay, both
