@@ -67,6 +67,55 @@ SpringCase make(bool sliders) {
   return s;
 }
 
+// The chain in the lateral plane (circular thresholds): along an axis it is the chain on that axis bit for
+// bit; along 45 degrees each part yields when the force's length passes its threshold (the axis-by-axis
+// chains would wait for each component to pass it, at sqrt 2 times the force); its compliance is the
+// stretch's derivative (finite differences) and symmetric.
+TEST(PileSpring, ThePlaneChainYieldsUnderTheResultant) {
+  using C = femorax::SliderChain<femorax::kPileSliderParts>;
+  C::Params cp{};
+  for (int j = 0; j < femorax::kPileSliderParts; ++j) {
+    cp.c[j] = 1.0e-4 * (j + 1);
+    cp.lam[j] = 2.0 * j;
+  }
+  std::vector<double> zero(C::NSTATE, 0.0), tx(C::NSTATE), ty(C::NSTATE), t1(C::NSTATE);
+  // Along x.
+  for (const double f : {0.5, 3.0, 11.0, -7.0}) {
+    const double fa[2] = {f, 0.0};
+    double st[2], cc[2][2], s1, c1;
+    C::update_plane(cp, {zero.data(), 1}, {zero.data(), 1}, {tx.data(), 1}, {ty.data(), 1}, fa, st, cc);
+    C::update(cp, {zero.data(), 1}, {t1.data(), 1}, f, s1, c1);
+    EXPECT_EQ(st[0], s1);
+    EXPECT_EQ(st[1], 0.0);
+    EXPECT_EQ(cc[0][0], c1);
+  }
+  // Along 45 degrees, a force of length 7: the parts with thresholds below 7 move (axis by axis only those
+  // below 7 / sqrt 2 = 4.95 would).
+  const double f45[2] = {7.0 / std::sqrt(2.0), 7.0 / std::sqrt(2.0)};
+  double st[2], cc[2][2];
+  C::update_plane(cp, {zero.data(), 1}, {zero.data(), 1}, {tx.data(), 1}, {ty.data(), 1}, f45, st, cc);
+  double radial = 0.0;  // the stretch along the force: sum over moving parts of c_j (7 - lam_j)
+  for (int j = 0; j < femorax::kPileSliderParts; ++j)
+    if (cp.lam[j] < 7.0) radial += cp.c[j] * (7.0 - cp.lam[j]);
+  EXPECT_NEAR((st[0] + st[1]) / std::sqrt(2.0), radial, 1e-15);
+  EXPECT_NEAR(st[0], st[1], 1e-18);
+  // The compliance against finite differences, at a general point from a loaded state.
+  std::vector<double> cx(C::NSTATE), cy(C::NSTATE);
+  const double f0[2] = {9.0, -4.0};
+  C::update_plane(cp, {zero.data(), 1}, {zero.data(), 1}, {cx.data(), 1}, {cy.data(), 1}, f0, st, cc);  // committed: after f0
+  const double f1[2] = {12.0, 1.5};
+  C::update_plane(cp, {cx.data(), 1}, {cy.data(), 1}, {tx.data(), 1}, {ty.data(), 1}, f1, st, cc);
+  for (int k = 0; k < 2; ++k) {
+    double fp[2] = {f1[0], f1[1]}, fm[2] = {f1[0], f1[1]}, sp[2], sm[2], dummy[2][2];
+    fp[k] += 1e-6;
+    fm[k] -= 1e-6;
+    C::update_plane(cp, {cx.data(), 1}, {cy.data(), 1}, {tx.data(), 1}, {ty.data(), 1}, fp, sp, dummy);
+    C::update_plane(cp, {cx.data(), 1}, {cy.data(), 1}, {tx.data(), 1}, {ty.data(), 1}, fm, sm, dummy);
+    for (int i = 0; i < 2; ++i) EXPECT_NEAR((sp[i] - sm[i]) / 2e-6, cc[i][k], 1e-6 * std::abs(cc[0][0]));
+  }
+  EXPECT_NEAR(cc[0][1], cc[1][0], 1e-18);
+}
+
 TEST(PileSpring, TheBandedTableAlone) {
   const SpringCase s = make(false);
   const int nd = 42;
@@ -112,13 +161,16 @@ TEST(PileSpring, TheSlidersEquationsHoldAlongAPathWithReversals) {
     }
     const Eigen::VectorXd ref = s.K * (gap - s.E * g);
     EXPECT_LT((lam - ref).norm(), 1e-10 * (s.K * shape).norm()) << t;
-    // Each chain under its own force gives its own stretch.
+    // Each node's chain (in the lateral plane) under its own force gives its own stretches.
     const Eigen::VectorXd lat = s.E.transpose() * lam;
-    std::vector<double> work(Chain::NSTATE);
-    for (int q = 0; q < ns; ++q) {
-      double stretch, comp;
-      Chain::update(s.p.chain[q], {&committed[static_cast<std::size_t>(q * Chain::NSTATE)], 1}, {work.data(), 1}, lat(q), stretch, comp);
-      EXPECT_NEAR(stretch, g(q), 1e-9 * shape.cwiseAbs().maxCoeff()) << t << " slider " << q;
+    std::vector<double> wx(Chain::NSTATE), wy(Chain::NSTATE);
+    for (int a = 0; a < ns / 2; ++a) {
+      const double fa[2] = {lat(2 * a), lat(2 * a + 1)};
+      double stretch[2], comp[2][2];
+      Chain::update_plane(s.p.chain[2 * a], {&committed[static_cast<std::size_t>(2 * a * Chain::NSTATE)], 1},
+                          {&committed[static_cast<std::size_t>((2 * a + 1) * Chain::NSTATE)], 1}, {wx.data(), 1}, {wy.data(), 1}, fa, stretch, comp);
+      EXPECT_NEAR(stretch[0], g(2 * a), 1e-9 * shape.cwiseAbs().maxCoeff()) << t << " node " << a;
+      EXPECT_NEAR(stretch[1], g(2 * a + 1), 1e-9 * shape.cwiseAbs().maxCoeff()) << t << " node " << a;
     }
     // Against the spring without sliders: softer sideways, the same along the pile's axis far down.
     const Eigen::VectorXd elastic = s.K * gap;
@@ -129,7 +181,9 @@ TEST(PileSpring, TheSlidersEquationsHoldAlongAPathWithReversals) {
   }
   EXPECT_LT(softest, 0.8);     // the sliders give way under the larger gaps
   EXPECT_GT(at_zero, 0.01);    // a force stays when the gap is back at zero
-  EXPECT_NEAR(at_one[0], at_one[1], 1e-9 * std::abs(at_one[0]));  // back at the first peak: the same force (closed loops)
+  // Back at the first peak: nearly the same force. The plane chain closes its loops exactly only for loads
+  // of a fixed direction; here the lateral force turns a little along the path (1e-4 of it, 2026-11-27).
+  EXPECT_NEAR(at_one[0], at_one[1], 1e-3 * std::abs(at_one[0]));
 }
 
 // The tangent is the derivative of the forces, elastic and with sliders moving, and it is symmetric.

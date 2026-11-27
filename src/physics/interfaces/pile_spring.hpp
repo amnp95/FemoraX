@@ -35,6 +35,7 @@ struct PileSpring {
   static constexpr int NS = 2 * NN;                // sliders
   static constexpr int NSOILS = kPileSliderSoils;  // soils the sliders can follow
   static constexpr int SB = 2 * kPileBand + 1;     // half band of S in sliders
+  static constexpr int AB = SB + 1;                // half band of I + C S (C couples a node's two sliders)
   static constexpr int NSTATE = NS * Chain::NSTATE + 1;
   static constexpr int FLAG = NS * Chain::NSTATE;
 
@@ -48,7 +49,9 @@ struct PileSpring {
     double e[3][3];           // the pile's frame: e[0] its axis, e[1], e[2] the lateral axes
     double L[NDOF * LW];      // row i: columns first_column(i) .. i
     double S[NS * (2 * SB + 1)];  // row q: columns q - SB .. q + SB (setup() fills it)
-    Chain::Params chain[NS];  // slider 2 a + d: node a, lateral axis e[d + 1]
+    // slider 2 a + d: node a, lateral axis e[d + 1]. The node's two sliders are one chain in the lateral
+    // plane (SliderChain::update_plane) with the parameters of chain[2 a]; chain[2 a + 1] is kept equal.
+    Chain::Params chain[NS];
   };
 
   // The pile nodes used, within the size class (a bound the compilers can see).
@@ -102,7 +105,7 @@ struct PileSpring {
       for (int i = 0; i < nd; ++i) lambda[i] = base[i];
       return;
     }
-    double g[NS], lat0[NS], f[NS], comp[NS], A[NS * (2 * SB + 1)];
+    double g[NS], lat0[NS], f[NS], comp[NS][2], A[NS * (2 * AB + 1)];
     double scale = 0.0;
     for (int i = 0; i < nd; ++i) scale = gap[i] > scale ? gap[i] : (-gap[i] > scale ? -gap[i] : scale);
     for (int q = 0; q < ns; ++q) {
@@ -116,13 +119,26 @@ struct PileSpring {
     bool converged = false;
     for (int it = 0; it < 40; ++it) {
       double worst = 0.0;
+      double force[NS];
       for (int q = 0; q < ns; ++q) {
-        double force = lat0[q];
-        for (int r = (q - SB > 0 ? q - SB : 0); r <= q + SB && r < ns; ++r) force -= p.S[q * W + (r - q + SB)] * g[r];
-        double stretch;
-        Chain::update(p.chain[q], Strided<const double>{&committed[q * Chain::NSTATE], committed.stride},
-                      Strided<double>{&trial[q * Chain::NSTATE], trial.stride}, force, stretch, comp[q]);
-        f[q] = g[q] - stretch;
+        force[q] = lat0[q];
+        for (int r = (q - SB > 0 ? q - SB : 0); r <= q + SB && r < ns; ++r) force[q] -= p.S[q * W + (r - q + SB)] * g[r];
+      }
+      for (int a = 0; a < ns / 2; ++a) {
+        const int qx = 2 * a, qy = 2 * a + 1;
+        const double fa[2] = {force[qx], force[qy]};
+        double stretch[2], cc[2][2];
+        Chain::update_plane(p.chain[qx], Strided<const double>{&committed[qx * Chain::NSTATE], committed.stride},
+                            Strided<const double>{&committed[qy * Chain::NSTATE], committed.stride}, Strided<double>{&trial[qx * Chain::NSTATE], trial.stride},
+                            Strided<double>{&trial[qy * Chain::NSTATE], trial.stride}, fa, stretch, cc);
+        comp[qx][0] = cc[0][0];  // the row of qx: (C_xx, C_xy)
+        comp[qx][1] = cc[0][1];
+        comp[qy][0] = cc[1][0];  // the row of qy: (C_yx, C_yy)
+        comp[qy][1] = cc[1][1];
+        f[qx] = g[qx] - stretch[0];
+        f[qy] = g[qy] - stretch[1];
+      }
+      for (int q = 0; q < ns; ++q) {
         const double af = f[q] < 0 ? -f[q] : f[q];
         worst = af > worst ? af : worst;
       }
@@ -131,23 +147,9 @@ struct PileSpring {
         break;
       }
       // (I + C S) dg = -F, banded, no pivoting (similar to a symmetric positive definite matrix).
-      for (int q = 0; q < ns; ++q)
-        for (int c = 0; c < W; ++c) A[q * W + c] = comp[q] * p.S[q * W + c] + (c == SB ? 1.0 : 0.0);
+      form_system(p, comp, A);
       for (int q = 0; q < ns; ++q) f[q] = -f[q];
-      for (int k = 0; k < ns; ++k) {
-        const double piv = A[k * W + SB];
-        for (int r = k + 1; r <= k + SB && r < ns; ++r) {
-          const double m = A[r * W + (k - r + SB)] / piv;
-          if (m == 0.0) continue;
-          for (int c = k; c <= k + SB && c < ns; ++c) A[r * W + (c - r + SB)] -= m * A[k * W + (c - k + SB)];
-          f[r] -= m * f[k];
-        }
-      }
-      for (int k = ns - 1; k >= 0; --k) {
-        double s = f[k];
-        for (int c = k + 1; c <= k + SB && c < ns; ++c) s -= A[k * W + (c - k + SB)] * f[c];
-        f[k] = s / A[k * W + SB];
-      }
+      solve_system(ns, A, f);
       for (int q = 0; q < ns; ++q) g[q] += f[q];
     }
     if (!converged) trial[FLAG] = -1.0;
@@ -167,45 +169,76 @@ struct PileSpring {
   // committed state). Symmetric positive semi-definite (K_b^-1 + E C E^T, inverted).
   FEMORAX_HD static void tangent_apply(const Params& p, Strided<const double> committed, const double* lambda, const double* dgap,
                                        double* dlambda) {
-    const int nd = 6 * used(p), ns = 2 * used(p), W = 2 * SB + 1;
+    const int nd = 6 * used(p), ns = 2 * used(p);
     double base[NDOF], w[NDOF];
     apply_table(p, dgap, w, base);
     if (!p.sliders) {
       for (int i = 0; i < nd; ++i) dlambda[i] = base[i];
       return;
     }
-    double f[NS], comp[NS], A[NS * (2 * SB + 1)], scratch[Chain::NSTATE];
+    double f[NS], comp[NS][2], A[NS * (2 * AB + 1)], sx[Chain::NSTATE], sy[Chain::NSTATE], force[NS], rate[NS];
     for (int q = 0; q < ns; ++q) {
-      double force = 0.0, rate = 0.0, stretch;
+      force[q] = rate[q] = 0.0;
       for (int k = 0; k < 3; ++k) {
-        force += p.e[q % 2 + 1][k] * lambda[6 * (q / 2) + k];
-        rate += p.e[q % 2 + 1][k] * base[6 * (q / 2) + k];
-      }
-      Chain::update(p.chain[q], Strided<const double>{&committed[q * Chain::NSTATE], committed.stride}, Strided<double>{scratch, 1}, force,
-                    stretch, comp[q]);
-      f[q] = comp[q] * rate;  // C E^T K_b dgap
-    }
-    for (int q = 0; q < ns; ++q)
-      for (int c = 0; c < W; ++c) A[q * W + c] = comp[q] * p.S[q * W + c] + (c == SB ? 1.0 : 0.0);
-    for (int k = 0; k < ns; ++k) {
-      const double piv = A[k * W + SB];
-      for (int r = k + 1; r <= k + SB && r < ns; ++r) {
-        const double m = A[r * W + (k - r + SB)] / piv;
-        if (m == 0.0) continue;
-        for (int c = k; c <= k + SB && c < ns; ++c) A[r * W + (c - r + SB)] -= m * A[k * W + (c - k + SB)];
-        f[r] -= m * f[k];
+        force[q] += p.e[q % 2 + 1][k] * lambda[6 * (q / 2) + k];
+        rate[q] += p.e[q % 2 + 1][k] * base[6 * (q / 2) + k];
       }
     }
-    for (int k = ns - 1; k >= 0; --k) {
-      double sum = f[k];
-      for (int c = k + 1; c <= k + SB && c < ns; ++c) sum -= A[k * W + (c - k + SB)] * f[c];
-      f[k] = sum / A[k * W + SB];
+    for (int a = 0; a < ns / 2; ++a) {
+      const int qx = 2 * a, qy = 2 * a + 1;
+      const double fa[2] = {force[qx], force[qy]};
+      double stretch[2], cc[2][2];
+      Chain::update_plane(p.chain[qx], Strided<const double>{&committed[qx * Chain::NSTATE], committed.stride},
+                          Strided<const double>{&committed[qy * Chain::NSTATE], committed.stride}, Strided<double>{sx, 1}, Strided<double>{sy, 1}, fa,
+                          stretch, cc);
+      comp[qx][0] = cc[0][0];
+      comp[qx][1] = cc[0][1];
+      comp[qy][0] = cc[1][0];
+      comp[qy][1] = cc[1][1];
+      f[qx] = cc[0][0] * rate[qx] + cc[0][1] * rate[qy];  // C E^T K_b dgap
+      f[qy] = cc[1][0] * rate[qx] + cc[1][1] * rate[qy];
     }
+    form_system(p, comp, A);
+    solve_system(ns, A, f);
     double v[NDOF] = {}, y[NDOF];  // all of v zeroed: gcc cannot see that only the first nd are read
     for (int q = 0; q < ns; ++q)
       for (int k = 0; k < 3; ++k) v[6 * (q / 2) + k] += p.e[q % 2 + 1][k] * f[q];
     apply_table(p, v, w, y);
     for (int i = 0; i < nd; ++i) dlambda[i] = base[i] - y[i];
+  }
+
+  // A = I + C S (half band AB): row q of C has its node's two entries (comp[q][0] on the node's x slider,
+  // comp[q][1] on its y slider).
+  FEMORAX_HD static void form_system(const Params& p, const double (*comp)[2], double* A) {
+    const int ns = 2 * used(p), W = 2 * SB + 1, WA = 2 * AB + 1;
+    for (int q = 0; q < ns; ++q) {
+      for (int c = 0; c < WA; ++c) A[q * WA + c] = c == AB ? 1.0 : 0.0;
+      const int q0 = 2 * (q / 2);
+      for (int t = 0; t < 2; ++t) {
+        const int k = q0 + t;  // C[q][k]: then S's row k
+        const double ck = comp[q][t];
+        if (ck == 0.0) continue;
+        for (int r = (k - SB > 0 ? k - SB : 0); r <= k + SB && r < ns; ++r) A[q * WA + (r - q + AB)] += ck * p.S[k * W + (r - k + SB)];
+      }
+    }
+  }
+  // Solves A x = f in place (banded elimination without pivoting, half band AB).
+  FEMORAX_HD static void solve_system(int ns, double* A, double* f) {
+    const int WA = 2 * AB + 1;
+    for (int k = 0; k < ns; ++k) {
+      const double piv = A[k * WA + AB];
+      for (int r = k + 1; r <= k + AB && r < ns; ++r) {
+        const double m = A[r * WA + (k - r + AB)] / piv;
+        if (m == 0.0) continue;
+        for (int c = k; c <= k + AB && c < ns; ++c) A[r * WA + (c - r + AB)] -= m * A[k * WA + (c - k + AB)];
+        f[r] -= m * f[k];
+      }
+    }
+    for (int k = ns - 1; k >= 0; --k) {
+      double sum = f[k];
+      for (int c = k + 1; c <= k + AB && c < ns; ++c) sum -= A[k * WA + (c - k + AB)] * f[c];
+      f[k] = sum / A[k * WA + AB];
+    }
   }
 
   FEMORAX_HD static bool converged(Strided<const double> state) { return state[FLAG] >= 0.0; }

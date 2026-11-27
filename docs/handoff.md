@@ -1648,3 +1648,8 @@ no idea tested yet). No plan for the element is approved yet.
   shaking: mostly the piles' position near the box's fixed walls (a single pile 2.5 m from a wall is
   already 6-20 % high), the second pile adds ~5 %; tables measured together would not remove the larger part; (4) GPU check (gh node).
 - The final full check of the session passed on b06aba8 (2026-11-27: vista-cpu-debug 390, release 393, ubsan 387).
+- 2026-11-27, later: schema 1.12 (pile interfaces) and the slider in the lateral plane are committed (both approved by the
+  user); full checks passed (the plane slider: debug 391, release 394, ubsan 388). The user decided: bonded first, slip and
+  gap later. Also done: OpenSees' embedded beam interface (Femora's) compared on the shaking model (tests/reference/
+  embedded_beam_interface/, docs/design.md); a FemoraX mortar tie as a test case. Next: the GPU check (gh node), an
+  independent fine reference (OpenSees with 0.25 m bricks), a longer pile in layered soil with distant boundaries.

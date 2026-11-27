@@ -162,11 +162,14 @@ TEST(PileYield, DISABLED_TheSlidersAgainstAFineYieldingModel) {
     // Each slider: its node's own missing flexibility along its axis, its tributary length.
     Eigen::Map<const Eigen::MatrixXd> Ff(fine_flex.data(), nb, nb), Fc(coarse_flex.data(), nb, nb);
     const Eigen::MatrixXd dF = Ff - Fc;
-    for (int q = 0; q < 14; ++q) {
-      const int a = q / 2;
-      Eigen::Vector3d ax(spring.e[q % 2 + 1][0], spring.e[q % 2 + 1][1], spring.e[q % 2 + 1][2]);
-      const double F0 = ax.dot(dF.block(6 * a, 6 * a, 3, 3) * ax);
-      pile_slider_chain(curve, su * 2 * R, (a == 0 || a == 6) ? 0.25 : 0.5, F0, 1.0, spring.chain[q]);
+    for (int a = 0; a < 7; ++a) {  // one chain in the lateral plane per node: the two axes' F0 averaged
+      double F0 = 0.0;
+      for (int d = 1; d <= 2; ++d) {
+        Eigen::Vector3d ax(spring.e[d][0], spring.e[d][1], spring.e[d][2]);
+        F0 += 0.5 * ax.dot(dF.block(6 * a, 6 * a, 3, 3) * ax);
+      }
+      pile_slider_chain(curve, su * 2 * R, (a == 0 || a == 6) ? 0.25 : 0.5, F0, 1.0, spring.chain[2 * a]);
+      spring.chain[2 * a + 1] = spring.chain[2 * a];
     }
   }
 
@@ -554,6 +557,8 @@ History method_history(const ClayBlock& c, double delta, double EA, double EI, d
     spring = pile_spring_params<S16>(table, pile);
     Eigen::Map<const Eigen::MatrixXd> Ff(fine_flex.data(), nb1, nb1), Fc(coarse_flex.data(), nb1, nb1);
     const Eigen::MatrixXd dF = Ff - Fc;
+    std::vector<double> F0q(2 * np);
+    std::vector<PileSoftening> curveq(2 * np);
     for (std::size_t q = 0; q < 2 * np; ++q) {
       const auto a = static_cast<Eigen::Index>(q / 2);
       Eigen::Vector3d ax(spring.e[q % 2 + 1][0], spring.e[q % 2 + 1][1], spring.e[q % 2 + 1][2]);
@@ -569,7 +574,16 @@ History method_history(const ClayBlock& c, double delta, double EA, double EI, d
           if (dist >= 6.0 * 2 * c.R) continue;
           for (std::size_t k = 0; k < curve.p.size(); ++k) curve.factor[k] *= pile_neighbour_factor(*neighbours, dist / (2 * c.R), curve.p[k] / (su_here * 2 * c.R), c2);
         }
-      pile_slider_chain(curve, su_here * 2 * c.R, (q / 2 == 0 || q / 2 == np - 1) ? 0.5 * delta : delta, F0, 1.0, spring.chain[q]);
+      F0q[q] = F0;
+      curveq[q] = std::move(curve);
+    }
+    for (std::size_t a = 0; a < np; ++a) {  // one chain in the lateral plane per node: the axes averaged
+      PileSoftening curve = curveq[2 * a];
+      for (std::size_t k = 0; k < curve.factor.size(); ++k) curve.factor[k] = 0.5 * (curveq[2 * a].factor[k] + curveq[2 * a + 1].factor[k]);
+      const double su_here = c.soils[static_cast<std::size_t>(c.soil_at(pile[a]))].cohesi;
+      pile_slider_chain(curve, su_here * 2 * c.R, (a == 0 || a == np - 1) ? 0.5 * delta : delta, 0.5 * (F0q[2 * a] + F0q[2 * a + 1]), 1.0,
+                        spring.chain[2 * a]);
+      spring.chain[2 * a + 1] = spring.chain[2 * a];
     }
     spring.sliders = 1;
     P[i] = Eigen::MatrixXd::Zero(nb1, 3 * nfree);

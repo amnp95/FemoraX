@@ -575,6 +575,8 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
               for (std::size_t q = 0; q < 3; ++q) len += (pile.x[s2 + 1][q] - pile.x[s2][q]) * (pile.x[s2 + 1][q] - pile.x[s2][q]);
               trib += 0.5 * std::sqrt(len);
             }
+          double F0_axes[2] = {0.0, 0.0};
+          PileSoftening curve_axes[2];
           for (int d = 0; d < 2; ++d) {
             double F0 = 0.0;
             for (std::size_t i = 0; i < 3; ++i)
@@ -607,7 +609,20 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
                   for (const auto& [sp, c2] : near) curve.factor[i] *= pile_neighbour_factor(*table_n, sp, curve.p[i] / (pi->cohesi * D), c2);
               }
             }
-            pile_slider_chain(curve, pi->cohesi * D, trib, F0, 1.0, params.chain[2 * a + static_cast<std::size_t>(d)]);
+            F0_axes[d] = F0;
+            curve_axes[d] = std::move(curve);
+          }
+          // One chain in the lateral plane (circular thresholds): the two axes' missing flexibilities and
+          // their curves (with each axis's neighbour factor) averaged.
+          if (F0_axes[0] > 0.0 || F0_axes[1] > 0.0) {
+            const bool both = F0_axes[0] > 0.0 && F0_axes[1] > 0.0;
+            PileSoftening curve = curve_axes[F0_axes[0] > 0.0 ? 0 : 1];
+            if (both)
+              for (std::size_t i = 0; i < curve.factor.size() && i < curve_axes[1].factor.size(); ++i)
+                curve.factor[i] = 0.5 * (curve_axes[0].factor[i] + curve_axes[1].factor[i]);
+            const double F0 = both ? 0.5 * (F0_axes[0] + F0_axes[1]) : (F0_axes[0] > 0.0 ? F0_axes[0] : F0_axes[1]);
+            pile_slider_chain(curve, pi->cohesi * D, trib, F0, 1.0, params.chain[2 * a]);
+            params.chain[2 * a + 1] = params.chain[2 * a];
           }
           // The sliders act once this soil's material stage is plastic (set_material_stage).
           const auto mi = static_cast<int>(&mt - model.materials.data());

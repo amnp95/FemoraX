@@ -558,8 +558,8 @@ TEST(PileRun, LongerPilesTakeTheLargerSizeClasses) {
 }
 
 // Two piles of one interface 3 diameters apart in x, in yielding clay: the setup softens each pile's
-// slider along x (the line of the two piles) by the neighbour factor and leaves the slider along y as
-// it is (cos^2 = 0). The same piles in two interfaces get no factor and a warning instead. A synthetic
+// sliders by the neighbour factor (in line along x, cos^2 = 1; none along y; the node's chain in the
+// lateral plane takes the mean of the two). The same piles in two interfaces get no factor and a warning instead. A synthetic
 // neighbour table (factor 2 up to 4 D, 1 at 6 D) keeps the test fast.
 Model two_piles(bool one_interface) {
   Model m = pile_model();
@@ -623,8 +623,10 @@ TEST(PileRun, NeighboursInLineSoftenEachOthersSliders) {
   const auto one = compliance(true, w_one), two = compliance(false, w_two);
   std::printf("[pile run] neighbours: chain compliance along x %.4e (one interface) / %.4e (two), along y %.4e / %.4e\n", one[0], two[0], one[1],
               two[1]);
-  EXPECT_GT(one[0], 1.5 * two[0]);
-  EXPECT_NEAR(one[1], two[1], 1e-9 * two[1]);
+  // One chain in the lateral plane per node: the neighbour factor of the two axes averaged (in line 2,
+  // side by side 1), so both axes soften alike.
+  EXPECT_NEAR(one[0], one[1], 1e-9 * one[0]);
+  EXPECT_GT(one[0], 1.2 * two[0]);
   EXPECT_TRUE(w_one.empty());
   ASSERT_FALSE(w_two.empty());
   EXPECT_NE(w_two.front().find("do not soften each other"), std::string::npos);

@@ -3242,16 +3242,22 @@ against the fine model; head along the load / largest moment over the reference'
 degrees: 50 kN 0.998 / 1.004 and 0.955 / 0.987; 100 kN 0.970 / 0.979 and 0.896 / 0.956; 150 kN 0.921 /
 0.945 and 0.823 / 0.923. So the independent sliders are 4 to 10 % stiffer at 45 degrees than along an
 axis: each sees its component of the force (F / sqrt 2) and yields later than the soil, which yields
-under the resultant. **Proposal for the user (not built):** a slider that answers the resultant, each part
-of the chain a friction block with a circular threshold in the lateral plane (the two stretches of a
-node one 2-vector; Newton on 2 unknowns per node instead of 1, coupled within the node); along an axis
-it is today's chain, so every axis-aligned result stays. It changes the spring's run-time form, so it
-waits for approval.
+under the resultant. **Built (approved by the user, 2026-11-27): the slider in the lateral plane.** Each
+node's two sliders are one chain in the lateral plane (`SliderChain::update_plane`): each part's friction
+block slides when the length of its force passes its threshold, along that force (circular thresholds);
+along one axis it is the axis chain bit for bit. The spring's Newton couples a node's two sliders (C is
+2 x 2 per node; the banded system's half band grows by one); the same storage (the x parts of slider 2 a,
+the y parts of 2 a + 1); the setup fits one chain per node to the mean of the two axes' missing
+flexibilities and curves (so the neighbour factor is the mean of the in-line and side-by-side ones).
+The same study after it: at 45 degrees 1.002 / 1.005 (50 kN), 0.984 / 0.983 (100 kN), 0.948 / 0.952
+(150 kN), along an axis unchanged: the 45-degree case is now as close as the axis-aligned one. Tests:
+`PileSpring.ThePlaneChainYieldsUnderTheResultant` (along an axis the axis chain bit for bit; at 45 degrees
+the parts below the force's length move; the compliance is the stretch's derivative and symmetric); the
+path test's loop closes within 1e-4 (exactly only for loads of a fixed direction).
 
 **Known weak spots (from the tests, updated 2026-11-27):** heavy yielding near the soil's limit load (the
 slices' limit load is about 14 % high: 5-13 % stiff in the head at the largest loads, more in a soft
-layer); loads at an angle to the sliders' axes (4-10 % stiff at 45 degrees: the resultant slider is
-proposed); piles near a fixed boundary and pile pairs under shaking (6-25 % high in the moment, mostly
+layer); loads at an angle to the sliders' axes (fixed: the slider in the lateral plane); piles near a fixed boundary and pile pairs under shaking (6-25 % high in the moment, mostly
 the coarse soil's motion near the wall); bricks narrower than the pile (8-9 % high, the rigid tie as
 good: warned); pressure-dependent and degrading soils, friction, gaps: refused or later. Shaken, in
 groups, in layers, through a cycle and in distorted bricks the spring stays within 0.2-14 % in the
