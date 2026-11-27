@@ -1621,15 +1621,16 @@ no idea tested yet). No plan for the element is approved yet.
   * Committed: the node-spacing study, elastic part (docs/design.md, "The node-spacing study"): a
     spacing of 2 h or more is refused by the setup, the active length sets the spacing (Delta <= L_a / 4),
     bricks of 4 D cost 3-5 % in the head. Not yet: the yielding part, the warning in the setup.
-  * NOT committed: the size classes 32 and 64 (piles of 17 to 64 nodes), as a patch:
-    /work/08189/amnp95/femorax_logs/pile_size_classes_wip_20261127.patch (io::node_count(group),
-    ElementGroup::pile_class, PileSpringEntry<16/32/64>, the setup's class choice, PileSpring::used(p)
-    for gcc's bounds warning, the reference assembly's buffers on the heap: the class 64's 768 DOFs
-    overflowed the thread-local storage, R_AARCH64_TLSLE relocation truncated). It builds in release
-    and the six-node pile tests pass; the new test (PileRun.LongerPilesTakeTheLargerSizeClasses, piles
-    partly above the ground) did not finish within 400 s with the other pile tests: find what is slow
-    (the 37-node setup? the compile step's batch for a 768-DOF element?) before committing, then the
-    full check.
+  * NOT committed (no time left for the full check): the size classes 32 and 64 (piles of 17 to 64
+    nodes), as a patch: /work/08189/amnp95/femorax_logs/pile_size_classes_20261127.patch
+    (`git apply` it). Contents: io::node_count(group) and ElementGroup::pile_class,
+    PileSpringEntry<16/32/64>, the setup's class choice, PileSpring::used(p) (gcc's bounds warning), the
+    reference assembly's buffers on the heap (the class 64's 768 DOFs overflowed the thread-local
+    storage: R_AARCH64_TLSLE relocation truncated), PileRun.LongerPilesTakeTheLargerSizeClasses (piles
+    partly above the ground: 21 and 37 nodes; class, connectivity, table, compile step). Release build
+    with -Werror, the 51 Pile / LinearConstraints / MaterialState tests pass in 29 s. Earlier it looked
+    slow: my edit had made node_count(group) call itself (fixed in the patch). NEXT: apply, run
+    scripts/check.sh (registry and io changed), commit.
   * Also seen: a 3 m pile of 20 segments takes the setup more than 15 minutes (small bricks of
     0.15 m along the pile); small bricks longer than a segment break the tie (no small node in a
     segment). Either accept Delta >= D / 2 or let the tie work without a node in every segment.
