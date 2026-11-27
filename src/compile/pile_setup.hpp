@@ -72,8 +72,11 @@ struct PileSetupOptions {
   int band = 0;
   // Rings of bricks around a pile's own bricks in its patch (tests; 1 by default).
   int rings = 1;
+  // The shadows' weights (tests): false takes the plain hat-weighted mean instead of the dual one.
+  bool dual_shadows = true;
 };
 // The model's pile interfaces are cleared once set up (run_model sets up a model that still has them).
 std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupOptions& options = {});
+std::vector<PileOfInterface> add_pile_shadows(io::Model& model, bool dual_shadows);
 
 }  // namespace femorax::compile

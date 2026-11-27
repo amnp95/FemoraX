@@ -207,7 +207,7 @@ std::vector<char> pile_embedded_segments(std::size_t pile_node_count, const std:
 std::vector<PileShadow> pile_shadows(const std::vector<Point3>& nodes, double radius,
                                      const std::vector<PileSurfacePoint>& points,
                                      const std::vector<std::array<std::int32_t, 8>>& brick_nodes,
-                                     std::vector<std::int32_t>* left_out) {
+                                     std::vector<std::int32_t>* left_out, bool dual) {
   const std::size_t nn = nodes.size(), nseg = nn - 1;
   double e[3][3];
   pile_frame(nodes.front(), nodes.back(), e);
@@ -239,7 +239,7 @@ std::vector<PileShadow> pile_shadows(const std::vector<Point3>& nodes, double ra
     const auto sg = static_cast<std::size_t>(p.segment);
     if (!embedded[sg]) continue;
     const double N1 = 1.0 - p.s, N2 = p.s;
-    const double phi[2] = {N1, N2}, psi[2] = {2.0 * N1 - N2, 2.0 * N2 - N1};
+    const double phi[2] = {N1, N2}, psi[2] = {dual ? 2.0 * N1 - N2 : N1, dual ? 2.0 * N2 - N1 : N2};
     for (std::size_t end = 0; end < 2; ++end) {
       Acc& a = acc[sg + end];
       a.D += p.weight * phi[end];

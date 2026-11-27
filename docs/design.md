@@ -3409,6 +3409,7 @@ FEMORAX_PILE_PROFILES). Largest difference over the fine model's largest value, 
 | 6 m pile, 11 m box, elastic | 0.048 / 0.054 | 0.034 / 1.31 | 0.035 / 0.38 |
 | 6 m pile, yielding | 0.078 / 0.107 | 0.033 / 0.90 | 0.047 / 0.45 |
 | 20 m pile, elastic | 0.046 / 0.110 | 0.015 / 0.86 | 0.029 / 0.39 |
+| 20 m pile, yielding | 0.073 / 0.094 | 0.020 / 0.70 | 0.039 / 0.43 |
 
 The spring follows the shapes (the rigid tie zig-zags, the mortar tie is a staircase, one value a brick);
 on the long piles its whole displacement profile, the tip included, is 4-8 % above the fine model's, as is
@@ -3425,7 +3426,10 @@ rejected (the same case, elastic): a band of 8 (`PileSetupOptions::band`, test o
 (`FEMORAX_PILE_EP_FACTOR` 1e-3) the spring model's ground 2.5 m away is still 1.028 of the fine model's
 (the rigid tie's 1.010), as with the real pile: the remaining excess is not the pile's restraint of the
 soil but the spring model's soil itself (where the spring's forces land through the shadows' dual
-weights, which have negative lobes, or the soil-mass correction, worth about 1 %). To find next.
+weights, which have negative lobes, or the soil-mass correction, worth about 1 %). The shadows with plain
+hat weights instead of the dual ones (`PileSetupOptions::dual_shadows`, test only): head 1.054, moment
+0.993, the ground 1.030: not the weights either. To find next. The 20 m pile in yielding clay with the soil
+mass taken off: 1.075 / 1.089 (before 1.097 / 1.113).
 **Yielding near the pile's ends (2026-11-27).** The slices are plane strain at every depth. A first test of
 the end effects (`FEMORAX_PILE_HEAD_DEPTH` in `PileYield.DISABLED_TheSlidersAgainstAFineYieldingModel`):
 with the head at the ground surface the spring with sliders is 6 % stiff at 150 kN (head 0.937); with the

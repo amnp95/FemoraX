@@ -97,6 +97,8 @@ struct PileShadow {
 std::vector<PileShadow> pile_shadows(const std::vector<Point3>& nodes, double radius,
                                      const std::vector<PileSurfacePoint>& points,
                                      const std::vector<std::array<std::int32_t, 8>>& brick_nodes,
-                                     std::vector<std::int32_t>* left_out = nullptr);
+                                     std::vector<std::int32_t>* left_out = nullptr, bool dual = true);
+// dual = false (an experiment): the plain hat-weighted mean instead of the dual one (weights all positive;
+// a field linear along the pile reproduced only at interior nodes of equal segments).
 
 }  // namespace femorax::compile

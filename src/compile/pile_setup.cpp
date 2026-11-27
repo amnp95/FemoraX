@@ -11,7 +11,8 @@
 
 namespace femorax::compile {
 
-std::vector<PileOfInterface> add_pile_shadows(io::Model& model) {
+std::vector<PileOfInterface> add_pile_shadows(io::Model& model) { return add_pile_shadows(model, true); }
+std::vector<PileOfInterface> add_pile_shadows(io::Model& model, bool dual_shadows) {
   std::vector<PileOfInterface> out;
   if (model.pile_interfaces.empty()) return out;
   std::unordered_map<std::int32_t, std::size_t> node_at;
@@ -107,7 +108,7 @@ std::vector<PileOfInterface> add_pile_shadows(io::Model& model) {
       pile.embedded = pile_embedded_segments(pile.x.size(), pts);
       if (std::find(pile.embedded.begin(), pile.embedded.end(), 1) == pile.embedded.end())
         throw io::ModelError(name + ": the pile from node " + std::to_string(chain.front()) + " has no segment in the bricks");
-      const auto shadows = pile_shadows(pile.x, face.radius, pts, brick_tags);
+      const auto shadows = pile_shadows(pile.x, face.radius, pts, brick_tags, nullptr, dual_shadows);
       std::vector<const PileShadow*> of_node(pile.x.size(), nullptr);
       for (const auto& sh : shadows) of_node[static_cast<std::size_t>(sh.node)] = &sh;
       for (std::size_t a = 0; a < pile.x.size(); ++a) {
@@ -361,7 +362,7 @@ void remove_soil_mass(io::Model& model, const std::map<std::pair<std::size_t, st
 }  // namespace
 
 std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupOptions& options) {
-  std::vector<PileOfInterface> piles = add_pile_shadows(model);
+  std::vector<PileOfInterface> piles = add_pile_shadows(model, options.dual_shadows);
   if (piles.empty()) return piles;
   // Piles of different interfaces closer than 6 diameters: they do not see each other's yielding.
   for (std::size_t i = 0; i < piles.size(); ++i)
@@ -583,10 +584,10 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
         const auto* xp = &x;
         const auto* bp = &bricks;
         const PileSoilElement element = *types.begin() == io::ElementType::SSPbrick ? PileSoilElement::SSPbrick : PileSoilElement::StdBrick;
-        jobs.push_back({key, [xp, bp, patch, sheets, pts, opt, held_faces, E, nu, px = pile.x, emb = pile.embedded, R = face.radius, n, element]() {
+        jobs.push_back({key, [xp, bp, patch, sheets, pts, opt, held_faces, E, nu, px = pile.x, emb = pile.embedded, R = face.radius, n, element, dual = options.dual_shadows]() {
                           const PatchRefinement r = refine_patch(*xp, *bp, patch, sheets, patch_cuts(*xp, *bp, patch, sheets, px, R, pts, opt), &held_faces);
                           auto fine_v = pile_fine_flexibility(r, E, nu, px, R, pile_small_brick(R, opt.h_near), PileTieRule::Mean, &emb);
-                          auto coarse_v = pile_coarse_flexibility(*xp, *bp, patch, E, nu, held_mesh_nodes(r), pile_shadows(px, R, pts, *bp), n, element);
+                          auto coarse_v = pile_coarse_flexibility(*xp, *bp, patch, E, nu, held_mesh_nodes(r), pile_shadows(px, R, pts, *bp, nullptr, dual), n, element);
                           return std::make_pair(std::move(fine_v), std::move(coarse_v));
                         }});
       }

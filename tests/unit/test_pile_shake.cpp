@@ -215,10 +215,11 @@ Model shaking_model(Kind kind, bool yielding) {
       face.radius = R;
       face.elements = m.elements[1].tags;
       m.pile_interfaces.push_back(face);
-      if (std::getenv("FEMORAX_PILE_BAND") || std::getenv("FEMORAX_PILE_RINGS")) {  // experiments: the setup here, with this band or rings
+      if (std::getenv("FEMORAX_PILE_BAND") || std::getenv("FEMORAX_PILE_RINGS") || std::getenv("FEMORAX_PILE_HAT_SHADOWS")) {  // experiments: the setup here, with this band or rings
         femorax::compile::PileSetupOptions po;
         if (const char* band = std::getenv("FEMORAX_PILE_BAND")) po.band = std::atoi(band);
         if (const char* rings = std::getenv("FEMORAX_PILE_RINGS")) po.rings = std::atoi(rings);
+        if (std::getenv("FEMORAX_PILE_HAT_SHADOWS")) po.dual_shadows = false;
         femorax::compile::add_pile_springs(m, po);
       }
       // An experiment (FEMORAX_PILE_INCLUSION = "hs" or "dilute"): the bricks the pile passes through
