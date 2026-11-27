@@ -356,7 +356,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
       throw io::UnsupportedComponent("unsupported component: " + name + " has " + std::to_string(n) + " nodes, more than the " +
                                      std::to_string(io::kPileSpringMaxNodes) + " of the spring's largest size class");
     // The smallest size class that holds the pile: 16, 32 or 64 nodes.
-    const int pile_class = n <= 16 ? 16 : n <= 32 ? 32 : 64;
+    const int pile_class = std::max(n <= 16 ? 16 : n <= 32 ? 32 : 64, options.min_class <= 16 ? 16 : options.min_class <= 32 ? 32 : 64);
     const InterfaceBricks& ib = interface_bricks[pile.interface];
     const auto& bricks = ib.bricks;
     const auto& geo = ib.geo;

@@ -2966,8 +2966,10 @@ refused); `PileSpring::used(p)` bounds the used nodes by the class (gcc's array-
 the tests' reference assembly keeps its element buffers on the heap (the class 64's 768 DOFs
 overflowed the thread-local storage the aarch64 linker allows). Test
 (`PileRun.LongerPilesTakeTheLargerSizeClasses`, piles of 0.5 m segments standing out of the ground:
-21 and 37 nodes): the group's class, connectivity and table, and the compile step's batch. A run
-through the solver of a class 32 or 64 pile: not yet.
+21 and 37 nodes): the group's class, connectivity and table, and the compile step's batch. Through
+the solver (`PileRun.EverySizeClassGivesTheSameRun`, `PileSetupOptions::min_class`): the 7-node pile
+set up in the classes 16, 32 and 64 (the unused nodes padded) gives the same static head displacement
+and rotation to 10 digits.
 
 The node-spacing study, elastic part (2026-11-27, `PileTable.DISABLED_TheNodeSpacingStudy`, release
 build, 25 minutes; log `/work/08189/amnp95/femorax_logs/pile_spacing2_20261127.log`). A 0.6 m pile 12 D

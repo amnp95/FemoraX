@@ -58,6 +58,8 @@ struct PileSetupOptions {
   // A neighbour table for every soil (tests); without one it is computed once per soil
   // (pile_neighbour_table at 2, 3, 4, 6 D and 2 to 10 c D: about 2 minutes in a release build).
   const PileNeighbourTable* neighbour_table = nullptr;
+  // The spring's size class at least this (16, 32 or 64; tests): 0 takes the smallest that holds the pile.
+  int min_class = 0;
 };
 std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupOptions& options = {});
 

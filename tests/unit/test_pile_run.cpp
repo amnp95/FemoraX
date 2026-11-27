@@ -746,4 +746,68 @@ TEST(PileRun, ATranslatedPileReusesThePatchProblem) {
   EXPECT_LT((Kr - Ks).cwiseAbs().maxCoeff(), 1e-9 * Ks.cwiseAbs().maxCoeff());
 }
 
+// The larger size classes through the solver: the 7-node pile set up in the classes 16, 32 and 64 (the
+// unused nodes padded), the static push of the first test: the same head displacement and rotation.
+TEST(PileRun, EverySizeClassGivesTheSameRun) {
+  std::array<std::array<double, 2>, 3> head{};
+  const int classes[3] = {16, 32, 64};
+  for (int c = 0; c < 3; ++c) {
+    Model m = pile_model();
+    femorax::compile::PileSetupOptions opt;
+    opt.min_class = classes[c];
+    femorax::compile::add_pile_springs(m, opt);
+    EXPECT_EQ(m.elements.back().pile_class, classes[c]);
+    m.simple_series.push_back({5, true, 1.0, {}});
+    femorax::io::PlainPattern pl;
+    pl.tag = 9;
+    pl.series = 5;
+    pl.node = {1000};
+    pl.dof = {1};
+    pl.value = {10.0};
+    m.plain_patterns.push_back(pl);
+    const fs::path dir = fs::temp_directory_path() / ("femorax_test_pile_run_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    femorax::io::NodeRecorder nr;
+    nr.file = (dir / ("class" + std::to_string(classes[c]) + ".txt")).string();
+    nr.response = femorax::io::NodeResponse::Disp;
+    nr.time = true;
+    nr.precision = 17;
+    nr.nodes = {1000};
+    nr.dofs = {1, 5};
+    m.recorders.push_back({"d", nr, {}});
+    m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
+    m.process.push_back({"1", "", femorax::io::PatternStep{9}});
+    femorax::io::AnalysisStep st;
+    st.name = "push";
+    st.type = femorax::io::AnalysisType::Static;
+    st.num_steps = 1;
+    st.integrator = femorax::io::Integrator::LoadControl;
+    st.load_increment = 1.0;
+    st.algorithm = femorax::io::Algorithm::Newton;
+    st.numberer = "Plain";
+    st.system = "BandGeneral";
+    st.test_type = femorax::io::TestType::NormDispIncr;
+    st.test_tol = 1e-14;
+    st.test_max_iter = 10;
+    st.solver_max_iterations = 20000;
+    m.process.push_back({"2", "", st});
+    femorax::exec::RunOptions o;
+    o.verbose = false;
+    femorax::exec::run_model(m, o);
+    std::ifstream in(nr.file);
+    std::vector<double> row;
+    for (std::string line; std::getline(in, line);) {
+      std::istringstream ss(line);
+      std::vector<double> r;
+      for (double v; ss >> v;) r.push_back(v);
+      if (!r.empty()) row = r;
+    }
+    ASSERT_EQ(row.size(), 3u);
+    head[static_cast<std::size_t>(c)] = {row[1], row[2]};
+  }
+  std::printf("[pile run] classes 16 / 32 / 64: head %.9e / %.9e / %.9e\n", head[0][0], head[1][0], head[2][0]);
+  for (int c = 1; c < 3; ++c)
+    for (int q = 0; q < 2; ++q) EXPECT_NEAR(head[static_cast<std::size_t>(c)][static_cast<std::size_t>(q)], head[0][static_cast<std::size_t>(q)], 1e-9 * std::abs(head[0][static_cast<std::size_t>(q)]));
+}
+
 }  // namespace
