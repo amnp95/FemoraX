@@ -283,10 +283,10 @@ Profile run_tied(const Model& m0, bool refine, double h_near_over_R, const std::
 
 // The setup's own section tie (PileSetupOptions::section_tie_when_resolved) through run_model: the head and
 // the moments from a node recorder of the pile, as run_tied's.
-Profile run_setup(const Model& m0, const std::string& file) {
+Profile run_setup(const Model& m0, const std::string& file, bool section_tie = true) {
   Model m = m0;
   femorax::compile::PileSetupOptions po;
-  po.section_tie_when_resolved = true;
+  po.section_tie_when_resolved = section_tie;
   const auto piles = femorax::compile::add_pile_springs(m, po);
   for (const auto& p : piles) {
     for (const auto& n : p.notes) std::printf("[pile femora] setup: %s\n", n.c_str());
@@ -339,7 +339,10 @@ TEST(PileFemora, DISABLED_TheModelsPileWithItsSectionTied) {
     if (variant != 2 && std::getenv("FEMORAX_FEMORA_SETUP_ONLY")) continue;
     const bool refine = variant == 1;
     const std::string name = variant == 2 ? "setup_section_tie" : refine ? "tied_refined" : "tied_own";
-    const Profile p = variant == 2 ? run_setup(m0, out + "/" + name + ".txt") : run_tied(m0, refine, h, out + "/" + name + ".txt");
+    // FEMORAX_FEMORA_SPRING: the setup's spring alone (no section tie) in place of the section tie.
+    const bool spring_only = std::getenv("FEMORAX_FEMORA_SPRING") != nullptr;
+    const Profile p = variant == 2 ? run_setup(m0, out + "/" + (spring_only ? std::string("setup_spring") : name) + ".txt", !spring_only)
+                                   : run_tied(m0, refine, h, out + "/" + name + ".txt");
     if (p.u.empty()) continue;
     double mmax = 0.0, zm = 0.0;
     for (std::size_t a = 0; a < p.M.size(); ++a)
@@ -352,6 +355,149 @@ TEST(PileFemora, DISABLED_TheModelsPileWithItsSectionTied) {
       if (p.z[a] >= 0.0 && p.z[a + 1] <= 0.0) ug = p.u[a] + (p.u[a + 1] - p.u[a]) * (0.0 - p.z[a]) / (p.z[a + 1] - p.z[a]);
     std::printf("[pile femora] %s: head %.3f mm, ground %.3f mm, largest moment %.1f kN m at z = %.2f\n", name.c_str(), 1e3 * p.u[0], 1e3 * ug, 1e-3 * mmax, zm);
     std::ofstream csv(out + "/" + name + ".csv");
+    csv << "z,u,M\n";
+    for (std::size_t a = 0; a < p.z.size(); ++a) csv << p.z[a] << "," << p.u[a] << "," << (a < p.M.size() ? p.M[a] : 0.0) << "\n";
+  }
+}
+
+
+// A mesh whose bricks around the pile change along it: a funnel. The bricks around the pile's column are
+// c(z) wide, from 0.12 m (0.2 D) at the ground to 1.2 m (2 D) at 8 m depth, the outer grid lines fixed;
+// a 0.6 m pile 6 m long, its head at the ground, 100 kN sideways at the head, elastic soil (static). The
+// judge: the pile's sections tied to the mesh refined around it; against it the setup's spring alone, the
+// setup with the section tie where the bricks are narrower than half the pile (the rest the spring), and
+// the section tie on the model's own mesh all along.
+Model funnel_model() {
+  const double R = 0.3, Es = 30.0e3, nus = 0.3, Ep = 30.0e6;
+  const double c0 = std::getenv("FEMORAX_FUNNEL_TOP") ? std::atof(std::getenv("FEMORAX_FUNNEL_TOP")) : 0.12;  // the width at the ground
+  const auto c = [c0](double z) { return c0 + (1.2 - c0) * (-z / 8.0); };
+  const auto lines = [&](double z) {
+    const double w = c(z);
+    return std::vector<double>{-8.0, -5.0, -3.0 * w, -1.5 * w, -0.5 * w, 0.5 * w, 1.5 * w, 3.0 * w, 5.0, 8.0};
+  };
+  const int nzb = 16;  // bricks of 0.5 m in depth
+  Model m;
+  const std::size_t nl = lines(0.0).size();
+  const auto tag = [&](std::size_t i, std::size_t j, int k) { return static_cast<std::int32_t>(1 + (k * nl + j) * nl + i); };
+  for (int k = 0; k <= nzb; ++k) {
+    const double z = -8.0 + 0.5 * k;
+    const auto L = lines(z);
+    for (std::size_t j = 0; j < nl; ++j)
+      for (std::size_t i = 0; i < nl; ++i) {
+        m.nodes.tags.push_back(tag(i, j, k));
+        m.nodes.ndf.push_back(3);
+        m.nodes.coords.insert(m.nodes.coords.end(), {L[i], L[j], z});
+        if (i == 0 || j == 0 || i + 1 == nl || j + 1 == nl || k == 0)
+          for (int d = 1; d <= 3; ++d) {
+            m.fix.node.push_back(tag(i, j, k));
+            m.fix.dof.push_back(d);
+          }
+      }
+  }
+  m.materials.push_back({1, femorax::io::ElasticIsotropicData{Es, nus, 2.0}, {}});
+  const double A = M_PI * R * R, I = M_PI * R * R * R * R / 4.0;
+  m.materials.push_back({2, femorax::io::ElasticSection3dData{Ep, A, I, I, Ep / 2.6, 2.0 * I}, {}});
+  femorax::io::ElementGroup soil;
+  soil.id = "soil";
+  soil.type = femorax::io::ElementType::StdBrick;
+  soil.material = 1;
+  std::int32_t et = 1;
+  for (int k = 0; k < nzb; ++k)
+    for (std::size_t j = 0; j + 1 < nl; ++j)
+      for (std::size_t i = 0; i + 1 < nl; ++i) {
+        soil.tags.push_back(et++);
+        for (const auto& [di, dj, dk] : std::vector<std::array<int, 3>>{{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}})
+          soil.connectivity.push_back(tag(i + static_cast<std::size_t>(di), j + static_cast<std::size_t>(dj), k + dk));
+      }
+  m.elements.push_back(soil);
+  femorax::io::ElementGroup beam;
+  beam.id = "pile";
+  beam.type = femorax::io::ElementType::DispBeamColumn;
+  beam.material = 2;
+  beam.beam.vecxz = {1.0, 0.0, 0.0};
+  beam.beam.points = 3;
+  const std::int32_t p0 = 100000;
+  for (int a = 0; a <= 12; ++a) {
+    m.nodes.tags.push_back(p0 + a);
+    m.nodes.ndf.push_back(6);
+    m.nodes.coords.insert(m.nodes.coords.end(), {0.0, 0.0, -0.5 * a});
+  }
+  for (int a = 0; a < 12; ++a) {
+    beam.tags.push_back(90000 + a);
+    beam.connectivity.insert(beam.connectivity.end(), {p0 + a, p0 + a + 1});
+  }
+  m.elements.push_back(beam);
+  femorax::io::PileInterface face;
+  face.radius = R;
+  face.elements = beam.tags;
+  m.pile_interfaces.push_back(face);
+  femorax::io::SimpleSeries ls;
+  ls.tag = 7;
+  ls.linear = true;
+  m.simple_series.push_back(ls);
+  femorax::io::PlainPattern pp;
+  pp.tag = 8;
+  pp.series = 7;
+  pp.node = {p0};
+  pp.dof = {1};
+  pp.value = {100.0};
+  m.plain_patterns.push_back(pp);
+  m.process.push_back({"p", "", femorax::io::PatternStep{8}});
+  femorax::io::AnalysisStep st;
+  st.name = "push";
+  st.type = femorax::io::AnalysisType::Static;
+  st.integrator = femorax::io::Integrator::LoadControl;
+  st.load_increment = 1.0;
+  st.num_steps = 1;
+  st.algorithm = femorax::io::Algorithm::Newton;
+  st.test_type = femorax::io::TestType::NormDispIncr;
+  st.test_tol = 1e-12;
+  st.test_max_iter = 10;
+  st.solver_max_iterations = 200000;
+  st.solver_tolerance = 1e-12;
+  st.numberer = "Plain";
+  st.system = "BandGeneral";
+  m.process.push_back({"s", "", st});
+  return m;
+}
+
+TEST(PileFemora, DISABLED_AFunnelMeshAlongThePile) {
+  const std::string out = std::getenv("FEMORAX_FEMORA_OUT") ? std::getenv("FEMORAX_FEMORA_OUT") : fs::temp_directory_path().string();
+  const Model m0 = funnel_model();
+  struct Case { std::string name; int kind; };  // 0 judge, 1 spring alone, 2 the per-segment choice, 3 the section tie all along
+  Profile judge;
+  for (const Case& cs : std::vector<Case>{{"judge", 0}, {"spring", 1}, {"hybrid", 2}, {"tied_own", 3}}) {
+    const std::string f = out + "/funnel_" + cs.name + ".txt";
+    // FEMORAX_FUNNEL_REUSE_JUDGE: the judge's profile from an earlier run's funnel_judge.csv (its run is long).
+    Profile p;
+    if (cs.kind == 0 && std::getenv("FEMORAX_FUNNEL_REUSE_JUDGE")) {
+      std::ifstream in(out + "/funnel_judge.csv");
+      std::string line;
+      std::getline(in, line);
+      while (std::getline(in, line)) {
+        double z = 0.0, u = 0.0, M = 0.0;
+        if (std::sscanf(line.c_str(), "%lf,%lf,%lf", &z, &u, &M) == 3) {
+          p.z.push_back(z);
+          p.u.push_back(u);
+          p.M.push_back(M);
+        }
+      }
+      if (!p.M.empty()) p.M.pop_back();  // the last row's moment is a placeholder
+    } else {
+      p = cs.kind == 0 ? run_tied(m0, true, 0.5, f) : cs.kind == 3 ? run_tied(m0, false, 0.5, f) : run_setup(m0, f, cs.kind == 2);
+    }
+    ASSERT_FALSE(p.u.empty()) << cs.name;
+    if (cs.kind == 0) judge = p;
+    double mmax = 0.0, mj = 0.0, eu = 0.0, em = 0.0, uj = 0.0;
+    for (std::size_t a = 0; a < p.M.size(); ++a) mmax = std::max(mmax, std::abs(p.M[a]));
+    for (std::size_t a = 0; a < judge.M.size(); ++a) mj = std::max(mj, std::abs(judge.M[a]));
+    for (std::size_t a = 0; a < judge.u.size(); ++a) uj = std::max(uj, std::abs(judge.u[a]));
+    for (std::size_t a = 0; a < p.u.size() && a < judge.u.size(); ++a) eu = std::max(eu, std::abs(p.u[a] - judge.u[a]));
+    for (std::size_t a = 0; a < p.M.size() && a < judge.M.size(); ++a) em = std::max(em, std::abs(std::abs(p.M[a]) - std::abs(judge.M[a])));
+    std::printf("[pile femora, funnel] %s: head %.4f mm (%.3f of the judge's), largest moment %.2f kN m (%.3f); along the pile: displacement %.3f, moment %.3f of the judge's largest\n",
+                cs.name.c_str(), 1e3 * p.u[0], p.u[0] / judge.u[0], mmax, mmax / mj, eu / uj, em / mj);
+    if (cs.kind == 0 && std::getenv("FEMORAX_FUNNEL_REUSE_JUDGE")) continue;
+    std::ofstream csv(out + "/funnel_" + cs.name + ".csv");
     csv << "z,u,M\n";
     for (std::size_t a = 0; a < p.z.size(); ++a) csv << p.z[a] << "," << p.u[a] << "," << (a < p.M.size() ? p.M[a] : 0.0) << "\n";
   }

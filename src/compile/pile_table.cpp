@@ -277,7 +277,7 @@ std::vector<double> pile_coarse_flexibility(const std::vector<std::array<double,
                                             const std::vector<std::int32_t>& patch, const std::vector<double>& E,
                                             const std::vector<double>& nu, const std::vector<std::int32_t>& held,
                                             const std::vector<PileShadow>& shadows, std::size_t pile_node_count,
-                                            PileSoilElement element) {
+                                            PileSoilElement element, const std::vector<PileCoarseTie>* tie) {
   check_soil(E, nu, patch.size());
   // The patch's free nodes, numbered in order of their mesh ids.
   std::map<std::int32_t, std::int32_t> local;
@@ -306,6 +306,36 @@ std::vector<double> pile_coarse_flexibility(const std::vector<std::array<double,
         const auto it = local.find(t.brick_node);
         if (it != local.end()) Pt(3 * it->second + t.dir, 6 * sh.node + static_cast<Eigen::Index>(row)) += t.weight;
       }
+  }
+  if (tie && !tie->empty()) {
+    // u = T [free soil DOFs; pile DOFs]: a tied node's DOF is its terms on the pile's DOFs.
+    std::map<std::pair<std::int32_t, int>, const PileCoarseTie*> tied;
+    for (const auto& t : *tie) {
+      const auto it = local.find(t.node);
+      if (it != local.end()) tied[{it->second, t.dir}] = &t;
+    }
+    std::map<int, Eigen::Index> qcol;  // pile DOF -> its column
+    std::vector<Eigen::Index> free_col(static_cast<std::size_t>(3 * nf), -1);
+    Eigen::Index nc = 0;
+    for (std::int32_t i = 0; i < 3 * nf; ++i)
+      if (!tied.count({i / 3, i % 3})) free_col[static_cast<std::size_t>(i)] = nc++;
+    for (const auto& [key, t] : tied)
+      for (const auto& [c, w] : t->terms) qcol.emplace(c, 0);
+    for (auto& [c, col] : qcol) col = nc++;
+    std::vector<Triplet> ts;
+    for (std::int32_t i = 0; i < 3 * nf; ++i) {
+      const auto it = tied.find({i / 3, i % 3});
+      if (it == tied.end()) ts.emplace_back(i, free_col[static_cast<std::size_t>(i)], 1.0);
+      else
+        for (const auto& [c, w] : it->second->terms) ts.emplace_back(i, qcol.at(c), w);
+    }
+    Sparse T(3 * nf, nc);
+    T.setFromTriplets(ts.begin(), ts.end());
+    const Sparse Kt = Sparse(T.transpose() * K * T);
+    const Eigen::MatrixXd Pr = T.transpose() * Pt;
+    Eigen::SimplicialLDLT<Sparse> ldlt(Kt);
+    if (ldlt.info() != Eigen::Success) throw io::ModelError("pile interface: the coarse patch problem of a pile with its section tie could not be factorized");
+    return rows_of(Pr.transpose() * ldlt.solve(Pr));
   }
   Eigen::SimplicialLDLT<Sparse> ldlt(K);
   if (ldlt.info() != Eigen::Success) throw io::ModelError("pile interface: the coarse patch problem of a pile could not be factorized");

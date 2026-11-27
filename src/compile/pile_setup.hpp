@@ -91,6 +91,11 @@ struct PileSetupOptions {
   // (Femora's lateral pile, bricks of 0.4 D: the section tie within 3 % of the judge; a shaken pile on
   // bricks of 0.83 D: the spring within 2 %, the section tie 18 % high in the moment).
   double section_tie_below = 0.5;
+  // Mixed piles (some segments in bricks narrower than section_tie_below of the diameter, some not):
+  // false (the default) takes the spring for the whole pile; true ties the narrow segments and springs the
+  // rest (an experiment: a funnel mesh, bricks 0.2 D at the head to 2 D at depth, gave head / moment 0.84 /
+  // 0.83 of a refined judge mixed, 0.95 / 1.02 with the spring alone; docs/design.md, "The section tie").
+  bool section_tie_partial = false;
 };
 // The model's pile interfaces are cleared once set up (run_model sets up a model that still has them).
 std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupOptions& options = {});

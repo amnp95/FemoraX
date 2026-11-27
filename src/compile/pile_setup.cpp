@@ -541,91 +541,126 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
     std::vector<std::int32_t> seed;
     for (const auto& p : pts)
       if (p.brick >= 0) seed.push_back(p.brick);
-    // A mesh that resolves the pile (bricks narrower than its diameter): the section tie, no spring.
+    // Where the mesh resolves the pile (bricks across it narrower than section_tie_below of its diameter),
+    // segment by segment: the section tie there, the spring elsewhere (docs/design.md, "The section tie").
+    // A segment's width: the narrowest brick its surface points lie in, across the pile.
+    std::vector<char> tie_seg(n > 0 ? n - 1 : 0, 0), tie_node(n, 0), in_soil_seg(n > 0 ? n - 1 : 0, 0);
+    double across_tie = 1e300;
     if (options.section_tie_when_resolved) {
       double e_t[3][3];
       pile_frame(pile.x.front(), pile.x.back(), e_t);
-      double across_t = 1e300;
-      for (const auto b : seed)
+      std::vector<double> across_seg(tie_seg.size(), 1e300);
+      for (const auto& p : pts) {
+        if (p.brick < 0) continue;
+        in_soil_seg[static_cast<std::size_t>(p.segment)] = 1;
         for (int d = 1; d <= 2; ++d) {
           double lo = 1e300, hi = -1e300;
-          for (const auto& c : geo[static_cast<std::size_t>(b)]) {
+          for (const auto& c : geo[static_cast<std::size_t>(p.brick)]) {
             const double t = c[0] * e_t[d][0] + c[1] * e_t[d][1] + c[2] * e_t[d][2];
             lo = std::min(lo, t);
             hi = std::max(hi, t);
           }
-          across_t = std::min(across_t, hi - lo);
+          across_seg[static_cast<std::size_t>(p.segment)] = std::min(across_seg[static_cast<std::size_t>(p.segment)], hi - lo);
         }
-      if (across_t < options.section_tie_below * 2.0 * face.radius) {
-        if (collect) return;
-        PatchRefinement own;
-        own.x = x;
-        own.bricks = bricks;
-        own.parent.resize(bricks.size());
-        for (std::size_t b = 0; b < bricks.size(); ++b) own.parent[b] = static_cast<std::int32_t>(b);
-        own.coarse_node.resize(x.size());
-        for (std::size_t q = 0; q < x.size(); ++q) own.coarse_node[q] = static_cast<std::int32_t>(q);
-        own.on_cut.assign(x.size(), 0);
-        std::vector<PileTiedNode> tied;
-        {
-          std::set<std::int32_t> in_bricks;
-          for (const auto& b : bricks)
-            for (const auto q : b) in_bricks.insert(q);
-          // Every segment, the one the ground surface cuts included: only soil nodes are found.
-          for (const auto& t : pile_tied_nodes(x, pile.x, face.radius, 0.25 * across_t + 1e-9 * face.radius, nullptr, 0.25 * across_t))
-            if (in_bricks.count(t.node)) tied.push_back(t);
+      }
+      for (std::size_t sg = 0; sg < tie_seg.size(); ++sg)
+        if (across_seg[sg] < options.section_tie_below * 2.0 * face.radius) {
+          tie_seg[sg] = 1;
+          tie_node[sg] = tie_node[sg + 1] = 1;
+          across_tie = std::min(across_tie, across_seg[sg]);
         }
-        const PileTie tie = pile_tie(own, pile.x, tied);
-        // The tied nodes, each once (a node at a pile node's level is listed by both segments).
-        std::vector<std::int32_t> tied_nodes;
-        std::unordered_map<std::int32_t, std::size_t> slot;  // node index -> its place among the tied
-        std::set<std::int32_t> soil_node;  // only the bricks' nodes (the pile's own and virtual nodes lie on its axis)
-        for (const auto& b : bricks)
-          for (const auto q : b) soil_node.insert(q);
-        for (const auto& t : tied)
-          if (soil_node.count(t.node) && slot.emplace(t.node, tied_nodes.size()).second) tied_nodes.push_back(t.node);
-        std::vector<std::vector<io::WeightedDof::Term>> rows(3 * tied_nodes.size());
-        const int nb6 = static_cast<int>(6 * n);
-        for (const auto& t : tie.T) {
-          if (t.col >= nb6 || t.value == 0.0) continue;
-          const auto it = slot.find(t.row / 3);
-          if (it == slot.end()) continue;
-          rows[3 * it->second + static_cast<std::size_t>(t.row % 3)].push_back({pile.nodes[static_cast<std::size_t>(t.col / 6)], t.col % 6, t.value});
+    }
+    bool any_tie = false, all_tie = true;
+    for (std::size_t sg = 0; sg < tie_seg.size(); ++sg) {
+      any_tie = any_tie || tie_seg[sg];
+      if (in_soil_seg[sg] && !tie_seg[sg]) all_tie = false;
+    }
+    if (any_tie && !all_tie && !options.section_tie_partial) {  // a mixed pile: the spring for all of it
+      std::fill(tie_seg.begin(), tie_seg.end(), 0);
+      std::fill(tie_node.begin(), tie_node.end(), 0);
+      any_tie = false;
+      all_tie = true;
+    }
+    // The tie (both passes: the spring's coarse patch problem takes it too); the model is changed once.
+    std::vector<PileCoarseTie> coarse_tie;
+    if (any_tie) {
+      PatchRefinement own;
+      own.x = x;
+      own.bricks = bricks;
+      own.parent.resize(bricks.size());
+      for (std::size_t b = 0; b < bricks.size(); ++b) own.parent[b] = static_cast<std::int32_t>(b);
+      own.coarse_node.resize(x.size());
+      for (std::size_t q = 0; q < x.size(); ++q) own.coarse_node[q] = static_cast<std::int32_t>(q);
+      own.on_cut.assign(x.size(), 0);
+      std::set<std::int32_t> soil_node;  // only the bricks' nodes (the pile's own and virtual nodes lie on its axis)
+      for (const auto& b : bricks)
+        for (const auto q : b) soil_node.insert(q);
+      // The soil nodes of the tied segments, the one the ground surface cuts included (only soil nodes are
+      // found); a node at a pile node's level is listed by both its segments.
+      std::vector<PileTiedNode> tied;
+      for (const auto& t : pile_tied_nodes(x, pile.x, face.radius, 0.25 * across_tie + 1e-9 * face.radius, nullptr, 0.25 * across_tie))
+        if (soil_node.count(t.node) && tie_seg[static_cast<std::size_t>(t.segment)]) tied.push_back(t);
+      const PileTie tie = pile_tie(own, pile.x, tied);
+      {
+        std::set<std::int32_t> seen_t;
+        std::map<std::pair<std::int32_t, int>, std::vector<std::pair<int, double>>> by_dof;
+        for (const auto& t : tie.T)
+          if (t.col < static_cast<int>(6 * n) && t.value != 0.0) by_dof[{t.row / 3, t.row % 3}].push_back({t.col, t.value});
+        for (const auto& t : tied) seen_t.insert(t.node);
+        for (auto& [key2, terms] : by_dof)
+          if (seen_t.count(key2.first)) coarse_tie.push_back({key2.first, key2.second, std::move(terms)});
+      }
+      if (!collect) {
+      std::vector<std::int32_t> tied_nodes;
+      std::unordered_map<std::int32_t, std::size_t> slot;  // node index -> its place among the tied
+      for (const auto& t : tied)
+        if (slot.emplace(t.node, tied_nodes.size()).second) tied_nodes.push_back(t.node);
+      std::vector<std::vector<io::WeightedDof::Term>> rows(3 * tied_nodes.size());
+      const int nb6 = static_cast<int>(6 * n);
+      for (const auto& t : tie.T) {
+        if (t.col >= nb6 || t.value == 0.0) continue;
+        const auto it = slot.find(t.row / 3);
+        if (it == slot.end()) continue;
+        rows[3 * it->second + static_cast<std::size_t>(t.row % 3)].push_back({pile.nodes[static_cast<std::size_t>(t.col / 6)], t.col % 6, t.value});
+      }
+      std::set<std::pair<std::int32_t, int>> taken;
+      for (const auto& w : model.weighted_dofs) taken.insert({w.node, w.dof});
+      std::set<std::pair<std::int32_t, int>> fixed;
+      for (std::size_t q = 0; q < model.fix.node.size(); ++q) fixed.insert({model.fix.node[q], model.fix.dof[q] - 1});
+      std::size_t count = 0;
+      for (std::size_t i = 0; i < tied_nodes.size(); ++i) {
+        const std::int32_t tag = model.nodes.tags[static_cast<std::size_t>(tied_nodes[i])];
+        for (int k2 = 0; k2 < 3; ++k2) {
+          if (fixed.count({tag, k2})) continue;  // a fixed soil node stays fixed
+          if (!taken.insert({tag, k2}).second)
+            throw io::UnsupportedComponent("unsupported component: " + name + ": soil node " + std::to_string(tag) + " (DOF " + std::to_string(k2 + 1) +
+                                           ") of its section is tied to another pile too");
+          io::WeightedDof w;
+          w.node = tag;
+          w.dof = k2;
+          w.terms = rows[3 * i + static_cast<std::size_t>(k2)];
+          model.weighted_dofs.push_back(std::move(w));
         }
-        std::set<std::pair<std::int32_t, int>> taken;
-        for (const auto& w : model.weighted_dofs) taken.insert({w.node, w.dof});
-        std::set<std::pair<std::int32_t, int>> fixed;
-        for (std::size_t q = 0; q < model.fix.node.size(); ++q) fixed.insert({model.fix.node[q], model.fix.dof[q] - 1});
-        std::size_t count = 0;
-        for (std::size_t i = 0; i < tied_nodes.size(); ++i) {
-          const std::int32_t tag = model.nodes.tags[static_cast<std::size_t>(tied_nodes[i])];
-          for (int k2 = 0; k2 < 3; ++k2) {
-            if (fixed.count({tag, k2})) continue;  // a fixed soil node stays fixed
-            if (!taken.insert({tag, k2}).second)
-              throw io::UnsupportedComponent("unsupported component: " + name + ": soil node " + std::to_string(tag) + " (DOF " + std::to_string(k2 + 1) + ") of its section is tied to another pile too");
-            io::WeightedDof w;
-            w.node = tag;
-            w.dof = k2;
-            w.terms = rows[3 * i + static_cast<std::size_t>(k2)];
-            model.weighted_dofs.push_back(std::move(w));
-          }
-          ++count;
+        ++count;
+      }
+      std::size_t left_out = 0;
+      for (std::size_t b = 0; b < bricks.size(); ++b)
+        if (tie.inside[b]) {
+          inside_tied.insert(model.elements[ib.origin[b].first].tags[ib.origin[b].second]);
+          ++left_out;
         }
-        std::size_t left_out = 0;
-        for (std::size_t b = 0; b < bricks.size(); ++b)
-          if (tie.inside[b]) {
-            inside_tied.insert(model.elements[ib.origin[b].first].tags[ib.origin[b].second]);
-            ++left_out;
-          }
-        pile.notes.push_back(name + ": the soil bricks around it (" + std::to_string(across_t) + " across) are narrower than its diameter, so its "
-                             "cross-sections are tied to the " + std::to_string(count) + " soil nodes inside its circle (" + std::to_string(left_out) +
-                             " bricks inside the pile left out) instead of a spring");
-        return;
+      std::size_t nt = 0;
+      for (const char c : tie_seg) nt += c ? 1 : 0;
+      pile.notes.push_back(name + ": " + (all_tie ? std::string("the soil bricks around it are") : std::to_string(nt) + " of its segments stand in soil bricks") +
+                           " narrower than half its diameter (" + std::to_string(across_tie) + " across), so " + (all_tie ? "its" : "their") +
+                           " cross-sections are tied to the " + std::to_string(count) + " soil nodes inside its circle (" + std::to_string(left_out) +
+                           " bricks inside the pile left out)" + (all_tie ? " instead of a spring" : "; the spring takes the rest of the pile"));
       }
     }
+    if (any_tie && all_tie) return;
     if (!collect)  // the pile's volume in each brick (a surface point of area w stands for w R / 2 of it)
       for (const auto& p : pts)
-        if (p.brick >= 0 && pile.embedded[static_cast<std::size_t>(p.segment)])
+        if (p.brick >= 0 && pile.embedded[static_cast<std::size_t>(p.segment)] && !tie_seg[static_cast<std::size_t>(p.segment)])
           pile_volume[ib.origin[static_cast<std::size_t>(p.brick)]] += 0.5 * p.weight * face.radius;
     const std::vector<std::int32_t> patch = patch_bricks(bricks, ib.adjacency, seed, std::max(options.rings, 1));
     std::vector<BrickNodes> pb;
@@ -682,6 +717,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
       for (const auto& xa : pile.x)
         for (std::size_t q = 0; q < 3; ++q) len(xa[q] - pile.x[0][q]);
       for (const char em : pile.embedded) put(em);
+      for (const char ts : tie_seg) put(ts + 2);  // the section-tied segments (the coarse problem takes the tie)
       for (std::size_t i = 0; i < patch.size(); ++i) {
         const auto& bn = bricks[static_cast<std::size_t>(patch[i])];
         for (const auto node : bn)
@@ -702,10 +738,12 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
         const auto* xp = &x;
         const auto* bp = &bricks;
         const PileSoilElement element = *types.begin() == io::ElementType::SSPbrick ? PileSoilElement::SSPbrick : PileSoilElement::StdBrick;
-        jobs.push_back({key, [xp, bp, patch, sheets, pts, opt, held_faces, E, nu, px = pile.x, emb = pile.embedded, R = face.radius, n, element, dual = options.dual_shadows]() {
+        jobs.push_back({key, [xp, bp, patch, sheets, pts, opt, held_faces, E, nu, px = pile.x, emb = pile.embedded, R = face.radius, n, element, dual = options.dual_shadows,
+                              ct = coarse_tie]() {
                           const PatchRefinement r = refine_patch(*xp, *bp, patch, sheets, patch_cuts(*xp, *bp, patch, sheets, px, R, pts, opt), &held_faces);
                           auto fine_v = pile_fine_flexibility(r, E, nu, px, R, pile_small_brick(R, opt.h_near), PileTieRule::Mean, &emb);
-                          auto coarse_v = pile_coarse_flexibility(*xp, *bp, patch, E, nu, held_mesh_nodes(r), pile_shadows(px, R, pts, *bp, nullptr, dual), n, element);
+                          auto coarse_v = pile_coarse_flexibility(*xp, *bp, patch, E, nu, held_mesh_nodes(r), pile_shadows(px, R, pts, *bp, nullptr, dual), n, element,
+                                                                  ct.empty() ? nullptr : &ct);
                           return std::make_pair(std::move(fine_v), std::move(coarse_v));
                         }});
       }
@@ -744,15 +782,33 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
       if (delta_min < 1e300 && h < 1e300) band = static_cast<int>(std::ceil(h / delta_min - 1e-9));
       band = std::min(std::max(band, kPileBand), kPileMaxBand);
       if (options.band > 0) band = std::min(options.band, kPileMaxBand);
-      table = pile_spring_table(fine, coarse, n, band);
-      if (table.floored > 0 && band < kPileFlooredBand) table = pile_spring_table(fine, coarse, n, kPileFlooredBand);
+      // The nodes of section-tied segments get no spring: their rows and columns left out (as a free length's).
+      std::vector<double> fine_m, coarse_m;
+      const bool mask = std::find(tie_node.begin(), tie_node.end(), 1) != tie_node.end();
+      if (mask) {
+        fine_m = fine;
+        coarse_m = coarse;
+        const std::size_t nd6 = 6 * n;
+        for (std::size_t a = 0; a < n; ++a) {
+          if (!tie_node[a]) continue;
+          for (std::size_t i = 6 * a; i < 6 * a + 6; ++i)
+            for (std::size_t j = 0; j < nd6; ++j) fine_m[i * nd6 + j] = fine_m[j * nd6 + i] = coarse_m[i * nd6 + j] = coarse_m[j * nd6 + i] = 0.0;
+        }
+      }
+      const std::vector<double>& fine_t = mask ? fine_m : fine;
+      const std::vector<double>& coarse_t = mask ? coarse_m : coarse;
+      table = pile_spring_table(fine_t, coarse_t, n, band);
+      if (table.floored > 0 && band < kPileFlooredBand) table = pile_spring_table(fine_t, coarse_t, n, kPileFlooredBand);
       if (table.floored > 0)
         pile.warnings.push_back(name + ": in " + std::to_string(table.floored) + " of its motions the soil bricks around it are as soft as the fine "
                                 "soil or nearly; their spring is raised to a floor (seen on distorted bricks, where the pile stays within 3 %)");
       const double D = 2.0 * face.radius;
       // The bricks the pile stands in, across it: the method is for bricks larger than the pile.
       double across = 1e300;
-      for (const auto b : seed) {
+      std::vector<std::int32_t> seed_spring;
+      for (const auto& p : pts)
+        if (p.brick >= 0 && !tie_seg[static_cast<std::size_t>(p.segment)]) seed_spring.push_back(p.brick);
+      for (const auto b : seed_spring) {
         for (int d = 1; d <= 2; ++d) {
           double lo = 1e300, hi = -1e300;
           for (const auto& c : geo[static_cast<std::size_t>(b)]) {
@@ -802,6 +858,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
           std::array<double, 8> N{};
           const std::int32_t b = search.locate(pile.x[a], xi, N);
           if (b < 0) continue;  // above the ground: no soil, no slider
+          if (tie_node[a]) continue;  // a section-tied node: no spring, no slider
           const io::NDMaterial& mt = *mat_all[static_cast<std::size_t>(b)];
           const auto* pi = std::get_if<io::PressureIndependMultiYieldData>(&mt.data);
           const auto* pd = options.pressure_dependent_elastic ? std::get_if<io::PressureDependMultiYieldData>(&mt.data) : nullptr;

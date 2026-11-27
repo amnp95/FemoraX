@@ -3552,7 +3552,24 @@ own-mesh numbers exactly. Where it takes over (`section_tie_below`, 0.5 of the d
 test's 0.5 m bricks around a 0.6 m pile (0.83 D, Newmark reference) the section tie gives head / moment
 0.982 / 1.183 (elastic) and 0.981 / 1.185 (yielding) where the spring gives 0.985 / 0.979 and 0.990 / 0.984;
 on Femora's 0.4 D the section tie is within 3 % and the spring is useless. Test:
-`PileRun.ASectionTieWhenTheMeshResolvesThePile`. To keep in mind: in
+`PileRun.ASectionTieWhenTheMeshResolvesThePile`.
+**Bricks that change along the pile (asked by the user, 2026-11-27).** The choice is made segment by
+segment (a segment's width: the narrowest brick its surface points lie in, across the pile). A funnel mesh
+(`PileFemora.DISABLED_AFunnelMeshAlongThePile`; logs `/work/08189/amnp95/femorax_logs/pile_funnel_20261127/`):
+the bricks around the pile's column 0.12 m (0.2 D) at the ground widening to 1.2 m (2 D) at 8 m depth, a
+0.6 m pile 6 m long, 100 kN at its head, against the judge (the pile's sections tied to the mesh refined to
+0.02 m near it; 108,000 bricks). Head / largest moment, and the largest difference along the pile over the
+judge's largest (displacement / moment): the spring alone 0.950 / 1.018 (0.050 / 0.030); the section tie
+on the top two segments and the spring below 0.836 / 0.834 (0.164 / 0.180), also with the tie in the spring's
+coarse patch problem (`pile_coarse_flexibility`'s `tie`: the coarse model then has the tie's sections too);
+the section tie all along on the model's own mesh 0.945 / 0.551. So a pile only partly in narrow bricks takes
+the spring (the default; `section_tie_partial` keeps the mixed form as an experiment); the section tie is
+for a pile wholly in narrow bricks. Two more findings: on Femora's mesh the spring is wrong whatever its
+patch (refined to half the model's own bricks instead of R / 2: head 54 mm against 62 mm, the judge 8 mm; the
+coarse bricks there are softer than the fine soil in 18 motions, which a spring in series cannot stiffen),
+and that refinement made the patch problems very large on fine meshes, so it was left out. The mixed form's
+shortfall is to be understood (the tie's staircase on bricks of 0.2-0.3 D at the top is the first
+suspect). To keep in mind: in
 explicit stages the tied nodes' masses are lumped with the dominant lumping, which gives the pile extra
 inertia (the bias of the explicit fine references above); exact in implicit stages.
 
