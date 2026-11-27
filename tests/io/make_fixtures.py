@@ -368,6 +368,37 @@ def m_element_loads(kind="beamUniform", attrs=None, elements=(9001, 9002), versi
     return m
 
 
+def m_piles(attrs=None, elements=(9001, 9002), bricks=None, version=None, second=None, other_type=False):
+    """A pile-soil interface (schema 1.12): the beam fixture's pile and /interfaces/piles/000000 with
+    `elements` (and `bricks`: True takes the first element group's first tag); `second`: the elements of a
+    second interface; `attrs`: attribute changes (None deletes); `other_type`: an /interfaces/sheets group."""
+    def m(f):
+        m_beam()(f)
+        piles = f.require_group("interfaces").require_group("piles")
+        g = piles.create_group("000000")
+        g.attrs["radius"] = np.float64(0.3)
+        g.attrs["name"] = "piles"
+        for k, v in (attrs or {}).items():
+            if v is None:
+                del g.attrs[k]
+            else:
+                g.attrs[k] = v
+        g.create_dataset("elements", data=np.array(elements, dtype=np.int32))
+        if bricks is True:
+            g.create_dataset("bricks", data=np.array([first_element_group(f)["tags"][0]], dtype=np.int32))
+        elif bricks is not None:
+            g.create_dataset("bricks", data=np.array(bricks, dtype=np.int32))
+        if second is not None:
+            h = piles.create_group("000001")
+            h.attrs["radius"] = np.float64(0.3)
+            h.create_dataset("elements", data=np.array(second, dtype=np.int32))
+        if other_type:
+            f["interfaces"].create_group("sheets")
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+    return m
+
+
 def m_minimal(f):
     for name in ("constraints", "damping", "time_series", "patterns", "recorders"):
         del f[name]
@@ -985,7 +1016,7 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 12)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 13)),
     # schema 1.9: the nodes of a Rayleigh region
     ("rayleigh_nodes", "explicit", "valid", "", m_rayleigh_nodes()),
     ("rayleigh_nodes_in_1_8_file", "explicit", "invalid", "was added in schema 1.9", m_rayleigh_nodes(version=[1, 8])),
@@ -1013,6 +1044,18 @@ CASES = [
      m_element_loads(elements=(1,))),
     ("element_loads_two_points", "implicit", "unsupported", "more than one beamPoint load",
      m_element_loads(kind="beamPoint", points=2)),
+    # schema 1.12: pile-soil interfaces
+    ("piles_interface", "implicit", "valid", "", m_piles()),
+    ("piles_interface_bricks", "implicit", "valid", "", m_piles(bricks=True)),
+    ("piles_in_1_11_file", "implicit", "invalid", "was added in schema 1.12", m_piles(version=[1, 11])),
+    ("piles_no_radius", "implicit", "invalid", "radius", m_piles(attrs={"radius": None})),
+    ("piles_zero_radius", "implicit", "invalid", "must be positive", m_piles(attrs={"radius": np.float64(0.0)})),
+    ("piles_unknown_element", "implicit", "invalid", "does not exist", m_piles(elements=(9001, 777777))),
+    ("piles_brick_as_pile", "implicit", "invalid", "is not a dispBeamColumn or forceBeamColumn element", m_piles(elements=(1,))),
+    ("piles_element_twice", "implicit", "invalid", "appears twice", m_piles(elements=(9001, 9001))),
+    ("piles_in_two_interfaces", "implicit", "invalid", "is in /interfaces/piles/000000 too", m_piles(second=(9002,), elements=(9001, 9002))),
+    ("piles_beam_as_brick", "implicit", "invalid", "is not a stdBrick or SSPbrick element", m_piles(bricks=(9001,))),
+    ("piles_other_interface_type", "implicit", "unsupported", "the interface type piles", m_piles(other_type=True)),
     ("plain_pattern_in_1_7_file", "implicit", "invalid", "was added in schema 1.8", m_plain(version=[1, 7])),
     ("plain_pattern_no_series", "implicit", "invalid", "time_series", m_plain(pattern={"time_series": None})),
     ("plain_pattern_unknown_series", "implicit", "invalid", "time series 8 does not exist", m_plain(ts=8)),
@@ -1268,8 +1311,8 @@ CASES = [
     ("material_kind", "explicit", "unsupported", 'material kind "plate"', m_uniaxial),
     ("ndm_2", "explicit", "unsupported", "ndm = 2", m_set_attr("/", "ndm", np.int32(2))),
     # a root group no schema defines yet (/sections is schema 1.1's)
-    ("unknown_root_group", "explicit", "unsupported", "unsupported component: /interfaces",
-     m_new_root_group("interfaces")),
+    ("unknown_root_group", "explicit", "unsupported", "unsupported component: /contacts",
+     m_new_root_group("contacts")),
     ("unknown_mp_constraint", "explicit", "unsupported", 'MP constraint "contact"', m_unknown_mp),
     # schema 1.2: rigid links, rigid diaphragms, embedded nodes
     ("rigid_link_beam", "explicit", "valid", "", m_constraint("link")),

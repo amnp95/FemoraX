@@ -188,6 +188,14 @@ void require_1_11(const Model& m, const std::string& what) {
   }
 }
 
+// An item schema 1.12 added (pile-soil interfaces).
+void require_1_12(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 12)) {
+    invalid(what + " was added in schema 1.12, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
 // An item schema 1.10 added (the VTKHDF member responses force3D and localForce3D).
 void require_1_10(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 10)) {
@@ -913,6 +921,53 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
   }
   els.finish();
   if (m.elements.empty()) invalid("/elements: the model has no element groups");
+}
+
+// /interfaces/piles/<index> (schema 1.12): pile-soil interfaces, set up by the run.
+void read_interfaces(Group& root, Model& m) {
+  auto ifs = root.optional_group("interfaces");
+  if (!ifs) return;
+  require_1_12(m, ifs->path());
+  for (const auto& c : ifs->children())
+    if (c != "piles") unsupported(ifs->path() + "/" + c, "the interface type piles (schema/v0/README.md 3.6.1)");
+  auto piles = ifs->optional_group("piles");
+  ifs->finish();
+  if (!piles) return;
+  std::map<std::int32_t, ElementType> type_of;
+  for (const auto& g : m.elements)
+    for (const auto t : g.tags) type_of[t] = g.type;
+  std::map<std::int32_t, std::string> owner;  // a beam's interface
+  for (const auto& idx : piles->children()) {
+    auto g = piles->group(idx);
+    PileInterface pi;
+    pi.name = g.opt_attr_string("name").value_or(idx);
+    pi.radius = g.attr_double("radius");
+    pi.elements = g.dataset_int("elements").data;
+    if (auto b = g.opt_dataset_int("bricks")) pi.bricks = b->data;
+    g.finish();
+    if (!(pi.radius > 0.0)) invalid(g.path() + "/radius: " + std::to_string(pi.radius) + " must be positive");
+    if (pi.elements.empty()) invalid(g.path() + "/elements: no element");
+    std::set<std::int32_t> seen;
+    for (const auto t : pi.elements) {
+      const auto it = type_of.find(t);
+      if (it == type_of.end()) invalid(g.path() + "/elements: element " + std::to_string(t) + " does not exist");
+      if (!is_beam(it->second))
+        invalid(g.path() + "/elements: element " + std::to_string(t) + " is not a dispBeamColumn or forceBeamColumn element");
+      if (!seen.insert(t).second) invalid(g.path() + "/elements: element " + std::to_string(t) + " appears twice");
+      const auto [o, fresh] = owner.emplace(t, g.path());
+      if (!fresh) invalid(g.path() + "/elements: element " + std::to_string(t) + " is in " + o->second + " too");
+    }
+    std::set<std::int32_t> seen_b;
+    for (const auto t : pi.bricks) {
+      const auto it = type_of.find(t);
+      if (it == type_of.end()) invalid(g.path() + "/bricks: element " + std::to_string(t) + " does not exist");
+      if (it->second != ElementType::StdBrick && it->second != ElementType::SSPbrick)
+        invalid(g.path() + "/bricks: element " + std::to_string(t) + " is not a stdBrick or SSPbrick element");
+      if (!seen_b.insert(t).second) invalid(g.path() + "/bricks: element " + std::to_string(t) + " appears twice");
+    }
+    m.pile_interfaces.push_back(std::move(pi));
+  }
+  piles->finish();
 }
 
 void read_mass(Group& root, Model& m) {
@@ -1957,7 +2012,7 @@ Model read_model(const std::string& filename) {
   // Root groups that a later schema may define: report them as unsupported, not as typos.
   static const std::set<std::string> known = {
       "nodes", "materials", "sections", "transformations", "elements", "mass", "constraints", "damping",
-      "time_series", "patterns", "recorders", "process"};
+      "time_series", "patterns", "recorders", "process", "interfaces"};
   for (const auto& c : root.children()) {
     if (!known.count(c)) unsupported("/" + c, "the groups of schema v0 (schema/v0/README.md)");
   }
@@ -1968,6 +2023,7 @@ Model read_model(const std::string& filename) {
   std::map<std::int32_t, ElementGroup::Beam> transformations;
   read_transformations(root, m, transformations);
   read_elements(root, m, transformations);
+  read_interfaces(root, m);
   read_mass(root, m);
   read_constraints(root, m);
   read_damping(root, m);

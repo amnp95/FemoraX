@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.11
+# FemoraX model file, schema version 1.12
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -67,6 +67,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.9 | optional `nodes` in a Rayleigh region: nodal masses damped on nodes that no element of the region touches (section 3.7) |
 | 1.10 | VTKHDF responses `force3D` and `localForce3D`: the members' end forces, 12 values per element (section 3.10) |
 | 1.11 | element loads on beams: optional `element_loads/<index>` groups in a `Plain` pattern (`beamUniform`, `beamPoint`; section 3.9) |
+| 1.12 | pile-soil interfaces: optional `/interfaces/piles/<index>` groups (`radius`, `elements`, optional `bricks`, `name`; section 3.6.1) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -119,6 +120,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 /constraints/mp/embedded_node/     (optional, 1.2) one row per embedded node
 /damping/rayleigh/<index>/         (optional) per element region, in file order
 /time_series/<tag>/                (optional)
+/interfaces/piles/<index>/         (optional, 1.12) pile-soil interfaces: radius, elements, bricks
 /patterns/<tag>/                   (optional)
 /recorders/<name>/                 (optional)
 /process/<index>/                  ordered analysis steps and actions
@@ -400,6 +402,34 @@ Transformation handler silently mishandles are refused with a message saying wha
 and how to fix the model: a node named by more than one `equalDOF` command, a chain through
 a constrained node with a larger tag, a partial chain, and a fix on a constrained DOF whose
 retained DOF is free. Chains in ascending tag order over all DOFs are accepted.
+
+### 3.6.1 `/interfaces/piles/<index>` *(optional, 1.12)*
+
+One group per pile-soil interface (Femora's `EmbeddedBeamSolidInterface` written for FemoraX):
+FemoraX's measured spring between the piles' beam elements and the soil bricks around them
+(docs/design.md, "Embedded piles"). FemoraX finds the piles, measures each pile's spring and adds
+the springs and their virtual nodes itself; the file names the parts only.
+
+| name | kind | type | meaning |
+|---|---|---|---|
+| `radius` | attr | float64 > 0 | the piles' outer radius |
+| `elements` | dataset | int32 [M] | tags of the `dispBeamColumn` / `forceBeamColumn` elements of the interface's piles; each connected chain of them is one pile |
+| `bricks` | dataset, optional | int32 [B] | tags of the `stdBrick` / `SSPbrick` elements the piles may lie in; absent: every brick of the model |
+| `name` | attr, optional | string | for messages |
+
+Rules (invalid, exit 4): an element that does not exist, is not a beam, appears twice or is in two
+interfaces; a radius that is not positive; a brick tag that does not exist or is not a brick. Another
+group under `/interfaces` is unsupported (exit 3). Found when the run sets the interface up
+(unsupported, the run stops with a message): a chain that branches or closes; a pile that is not
+straight; a pile with more than 64 nodes; a pile in no brick; soil around a pile other than
+ElasticIsotropic and PressureIndependMultiYield without friction; a patch that mixes stdBrick and
+SSPbrick. Advice (warnings, not errors): a pile node at the ground surface (a segment cut by the
+ground surface is left out of the soil); every pile of one interface softens its neighbours, so piles
+closer than 6 diameters belong in one interface; node spacing at most a quarter of the pile's active
+length and 1.5 times the brick size along it; bricks at least as wide as the pile. Femora's
+OpenSees-only options (`penalty_param`, `n_peri`, `n_long`, `g_penalty`, `scale_start`, `scale_end`,
+`selection_margin`, `shape` other than circle) are not written for FemoraX. The interface is bonded:
+no slip or gap (planned later).
 
 ### 3.7 `/damping/rayleigh/<index>` *(optional)*
 

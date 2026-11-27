@@ -3200,8 +3200,11 @@ measured spring between the pile and the same average is what brings the moment 
 2e-5 s) 4.9 s and 7.8 s on 32 threads. The penalty makes an explicit OpenSees run impractical (a stable
 step far below the pile's). The 0.5 m OpenSees run: 15 minutes for 240 steps.
 
-**Step 9, the schema text: a proposal, not approved (written 2026-11-27 for the user to read; nothing
-in `schema/` changed).** Schema 1.12, a backward-compatible addition, as `schema/v0/README.md` would
+**Step 9 done (2026-11-27, schema 1.12 approved by the user with the text below):** `/interfaces/piles/<index>`
+(`schema/v0/README.md` 3.6.1), the reader (1.12; 1.0 to 1.11 still read; `read_interfaces`: the
+invalid rules; another interface type unsupported), 11 fixtures, the writer's version; `run_model` sets
+the interfaces up. Decided with the user: the first version is bonded; slip and gap later. The text as
+proposed: Schema 1.12, a backward-compatible addition, as `schema/v0/README.md` would
 gain it (a new section 3.6.1 after the constraints):
 
 > ### 3.6.1 `/interfaces/piles/<index>` *(optional, 1.12)*
