@@ -810,4 +810,67 @@ TEST(PileRun, EverySizeClassGivesTheSameRun) {
     for (int q = 0; q < 2; ++q) EXPECT_NEAR(head[static_cast<std::size_t>(c)][static_cast<std::size_t>(q)], head[0][static_cast<std::size_t>(q)], 1e-9 * std::abs(head[0][static_cast<std::size_t>(q)]));
 }
 
+// run_model sets up a model's pile interfaces itself: the same run as a model set up by hand, bit for
+// bit; a model set up by hand has no interfaces left, so its springs are not added twice.
+TEST(PileRun, RunModelSetsUpTheInterfaces) {
+  const auto head_of = [](bool by_hand) {
+    Model m = pile_model();
+    if (by_hand) {
+      femorax::compile::add_pile_springs(m);
+      EXPECT_TRUE(m.pile_interfaces.empty());
+    }
+    m.simple_series.push_back({5, true, 1.0, {}});
+    femorax::io::PlainPattern pl;
+    pl.tag = 9;
+    pl.series = 5;
+    pl.node = {1000};
+    pl.dof = {1};
+    pl.value = {10.0};
+    m.plain_patterns.push_back(pl);
+    const fs::path dir = fs::temp_directory_path() / ("femorax_test_pile_run_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    femorax::io::NodeRecorder nr;
+    nr.file = (dir / (by_hand ? "by_hand.txt" : "by_run.txt")).string();
+    nr.response = femorax::io::NodeResponse::Disp;
+    nr.time = true;
+    nr.precision = 17;
+    nr.nodes = {1000};
+    nr.dofs = {1, 5};
+    m.recorders.push_back({"d", nr, {}});
+    m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
+    m.process.push_back({"1", "", femorax::io::PatternStep{9}});
+    femorax::io::AnalysisStep st;
+    st.name = "push";
+    st.type = femorax::io::AnalysisType::Static;
+    st.num_steps = 1;
+    st.integrator = femorax::io::Integrator::LoadControl;
+    st.load_increment = 1.0;
+    st.algorithm = femorax::io::Algorithm::Newton;
+    st.numberer = "Plain";
+    st.system = "BandGeneral";
+    st.test_type = femorax::io::TestType::NormDispIncr;
+    st.test_tol = 1e-14;
+    st.test_max_iter = 10;
+    st.solver_max_iterations = 20000;
+    m.process.push_back({"2", "", st});
+    femorax::exec::RunOptions o;
+    o.verbose = false;
+    femorax::exec::run_model(m, o);
+    std::ifstream in(nr.file);
+    std::vector<double> row;
+    for (std::string line; std::getline(in, line);) {
+      std::istringstream ss(line);
+      std::vector<double> r;
+      for (double v; ss >> v;) r.push_back(v);
+      if (!r.empty()) row = r;
+    }
+    return row;
+  };
+  const auto a = head_of(true), b = head_of(false);
+  ASSERT_EQ(a.size(), 3u);
+  ASSERT_EQ(b.size(), 3u);
+  EXPECT_EQ(a[1], b[1]);
+  EXPECT_EQ(a[2], b[2]);
+}
+
 }  // namespace

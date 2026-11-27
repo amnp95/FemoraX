@@ -604,6 +604,8 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
   }
   // Last: pointers into the materials table were held above.
   model.materials.push_back({none_tag, io::NoMaterialData{}, {}});
+  // The interfaces are set up: a model run (or set up) again does not add their springs twice.
+  model.pile_interfaces.clear();
   return piles;
 }
 

@@ -11,6 +11,7 @@
 #include <string>
 
 #include "compile/batches.hpp"
+#include "compile/pile_setup.hpp"
 #include "compile/local_time_stepping.hpp"
 #include "compile/lts_levels.hpp"
 #include "compile/registry.hpp"
@@ -510,6 +511,21 @@ std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compil
 }
 
 RunReport run_model(const io::Model& model, const RunOptions& opt) {
+  // Pile-soil interfaces: the setup adds the piles' springs and virtual nodes to a copy of the model
+  // (docs/design.md, "Embedded piles"), which then runs as any other.
+  if (!model.pile_interfaces.empty()) {
+    io::Model with_springs = model;
+    const double t0 = now();
+    const auto piles = compile::add_pile_springs(with_springs);
+    std::size_t solved = 0;
+    for (const auto& p : piles) solved += p.table_reused ? 0 : 1;
+    if (opt.verbose)
+      std::printf("femorax: pile interfaces: %zu piles, %zu patch problems solved, setup %.1f s\n", piles.size(), solved, now() - t0);
+    for (const auto& p : piles)
+      for (const auto& w : p.warnings)
+        if (opt.verbose) std::printf("femorax: warning: %s\n", w.c_str());
+    return run_model(with_springs, opt);
+  }
   RunReport rep;
   const double t_start = now();
 

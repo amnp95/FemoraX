@@ -3033,6 +3033,22 @@ threads (+61 %), +18 % on 16 threads, +3.8 % on one: little work that spreads ba
 elements, one thread each), a candidate for later. Not yet: the setup in parallel (only distinct
 problems cost; one here), a saved setup file.
 
+One load cycle, step 10 (2026-11-27, `PileYield.DISABLED_OneLoadCycle`, release build, 45 s; log
+`pile_cycle3_20261127.log`): the stiff pile in the clay block pushed to +100 kN, reversed to -100 kN and
+back to 0 in steps of 12.5 kN; the method (nodes every 0.5 m, the sliders' Masing unloading) against
+the reference (nodes every 0.25 m, the soil yielding; its Newton needs the load step cut in halves at
+the first unloading, the soil's reversal corner, so both solvers now bisect a step that does not
+converge): the head 2.055 / 2.117 mm at +100 kN, 0.338 / 0.398 mm back at 0, -2.055 / -2.108 mm at
+-100 kN, -0.338 / -0.389 mm at the end; within 2.9 % of the peak over the whole cycle. The permanent
+offset after unloading is about 15 % small: the chain's Masing unloading is a little stiffer than the
+yielding soil's, a known limit of the chain (noted, not modelled).
+
+`run_model` sets up a model's pile interfaces itself (2026-11-27): a model that still has interfaces
+gets its springs and virtual nodes in a copy (`add_pile_springs`, which clears the interfaces it set
+up, so a model set up by hand is not set up twice), the warnings and the setup's summary printed with
+the run. Test: `PileRun.RunModelSetsUpTheInterfaces` (bit for bit the run of the model set up by
+hand). What the reader will feed once schema 1.12 is approved.
+
 **Step 9, the schema text: a proposal, not approved (written 2026-11-27 for the user to read; nothing
 in `schema/` changed).** Schema 1.12, a backward-compatible addition, as `schema/v0/README.md` would
 gain it (a new section 3.6.1 after the constraints):

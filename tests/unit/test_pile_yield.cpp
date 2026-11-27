@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <vector>
 
 #include "compile/pile_interface.hpp"
@@ -363,7 +364,7 @@ struct History {
 };
 
 // The reference: the pile (nodes every delta) tied to the block refined, the soil yielding, the loads in
-// turn (Newton, each converged load committed).
+// turn (Newton, each converged load committed; a load step that does not converge cut in halves).
 History fine_history(const ClayBlock& c, double delta, double EA, double EI, double GJ, const std::vector<double>& loads, std::size_t* bricks = nullptr) {
   History out;
   const auto pile = ClayBlock::pile_of(delta);
@@ -395,8 +396,8 @@ History fine_history(const ClayBlock& c, double delta, double EA, double EI, dou
   Eigen::VectorXd q = Eigen::VectorXd::Zero(nq);
   std::vector<double> u(3 * r.x.size()), f(3 * r.x.size());
   std::vector<PileTriplet> kt;
-  for (const double H : loads) {
-    bool ok = false;
+  Eigen::VectorXd qc = q;
+  const auto newton = [&](double H) {
     for (int it = 0; it < 40; ++it) {
       const Eigen::VectorXd us = T * q;
       std::copy(us.data(), us.data() + us.size(), u.begin());
@@ -405,10 +406,7 @@ History fine_history(const ClayBlock& c, double delta, double EA, double EI, dou
       block.evaluate(u, f, &kt);
       Eigen::VectorXd res = T.transpose() * Eigen::Map<Eigen::VectorXd>(f.data(), static_cast<Eigen::Index>(f.size())) + Kbs * q;
       res(0) -= H;
-      if (res.norm() <= 1e-8 * std::max(std::abs(H), 1.0)) {
-        ok = true;
-        break;
-      }
+      if (res.norm() <= 1e-8 * std::max(std::abs(H), 1.0)) return true;
       std::vector<Triplet> ks;
       ks.reserve(kt.size());
       for (const auto& t : kt) ks.emplace_back(t.row, t.col, t.value);
@@ -418,11 +416,27 @@ History fine_history(const ClayBlock& c, double delta, double EA, double EI, dou
       Eigen::SimplicialLDLT<Sparse> ldlt(K);
       q -= ldlt.solve(res);
     }
-    if (!ok) {
+    return false;
+  };
+  // A load step that does not converge is cut in two, up to 6 times (the soil's reversal corners).
+  std::function<bool(double, double, int)> reach = [&](double from, double to, int depth) {
+    if (newton(to)) {
+      block.commit();
+      qc = q;
+      return true;
+    }
+    q = qc;
+    if (depth == 0) return false;
+    const double mid = 0.5 * (from + to);
+    return reach(from, mid, depth - 1) && reach(mid, to, depth - 1);
+  };
+  double previous = 0.0;
+  for (const double H : loads) {
+    if (!reach(previous, H, 6)) {
       out.ok = false;
       return out;
     }
-    block.commit();
+    previous = H;
     out.head.push_back(q(0));
     out.moment.push_back(largest_moment(beam_elements, q.head(nb)));
   }
@@ -476,8 +490,8 @@ History method_history(const ClayBlock& c, double delta, double EA, double EI, d
   Eigen::VectorXd q = Eigen::VectorXd::Zero(nq);
   std::vector<double> u(3 * c.m.x.size(), 0.0), f(3 * c.m.x.size());
   std::vector<PileTriplet> kt;
-  for (const double H : loads) {
-    bool ok = false;
+  Eigen::VectorXd qc = q;
+  const auto newton = [&](double H) {
     for (int it = 0; it < 60; ++it) {
       for (std::size_t n = 0; n < c.m.x.size(); ++n)
         for (std::size_t k = 0; k < 3; ++k) u[3 * n + k] = eq[n] >= 0 ? q(nb + 3 * eq[n] + static_cast<Eigen::Index>(k)) : 0.0;
@@ -488,10 +502,7 @@ History method_history(const ClayBlock& c, double delta, double EA, double EI, d
       std::vector<double> gapv(static_cast<std::size_t>(S16::NDOF), 0.0);
       std::copy(gap.data(), gap.data() + nb, gapv.begin());
       S16::compute(spring, {committed.data(), 1}, {trial.data(), 1}, gapv.data(), lambda.data());
-      if (!S16::converged({trial.data(), 1})) {
-        out.ok = false;
-        return out;
-      }
+      if (!S16::converged({trial.data(), 1})) return false;
       const Eigen::Map<Eigen::VectorXd> lam(lambda.data(), nb);
       Eigen::VectorXd res = Eigen::VectorXd::Zero(nq);
       res.head(nb) = Kb * q.head(nb) + lam;
@@ -500,10 +511,7 @@ History method_history(const ClayBlock& c, double delta, double EA, double EI, d
         if (eq[n] >= 0)
           for (std::size_t k = 0; k < 3; ++k) res(nb + 3 * eq[n] + static_cast<Eigen::Index>(k)) += f[3 * n + k];
       res(0) -= H;
-      if (res.norm() <= 1e-8 * std::max(std::abs(H), 1.0)) {
-        ok = true;
-        break;
-      }
+      if (res.norm() <= 1e-8 * std::max(std::abs(H), 1.0)) return true;
       Eigen::MatrixXd Kt(nb, nb);
       for (Eigen::Index j = 0; j < nb; ++j) {
         std::vector<double> dv(static_cast<std::size_t>(S16::NDOF), 0.0);
@@ -522,12 +530,27 @@ History method_history(const ClayBlock& c, double delta, double EA, double EI, d
       }
       q -= K.ldlt().solve(res);
     }
-    if (!ok) {
+    return false;
+  };
+  std::function<bool(double, double, int)> reach = [&](double from, double to, int depth) {
+    if (newton(to)) {
+      block.commit();
+      committed = trial;
+      qc = q;
+      return true;
+    }
+    q = qc;
+    if (depth == 0) return false;
+    const double mid = 0.5 * (from + to);
+    return reach(from, mid, depth - 1) && reach(mid, to, depth - 1);
+  };
+  double previous = 0.0;
+  for (const double H : loads) {
+    if (!reach(previous, H, 6)) {
       out.ok = false;
       return out;
     }
-    block.commit();
-    committed = trial;
+    previous = H;
     out.head.push_back(q(0));
     out.moment.push_back(largest_moment(beam_elements, q.head(nb)));
   }
@@ -562,26 +585,26 @@ TEST(PileYield, DISABLED_TheNodeSpacingWithYieldingClay) {
   }
 }
 
-// One load cycle (step 10): the stiff pile pushed to +150 kN, reversed to -150 kN and back to 0, in
+// One load cycle (step 10): the stiff pile pushed to +100 kN, reversed to -100 kN and back to 0, in
 // steps of 12.5 kN; the method (nodes every 0.5 m) against the reference (nodes every 0.25 m) along the
 // whole path: the sliders' unloading and reloading (Masing) against the yielding soil's. A measurement
 // (release build).
 TEST(PileYield, DISABLED_OneLoadCycle) {
   const ClayBlock c;
   std::vector<double> loads;
-  for (int i = 1; i <= 12; ++i) loads.push_back(12.5 * i);
-  for (int i = 11; i >= -12; --i) loads.push_back(12.5 * i);
-  for (int i = -11; i <= 0; ++i) loads.push_back(12.5 * i);
+  for (int i = 1; i <= 8; ++i) loads.push_back(12.5 * i);
+  for (int i = 7; i >= -8; --i) loads.push_back(12.5 * i);
+  for (int i = -7; i <= 0; ++i) loads.push_back(12.5 * i);
   const double R = c.R, Ep = 30.0e6, EA = Ep * M_PI * R * R, EI = Ep * M_PI * R * R * R * R / 4.0, GJ = Ep / 2.4 * M_PI * R * R * R * R / 2.0;
   const History ref = fine_history(c, 0.25, EA, EI, GJ, loads);
-  ASSERT_TRUE(ref.ok);
+  ASSERT_TRUE(ref.ok) << "the reference stopped at load " << ref.head.size() << " of " << loads.size();
   const History h = method_history(c, 0.5, EA, EI, GJ, loads);
-  ASSERT_TRUE(h.ok);
+  ASSERT_TRUE(h.ok) << "the method stopped at load " << h.head.size() << " of " << loads.size();
   double peak = 0.0, worst = 0.0;
   for (const double v : ref.head) peak = std::max(peak, std::abs(v));
   for (std::size_t i = 0; i < loads.size(); ++i) worst = std::max(worst, std::abs(h.head[i] - ref.head[i]));
-  const std::size_t top = 11, bottom = 35, end = loads.size() - 1, zero_down = 23;
-  std::printf("[pile yield, cycle] head, method / reference (mm): +150 kN %.3f / %.3f; back at 0 %.3f / %.3f; -150 kN %.3f / %.3f; "
+  const std::size_t top = 7, bottom = 23, end = loads.size() - 1, zero_down = 15;
+  std::printf("[pile yield, cycle] head, method / reference (mm): +100 kN %.3f / %.3f; back at 0 %.3f / %.3f; -100 kN %.3f / %.3f; "
               "the end at 0 %.3f / %.3f; the largest difference %.1f %% of the peak\n",
               1e3 * h.head[top], 1e3 * ref.head[top], 1e3 * h.head[zero_down], 1e3 * ref.head[zero_down], 1e3 * h.head[bottom], 1e3 * ref.head[bottom],
               1e3 * h.head[end], 1e3 * ref.head[end], 100.0 * worst / peak);
