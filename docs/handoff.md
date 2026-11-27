@@ -1657,7 +1657,7 @@ no idea tested yet). No plan for the element is approved yet.
   (`PileShake.DISABLED_ALongerPileFarFromTheWalls`): the spring 7-13 % high in head and moment, the rigid tie 4 % / 39 %
   (elastic) and 3 % / -7 % (yielding), the spring model's soil 2.5 m away 4-6 % above the fine model's (the rigid tie's
   within 1 %). The open question for the next session (docs/design.md, the paragraph before "Known weak spots"): why the
-  spring restrains the soil less than the real pile under kinematic loading; try the same with a head mass and away from
-  the layer's resonance. OpenSees on 0.25 m bricks: UmfPack fails (its 32-bit limit), so no fine OpenSees reference.
+  spring restrains the soil less than the real pile under kinematic loading; away from the resonance it is the same (4 Hz: 9-15 %); test first the
+  soil mass left in the coarse bricks where the pile stands, then the table's band on a long pile. OpenSees on 0.25 m bricks: UmfPack fails (its 32-bit limit), so no fine OpenSees reference.
   The pile springs on many threads (+61 % on 144): a perf profile of the benchmark mixed in the other benchmarks' setup;
   profile the run itself next time.

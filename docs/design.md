@@ -3278,7 +3278,15 @@ the fine model's 2.5 m away, where the rigid tie's soil agrees within 1 %: throu
 holds the soil around it back less than the real pile does. Not explained yet; to look at (handoff):
 whether the table, measured with loads on the pile alone, misses the pile's restraint of a soil that
 moves by itself (the spring's mean over the surface against the soil's motion between the shadows),
-and the same case with the pile's head mass (inertial loading) and a layer away from resonance.
+and the same case with the pile's head mass (inertial loading).
+Away from the resonance (`DISABLED_ALongerPileAwayFromResonance`, a 0.25 s pulse; the head moves 3.6 and
+17.6 mm): the spring 1.089 / 1.132 / 1.053 elastic and 1.115 / 1.150 / 1.056 yielding, the rigid tie
+1.040 / 1.241 / 1.014 and 1.057 / 0.755 / 1.019, the mortar tie 0.636 and 0.481 in the moment. So the
+excess is not the resonance's: for this long pile the spring model's soil moves about 5 % more than the
+fine model's at every frequency tried. Candidates to test first: the soil mass left in the coarse bricks
+where the pile stands (the fine model has the pile instead; with a 6 m pile 3.4 t against the pile's
+4.2 t, and through the spring this soil moves apart from the pile), and the table's band along a pile
+longer than its patch's depth.
 **Known weak spots (from the tests, updated 2026-11-27):** heavy yielding near the soil's limit load (the
 slices' limit load is about 14 % high: 5-13 % stiff in the head at the largest loads, more in a soft
 layer); loads at an angle to the sliders' axes (fixed: the slider in the lateral plane); piles near a fixed boundary and pile pairs under shaking (6-25 % high in the moment, mostly

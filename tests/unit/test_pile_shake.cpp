@@ -461,6 +461,16 @@ TEST(PileShake, DISABLED_ALongerPileFarFromTheWalls) {
   ff_x = ff_y = 1.0;
 }
 
+// The same pile under a shorter pulse (0.25 s, 4 Hz: away from the layer's first mode).
+TEST(PileShake, DISABLED_ALongerPileAwayFromResonance) {
+  pile_segs = 12;
+  ff_x = 3.0;
+  ff_y = 5.0;
+  compare(11, 10, 0.25, 1.2);
+  pile_segs = 6;
+  ff_x = ff_y = 1.0;
+}
+
 TEST(PileShake, DISABLED_TheSpringWithNewmark) {
   nx = ny = nz = 7;
   pulse = 0.5;
