@@ -3492,6 +3492,15 @@ shape along the pile. It is static, not inertial (a 4 s pulse: 0.880), and no se
 of 8 nodes 0.887, two rings 0.884, hat shadows 0.769); on 0.5 m bricks it is gone (0.979). The head-load
 suites (static, loads on the pile) are within 3 %: the shortfall is in the loading by the soil's own
 motion (kinematic interaction), which the table, measured with loads on the pile, does not check.
+Two static checks (a body force on the soil, the pile unloaded; `FEMORAX_PILE_STATIC`, logs
+`/work/08189/amnp95/femorax_logs/pile_short_20261127/`): the spring's largest moment is 0.935 of the fine
+model's with the pile's volume empty (0.832 with the soil in it kept and tied, which puts that soil's load
+on the pile), so the shortfall is static. With a pile of almost no stiffness (`FEMORAX_PILE_EP_FACTOR` 1e-4:
+each model's pile follows the soil's input motion) the input rotations differ in shape along the pile
+between the fine tie and the shadows (the fine sections' tilt grows with depth, the shadows' falls), on
+1 m and on 0.5 m bricks alike, while the real pile's moment is right on 0.5 m bricks: the input motion alone
+does not explain it. Not solved; the next idea is a table measured with the soil moving (an imposed strain on
+the patch's boundary) beside the one measured with loads on the pile.
 
 **Known weak spots (from the tests, updated 2026-11-27 with the Newmark references):** heavy yielding near
 the soil's limit load (the slices' limit load is about 14 % high: 5-13 % stiff in the head at the largest

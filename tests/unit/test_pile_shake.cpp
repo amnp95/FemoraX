@@ -509,7 +509,7 @@ void compare(int box, int depth, double period, double seconds, std::vector<doub
   // exact constraint mass T^T M T, where the explicit stages lump the tied nodes' masses).
   if (std::getenv("FEMORAX_PILE_IMPLICIT")) implicit = true;
   const double dt = std::getenv("FEMORAX_PILE_DT") ? std::atof(std::getenv("FEMORAX_PILE_DT")) : implicit ? 1.0e-3 : 2.0e-5;
-  const int steps = static_cast<int>(std::lround(seconds / dt));
+  const int steps = std::getenv("FEMORAX_PILE_STATIC") ? 1 : static_cast<int>(std::lround(seconds / dt));
   for (const bool yielding : {false, true}) {
     if (yielding && std::getenv("FEMORAX_PILE_ELASTIC_ONLY")) continue;
     const char* what = yielding ? "yielding" : "elastic";
