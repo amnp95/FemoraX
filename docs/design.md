@@ -3031,6 +3031,39 @@ threads (+61 %), +18 % on 16 threads, +3.8 % on one: little work that spreads ba
 elements, one thread each), a candidate for later. Not yet: the setup in parallel (only distinct
 problems cost; one here), a saved setup file.
 
+**Step 9, the schema text: a proposal, not approved (written 2026-11-27 for the user to read; nothing
+in `schema/` changed).** Schema 1.12, a backward-compatible addition, as `schema/v0/README.md` would
+gain it (a new section 3.6.1 after the constraints):
+
+> ### 3.6.1 `/interfaces/piles/<index>` *(optional, 1.12)*
+> One group per pile-soil interface (Femora's `EmbeddedBeamSolidInterface` written for FemoraX):
+> FemoraX's measured spring between the piles' beam elements and the soil bricks around them
+> (docs/design.md, "Embedded piles"). FemoraX finds the piles, measures each pile's spring and adds
+> the springs and their virtual nodes itself; the file names the parts only.
+>
+> | name | kind | type | meaning |
+> |---|---|---|---|
+> | `radius` | attr | float64 > 0 | the piles' outer radius |
+> | `elements` | dataset | int32 [M] | tags of the `dispBeamColumn` / `forceBeamColumn` elements of the interface's piles; each connected chain of them is one pile |
+> | `bricks` | dataset, optional | int32 [B] | tags of the `stdBrick` / `SSPbrick` elements the piles may lie in; absent: every brick of the model |
+> | `name` | attr, optional | string | for messages |
+>
+> Rules (invalid, exit 4): an element that is not a beam, or in two interfaces; a chain that branches
+> or closes; a radius that is not positive; a brick tag that is not a brick. Unsupported (exit 3): a
+> pile that is not straight; a pile with more than 64 nodes; a pile in no brick; soil around a pile
+> other than ElasticIsotropic and PressureIndependMultiYield without friction; a patch that mixes
+> stdBrick and SSPbrick. Advice (warnings, not errors): a pile node at the ground surface (a segment
+> cut by the ground surface is left out of the soil); every pile of one interface softens its
+> neighbours, so piles closer than 6 diameters belong in one interface; node spacing at most a
+> quarter of the pile's active length and 1.5 times the brick size along it. Femora's OpenSees-only
+> options (`penalty_param`, `n_peri`, `n_long`, `g_penalty`, `scale_start`, `scale_end`,
+> `selection_margin`, `shape` other than circle) are not written for FemoraX.
+
+With it: the reader (1.12; 1.0 to 1.11 still read), fixtures, `check_supported`, and the call of
+`add_pile_springs` in `run_model` (and `femorax check`) with its warnings printed; the Tcl converter
+cannot produce it (OpenSees' EmbeddedBeamInterfaceP is a different interface), so Femora's FemoraX
+export writes it.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

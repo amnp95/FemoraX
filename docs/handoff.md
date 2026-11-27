@@ -1626,3 +1626,7 @@ no idea tested yet). No plan for the element is approved yet.
   * The "15 minutes for a 3 m pile of 20 segments" was most likely the same self-calling node_count
     (it ran with that edit): time it again after applying the patch. Small bricks longer than a segment
     do break the tie (no small node in a segment): that part is real.
+- 2026-11-27, 6-hour gg session: committed the size classes 32/64 (full check passed), the neighbour factor and
+  the warnings in the setup, the reuse of translated patch problems, the yielding node-spacing study, a benchmark
+  with 100 piles. STEP 9 NEEDS THE USER: the proposed schema 1.12 text is in docs/design.md ("Step 9, the schema
+  text: a proposal"); ask for approval before touching schema/.
