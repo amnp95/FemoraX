@@ -3161,6 +3161,33 @@ up, so a model set up by hand is not set up twice), the warnings and the setup's
 the run. Test: `PileRun.RunModelSetsUpTheInterfaces` (bit for bit the run of the model set up by
 hand). What the reader will feed once schema 1.12 is approved.
 
+**Against OpenSees' embedded beam interface (2026-11-27, asked by the user).** What Femora writes for
+OpenSees, `EmbeddedBeamSolidInterface` -> `generateInterfacePoints -gPenalty -shape circle -nP 8 -nL 10
+-penaltyParam 1e12` (OpenSees 955ceb0's `EmbeddedBeamInterfaceP`: points on the pile's surface tied to
+the bricks around them by a penalty), on the shaking test's model (the 7 m box, the 0.5 s pulse), built
+by `tests/reference/embedded_beam_interface/make_tcl.py` and run by the Vista OpenSees build with
+Newmark, Newton and UmfPack (one core; NormDispIncr 1e-8 m elastic, 1e-7 m yielding: the penalty
+leaves increments of 1e-10 m of rounding, and Newton missed 1e-8 m in yielding clay; no step needed
+the retries the script has). Logs: `/work/08189/amnp95/femorax_logs/opensees_ebi_20261127/`. Peaks over
+the fine FemoraX model's on the same bricks, head / largest moment:
+
+| connection | 1 m bricks, elastic | 1 m bricks, yielding | 0.5 m bricks, elastic |
+|---|---|---|---|
+| FemoraX spring (explicit at 2e-5 s) | 1.033 / 0.998 | 1.093 / 1.058 | 1.052 / 1.085 |
+| FemoraX spring (Newmark at 1e-3 s) | 1.033 / 0.996 | 1.093 / 1.060 | |
+| OpenSees embedded beam interface | 1.108 / 0.807 | 1.020 / 0.733 | 1.063 / 1.421 (Newmark at 5e-3 s) |
+| rigid tie (FemoraX embedded nodes) | 1.016 / 2.717 | 1.032 / 2.605 | 0.861 / 1.048 |
+
+So on these meshes OpenSees' interface gives the pile's moments 19-27 % low on 1 m bricks and 42 %
+high on 0.5 m bricks (its moment 1.43 -> 2.28 kN m between the two): strongly mesh dependent, where the
+spring stays within 6 % on bricks larger than the pile. Not separated yet: the two programs' other
+differences (OpenSees' beams have no rotary inertia; its stdBrick is OpenSees' own), which an OpenSees
+run with a rigid tie would measure. Run times (1,200 steps of 1e-3 s): OpenSees 376 s (elastic) and
+279 s (yielding) on one core; FemoraX with the spring and Newmark about 28 s each on one thread
+(57 s for both, setups included) and about 10 s each on 16 threads; FemoraX explicit (60,000 steps of
+2e-5 s) 4.9 s and 7.8 s on 32 threads. The penalty makes an explicit OpenSees run impractical (a stable
+step far below the pile's). The 0.5 m OpenSees run: 15 minutes for 240 steps.
+
 **Step 9, the schema text: a proposal, not approved (written 2026-11-27 for the user to read; nothing
 in `schema/` changed).** Schema 1.12, a backward-compatible addition, as `schema/v0/README.md` would
 gain it (a new section 3.6.1 after the constraints):

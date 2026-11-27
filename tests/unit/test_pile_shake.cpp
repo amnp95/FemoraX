@@ -43,7 +43,8 @@ int nx = 3, ny = 3, nz = 5;
 double pulse = 0.25;  // the base pulse's period
 std::vector<double> pile_dx = {0.0};
 double brick = 1.0;  // the coarse bricks' size
-bool distort = false;  // the interior nodes moved by up to 0.12 bricks (smooth fields)  // the piles' x offsets from the box's centre (a group: several)
+bool distort = false;
+bool implicit = false;  // Newmark with Newton (OpenSees' path) instead of CentralDifference  // the interior nodes moved by up to 0.12 bricks (smooth fields)  // the piles' x offsets from the box's centre (a group: several)
 constexpr double R = 0.3, Esoil = 30.0e3, nusoil = 0.3, rho_soil = 2.0, Ep = 30.0e6, rho_pile = 2.5, su = 30.0;
 constexpr std::int32_t kPileNode = 100000, kPileElem = 90000;
 
@@ -272,6 +273,15 @@ Shake head_history(Model m, bool yielding, double dt, int steps, const std::stri
   st.integrator = femorax::io::Integrator::CentralDifference;
   st.dt = dt;
   st.num_steps = steps;
+  if (implicit) {
+    st.integrator = femorax::io::Integrator::Newmark;
+    st.gamma = 0.5;
+    st.beta = 0.25;
+    st.algorithm = femorax::io::Algorithm::Newton;
+    st.test_type = femorax::io::TestType::NormDispIncr;
+    st.test_tol = 1e-8;
+    st.test_max_iter = 30;
+  }
   st.numberer = "Plain";
   st.system = "BandGeneral";
   m.process.push_back({"2", "", st});
@@ -379,5 +389,29 @@ TEST(PileShake, DISABLED_TwoPilesFarApart) {
 // One pile where the far pair's first pile stands (2.5 m from a fixed wall of the 9 m box): whether the
 // pair's error is the position (the soil's motion near the wall) rather than the second pile.
 TEST(PileShake, DISABLED_OnePileOffCentre) { compare(9, 7, 0.5, 1.2, {-2.0}); }
+
+// The method through Newmark with Newton at 1e-3 s (OpenSees' path, for a speed comparison with
+// OpenSees' embedded beam interface on the same model): the peaks and the run's time, elastic and yielding.
+TEST(PileShake, DISABLED_TheSpringWithNewmark) {
+  nx = ny = nz = 7;
+  pulse = 0.5;
+  pile_dx = {0.0};
+  brick = 1.0;
+  distort = false;
+  implicit = true;
+  const fs::path dir = fs::temp_directory_path() / ("femorax_test_pile_shake_" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  for (const bool yielding : {false, true}) {
+    const auto h = head_history(shaking_model(Kind::Method, yielding), yielding, 1e-3, 1200, (dir / "newmark.txt").string());
+    double hp = 0.0, mp = 0.0;
+    for (std::size_t k = 0; k < h.head.size(); ++k) {
+      hp = std::max(hp, std::abs(h.head[k]));
+      mp = std::max(mp, h.moment[k]);
+    }
+    std::printf("[pile shake, Newmark] %s clay: %zu steps, head peak %.4f mm, largest moment %.4f kN m\n", yielding ? "yielding" : "elastic", h.head.size(),
+                1e3 * hp, mp);
+  }
+  implicit = false;
+}
 
 }  // namespace
