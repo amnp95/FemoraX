@@ -15,6 +15,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -522,6 +523,146 @@ TEST(PileTable, DISABLED_ASolidPileJudgesTheTieRules) {
                   G(0, 0) / truth(0, 0), G(4, 4) / truth(4, 4), G(2, 2) / truth(2, 2), std::abs(G(0, 4)) / std::abs(truth(0, 4)));
       std::fflush(stdout);
     }
+}
+
+
+// The pile's node spacing (docs/design.md, "The pile's node spacing, a dimensionless rule"): a 0.6 m
+// pile, 7.2 m (12 D) from the ground, in a 7.2 x 7.2 x 9.6 m box of elastic soil (sides and bottom held),
+// a sideways force on its head. The method as the setup builds it: spring nodes every Delta, the
+// table from the pile's bricks and one ring, banded, on the model's own bricks of size h. The
+// reference: the same pile with nodes every D / 4 tied to the whole box refined (small bricks R / 2
+// across, D / 4 along). Head displacement, the largest moment and its depth, over the reference's.
+// Release build, several minutes: run by hand.
+TEST(PileTable, DISABLED_TheNodeSpacingStudy) {
+  const double R = 0.3, D = 2.0 * R, W = 7.2, Hbox = 9.6, Lp = 7.2, Es = 30.0e3, nu = 0.3, H = 10.0;
+  const double xp = 3.31, yp = 3.46;
+  struct Mesh {
+    std::vector<std::array<double, 3>> x;
+    std::vector<BrickNodes> bricks;
+    std::vector<femorax::compile::Brick8> geo;
+    std::vector<std::int32_t> held;
+  };
+  const auto mesh = [&](double h) {
+    Mesh m;
+    const int nx = static_cast<int>(std::lround(W / h)), nz = static_cast<int>(std::lround(Hbox / h));
+    for (int i = 0; i <= nx; ++i)
+      for (int j = 0; j <= nx; ++j)
+        for (int k = 0; k <= nz; ++k) {
+          m.x.push_back({h * i, h * j, h * k});
+          if (i == 0 || i == nx || j == 0 || j == nx || k == 0) m.held.push_back(static_cast<std::int32_t>(m.x.size() - 1));
+        }
+    const auto id = [&](int i, int j, int k) { return static_cast<std::int32_t>((i * (nx + 1) + j) * (nz + 1) + k); };
+    for (int i = 0; i < nx; ++i)
+      for (int j = 0; j < nx; ++j)
+        for (int k = 0; k < nz; ++k)
+          m.bricks.push_back({id(i, j, k), id(i + 1, j, k), id(i + 1, j + 1, k), id(i, j + 1, k), id(i, j, k + 1), id(i + 1, j, k + 1), id(i + 1, j + 1, k + 1), id(i, j + 1, k + 1)});
+    m.geo.resize(m.bricks.size());
+    for (std::size_t b = 0; b < m.geo.size(); ++b)
+      for (std::size_t a = 0; a < 8; ++a) m.geo[b][a] = m.x[static_cast<std::size_t>(m.bricks[b][a])];
+    return m;
+  };
+  const auto pile_of = [&](double delta) {
+    std::vector<Point3> pile;
+    const int ns = static_cast<int>(std::lround(Lp / delta));
+    for (int i = 0; i <= ns; ++i) pile.push_back({xp, yp, Hbox - Lp * i / ns});
+    return pile;
+  };
+  struct Response {
+    double head = 0.0, moment = 0.0, depth = 0.0;
+  };
+  // Head force in x: the head's displacement, the largest bending moment (about y) and its depth.
+  const auto response = [&](const std::vector<Point3>& pile, const Eigen::MatrixXd& flex_inv_soil, double EA, double EI, double GJ) {
+    const Eigen::MatrixXd Kb = beam_stiffness(pile, EA, EI, GJ);
+    const auto n = Kb.rows();
+    Eigen::VectorXd f = Eigen::VectorXd::Zero(n);
+    f(0) = H;
+    const Eigen::VectorXd d = (Kb + flex_inv_soil).ldlt().solve(f);
+    Response r;
+    r.head = d(0);
+    for (std::size_t sg = 0; sg + 1 < pile.size(); ++sg) {
+      const Eigen::MatrixXd ke = beam_stiffness({pile[sg], pile[sg + 1]}, EA, EI, GJ);
+      const Eigen::VectorXd fe = ke * d.segment(static_cast<Eigen::Index>(6 * sg), 12);
+      for (const int q : {4, 10}) {
+        const double M = std::abs(fe(q));
+        if (M > r.moment) {
+          r.moment = M;
+          r.depth = Hbox - pile[sg + (q == 10 ? 1 : 0)][2];
+        }
+      }
+    }
+    return r;
+  };
+  const auto matrix = [](const std::vector<double>& v, Eigen::Index n) { return Eigen::MatrixXd(Eigen::Map<const Eigen::MatrixXd>(v.data(), n, n)); };
+  for (const double Ep : {30.0e6, 3.0e6}) {  // E_pile / E_soil 1000 and 100
+    const double A = M_PI * R * R, I = M_PI * R * R * R * R / 4.0, EA = Ep * A, EI = Ep * I, GJ = Ep / 2.4 * 2.0 * I;
+    // The reference.
+    Response ref;
+    {
+      const Mesh m = mesh(0.6);
+      const auto pile = pile_of(0.25 * D);
+      auto pts = femorax::compile::pile_surface_points(pile, R, 12, 3);
+      femorax::compile::locate_surface_points(femorax::compile::BrickSearch(m.geo), pts);
+      std::vector<std::int32_t> all(m.bricks.size());
+      for (std::size_t b = 0; b < all.size(); ++b) all[b] = static_cast<std::int32_t>(b);
+      const auto sheets = femorax::compile::brick_sheets(m.bricks);
+      femorax::compile::PatchCutOptions opt;
+      opt.h_near = 0.5 * R;
+      opt.h_along = 0.25 * D;
+      auto r = femorax::compile::refine_patch(m.x, m.bricks, all, sheets, femorax::compile::patch_cuts(m.x, m.bricks, all, sheets, pile, R, pts, opt));
+      for (std::size_t q = 0; q < r.x.size(); ++q)
+        r.on_cut[q] = r.x[q][0] < 1e-9 || r.x[q][0] > W - 1e-9 || r.x[q][1] < 1e-9 || r.x[q][1] > W - 1e-9 || r.x[q][2] < 1e-9;
+      const std::vector<double> E(all.size(), Es), nus(all.size(), nu);
+      const auto n = static_cast<Eigen::Index>(6 * pile.size());
+      const Eigen::MatrixXd F = matrix(femorax::compile::pile_fine_flexibility(r, E, nus, pile, R, femorax::compile::pile_small_brick(R, opt.h_near)), n);
+      ref = response(pile, F.inverse(), EA, EI, GJ);
+      std::printf("[spacing] E_pile / E_soil %.0f: the reference (%zu small bricks): head %.4e, largest moment %.3f at %.2f m\n", Ep / Es, r.bricks.size(), ref.head, ref.moment, ref.depth);
+      std::fflush(stdout);
+    }
+    for (const double hD : {1.0, 2.0, 4.0}) {
+      const Mesh m = mesh(hD * D);
+      for (const double dD : {0.5, 1.0, 1.5, 2.0, 3.0}) {
+        const auto pile = pile_of(dD * D);
+        const std::size_t nn = pile.size();
+        const auto n = static_cast<Eigen::Index>(6 * nn);
+        auto pts = femorax::compile::pile_surface_points(pile, R, 12, 3);
+        femorax::compile::locate_surface_points(femorax::compile::BrickSearch(m.geo), pts);
+        const auto shadows = femorax::compile::pile_shadows(pile, R, pts, m.bricks);
+        std::vector<std::int32_t> seed, all(m.bricks.size());
+        for (const auto& p : pts)
+          if (p.brick >= 0) seed.push_back(p.brick);
+        for (std::size_t b = 0; b < all.size(); ++b) all[b] = static_cast<std::int32_t>(b);
+        const auto patch = femorax::compile::patch_bricks(m.bricks, seed, 1);
+        std::vector<BrickNodes> pb;
+        for (const auto b : patch) pb.push_back(m.bricks[static_cast<std::size_t>(b)]);
+        const auto sheets = femorax::compile::brick_sheets(pb);
+        femorax::compile::PatchCutOptions opt;
+        opt.h_near = 0.5 * R;
+        opt.h_along = dD * D;
+        auto r = femorax::compile::refine_patch(m.x, m.bricks, patch, sheets, femorax::compile::patch_cuts(m.x, m.bricks, patch, sheets, pile, R, pts, opt));
+        for (std::size_t q = 0; q < r.x.size(); ++q)
+          if (r.x[q][0] < 1e-9 || r.x[q][0] > W - 1e-9 || r.x[q][1] < 1e-9 || r.x[q][1] > W - 1e-9 || r.x[q][2] < 1e-9) r.on_cut[q] = 1;
+        const std::vector<double> E(patch.size(), Es), nus(patch.size(), nu), Eall(all.size(), Es), nuall(all.size(), nu);
+        const auto fine = femorax::compile::pile_fine_flexibility(r, E, nus, pile, R, femorax::compile::pile_small_brick(R, opt.h_near));
+        const auto coarse = femorax::compile::pile_coarse_flexibility(m.x, m.bricks, patch, E, nus, femorax::compile::held_mesh_nodes(r), shadows, nn);
+        femorax::compile::PileSpringTable table;
+        try {
+          table = femorax::compile::pile_spring_table(fine, coarse, nn, femorax::kPileBand);
+        } catch (const std::exception&) {
+          std::printf("[spacing] E_pile / E_soil %4.0f, h / D %.0f, Delta / D %.1f: refused (the fine patch is not softer than the coarse bricks)\n", Ep / Es, hD, dD);
+          std::fflush(stdout);
+          continue;
+        }
+        Eigen::MatrixXd K(n, n);
+        for (Eigen::Index i = 0; i < n; ++i)
+          for (Eigen::Index j = 0; j < n; ++j) K(i, j) = table.K[static_cast<std::size_t>(i * n + j)];
+        const Eigen::MatrixXd Fc = matrix(femorax::compile::pile_coarse_flexibility(m.x, m.bricks, all, Eall, nuall, m.held, shadows, nn), n);
+        const Response g = response(pile, (Fc + K.inverse()).inverse(), EA, EI, GJ);
+        std::printf("[spacing] E_pile / E_soil %4.0f, h / D %.0f, Delta / D %.1f: head %.3f, largest moment %.3f at %.2f m (reference %.2f m)\n", Ep / Es, hD, dD,
+                    g.head / ref.head, g.moment / ref.moment, g.depth, ref.depth);
+        std::fflush(stdout);
+      }
+    }
+  }
 }
 
 }  // namespace

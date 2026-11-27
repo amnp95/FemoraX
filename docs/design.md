@@ -2933,6 +2933,35 @@ largest moment and its depth). Then the rule in the setup: a warning naming the 
 is outside it. Also to test in step 10: a pile that yields itself (a fiber section in a force beam)
 against a fine model; so far every comparison had an elastic pile.
 
+The node-spacing study, elastic part (2026-11-27, `PileTable.DISABLED_TheNodeSpacingStudy`, release
+build, 25 minutes; log `/work/08189/amnp95/femorax_logs/pile_spacing2_20261127.log`). A 0.6 m pile 12 D
+long in a 7.2 x 7.2 x 9.6 m box of elastic soil, a sideways head force; the method as the setup builds
+it (spring nodes every Delta, the table from the pile's bricks and one ring, banded, on the model's
+bricks of size h) against the pile with nodes every D / 4 tied to the whole box refined (26,620 small
+bricks). Head displacement / largest moment over the reference's (the moment read at the nodes):
+
+| E_pile / E_soil, h / D | Delta / D 0.5 | 1.0 | 1.5 | 2.0 | 3.0 |
+|---|---|---|---|---|---|
+| 1000, 1 | 0.993 / 1.001 | 0.984 / 0.985 | 0.981 / 1.008 | refused | refused |
+| 1000, 2 | 1.007 / 0.997 | 0.997 / 0.990 | 0.996 / 1.010 | 0.972 / 1.004 | 0.963 / 1.171 |
+| 1000, 4 | 0.965 / 1.003 | 0.970 / 0.980 | 0.964 / 0.997 | 0.946 / 0.997 | 0.944 / 1.153 |
+| 100, 1 | 0.989 / 0.991 | 0.969 / 1.036 | 0.964 / 1.164 | refused | refused |
+| 100, 2 | 1.002 / 1.003 | 0.983 / 1.042 | 0.978 / 1.163 | 0.920 / 1.043 | 0.902 / 1.023 |
+| 100, 4 | 0.968 / 0.997 | 0.954 / 1.031 | 0.934 / 1.140 | 0.889 / 1.037 | 0.879 / 0.990 |
+
+What it says. (i) A spacing of twice the brick size or more is refused by the setup (the fine patch is
+then not softer than the coarse bricks: the tie spreads a pile node over two bricks); 1.5 h worked.
+(ii) The pile's active length L_a = D (E_pile / E_soil)^(2/7) (Randolph 1981: 4.3 m and 2.2 m here) sets
+the spacing: with Delta <= L_a / 4 (Delta / D up to 1.5 for the stiff contrast, up to 0.5-1 for the
+softer one) the head is within 3.5 % and the moment within 4 %; at L_a / Delta of about 2.5 the moment
+is 14-17 % off. (iii) Bricks of 4 D cost about 3-5 % in the head at every spacing (the patch with one
+ring, not the spacing). Proposed rule for the setup's warning: Delta <= min(L_a / 4, 1.5 h), and
+refuse Delta >= 2 h (as now). Still to do: the yielding part (sliders), and a warning in the setup.
+(iv) Found on the way: a pile of short segments is expensive to set up, because the small bricks along
+the pile are as long as its shortest segment (the tie needs a small node in every segment): a 3 m pile
+of 20 segments (0.15 m) took more than 15 minutes. So Delta >= D / 2 in practice, or the tie must
+allow small bricks longer than a segment.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two
