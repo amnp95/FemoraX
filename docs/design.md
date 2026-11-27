@@ -3287,6 +3287,14 @@ fine model's at every frequency tried. Candidates to test first: the soil mass l
 where the pile stands (the fine model has the pile instead; with a 6 m pile 3.4 t against the pile's
 4.2 t, and through the spring this soil moves apart from the pile), and the table's band along a pile
 longer than its patch's depth.
+The first candidate measured (`DISABLED_ALongerPileWithItsNetDensity`: the coarse models' pile with the
+density rho_pile - rho_soil, so every model has the same mass; the 0.5 s pulse): the spring 1.044 / 1.033 /
+1.030 elastic and 1.075 / 1.103 / 1.048 yielding (before 1.069 / 1.070 / 1.040 and 1.104 / 1.129 / 1.063),
+the rigid tie 1.057 / 1.420 / 1.025 and 1.086 / 0.979 / 1.036. So the soil mass the coarse bricks keep
+where the pile stands is about a third to a half of the spring's excess on this pile; the rest, and the
+coarse models' ground 3 to 5 % above the fine model's, are still open. A possible option for the setup
+(to be proposed to the user, not built): take the soil's mass in the pile's volume off the pile's
+density (or off the bricks' lumped masses), as a fine model does.
 **Known weak spots (from the tests, updated 2026-11-27):** heavy yielding near the soil's limit load (the
 slices' limit load is about 14 % high: 5-13 % stiff in the head at the largest loads, more in a soft
 layer); loads at an angle to the sliders' axes (fixed: the slider in the lateral plane); piles near a fixed boundary and pile pairs under shaking (6-25 % high in the moment, mostly

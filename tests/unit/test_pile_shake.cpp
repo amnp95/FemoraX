@@ -45,7 +45,8 @@ std::vector<double> pile_dx = {0.0};
 double brick = 1.0;  // the coarse bricks' size
 bool distort = false;
 int pile_segs = 6;  // the pile's segments of 0.5 m
-double ff_x = 1.0, ff_y = 1.0;  // the soil node recorded as the far field (m)
+double ff_x = 1.0, ff_y = 1.0;
+bool net_pile_density = false;  // the coarse models' pile with rho_pile - rho_soil (their bricks keep the soil where the pile stands)  // the soil node recorded as the far field (m)
 bool implicit = false;  // Newmark with Newton (OpenSees' path) instead of CentralDifference  // the interior nodes moved by up to 0.12 bricks (smooth fields)  // the piles' x offsets from the box's centre (a group: several)
 constexpr double R = 0.3, Esoil = 30.0e3, nusoil = 0.3, rho_soil = 2.0, Ep = 30.0e6, rho_pile = 2.5, su = 30.0;
 constexpr std::int32_t kPileNode = 100000, kPileElem = 90000;
@@ -127,7 +128,7 @@ Model base_model(const std::vector<std::array<double, 3>>& x, const std::vector<
   beam.material = 2;
   beam.beam.vecxz = {1.0, 0.0, 0.0};
   beam.beam.points = 3;
-  beam.beam.density = rho_pile;
+  beam.beam.density = (net_pile_density && !skip) ? rho_pile - rho_soil : rho_pile;
   for (std::size_t p = 0; p < pile_dx.size(); ++p) {
     const auto pile = pile_nodes(p);
     for (std::size_t a = 0; a < pile.size(); ++a) {
@@ -467,6 +468,20 @@ TEST(PileShake, DISABLED_ALongerPileAwayFromResonance) {
   ff_x = 3.0;
   ff_y = 5.0;
   compare(11, 10, 0.25, 1.2);
+  pile_segs = 6;
+  ff_x = ff_y = 1.0;
+}
+
+// The longer pile with the pile's net density in the coarse models (the soil their bricks keep where the
+// pile stands taken off the pile's mass), so every model has the same mass: whether the coarse models'
+// extra mass is the spring's excess.
+TEST(PileShake, DISABLED_ALongerPileWithItsNetDensity) {
+  pile_segs = 12;
+  ff_x = 3.0;
+  ff_y = 5.0;
+  net_pile_density = true;
+  compare(11, 10, 0.5, 1.2);
+  net_pile_density = false;
   pile_segs = 6;
   ff_x = ff_y = 1.0;
 }
