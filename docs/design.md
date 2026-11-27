@@ -3419,11 +3419,20 @@ Two hypotheses for the long piles' remaining excess, tested: the soil mass in th
 to a half of it, now taken off) and the inclusion effect (the pile's rigid cross-section stiffening the
 soil around it, which the spring does not give): the bricks around the pile stiffened by (1 + f) / (1 - f)
 or 1 + 2 f (f = 0.28) barely changed the soil's motion (1.030 -> 1.027) and made the moments worse (1.037
--> 1.09-1.11): rejected (`FEMORAX_PILE_INCLUSION` in test_pile_shake.cpp, kept as the record). Still open.
-**Yielding near the failure load, a hypothesis not yet tested:** the slices are plane strain at every depth,
-but near the ground surface the soil fails in a wedge at a much lower force (p-y curves take a depth factor
-for it, Matlock 1970); this would make the spring too strong near the head at heavy loads (6 % at 150 kN
-here, 13 % with a soft upper layer). A measured correction (3D slices with a free top) is the next step.
+-> 1.09-1.11): rejected (`FEMORAX_PILE_INCLUSION` in test_pile_shake.cpp, kept as the record). Also
+rejected (the same case, elastic): a band of 8 (`PileSetupOptions::band`, test only; 1.051 / 1.035, as with
+2) and two rings in the patch (`PileSetupOptions::rings`; 1.051 / 1.033). With a pile as soft as the soil
+(`FEMORAX_PILE_EP_FACTOR` 1e-3) the spring model's ground 2.5 m away is still 1.028 of the fine model's
+(the rigid tie's 1.010), as with the real pile: the remaining excess is not the pile's restraint of the
+soil but the spring model's soil itself (where the spring's forces land through the shadows' dual
+weights, which have negative lobes, or the soil-mass correction, worth about 1 %). To find next.
+**Yielding near the pile's ends (2026-11-27).** The slices are plane strain at every depth. A first test of
+the end effects (`FEMORAX_PILE_HEAD_DEPTH` in `PileYield.DISABLED_TheSlidersAgainstAFineYieldingModel`):
+with the head at the ground surface the spring with sliders is 6 % stiff at 150 kN (head 0.937); with the
+head 1 m below the surface it is 14 % soft (1.142; the profiles: displacement 0.142, moment 0.056). So the
+slices are not simply too strong near the surface (Matlock's wedge): near either end the 3D mechanism
+differs from a flat slice (the wedge at the ground, the soil above a buried head), in opposite directions.
+A measured correction needs 3D slices at the ends (a free top; a head under soil); not built.
 
 **Known weak spots (from the tests, updated 2026-11-27):** heavy yielding near the soil's limit load (the
 slices' limit load is about 14 % high: 5-13 % stiff in the head at the largest loads, more in a soft

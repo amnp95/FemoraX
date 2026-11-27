@@ -103,7 +103,9 @@ TEST(PileYield, DISABLED_TheSlidersAgainstAFineYieldingModel) {
   soil.numberOfYieldSurf = 20;
   const Grid m = grid(nx, ny, nz);
   std::vector<Point3> pile;
-  for (int i = 0; i <= 6; ++i) pile.push_back({1.5, 1.5, 5.0 - 0.5 * i});
+  // FEMORAX_PILE_HEAD_DEPTH (an experiment): the pile's head that far below the ground surface (0: at it).
+  const double head_depth = std::getenv("FEMORAX_PILE_HEAD_DEPTH") ? std::atof(std::getenv("FEMORAX_PILE_HEAD_DEPTH")) : 0.0;
+  for (int i = 0; i <= 6; ++i) pile.push_back({1.5, 1.5, 5.0 - head_depth - 0.5 * i});
   const Eigen::Index nb = 42;
   std::vector<Eigen::MatrixXd> beam_elements;
   const Eigen::MatrixXd Kb = beam_stiffness(pile, Ep * M_PI * R * R, Ep * M_PI * R * R * R * R / 4.0, Ep / 2.4 * M_PI * R * R * R * R / 2.0, &beam_elements);

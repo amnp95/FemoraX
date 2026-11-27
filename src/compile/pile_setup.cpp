@@ -508,7 +508,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
     std::vector<std::int32_t> seed;
     for (const auto& p : pts)
       if (p.brick >= 0) seed.push_back(p.brick);
-    const std::vector<std::int32_t> patch = patch_bricks(bricks, ib.adjacency, seed, 1);
+    const std::vector<std::int32_t> patch = patch_bricks(bricks, ib.adjacency, seed, std::max(options.rings, 1));
     std::vector<BrickNodes> pb;
     std::vector<double> E, nu;
     std::set<io::ElementType> types;
@@ -624,6 +624,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
       int band = kPileBand;
       if (delta_min < 1e300 && h < 1e300) band = static_cast<int>(std::ceil(h / delta_min - 1e-9));
       band = std::min(std::max(band, kPileBand), kPileMaxBand);
+      if (options.band > 0) band = std::min(options.band, kPileMaxBand);
       table = pile_spring_table(fine, coarse, n, band);
       if (table.floored > 0 && band < kPileFlooredBand) table = pile_spring_table(fine, coarse, n, kPileFlooredBand);
       if (table.floored > 0)

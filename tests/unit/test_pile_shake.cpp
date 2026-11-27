@@ -110,7 +110,10 @@ Model base_model(const std::vector<std::array<double, 3>>& x, const std::vector<
     m.materials.push_back({1, femorax::io::ElasticIsotropicData{Esoil, nusoil, rho_soil}, {}});
   }
   const double A = M_PI * R * R, I = M_PI * R * R * R * R / 4.0;
-  m.materials.push_back({2, femorax::io::ElasticSection3dData{Ep, A, I, I, Ep / 2.4, 2.0 * I}, {}});
+  // FEMORAX_PILE_EP_FACTOR (an experiment): the pile's modulus scaled (1e-3: as soft as the soil, so the
+  // ground's motion away from it shows the soil meshes alone).
+  const double ep = Ep * (std::getenv("FEMORAX_PILE_EP_FACTOR") ? std::atof(std::getenv("FEMORAX_PILE_EP_FACTOR")) : 1.0);
+  m.materials.push_back({2, femorax::io::ElasticSection3dData{ep, A, I, I, ep / 2.4, 2.0 * I}, {}});
   femorax::io::ElementGroup soil;
   soil.id = "soil";
   soil.type = femorax::io::ElementType::StdBrick;
@@ -212,6 +215,12 @@ Model shaking_model(Kind kind, bool yielding) {
       face.radius = R;
       face.elements = m.elements[1].tags;
       m.pile_interfaces.push_back(face);
+      if (std::getenv("FEMORAX_PILE_BAND") || std::getenv("FEMORAX_PILE_RINGS")) {  // experiments: the setup here, with this band or rings
+        femorax::compile::PileSetupOptions po;
+        if (const char* band = std::getenv("FEMORAX_PILE_BAND")) po.band = std::atoi(band);
+        if (const char* rings = std::getenv("FEMORAX_PILE_RINGS")) po.rings = std::atoi(rings);
+        femorax::compile::add_pile_springs(m, po);
+      }
       // An experiment (FEMORAX_PILE_INCLUSION = "hs" or "dilute"): the bricks the pile passes through
       // stiffened as a soil with a rigid fibre of their pile fraction f, by (1 + f) / (1 - f) (Hashin-Shtrikman's
       // bound for rigid fibres) or 1 + 2 f (a dilute rigid fibre): the pile's cross-section does not shear

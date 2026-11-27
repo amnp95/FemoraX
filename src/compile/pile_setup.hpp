@@ -68,6 +68,10 @@ struct PileSetupOptions {
   // Take the soil mass the coarse bricks hold in the piles' volume off those bricks (docs/design.md, "The
   // soil mass in the pile's volume"): on by default; the run summary names the mass taken off.
   bool remove_soil_mass = true;
+  // The spring's band in pile nodes (tests): 0 takes the setup's rule (about one soil brick, 2 to 8).
+  int band = 0;
+  // Rings of bricks around a pile's own bricks in its patch (tests; 1 by default).
+  int rings = 1;
 };
 // The model's pile interfaces are cleared once set up (run_model sets up a model that still has them).
 std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupOptions& options = {});
