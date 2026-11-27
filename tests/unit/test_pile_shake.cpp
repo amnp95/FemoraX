@@ -486,6 +486,25 @@ TEST(PileShake, DISABLED_ALongerPileWithItsNetDensity) {
   ff_x = ff_y = 1.0;
 }
 
+// Very long piles: 20 m in an 11 x 11 x 25 m box and 30 m in an 11 x 11 x 35 m box (5 m below the tip),
+// the 0.5 s pulse, 1.5 s.
+TEST(PileShake, DISABLED_A20mPile) {
+  pile_segs = 40;
+  ff_x = 3.0;
+  ff_y = 5.0;
+  compare(11, 25, 0.5, 1.5);
+  pile_segs = 6;
+  ff_x = ff_y = 1.0;
+}
+TEST(PileShake, DISABLED_A30mPile) {
+  pile_segs = 60;
+  ff_x = 3.0;
+  ff_y = 5.0;
+  compare(11, 35, 0.5, 1.5);
+  pile_segs = 6;
+  ff_x = ff_y = 1.0;
+}
+
 TEST(PileShake, DISABLED_TheSpringWithNewmark) {
   nx = ny = nz = 7;
   pulse = 0.5;

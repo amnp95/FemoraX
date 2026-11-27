@@ -1662,3 +1662,5 @@ no idea tested yet). No plan for the element is approved yet.
   1.103); next the table's band on a long pile, then propose the net mass as a setup option. OpenSees on 0.25 m bricks: UmfPack fails (its 32-bit limit), so no fine OpenSees reference.
   The pile springs on many threads (+61 % on 144): a perf profile of the benchmark mixed in the other benchmarks' setup;
   profile the run itself next time.
+- 2026-11-27, last: 20 m and 30 m piles (`PileShake.DISABLED_A20mPile`, `DISABLED_A30mPile`): the same excess as the 6 m pile
+  (spring 1.07 / 1.11-1.13 in head / moment elastic, 1.10 / 1.11 yielding); it does not grow with the length.

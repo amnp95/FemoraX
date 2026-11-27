@@ -3295,6 +3295,26 @@ where the pile stands is about a third to a half of the spring's excess on this 
 coarse models' ground 3 to 5 % above the fine model's, are still open. A possible option for the setup
 (to be proposed to the user, not built): take the soil's mass in the pile's volume off the pile's
 density (or off the bricks' lumped masses), as a fine model does.
+Very long piles (2026-11-27, `PileShake.DISABLED_A20mPile`, `DISABLED_A30mPile`: 20 m in an 11 x 11 x 25 m
+box, 30 m in an 11 x 11 x 35 m box, 41 and 61 pile nodes (the class 64), the 0.5 s pulse, 1.5 s; about
+8 minutes each on 64 threads; logs `pile_shake_20m_20261127.log`, `pile_shake_30m_...`). Head / largest
+moment / the ground 2.5 m away over the fine model's:
+
+| pile | clay | the spring | the rigid tie | the mortar tie (moment) |
+|---|---|---|---|---|
+| 6 m | elastic | 1.069 / 1.070 / 1.040 | 1.036 / 1.385 / 1.012 | 0.622 |
+| 20 m | elastic | 1.067 / 1.129 / 1.039 | 1.011 / 1.329 / 1.003 | 0.909 |
+| 30 m | elastic | 1.067 / 1.108 / 1.039 | 1.011 / 1.035 / 1.003 | 0.708 |
+| 6 m | yielding | 1.104 / 1.129 / 1.063 | 1.034 / 0.929 / 1.006 | 0.562 |
+| 20 m | yielding | 1.097 / 1.113 / 1.058 | 1.015 / 0.863 / 0.995 | 0.595 |
+| 30 m | yielding | 1.097 / 1.111 / 1.058 | 1.014 / 0.868 / 0.995 | 0.596 |
+
+The head and the ground are the same for the 20 m and 30 m piles to four digits (and close to the 6 m
+pile's): under this pulse they peak in the upper soil before the deeper soil matters, and below its
+active length (about 4.3 m) a pile follows the soil. So the spring's excess does not grow with the
+pile's length: 7 % in the head and 11-13 % in the moment, with the spring model's soil 4-6 % above the
+fine model's, as for the 6 m pile. The rigid tie's moment depends on where the largest moment is (1.33
+to 1.04 elastic, 0.86-0.93 yielding).
 **Known weak spots (from the tests, updated 2026-11-27):** heavy yielding near the soil's limit load (the
 slices' limit load is about 14 % high: 5-13 % stiff in the head at the largest loads, more in a soft
 layer); loads at an angle to the sliders' axes (fixed: the slider in the lateral plane); piles near a fixed boundary and pile pairs under shaking (6-25 % high in the moment, mostly
