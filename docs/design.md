@@ -3059,6 +3059,28 @@ moment over the fine model's: 25 kN 0.995 / 1.010 (0.42 mm), 50 kN 0.965 / 0.984
 the soft layer at the head is near its limit load: the known weakness near the limit (step 5), larger
 here because 100 kN is a heavier load for 15 kPa clay than 150 kN is for 30 kPa.
 
+Shaking, step 10, through the real solver (2026-11-27, `PileShake.DISABLED_TheSpringAgainstAFineModelUnderShaking`,
+release build, 35 s; log `pile_shake2_20261127.log`): the 3 x 3 x 5 box of clay (sides and bottom fixed),
+the pile at its centre, a one-sine base pulse of 0.25 s (2 m/s^2 elastic, 6 m/s^2 yielding), alphaM 1,
+CentralDifference at 2e-5 s for 0.8 s, all through `run_model`. Three FemoraX models: the fine reference
+(the box refined around the pile, small bricks of R / 2, the beams tied to the small nodes in the pile's
+circle as weighted DOFs, the bricks inside the pile left out: 0.1-0.5 ms a step), the method (the box's
+own bricks and the setup's spring, run_model setting the interface up) and the rigid tie (each pile node
+embedded in its brick with its rotations). Peaks over the fine model's, the head (relative to the base) /
+the largest bending moment (EI times each element's mean curvature):
+
+| clay | the spring | the rigid tie |
+|---|---|---|
+| elastic (head 0.126 mm, moment 0.50 kN m) | 1.031 / 1.145 | 0.931 / 1.387 |
+| yielding (0.408 mm, 1.44 kN m) | 0.954 / 1.042 | 0.879 / 1.562 |
+
+So the spring removes most of the rigid tie's excess moment (39 % and 56 % to 14.5 % and 4 %). The head
+histories differ by about 30 % of the peak for both coarse models: after the pulse the coarse and the
+fine soil ring at different frequencies (the soil's own motion is the coarse mesh's, a known limit), so
+peaks and moments are the measures. Open: the elastic case's 14.5 % in the moment (above the plan's
+10 %): to be looked at with a bigger box and a pulse whose wavelengths the coarse bricks resolve (here
+the 3 m box rings at the coarse mesh's few modes).
+
 A pile group, step 10 (2026-11-27, `PileYield.DISABLED_TwoPilesInLine`, release build, a few minutes;
 log `pile_group_20261127.log`): two piles 2 m (3.3 D) apart in x in a 5 x 3 x 5 block of the clay, both
 pushed along x (in line) to 150 kN. The reference: both piles tied to the block refined (2,090 small

@@ -1630,3 +1630,4 @@ no idea tested yet). No plan for the element is approved yet.
   the warnings in the setup, the reuse of translated patch problems, the yielding node-spacing study, a benchmark
   with 100 piles. STEP 9 NEEDS THE USER: the proposed schema 1.12 text is in docs/design.md ("Step 9, the schema
   text: a proposal"); ask for approval before touching schema/.
+- The full check passed on b393ba1 (the parallel setup; 2026-11-27: debug 389, release 392, ubsan 386).
