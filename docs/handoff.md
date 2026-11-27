@@ -1676,3 +1676,19 @@ no idea tested yet). No plan for the element is approved yet.
   https://claude.ai/artifact/Mh789R91Fi4kn6JWeVqrZh (profiles of the connections: https://claude.ai/artifact/MMZTik4oQg7orjNisLvd96).
   Open: the long piles' 4-8 % excess under shaking (soil mass a third to a half; the inclusion effect rejected), the
   near-surface wedge for yielding (to measure with 3D slices with a free top), the H200 check of the spring's changes.
+- 2026-11-27, night 4 (gg node; the user asked: sand, Femora's examples, meshes that change along the pile). Done:
+  * the shaking references were biased (explicit runs lump the tied nodes' masses): every shaking case rerun with
+    Newmark references; long piles have no excess (docs/design.md, "The shaking references were biased");
+  * decided with the user: the exact patch correction dropped, the pile-end correction on hold;
+  * sand: the confined slice (`pile_slab_push` / `pile_slab_load` with an `io::NDMaterial` and sigma_v) and sliders
+    per depth behind `PileSetupOptions::pressure_dependent_elastic`; a 3 m pile shaken in sand with the elastic spring:
+    0.986 / 0.957 of the fine sand model (the rigid tie 3.6 in the moment). Not done: the sand sliders in a shaking
+    run (their setup takes one slice per depth in turn, > 50 min: parallelize, fewer depths);
+  * Femora's laterally loaded pile (converter: generateInterfacePoints -> /interfaces/piles): its bricks are 0.4 D, the
+    spring fails (head 62 mm against a judge's 8 mm); the section tie (`section_tie_when_resolved`, off by default) is
+    within 3 % (OpenSees 8-9 %); decided per segment, a pile wholly in bricks under 0.5 D takes the tie, any other the
+    spring (funnel mesh: spring 0.95 / 1.02; the mixed form 0.84 / 0.83, kept as `section_tie_partial`);
+  * judge tests: `PileFemora.DISABLED_TheModelsPileWithItsSectionTied` (any model file), `DISABLED_AFunnelMeshAlongThePile`.
+  Waiting for the user: the section tie on by default; sand out of its test switch. Open: why the mixed form is worse;
+  the sand sliders' run; the H200 check of everything since 2026-11-26. Report:
+  https://claude.ai/artifact/EYDHfHj4JV9p1aZHk8wp2r (shaking rechecked: https://claude.ai/artifact/WJxc8dDZmAbha2ufFBhWzc).

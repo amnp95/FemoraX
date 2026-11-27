@@ -3526,6 +3526,16 @@ medium dense sand at 19 and 57 kPa, 21 s): the small-strain stiffness 1.66e5 and
 5.5 G at the confinement, sqrt(3) apart as the material's d = 0.5 says), the secant at 0.4 % of the diameter
 0.39-0.40 of it, the coarse slice too stiff (softening 2.5-4.0 at the curve's end). Clay's slices keep their
 numbers to the last digit.
+Shaking in sand (`PileShake.DISABLED_SandAround3mPile`: the 7 m box of OpenSees' medium dense sand,
+drained, its own weight, an elastic gravity stage, the switch to plastic, the clock set to 0, a 0.3 g pulse of
+0.5 s, 0.8 s; Newmark references with Femora's retries and substeps). The elastic spring (moduli at each
+brick's confinement, no sliders) against the fine sand model: head 0.986, largest moment 0.957, along the pile
+0.039 / 0.131 (displacement / moment over the fine model's largest); the rigid tie 0.950 / 3.64; the mortar tie
+0.960 / 0.70; the ground 1 m from the walls 1.08. The fine sand model is hard to solve (52 Newton iterations
+a step on average, 780 of 800 steps cut into substeps: the bonded section pulls the sand behind it towards
+no confinement). The run with the sand sliders was stopped: their setup measures one sand slice per pile
+node depth in turn, and shallow slices are slow (more than 50 minutes for seven depths). Next: the depths in
+parallel and fewer of them (interpolated), then that run, then stronger shaking and longer piles.
 
 **Femora's laterally loaded pile, and the section tie (2026-11-27, asked by the user: Femora's examples;
 logs `/work/08189/amnp95/femorax_logs/femora_lateral_pile/`).** Femora's example (`laterally_loaded_pile.py`:
