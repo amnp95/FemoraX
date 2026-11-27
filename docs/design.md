@@ -3118,6 +3118,15 @@ should say so (done: a warning when the bricks around a pile are narrower than i
 with the other pile absent misses part of their near-field interaction under shaking (statically the
 same pair was within 1.4 % at a third of the load). The neighbour factor's setup with yielding soil took
 130 s here (`pile_neighbour_table`, once per soil): to be cached in the saved setup file.
+Distorted bricks under shaking (`PileShake.DISABLED_OnePileInDistortedBricks`: the 7 m box's interior
+nodes moved by up to 0.12 m, the same pulse; the fine model refines the same distorted bricks), head /
+moment over the fine model's: elastic, the spring 1.370 / 1.048, the rigid tie 1.293 / 1.504; yielding,
+the spring 1.524 / 1.144, the rigid tie 1.384 / 1.685. The moments: the spring within 5 % (elastic) and
+14 % (yielding), the rigid tie 50-69 % high. The heads (relative to the base) are 30-50 % high for both
+coarse models alike: the soil's own motion in the distorted coarse bricks next to the pile, which the
+fine model resolves (its head is 0.50 mm here against 0.66 mm in the straight box: the far field is
+the same coarse distorted bricks in every model, the near field is not). Not the interface's error, but
+a reminder that a coarse, distorted mesh around a pile moves differently from a fine one.
 
 A pile group, step 10 (2026-11-27, `PileYield.DISABLED_TwoPilesInLine`, release build, a few minutes;
 log `pile_group_20261127.log`): two piles 2 m (3.3 D) apart in x in a 5 x 3 x 5 block of the clay, both
