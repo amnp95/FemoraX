@@ -3177,6 +3177,18 @@ With it: the reader (1.12; 1.0 to 1.11 still read), fixtures, `check_supported`,
 cannot produce it (OpenSees' EmbeddedBeamInterfaceP is a different interface), so Femora's FemoraX
 export writes it.
 
+The two lateral directions at once (2026-11-27, `PileYield.DISABLED_APushAt45Degrees`; log
+`pile_45deg_20261127.log`): the pile pushed at 45 degrees to the block's axes (and to its sliders' axes)
+against the fine model; head along the load / largest moment over the reference's, along x and at 45
+degrees: 50 kN 0.998 / 1.004 and 0.955 / 0.987; 100 kN 0.970 / 0.979 and 0.896 / 0.956; 150 kN 0.921 /
+0.945 and 0.823 / 0.923. So the independent sliders are 4 to 10 % stiffer at 45 degrees than along an
+axis: each sees its component of the force (F / sqrt 2) and yields later than the soil, which yields
+under the resultant. **Proposal for the user (not built):** a slider that answers the resultant, each part
+of the chain a friction block with a circular threshold in the lateral plane (the two stretches of a
+node one 2-vector; Newton on 2 unknowns per node instead of 1, coupled within the node); along an axis
+it is today's chain, so every axis-aligned result stays. It changes the spring's run-time form, so it
+waits for approval.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two

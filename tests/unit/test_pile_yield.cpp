@@ -385,6 +385,9 @@ struct ClayBlock {
   }
 };
 
+// The direction of the head loads in the horizontal plane (radians from x; set by a test).
+double load_angle = 0.0;
+
 struct History {
   std::vector<double> head, moment;     // the first pile's
   std::vector<std::vector<double>> heads;  // [pile][load]
@@ -469,7 +472,10 @@ History fine_history(const ClayBlock& c, double delta, double EA, double EI, dou
       kt.clear();
       block.evaluate(u, f, &kt);
       Eigen::VectorXd res = T.transpose() * Eigen::Map<Eigen::VectorXd>(f.data(), static_cast<Eigen::Index>(f.size())) + Kbs * q;
-      for (std::size_t i = 0; i < npile; ++i) res(static_cast<Eigen::Index>(i) * nb1) -= H;
+      for (std::size_t i = 0; i < npile; ++i) {
+        res(static_cast<Eigen::Index>(i) * nb1) -= H * std::cos(load_angle);
+        res(static_cast<Eigen::Index>(i) * nb1 + 1) -= H * std::sin(load_angle);
+      }
       if (res.norm() <= 1e-8 * std::max(std::abs(H), 1.0)) return true;
       std::vector<Triplet> ks;
       ks.reserve(kt.size());
@@ -501,7 +507,7 @@ History fine_history(const ClayBlock& c, double delta, double EA, double EI, dou
       return out;
     }
     previous = H;
-    out.head.push_back(q(0));
+    out.head.push_back(q(0) * std::cos(load_angle) + q(1) * std::sin(load_angle));
     out.moment.push_back(largest_moment(beam_elements, q.head(nb1)));
     for (std::size_t i = 0; i < npile; ++i) out.heads[i].push_back(q(static_cast<Eigen::Index>(i) * nb1));
   }
@@ -602,7 +608,8 @@ History method_history(const ClayBlock& c, double delta, double EA, double EI, d
         const Eigen::Map<Eigen::VectorXd> lam(lambda.data(), nb1);
         res.segment(o, nb1) = Kb1 * q.segment(o, nb1) + lam;
         res.tail(3 * nfree) -= P[i].transpose() * lam;
-        res(o) -= H;
+        res(o) -= H * std::cos(load_angle);
+        res(o + 1) -= H * std::sin(load_angle);
         Eigen::MatrixXd Kt(nb1, nb1);
         for (Eigen::Index j = 0; j < nb1; ++j) {
           std::vector<double> dv(static_cast<std::size_t>(S16::NDOF), 0.0);
@@ -647,7 +654,7 @@ History method_history(const ClayBlock& c, double delta, double EA, double EI, d
       return out;
     }
     previous = H;
-    out.head.push_back(q(0));
+    out.head.push_back(q(0) * std::cos(load_angle) + q(1) * std::sin(load_angle));
     out.moment.push_back(largest_moment(beam_elements, q.head(nb1)));
     for (std::size_t i = 0; i < npile; ++i) out.heads[i].push_back(q(static_cast<Eigen::Index>(i) * nb1));
   }
@@ -749,6 +756,28 @@ TEST(PileYield, DISABLED_TwoLayersOfClay) {
   for (const std::size_t st : {1u, 3u, 5u, 7u})
     std::printf("  %.0f kN: %.3f / %.3f (%.2f mm)", loads[st], h.head[st] / ref.head[st], h.moment[st] / ref.moment[st], 1e3 * ref.head[st]);
   std::printf("\n");
+}
+
+// The two lateral directions at once: the pile pushed at 45 degrees to the block's axes (and to its
+// sliders' axes, which yield one at a time) to 150 kN, against the fine model, and the same pile pushed
+// along x. A measurement of the sliders' independence (docs/design.md, "Known weak spots").
+TEST(PileYield, DISABLED_APushAt45Degrees) {
+  const ClayBlock c;
+  const std::vector<double> loads{25.0, 50.0, 75.0, 100.0, 125.0, 150.0};
+  const double R = c.R, Ep = 30.0e6, EA = Ep * M_PI * R * R, EI = Ep * M_PI * R * R * R * R / 4.0, GJ = Ep / 2.4 * M_PI * R * R * R * R / 2.0;
+  for (const double angle : {0.0, M_PI / 4.0}) {
+    load_angle = angle;
+    const History ref = fine_history(c, 0.25, EA, EI, GJ, loads);
+    ASSERT_TRUE(ref.ok) << "the reference stopped at load " << ref.head.size();
+    const History h = method_history(c, 0.5, EA, EI, GJ, loads);
+    ASSERT_TRUE(h.ok) << "the method stopped at load " << h.head.size();
+    std::printf("[pile yield, direction] %.0f degrees, head along the load / largest moment over the reference's:", angle * 180.0 / M_PI);
+    for (const std::size_t st : {1u, 3u, 5u})
+      std::printf("  %.0f kN: %.3f / %.3f (%.2f mm)", loads[st], h.head[st] / ref.head[st], h.moment[st] / ref.moment[st], 1e3 * ref.head[st]);
+    std::printf("\n");
+    std::fflush(stdout);
+  }
+  load_angle = 0.0;
 }
 
 }  // namespace
