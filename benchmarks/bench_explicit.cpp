@@ -30,6 +30,12 @@
 //                                          equations' values gathered, the slots written;
 //                                          contract: the targets' rows read, the slots'
 //                                          values gathered, the targets read-modify-written.
+//   explicit_force_pile_springs/<n>^3/{soil,springs} the default force evaluation of the column
+//                                          without and with piles joined by the pile-soil spring
+//                                          (docs/design.md, "Embedded piles"): a 0.6 m pile every 4
+//                                          bricks, nodes every brick height down half the column; the
+//                                          setup's time is printed at registration (reuse: one patch
+//                                          problem per distinct position); traffic: the soil's alone.
 //   explicit_force_piles/<n>^3/{soil,piles} the default force evaluation of the column without
 //                                          and with the piles (expand, kernels, contract);
 //                                          traffic: the soil's alone (bound memory), so the
@@ -62,6 +68,7 @@
 // (flop_count.cpp).
 
 #include "compile/batches.hpp"
+#include "compile/pile_setup.hpp"
 #include "exec/internal_force.hpp"
 #include "exec/force_settings.hpp"
 #include "exec/runtime.hpp"
@@ -73,6 +80,7 @@
 #include "../tests/common/synthetic_models.hpp"
 
 #include <array>
+#include <chrono>
 #include <unordered_map>
 #include <vector>
 #include <cmath>
@@ -437,8 +445,86 @@ void register_beams(Registry& registry, const Options& options) {
   }
 }
 
+// The soil column with piles joined by the pile-soil spring (see the header).
+void register_pile_springs(Registry& registry, const Options& options) {
+  const int n = options.side();
+  compile::CompileOptions co;
+  co.renumbering = compile::Renumbering::RCM;
+  co.simd_width = simd_width();
+  const std::string size = std::to_string(n) + "^3/";
+  // The setup takes seconds: only when these benchmarks are asked for.
+  const auto wanted = [&](const std::string& name) { return options.filter.empty() || name.find(options.filter) != std::string::npos; };
+  for (const bool springs : {false, true}) {
+    if (!wanted("explicit_force_pile_springs/" + size + (springs ? "springs" : "soil"))) continue;
+    testing::ColumnSpec s;
+    s.nx = s.ny = s.nz = n;
+    s.damping = false;
+    io::Model m = testing::soil_column(s);
+    for (auto& g : m.elements) g.body_force = {0.0, 0.0, 0.0};
+    std::size_t npiles = 0;
+    if (springs) {
+      const double R = 0.3, A = M_PI * R * R, I = M_PI * R * R * R * R / 4.0, Ep = 3.0e7;
+      m.materials.push_back({900, io::ElasticSection3dData{Ep, A, I, I, Ep / 2.4, 2.0 * I}, {}});
+      io::ElementGroup pile;
+      pile.id = "piles";
+      pile.type = io::ElementType::DispBeamColumn;
+      pile.material = 900;
+      pile.beam.vecxz = {1.0, 0.0, 0.0};
+      pile.beam.points = 3;
+      pile.beam.density = 2.5;
+      io::PileInterface face;
+      face.radius = R;
+      const int segments = std::min(n / 2, 60);
+      std::int32_t next_node = 10000000, next_elem = 10000000;
+      for (int i = 2; i < n; i += 4)
+        for (int j = 2; j < n; j += 4) {
+          ++npiles;
+          for (int k = 0; k <= segments; ++k) {
+            const std::int32_t t = next_node++;
+            m.nodes.tags.push_back(t);
+            m.nodes.ndf.push_back(6);
+            m.nodes.coords.insert(m.nodes.coords.end(), {(i + 0.5) * s.dx, (j + 0.5) * s.dy, -k * s.dz});
+            if (k > 0) {
+              pile.tags.push_back(next_elem);
+              face.elements.push_back(next_elem++);
+              pile.connectivity.insert(pile.connectivity.end(), {t - 1, t});
+            }
+          }
+        }
+      m.elements.push_back(pile);
+      m.pile_interfaces.push_back(face);
+      compile::PileSetupOptions po;
+      po.neighbours = false;  // elastic soil: no sliders
+      const auto t0 = std::chrono::steady_clock::now();
+      const auto piles = compile::add_pile_springs(m, po);
+      const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      std::size_t solved = 0;
+      for (const auto& p : piles) solved += p.table_reused ? 0 : 1;
+      std::fprintf(stderr, "explicit_force_pile_springs/%s: %zu piles of %d nodes, %zu patch problems solved, setup %.1f s\n", size.c_str(),
+                   npiles, segments + 1, solved, secs);
+    }
+    const auto compiled = std::make_shared<compile::Compiled>(compile::compile_model(m, co));
+    auto k = std::make_shared<exec::InternalForce>(*compiled, exec::GeometryCache::On);
+    k->fill(1e-4, 1e-3);
+    const auto& d = compiled->dofs;
+    const std::int64_t neq = d.num_equations, nel = k->num_elements(), N = d.num_nodes();
+    const auto v = k->resolve(exec::default_force_settings());
+    std::int64_t bytes = 2 * neq * 8 + 3 * neq * 8 + nel * 33 * 4 +
+                         (v.geometry == exec::Geometry::Cached ? k->geometry_cache_bytes() : 3 * N * 8);
+    if (v.scatter == exec::Scatter::Gather) bytes += 2 * nel * 24 * 8 + nel * 24 * 8 + neq * 8;
+    registry.add({.name = "explicit_force_pile_springs/" + size + (springs ? "springs" : "soil"),
+                  .unit = "call",
+                  .bytes = bytes,
+                  .items = nel,
+                  .run = [k, v] { k->compute(v); },
+                  .gated = true,
+                  .bound = "memory"});
+  }
+}
+
 void register_explicit(Registry& registry, const Options& options) {
   register_constraints(registry, options);
+  register_pile_springs(registry, options);
   register_beams(registry, options);
   register_model(registry, options, true);
   register_model(registry, options, false);

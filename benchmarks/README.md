@@ -177,6 +177,17 @@ Current:
   Since 2026-11-22 the beam benchmarks time a step from a committed state at a new displacement
   (before: a fresh state at every call), so later numbers are not comparable with those above:
   H200, team, 1,000 force beams 374 / 447 us (32 / 100 fibers), 8,000: 2,508 / 2,676 us.
+- `explicit_force_pile_springs/<n>^3/{soil,springs}`: the undamped soil column alone and with a
+  0.6 m pile every 4 bricks (in plan) down half its depth, joined by the pile-soil spring
+  (docs/design.md, "Embedded piles"; elastic soil, no sliders): the default force evaluation
+  (expand the shadows' slots, the soil, the beams and the springs, contract). Traffic: the soil's
+  (bound memory), so the piles' cost shows as a lower bandwidth. The setup's time and the number of
+  patch problems it solved are printed at registration; the setup runs only when the filter asks
+  for these benchmarks. Vista gg, 2026-11-27, 40^3 with 100 piles of 21 nodes (one patch problem
+  solved, the other 99 reused; setup 4.7 s), us per call, soil / springs: 1 thread 37,387 /
+  38,795 (+3.8 %), 16 threads 2,504 / 2,996 (+18 %), 144 threads 348 / 561 (+61 %). The piles' work
+  is small but does not spread over many threads (100 spring elements, one thread each, and the
+  slots' expand and contract): the candidate if a model with piles shows it. Not in the baseline.
 
 Planned: the explicit step (time per step and DOFs per second) and the recorders' per-step
 cost.

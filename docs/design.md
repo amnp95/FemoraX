@@ -2933,6 +2933,32 @@ largest moment and its depth). Then the rule in the setup: a warning naming the 
 is outside it. Also to test in step 10: a pile that yields itself (a fiber section in a force beam)
 against a fine model; so far every comparison had an elastic pile.
 
+The node-spacing study, yielding part (2026-11-27, `PileYield.DISABLED_TheNodeSpacingWithYieldingClay`,
+release build, about 10 minutes; logs `pile_spacing_yield_20261127.log` and `..._yield2_...`): the 3 x 3 x 5
+block of clay (cohesion 30 kPa, G 11.5 MPa, 1 m bricks), a 3 m pile at its centre pushed at its head;
+the reference: the pile with nodes every 0.25 m tied to the block refined (2,448 small bricks of R / 2);
+the method at spacings of 0.5 to 1.5 m with its chains (each node's tributary length). Head / largest
+moment over the reference's:
+
+| E_pile / E_soil (L_a / 4) | Delta / D | 1/3 of the load | 2/3 | the full load |
+|---|---|---|---|---|
+| 1000 (1.08 m = 1.8 D), to 150 kN | 0.83 | 0.998 / 1.004 | 0.971 / 0.979 | 0.921 / 0.945 |
+| | 1.25 | 0.987 / 0.967 | 0.957 / 0.945 | 0.906 / 0.931 |
+| | 1.67 | 0.969 / 1.017 | 0.945 / 0.992 | 0.890 / 0.960 |
+| | 2.5 | 0.998 / 1.109 | 0.993 / 1.088 | 0.968 / 1.070 |
+| 100 (0.56 m = 0.93 D), to 75 kN | 0.83 | 0.981 / 0.979 | 0.963 / 0.970 | 0.933 / 0.955 |
+| | 1.25 | 0.976 / 1.095 | 0.957 / 1.063 | 0.930 / 1.031 |
+| | 1.67 | 0.910 / 1.067 | 0.891 / 1.038 | 0.864 / 1.012 |
+| | 2.5 | 0.904 / 1.021 | 0.891 / 0.984 | 0.876 / 0.957 |
+
+So the elastic rule holds in yielding clay: within Delta <= L_a / 4 (the rows down to 1.67 for the stiff
+pile, 0.83 for the softer one) the head is within 3 % and the moment within 3-4 % at a third of the load;
+beyond it the moment (+7 to +11 %) or the head (-9 to -10 %) goes off. At the largest loads every
+spacing is 5 to 11 % stiff in the head: the sliders' own error with heavy yielding (the slices' limit
+load, step 5), which the spacing does not change. The softer pile was taken to 75 kN: at 150 kN the
+soil at its head fails and the fine model has no solution. Both the reference and the method use the
+quarter-brick tie here (the setup's default is the mean rule).
+
 The size classes 32 and 64 (2026-11-27): `ElementGroup::pile_class` and `io::node_count(group)` (a
 pile spring's nodes are twice its class), `PileSpringEntry<16>`, `<32>`, `<64>` (picked by the group's
 class, `accepts`), the setup's choice of the smallest class that holds the pile (more than 64 nodes
@@ -2998,8 +3024,12 @@ in the same order) reuses that pile's two flexibilities (`PileOfInterface::table
 group on a regular mesh is solved once per distinct position in the bricks. Test
 (`PileRun.ATranslatedPileReusesThePatchProblem`, two piles 3 m apart in a 9 x 3 x 5 grid): the second
 reuses the first's problem (the two springs bit for bit the same), and its table equals the table of
-the same pile set up alone within 1.9e-15. Not yet: the setup in parallel, a saved setup file, a
-benchmark with many piles.
+the same pile set up alone within 1.9e-15. The benchmark (`explicit_force_pile_springs`,
+benchmarks/README.md; Vista gg, 40^3 column with 100 piles of 21 nodes): the setup 4.7 s (one patch
+problem solved, 99 reused); the force evaluation 348 us without and 561 us with the piles on 144
+threads (+61 %), +18 % on 16 threads, +3.8 % on one: little work that spreads badly (100 spring
+elements, one thread each), a candidate for later. Not yet: the setup in parallel (only distinct
+problems cost; one here), a saved setup file.
 
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
