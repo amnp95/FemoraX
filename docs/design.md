@@ -3043,6 +3043,16 @@ converge): the head 2.055 / 2.117 mm at +100 kN, 0.338 / 0.398 mm back at 0, -2.
 offset after unloading is about 15 % small: the chain's Masing unloading is a little stiffer than the
 yielding soil's, a known limit of the chain (noted, not modelled).
 
+A pile group, step 10 (2026-11-27, `PileYield.DISABLED_TwoPilesInLine`, release build, a few minutes;
+log `pile_group_20261127.log`): two piles 2 m (3.3 D) apart in x in a 5 x 3 x 5 block of the clay, both
+pushed along x (in line) to 150 kN. The reference: both piles tied to the block refined (2,090 small
+bricks; the host solvers now take several piles: a combined tie, one spring per pile). The method
+without and with the neighbour factor (the real table, `pile_neighbour_table` at 2, 3, 4, 6 D), head over
+the reference's (both piles alike: the layout is symmetric): 50 kN 1.000 / 1.014 (1.05 mm), 100 kN
+0.952 / 0.982 (2.62 mm), 150 kN 0.875 / 0.938 (5.06 mm). So the neighbour factor halves the group's
+error at the largest load (12.5 % to 6.2 % stiff) and costs 1.4 % (soft) at a third of it; what is left
+at 150 kN is the single pile's own yielding error (about 6-8 % at that load).
+
 `run_model` sets up a model's pile interfaces itself (2026-11-27): a model that still has interfaces
 gets its springs and virtual nodes in a copy (`add_pile_springs`, which clears the interfaces it set
 up, so a model set up by hand is not set up twice), the warnings and the setup's summary printed with

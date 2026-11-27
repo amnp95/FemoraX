@@ -152,8 +152,7 @@ struct PileSpring {
     }
     if (!converged) trial[FLAG] = -1.0;
     // lambda = base - K_b E g, with g the chains' stretches of the last evaluation.
-    double v[NDOF], y[NDOF];
-    for (int i = 0; i < nd; ++i) v[i] = 0.0;
+    double v[NDOF] = {}, y[NDOF];  // all of v zeroed: gcc cannot see that only the first nd are read
     for (int q = 0; q < ns; ++q) {
       double s = 0.0;
       for (int j = 0; j < Chain::NSTATE; ++j) s += trial[q * Chain::NSTATE + j];
@@ -202,8 +201,7 @@ struct PileSpring {
       for (int c = k + 1; c <= k + SB && c < ns; ++c) sum -= A[k * W + (c - k + SB)] * f[c];
       f[k] = sum / A[k * W + SB];
     }
-    double v[NDOF], y[NDOF];
-    for (int i = 0; i < nd; ++i) v[i] = 0.0;
+    double v[NDOF] = {}, y[NDOF];  // all of v zeroed: gcc cannot see that only the first nd are read
     for (int q = 0; q < ns; ++q)
       for (int k = 0; k < 3; ++k) v[6 * (q / 2) + k] += p.e[q % 2 + 1][k] * f[q];
     apply_table(p, v, w, y);
