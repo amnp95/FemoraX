@@ -3117,7 +3117,9 @@ should say so (done: a warning when the bricks around a pile are narrower than i
 5-8 % on both brick sizes, so it is not the coarse soil between the piles: each pile's table measured
 with the other pile absent misses part of their near-field interaction under shaking (statically the
 same pair was within 1.4 % at a third of the load). The neighbour factor's setup with yielding soil took
-130 s here (`pile_neighbour_table`, once per soil): to be cached in the saved setup file.
+130 s here (`pile_neighbour_table`, once per soil): to be cached in the saved setup file. Its single
+section and pairs are now solved in threads (the same table: `PileSlice.DISABLED_TheNeighbourTableOfAClay`
+gives the stored values; 29 s instead of about 2 minutes on a gg node).
 Distorted bricks under shaking (`PileShake.DISABLED_OnePileInDistortedBricks`: the 7 m box's interior
 nodes moved by up to 0.12 m, the same pulse; the fine model refines the same distorted bricks), head /
 moment over the fine model's: elastic, the spring 1.370 / 1.048, the rigid tie 1.293 / 1.504; yielding,

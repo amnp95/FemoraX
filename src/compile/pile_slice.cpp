@@ -4,6 +4,9 @@
 #include <Eigen/Sparse>
 
 #include <algorithm>
+#include <thread>
+#include <exception>
+#include <atomic>
 #include <cmath>
 #include <utility>
 
@@ -278,13 +281,37 @@ PileNeighbourTable pile_neighbour_table(const PressureIndependMultiYieldInput& s
   std::vector<double> steps{1e-7};
   for (int i = 1; i <= 24; ++i) steps.push_back(0.07 * (i / 24.0) * (i / 24.0));
   const double cx = 12.0, cy = 8.0;
-  const PileSlicePush single = push_unit_sections(soil, {{cx, cy}}, steps);
+  // The single section and each pair are independent slab problems: solved in threads (the same
+  // results for any number of threads).
+  std::vector<PileSlicePush> pushes(spacings.size() + 1);
+  std::vector<std::exception_ptr> errors(pushes.size());
+  std::atomic<std::size_t> next{0};
+  const auto worker = [&]() {
+    for (std::size_t j = next++; j < pushes.size(); j = next++) {
+      try {
+        if (j == 0) pushes[0] = push_unit_sections(soil, {{cx, cy}}, steps);
+        else pushes[j] = push_unit_sections(soil, {{cx - 0.5 * spacings[j - 1], cy}, {cx + 0.5 * spacings[j - 1], cy}}, steps);
+      } catch (...) {
+        errors[j] = std::current_exception();
+      }
+    }
+  };
+  {
+    const unsigned nt = std::max(1u, std::min<unsigned>(std::thread::hardware_concurrency(), static_cast<unsigned>(pushes.size())));
+    std::vector<std::thread> pool;
+    for (unsigned t = 1; t < nt; ++t) pool.emplace_back(worker);
+    worker();
+    for (auto& th : pool) th.join();
+  }
+  for (const auto& e : errors)
+    if (e) std::rethrow_exception(e);
+  const PileSlicePush& single = pushes[0];
   if (single.y.size() < 2) throw io::ModelError("pile interface: the slice of a neighbour table did not converge");
   PileNeighbourTable out;
   out.spacing = spacings;
   out.force = forces;
-  for (const double s : spacings) {
-    const PileSlicePush pair = push_unit_sections(soil, {{cx - 0.5 * s, cy}, {cx + 0.5 * s, cy}}, steps);
+  for (std::size_t si = 0; si < spacings.size(); ++si) {
+    const PileSlicePush& pair = pushes[si + 1];
     if (pair.y.size() < 2) throw io::ModelError("pile interface: the slice of a neighbour table did not converge");
     const double elastic = (pair.y[0] / pair.p[0]) / (single.y[0] / single.p[0]);
     for (const double f : forces) {
