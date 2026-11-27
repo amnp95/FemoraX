@@ -1646,3 +1646,4 @@ no idea tested yet). No plan for the element is approved yet.
 - Waiting for the user (not started): (1) schema 1.12 text (docs/design.md, "Step 9 ... a proposal");
   (2) the slider answering the resultant force (the 45-degree study: 4-10 % stiff); (3) groups under
   shaking 5-8 % high in the moment: measure neighbouring piles' tables together?; (4) GPU check (gh node).
+- The final full check of the session passed on b06aba8 (2026-11-27: vista-cpu-debug 390, release 393, ubsan 387).
