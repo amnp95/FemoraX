@@ -86,17 +86,22 @@ struct PileSpringTable {
   std::vector<double> K;  // L L^T, by rows
   std::vector<char> active;  // [pile node]: 1 when the node has a spring (soil around it)
   int floored = 0;           // motions where the coarse bricks were already as soft as the fine soil
+  int band = -1;             // the band it was cut to (nodes; -1: the whole table)
 };
 // When the missing flexibility is not positive in every motion (the coarse bricks as soft as the fine
 // soil in a few motions), the motions below this fraction of the fine soil's smallest flexibility are
-// raised to it: a spring at most 100 times the soil's stiffest response at the pile, nearly a tie there.
-inline constexpr double kPileFlexibilityFloor = 1e-2;
+// raised to it. Measured (docs/design.md, "The connections along the pile"; distorted bricks, stdBrick and
+// SSPbrick): 0.3 with a band of kPileFlooredBand nodes or more keeps the pile within 3 % and its shear
+// smooth; 0.01 (nearly a tie) needed the whole table (the band's Cholesky factor carries the stiff
+// motions far); 1.0 also raises legitimate small values (one case 10 % soft).
+inline constexpr double kPileFlexibilityFloor = 0.3;
+inline constexpr int kPileFlooredBand = 4;  // the band at least, when some motions were floored
 PileSpringTable pile_spring_table(const std::vector<double>& fine, const std::vector<double>& coarse,
-                                  std::size_t pile_node_count, int band_nodes);
+                                  std::size_t pile_node_count, int band_nodes, double floor_fraction = -1.0);
 
 // A spring table as the run-time physics' parameters (physics/interfaces/pile_spring.hpp): the banded
 // factor, the pile's frame and S; the sliders' chains are the caller's to fill (params.chain,
-// params.sliders). The table must have been cut to kPileBand nodes or fewer.
+// params.sliders). The table must have been cut to kPileMaxBand nodes or fewer (its band is the run-time band).
 template <class Spring>
 typename Spring::Params pile_spring_params(const PileSpringTable& table, const std::vector<Point3>& pile_nodes) {
   typename Spring::Params p{};
@@ -104,6 +109,8 @@ typename Spring::Params pile_spring_params(const PileSpringTable& table, const s
   if (table.n != 6 * n || n < 2 || n > static_cast<std::size_t>(Spring::MAX_NODES))
     throw std::invalid_argument("pile interface: a spring table of another size than its pile, or a pile with more nodes than the size class");
   p.n = static_cast<int>(n);
+  p.band = table.band;
+  if (p.band < 0 || p.band > Spring::LW / 6 - 1) throw std::invalid_argument("pile interface: a spring table not cut to the run-time form's band (kPileMaxBand)");
   p.sliders = 0;
   for (int i = 0; i < Spring::NSOILS; ++i) {
     p.slider_material[i] = -1;
@@ -111,7 +118,7 @@ typename Spring::Params pile_spring_params(const PileSpringTable& table, const s
   }
   pile_frame(pile_nodes.front(), pile_nodes.back(), p.e);
   for (std::size_t i = 0; i < 6 * n; ++i) {
-    const auto j0 = static_cast<std::size_t>(Spring::first_column(static_cast<int>(i)));
+    const auto j0 = static_cast<std::size_t>(Spring::first_column(p, static_cast<int>(i)));
     for (std::size_t j = 0; j <= i; ++j) {
       const double v = table.L[i * 6 * n + j];
       if (j >= j0) p.L[i * static_cast<std::size_t>(Spring::LW) + (j - j0)] = v;

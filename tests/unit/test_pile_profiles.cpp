@@ -425,7 +425,16 @@ Connection spring(const Mesh& m, const std::vector<Point3>& pile, PileSoilElemen
   const std::vector<double> E(patch.size(), Es), nu(patch.size(), nus), Eall(all.size(), Es), nuall(all.size(), nus);
   const auto fine = pile_fine_flexibility(r, E, nu, pile, R, pile_small_brick(R, opt.h_near));
   const auto coarse = pile_coarse_flexibility(m.x, m.bricks, patch, E, nu, held_mesh_nodes(r), shadows, nn, element);
-  const PileSpringTable table = pile_spring_table(fine, coarse, nn, band);
+  const char* ff = std::getenv("FEMORAX_PILE_PROFILE_FLOOR");
+  if (band == -2) {  // the setup's rule: about one brick along the pile
+    band = static_cast<int>(std::ceil(m.h / std::abs(pile[1][2] - pile[0][2]) - 1e-9));
+    band = std::min(std::max(band, femorax::kPileBand), femorax::kPileMaxBand);
+  }
+  PileSpringTable table = pile_spring_table(fine, coarse, nn, band, ff ? std::atof(ff) : -1.0);
+  if (std::getenv("FEMORAX_PILE_PROFILE_FLOORED_BAND") && table.floored > 0 && band >= 0 && band < std::atoi(std::getenv("FEMORAX_PILE_PROFILE_FLOORED_BAND"))) {
+    band = std::atoi(std::getenv("FEMORAX_PILE_PROFILE_FLOORED_BAND"));
+    table = pile_spring_table(fine, coarse, nn, band, ff ? std::atof(ff) : -1.0);
+  }
   Eigen::MatrixXd K(n, n);
   for (Index i = 0; i < n; ++i)
     for (Index j = 0; j < n; ++j) K(i, j) = table.K[static_cast<std::size_t>(i * n + j)];
@@ -433,6 +442,7 @@ Connection spring(const Mesh& m, const std::vector<Point3>& pile, PileSoilElemen
   const Eigen::MatrixXd Fc = Eigen::Map<const Eigen::MatrixXd>(fc.data(), n, n);
   Connection c;
   c.name = band < 0 ? "spring, whole table" : "spring";
+  if (band != femorax::kPileBand && band >= 0) c.name += ", band " + std::to_string(band);
   if (table.floored > 0) c.name += " (floored " + std::to_string(table.floored) + ")";
   c.S = (Fc + K.inverse()).inverse();
   return c;
@@ -677,7 +687,14 @@ TEST(PileProfiles, DISABLED_TheConnectionsAlongThePile) {
           const Beam b0 = beam(pile, 1.0, 1.0, 1.0);  // the frame and the kinematics only
           std::vector<Connection> cons;
           const char* only = std::getenv("FEMORAX_PILE_PROFILE_ONLY");
-          if (only && std::string(only) == "spring-whole") {
+          if (only && std::string(only) == "spring-rule") {
+            cons.push_back(spring(m, pile, element, -2));
+          } else if (only && std::string(only) == "spring-bands") {
+            for (const int band : {2, 3, 4, 6, 8, -1}) {
+              cons.push_back(spring(m, pile, element, band));
+              if (band >= 0) cons.back().name = "spring, band " + std::to_string(band) + cons.back().name.substr(6);
+            }
+          } else if (only && std::string(only) == "spring-whole") {
             cons.push_back(spring(m, pile, element, -1));
             cons.push_back(spring(m, pile, element, 4));
             cons.back().name = "spring, band 4";

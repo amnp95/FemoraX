@@ -521,9 +521,12 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
     for (const auto& p : piles) solved += p.table_reused ? 0 : 1;
     if (opt.verbose)
       std::printf("femorax: pile interfaces: %zu piles, %zu patch problems solved, setup %.1f s\n", piles.size(), solved, now() - t0);
-    for (const auto& p : piles)
+    for (const auto& p : piles) {
+      for (const auto& w : p.notes)
+        if (opt.verbose) std::printf("femorax: pile interfaces: %s\n", w.c_str());
       for (const auto& w : p.warnings)
         if (opt.verbose) std::printf("femorax: warning: %s\n", w.c_str());
+    }
     return run_model(with_springs, opt);
   }
   RunReport rep;

@@ -29,10 +29,11 @@ struct SpringCase {
   Eigen::MatrixXd K, E;
 };
 
-SpringCase make(bool sliders) {
+SpringCase make(bool sliders, int band = femorax::kPileBand) {
   SpringCase s;
   Spring::Params& p = s.p;
   p.n = 7;
+  p.band = band;
   p.sliders = sliders;
   const double e[3][3] = {{0.0, 0.0, -1.0}, {0.8, 0.6, 0.0}, {0.6, -0.8, 0.0}};  // a vertical pile, its lateral axes turned
   for (int i = 0; i < 3; ++i)
@@ -45,7 +46,7 @@ SpringCase make(bool sliders) {
     return (seed >> 8) / 16777216.0 - 0.5;
   };
   for (int i = 0; i < nd; ++i) {
-    const int j0 = Spring::first_column(i);
+    const int j0 = Spring::first_column(p, i);
     for (int j = j0; j <= i; ++j) {
       L(i, j) = (i == j ? 300.0 + 60.0 * rnd() : 40.0 * rnd()) * (i % 6 < 3 ? 1.0 : 0.3);  // sqrt of kN/m: K of the order of 1e5
       p.L[i * Spring::LW + (j - j0)] = L(i, j);
@@ -117,7 +118,9 @@ TEST(PileSpring, ThePlaneChainYieldsUnderTheResultant) {
 }
 
 TEST(PileSpring, TheBandedTableAlone) {
-  const SpringCase s = make(false);
+  for (const int band : {femorax::kPileBand, 4, femorax::kPileMaxBand}) {
+  SCOPED_TRACE(band);
+  const SpringCase s = make(false, band);
   const int nd = 42;
   // S is E^T K E inside its band, and K has no entry outside it.
   const Eigen::MatrixXd S = s.E.transpose() * s.K * s.E;
@@ -133,10 +136,12 @@ TEST(PileSpring, TheBandedTableAlone) {
   const Eigen::VectorXd ref = s.K * gap;
   for (int i = 0; i < nd; ++i) EXPECT_NEAR(lambda[static_cast<std::size_t>(i)], ref(i), 1e-12 * ref.norm());
   EXPECT_TRUE(Spring::converged({trial.data(), 1}));
+  }
 }
 
-TEST(PileSpring, TheSlidersEquationsHoldAlongAPathWithReversals) {
-  const SpringCase s = make(true);
+void sliders_path(int band) {
+  SCOPED_TRACE(band);
+  const SpringCase s = make(true, band);
   const int nd = 42, ns = 14;
   Eigen::VectorXd shape(nd);
   for (int a = 0; a < 7; ++a) {
@@ -186,9 +191,15 @@ TEST(PileSpring, TheSlidersEquationsHoldAlongAPathWithReversals) {
   EXPECT_NEAR(at_one[0], at_one[1], 1e-3 * std::abs(at_one[0]));
 }
 
+TEST(PileSpring, TheSlidersEquationsHoldAlongAPathWithReversals) {
+  sliders_path(femorax::kPileBand);
+  sliders_path(femorax::kPileMaxBand);  // a wider band (several pile nodes in a soil brick)
+}
+
 // The tangent is the derivative of the forces, elastic and with sliders moving, and it is symmetric.
-TEST(PileSpring, TheTangentIsTheForcesDerivative) {
-  const SpringCase s = make(true);
+void tangent_check(int band) {
+  SCOPED_TRACE(band);
+  const SpringCase s = make(true, band);
   const int nd = 42;
   Eigen::VectorXd shape(nd);
   for (int a = 0; a < 7; ++a) {
@@ -223,6 +234,11 @@ TEST(PileSpring, TheTangentIsTheForcesDerivative) {
     Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> eig(0.5 * (T + T.transpose()));
     EXPECT_GT(eig.eigenvalues().minCoeff(), 0.0) << t;
   }
+}
+
+TEST(PileSpring, TheTangentIsTheForcesDerivative) {
+  tangent_check(femorax::kPileBand);
+  tangent_check(femorax::kPileMaxBand);
 }
 
 // The spring as an element: its nodes the pile's, then their shadows.

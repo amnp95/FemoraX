@@ -24,6 +24,7 @@ struct PileOfInterface {
   std::vector<Point3> x;              // the pile nodes' coordinates
   std::vector<char> embedded;         // [segment]: wholly in the soil
   std::vector<std::string> warnings;  // from add_pile_springs: the node spacing, piles of other interfaces nearby
+  std::vector<std::string> notes;     // what the setup did, for the run summary (the soil mass taken off)
   bool table_reused = false;          // its patch problem was an earlier pile's, translated (add_pile_springs)
 };
 
@@ -64,6 +65,9 @@ struct PileSetupOptions {
   // Threads for the distinct patch problems: 0 takes the machine's, at most 16 (each problem holds a sparse
   // factorization); the results are the same for any number.
   int threads = 0;
+  // Take the soil mass the coarse bricks hold in the piles' volume off those bricks (docs/design.md, "The
+  // soil mass in the pile's volume"): on by default; the run summary names the mass taken off.
+  bool remove_soil_mass = true;
 };
 // The model's pile interfaces are cleared once set up (run_model sets up a model that still has them).
 std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupOptions& options = {});

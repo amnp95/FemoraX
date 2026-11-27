@@ -3355,16 +3355,38 @@ Found and fixed on the way (both in the setup; straight meshes keep their bits):
   quarter of a small brick beyond the head or the tip now belong to that end's section (`pile_tied_nodes`,
   `end_tolerance`).
 - *A missing flexibility that is not positive in every motion.* On distorted bricks with two pile nodes a
-  brick the coarse bricks are as soft as the fine soil in 1 to 9 of 150 motions (-1e-4 of the largest
-  value), and the setup refused the pile. Those motions are now floored at kPileFlexibilityFloor (0.01)
-  times the fine soil's smallest flexibility: nearly a tie there, the spring at most 100 times the soil's
-  stiffest response at the pile; `PileSpringTable::floored`, and the setup warns.
-**Open, the run-time band (to propose to the user; it changes the spring's physics).** The table's band of
-2 pile nodes is too short when several pile nodes share a brick, and with floored motions: bricks of 4 D
-with nodes every D / 2 give the head 0.97 and the settlement 0.87 with the band against 0.98 and 0.98 with
-the whole table; distorted bricks of 1 D with nodes every D / 2 (floored) 1.15-1.23 against 0.99-1.02. The
-band should reach about one brick (nodes per brick + 1) and the floored cases need the whole table.
-Larger far-field bricks in the patch cost little (growth 0.5 to 0.25: 0.965 to 0.971).
+  brick the coarse bricks are as soft as the fine soil in 1 to 3 of 150 motions (-1e-4 of the largest
+  value), and the setup refused the pile. The motions below kPileFlexibilityFloor (0.3) times the fine
+  soil's smallest flexibility are now raised to it, with a band of at least 4 nodes (`PileSpringTable::
+  floored`; the setup warns). Measured on the distorted cases (stdBrick and SSPbrick, both positions):
+  the floor 0.3 keeps the head within 0.99-1.03, the moments within 1.00-1.08 and the shear smooth
+  (variation 0.93-1.04); 0.1 left some wiggle (up to 1.43); 1.0 also raised legitimate small values
+  (one SSPbrick case 10 % soft); 0.01 (nearly a tie) needed the whole table, since the band's Cholesky
+  factor carries stiff motions far along the pile.
+**The run-time band (approved by the user, 2026-11-27).** A band of 2 pile nodes was too short when several
+pile nodes share a brick: bricks of 4 D with nodes every D / 2 gave the settlement 0.87 (band 2), 0.92 (3),
+0.94 (4), 0.96 (6), 0.97 (8), 0.98 (whole table); with nodes every D 0.94 (2) to 0.97 (4) and 0.98 (whole).
+The band only needs to reach about one brick. Now each pile has its own band (`PileSpring::Params::band`,
+kPileBand = 2 to kPileMaxBand = 8; storage for 8, the loops over the pile's own band, so a pile with
+band 2 keeps its bits): the setup takes ceil(brick size along the pile / node spacing), at least 4 when
+motions were floored. The setup's rule on the sweep: within 3 % in the head and 1 % in the moments on bricks
+of 1-2 D; on bricks of 4 D 0.95-0.98 (pile off the brick's centre) and 0.91-0.94 (the pile at the centre of
+a 2.4 m brick, the box only 3 bricks across: the patch is the whole box, so what remains is the coarse soil
+far from the pile, not the connection; larger far-field bricks in the patch cost little: growth 0.5 to
+0.25, 0.965 to 0.971). Memory: the class 64's parameters grow from about 80 to 216 KB a pile (the factor L 55 -> 166 KB, S 11 -> 36 KB).
+
+**The soil mass in the pile's volume (approved by the user, 2026-11-27).** The coarse bricks hold soil where
+the pile stands, so a pile's model carried that soil's mass as well as the pile's. The setup now takes it
+off (`PileSetupOptions::remove_soil_mass`, on by default): each brick the pile passes through takes the
+density rho (1 - V_pile / V_brick) (V_pile from the surface points of the embedded segments, w R / 2 a
+point), through a copy of its material in a group of its own right after the brick's group; the
+material-stage steps name the copies too; a brick more than 90 % filled keeps 10 % (warned). Only the mass:
+a brick's body force is per volume and stays. The pile keeps its own mass, so its stable step does not
+change (taking the mass off the pile instead would have cut it by up to 2.5 times). The run summary names
+the mass taken off. Test: `PileRun.TheSoilMassInThePilesVolumeIsTakenOff` (rho pi R^2 L off, within the
+1e-6 rounding of the filled fractions; tags kept; the stage step names the copies). Under shaking
+(`PileShake`, elastic clay; head / moment over the fine model's): the 6 m pile 1.069 / 1.070 -> 1.051 /
+1.037; the 3 m pile in the 7 m box 1.033 / 0.998 -> 1.009 / 0.946.
 
 **Known weak spots (from the tests, updated 2026-11-27):** heavy yielding near the soil's limit load (the
 slices' limit load is about 14 % high: 5-13 % stiff in the head at the largest loads, more in a soft

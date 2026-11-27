@@ -150,6 +150,8 @@ std::vector<PileOfInterface> add_pile_shadows(io::Model& model) {
 #include "compile/pile_slice.hpp"
 #include "compile/pile_table.hpp"
 #include "physics/elements/pile_spring_element.hpp"
+#include "compile/linear_constraints.hpp"
+#include <cstdio>
 
 namespace femorax::compile {
 
@@ -244,6 +246,120 @@ bool to_axis(const Point3& x, const std::vector<Point3>& other, const double e0[
 
 }  // namespace
 
+namespace {
+
+// The soil the coarse bricks hold where a pile stands (docs/design.md, "The soil mass in the pile's
+// volume"): each brick the pile passes through takes the density rho (1 - V_pile / V_brick), through a
+// copy of its material in a group of its own (the material-stage steps name the copies too). Only the
+// mass changes: a brick's body force is per volume and stays. A brick more than 90 % filled keeps 10 %.
+double brick_volume(const io::Model& m, const io::ElementGroup& g, std::size_t e, const std::unordered_map<std::int32_t, std::size_t>& index_of) {
+  double xe[8][3];
+  for (std::size_t a = 0; a < 8; ++a)
+    for (std::size_t k = 0; k < 3; ++k) xe[a][k] = m.nodes.coords[3 * index_of.at(g.connectivity[8 * e + a]) + k];
+  double v = 0.0;
+  const double gp = 1.0 / std::sqrt(3.0);
+  for (int i = 0; i < 8; ++i) {
+    const std::array<double, 3> xi{(i & 1) ? gp : -gp, (i & 2) ? gp : -gp, (i & 4) ? gp : -gp};
+    double N[8], dN[8][3], J[3][3] = {};
+    hex8_shape(xi, N, dN);
+    for (std::size_t a = 0; a < 8; ++a)
+      for (std::size_t r = 0; r < 3; ++r)
+        for (std::size_t c = 0; c < 3; ++c) J[r][c] += xe[a][r] * dN[a][c];
+    v += std::abs(J[0][0] * (J[1][1] * J[2][2] - J[1][2] * J[2][1]) - J[0][1] * (J[1][0] * J[2][2] - J[1][2] * J[2][0]) +
+                  J[0][2] * (J[1][0] * J[2][1] - J[1][1] * J[2][0]));
+  }
+  return v;
+}
+
+void remove_soil_mass(io::Model& model, const std::map<std::pair<std::size_t, std::size_t>, double>& pile_volume, std::vector<PileOfInterface>& piles,
+                      std::int32_t reserved_tag) {
+  std::unordered_map<std::int32_t, std::size_t> index_of;
+  for (std::size_t i = 0; i < model.nodes.tags.size(); ++i) index_of[model.nodes.tags[i]] = i;
+  std::int32_t next_tag = 0;
+  for (const auto& mt : model.materials) next_tag = std::max(next_tag, mt.tag);
+  next_tag = std::max(next_tag, reserved_tag) + 1;  // after the springs' material, added last
+  // (group, filled fraction in millionths) -> the elements to move
+  std::map<std::pair<std::size_t, long>, std::vector<std::size_t>> moves;
+  double removed = 0.0;
+  int filled = 0;
+  for (const auto& [where, vpile] : pile_volume) {
+    const io::ElementGroup& g = model.elements[where.first];
+    const double vb = brick_volume(model, g, where.second, index_of);
+    double f = vb > 0.0 ? vpile / vb : 0.0;
+    if (f > 0.9) {
+      f = 0.9;
+      ++filled;
+    }
+    moves[{where.first, std::lround(f * 1e6)}].push_back(where.second);
+  }
+  std::map<std::size_t, std::vector<char>> leaving;  // group -> elements that move out
+  std::map<std::size_t, std::vector<io::ElementGroup>> added;  // group -> its new groups (placed right after it)
+  for (const auto& [key, elems] : moves) {
+    const io::ElementGroup& g = model.elements[key.first];
+    const double keep = 1.0 - static_cast<double>(key.second) * 1e-6;
+    const io::NDMaterial* mt = nullptr;
+    for (const auto& m : model.materials)
+      if (m.tag == g.material && !io::is_section(m)) mt = &m;
+    if (!mt) continue;
+    io::NDMaterial copy = *mt;
+    double rho = 0.0;
+    if (auto* el = std::get_if<io::ElasticIsotropicData>(&copy.data)) rho = (el->rho *= keep) / keep;
+    else if (auto* pi = std::get_if<io::PressureIndependMultiYieldData>(&copy.data)) rho = (pi->rho *= keep) / keep;
+    else if (auto* pd = std::get_if<io::PressureDependMultiYieldData>(&copy.data)) rho = (pd->rho *= keep) / keep;
+    else continue;
+    const std::int32_t original = mt->tag;
+    copy.tag = next_tag++;
+    io::ElementGroup moved = g;
+    moved.id = g.id + "/pile volume " + std::to_string(added[key.first].size());
+    moved.material = copy.tag;
+    moved.tags.clear();
+    moved.connectivity.clear();
+    auto& out = leaving[key.first];
+    out.resize(g.tags.size(), 0);
+    for (const auto e : elems) {
+      moved.tags.push_back(g.tags[e]);
+      moved.connectivity.insert(moved.connectivity.end(), g.connectivity.begin() + static_cast<std::ptrdiff_t>(8 * e),
+                                g.connectivity.begin() + static_cast<std::ptrdiff_t>(8 * e + 8));
+      out[e] = 1;
+      removed += rho * (1.0 - keep) * brick_volume(model, g, e, index_of);
+    }
+    for (auto& ps : model.process)
+      if (auto* st = std::get_if<io::UpdateMaterialStageStep>(&ps.step))
+        if (std::find(st->materials.begin(), st->materials.end(), original) != st->materials.end()) st->materials.push_back(copy.tag);
+    model.materials.push_back(std::move(copy));
+    added[key.first].push_back(std::move(moved));
+  }
+  for (const auto& [gi, out] : leaving) {
+    io::ElementGroup& g = model.elements[gi];
+    std::vector<std::int32_t> tags, conn;
+    for (std::size_t e = 0; e < g.tags.size(); ++e)
+      if (!out[e]) {
+        tags.push_back(g.tags[e]);
+        conn.insert(conn.end(), g.connectivity.begin() + static_cast<std::ptrdiff_t>(8 * e), g.connectivity.begin() + static_cast<std::ptrdiff_t>(8 * e + 8));
+      }
+    g.tags = std::move(tags);
+    g.connectivity = std::move(conn);
+  }
+  // Each group's new groups right after it (the springs' groups stay last); groups emptied by the move are dropped.
+  std::vector<io::ElementGroup> groups;
+  for (std::size_t gi = 0; gi < model.elements.size(); ++gi) {
+    if (!model.elements[gi].tags.empty()) groups.push_back(std::move(model.elements[gi]));
+    if (auto it = added.find(gi); it != added.end())
+      for (auto& ng : it->second) groups.push_back(std::move(ng));
+  }
+  model.elements = std::move(groups);
+  if (!piles.empty()) {
+    char msg[256];
+    std::snprintf(msg, sizeof msg, "the soil mass the coarse bricks held in the piles' volume taken off: %.6g in %zu bricks", removed, pile_volume.size());
+    piles.front().notes.push_back(msg);
+    if (filled > 0)
+      piles.front().warnings.push_back(std::to_string(filled) + " bricks are more than 90 % filled by a pile; they keep 10 % of their soil's mass "
+                                       "(the spring is for bricks larger than the pile)");
+  }
+}
+
+}  // namespace
+
 std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupOptions& options) {
   std::vector<PileOfInterface> piles = add_pile_shadows(model);
   if (piles.empty()) return piles;
@@ -295,6 +411,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
     std::vector<double> E, nu;
     std::vector<io::ElementType> type;
     std::vector<const io::NDMaterial*> mat;
+    std::vector<std::pair<std::size_t, std::size_t>> origin;  // [brick]: its element group and index in it
     std::unique_ptr<BrickSearch> search;
     BrickAdjacency adjacency;
   };
@@ -308,7 +425,9 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
     auto& nu_all = ib.nu;
     auto& type_all = ib.type;
     auto& mat_all = ib.mat;
-    const auto take = [&](const io::ElementGroup& g, std::size_t e) {
+    const auto take = [&](std::size_t gi, std::size_t e) {
+      const io::ElementGroup& g = model.elements[gi];
+      ib.origin.push_back({gi, e});
       BrickNodes b{};
       Brick8 bx{};
       for (std::size_t a = 0; a < 8; ++a) {
@@ -336,14 +455,14 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
     };
     const auto is_brick = [](io::ElementType t) { return t == io::ElementType::StdBrick || t == io::ElementType::SSPbrick; };
     if (face.bricks.empty()) {
-      for (const auto& g : model.elements)
-        if (is_brick(g.type))
-          for (std::size_t e = 0; e < g.tags.size(); ++e) take(g, e);
+      for (std::size_t gi = 0; gi < model.elements.size(); ++gi)
+        if (is_brick(model.elements[gi].type))
+          for (std::size_t e = 0; e < model.elements[gi].tags.size(); ++e) take(gi, e);
     } else {
       std::unordered_map<std::int32_t, std::pair<std::size_t, std::size_t>> at;
       for (std::size_t g = 0; g < model.elements.size(); ++g)
         for (std::size_t e = 0; e < model.elements[g].tags.size(); ++e) at[model.elements[g].tags[e]] = {g, e};
-      for (const auto t : face.bricks) take(model.elements[at.at(t).first], at.at(t).second);
+      for (const auto t : face.bricks) take(at.at(t).first, at.at(t).second);
     }
     ib.search = std::make_unique<BrickSearch>(ib.geo);
     ib.adjacency = brick_adjacency(ib.bricks);
@@ -362,6 +481,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
   };
   std::vector<Job> jobs;
   std::set<std::string> queued;
+  std::map<std::pair<std::size_t, std::size_t>, double> pile_volume;  // by (element group, index in it)
   const auto process = [&](std::size_t k, bool collect) {
     PileOfInterface& pile = piles[k];
     const io::PileInterface& face = model.pile_interfaces[pile.interface];
@@ -381,6 +501,10 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
     const auto& mat_all = ib.mat;
     auto pts = pile_surface_points(pile.x, face.radius, 12, 3);
     locate_surface_points(*ib.search, pts);
+    if (!collect)  // the pile's volume in each brick (a surface point of area w stands for w R / 2 of it)
+      for (const auto& p : pts)
+        if (p.brick >= 0 && pile.embedded[static_cast<std::size_t>(p.segment)])
+          pile_volume[ib.origin[static_cast<std::size_t>(p.brick)]] += 0.5 * p.weight * face.radius;
     std::vector<std::int32_t> seed;
     for (const auto& p : pts)
       if (p.brick >= 0) seed.push_back(p.brick);
@@ -471,20 +595,19 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
     const auto cached = flex_cache.find(key);
     const std::vector<double>& fine = cached->second.first;
     const std::vector<double>& coarse = cached->second.second;
-    const PileSpringTable table = pile_spring_table(fine, coarse, n, kPileBand);
-    if (table.floored > 0)
-      pile.warnings.push_back("pile interface " + std::to_string(pile.interface) + ", the pile from node " + std::to_string(pile.nodes.front()) + ": in " +
-                              std::to_string(table.floored) + " of its motions the soil bricks around it are already as soft as the fine soil; the spring is "
-                              "nearly a tie in those motions (seen on distorted bricks with two pile nodes a brick)");
+    PileSpringTable table;
     // The node-spacing study's rule (docs/design.md, "The node-spacing study"): a warning, not a refusal.
     {
       double e[3][3];
       pile_frame(pile.x.front(), pile.x.back(), e);
-      double delta = 0.0, h = 1e300, Es = 0.0;
+      double delta = 0.0, delta_min = 1e300, h = 1e300, Es = 0.0;
       for (std::size_t a = 0; a + 1 < n; ++a) {
         double len = 0.0;
         for (std::size_t q = 0; q < 3; ++q) len += (pile.x[a + 1][q] - pile.x[a][q]) * (pile.x[a + 1][q] - pile.x[a][q]);
-        if (pile.embedded[a]) delta = std::max(delta, std::sqrt(len));
+        if (pile.embedded[a]) {
+          delta = std::max(delta, std::sqrt(len));
+          delta_min = std::min(delta_min, std::sqrt(len));
+        }
       }
       for (std::size_t i = 0; i < patch.size(); ++i) {
         double lo = 1e300, hi = -1e300;
@@ -496,6 +619,16 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
         h = std::min(h, hi - lo);
         Es += E[i] / static_cast<double>(patch.size());
       }
+      // The table's band: about one soil brick along the pile (docs/design.md, "The connections along
+      // the pile": shorter bands lose up to 13 % in the settlement when several pile nodes share a brick).
+      int band = kPileBand;
+      if (delta_min < 1e300 && h < 1e300) band = static_cast<int>(std::ceil(h / delta_min - 1e-9));
+      band = std::min(std::max(band, kPileBand), kPileMaxBand);
+      table = pile_spring_table(fine, coarse, n, band);
+      if (table.floored > 0 && band < kPileFlooredBand) table = pile_spring_table(fine, coarse, n, kPileFlooredBand);
+      if (table.floored > 0)
+        pile.warnings.push_back(name + ": in " + std::to_string(table.floored) + " of its motions the soil bricks around it are as soft as the fine "
+                                "soil or nearly; their spring is raised to a floor (seen on distorted bricks, where the pile stays within 3 %)");
       const double D = 2.0 * face.radius;
       // The bricks the pile stands in, across it: the method is for bricks larger than the pile.
       double across = 1e300;
@@ -686,6 +819,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
     }
   }
   for (std::size_t k = 0; k < piles.size(); ++k) process(k, false);
+  if (options.remove_soil_mass && !pile_volume.empty()) remove_soil_mass(model, pile_volume, piles, none_tag);
   // Last: pointers into the materials table were held above.
   model.materials.push_back({none_tag, io::NoMaterialData{}, {}});
   // The interfaces are set up: a model run (or set up) again does not add their springs twice.

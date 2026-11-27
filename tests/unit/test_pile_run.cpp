@@ -907,3 +907,66 @@ TEST(PileRun, APileWiderThanItsBricksIsWarned) {
 }
 
 }  // namespace
+
+namespace {
+// The soil mass in the pile's volume (docs/design.md, "The soil mass in the pile's volume"): the setup
+// takes rho_soil x the pile's embedded volume off the bricks it passes through (through copies of their
+// material in groups of their own, named by the material-stage steps too), the pile and every other
+// element keep theirs, the element tags stay; with remove_soil_mass off the bricks are untouched.
+double soil_mass(const Model& m) {
+  std::unordered_map<std::int32_t, std::size_t> at;
+  for (std::size_t i = 0; i < m.nodes.tags.size(); ++i) at[m.nodes.tags[i]] = i;
+  double total = 0.0;
+  for (const auto& g : m.elements) {
+    if (g.type != femorax::io::ElementType::StdBrick) continue;
+    double rho = -1.0;
+    for (const auto& mt : m.materials)
+      if (mt.tag == g.material)
+        if (const auto* el = std::get_if<femorax::io::ElasticIsotropicData>(&mt.data)) rho = el->rho;
+    EXPECT_GE(rho, 0.0);
+    for (std::size_t e = 0; e < g.tags.size(); ++e) {
+      double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};  // the grid's bricks are boxes
+      for (std::size_t a = 0; a < 8; ++a)
+        for (std::size_t k = 0; k < 3; ++k) {
+          const double c = m.nodes.coords[3 * at.at(g.connectivity[8 * e + a]) + k];
+          lo[k] = std::min(lo[k], c);
+          hi[k] = std::max(hi[k], c);
+        }
+      total += rho * (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]);
+    }
+  }
+  return total;
+}
+}  // namespace
+
+TEST(PileRun, TheSoilMassInThePilesVolumeIsTakenOff) {
+  Model m = pile_model();
+  m.process.push_back({"s", "", femorax::io::UpdateMaterialStageStep{{1}, 1}});
+  const double before = soil_mass(m);
+  std::size_t bricks = 0;
+  for (const auto& g : m.elements)
+    if (g.type == femorax::io::ElementType::StdBrick) bricks += g.tags.size();
+  Model off = m;
+  femorax::compile::PileSetupOptions keep;
+  keep.remove_soil_mass = false;
+  femorax::compile::add_pile_springs(off, keep);
+  EXPECT_DOUBLE_EQ(soil_mass(off), before);
+  const auto piles = femorax::compile::add_pile_springs(m);
+  ASSERT_EQ(piles.size(), 1u);
+  ASSERT_EQ(piles[0].notes.size(), 1u);
+  std::printf("[pile run] %s\n", piles[0].notes[0].c_str());
+  // The pile: 0.6 m across, 3 m in the soil (each brick's filled fraction is kept to 1e-6, so bricks
+  // filled alike share a material copy).
+  EXPECT_NEAR(before - soil_mass(m), 2.0 * M_PI * R * R * 3.0, 1e-5 * 2.0 * M_PI * R * R * 3.0);
+  std::size_t after = 0, groups = 0;
+  for (const auto& g : m.elements)
+    if (g.type == femorax::io::ElementType::StdBrick) {
+      after += g.tags.size();
+      ++groups;
+    }
+  EXPECT_EQ(after, bricks);
+  EXPECT_GT(groups, 1u);
+  const auto& stage = std::get<femorax::io::UpdateMaterialStageStep>(m.process.back().step);
+  EXPECT_EQ(stage.materials.size(), groups);  // the original and every copy
+  EXPECT_EQ(m.elements.back().type, femorax::io::ElementType::PileSpring);  // the springs stay last
+}

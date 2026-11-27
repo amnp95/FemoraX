@@ -2,8 +2,8 @@
 
 // The spring of the pile-soil interface (docs/design.md, "Embedded piles", steps 0 and 7): between the
 // 6 DOFs of each pile node and its shadow (the soil's mean motion there) the pile's stiffness table
-// K_b = L L^T (the Cholesky factor of the missing soil's stiffness, cut to a band of kPileBand nodes
-// along the pile), in series with a slider at each node and lateral direction (slider_chain.hpp).
+// K_b = L L^T (the Cholesky factor of the missing soil's stiffness, cut to a band of `band` nodes along
+// the pile: chosen per pile by the setup, about one soil brick long, kPileBand to kPileMaxBand), in series with a slider at each node and lateral direction (slider_chain.hpp).
 //   forces on the pile nodes:  lambda = K_b (gap - E g),      gap = pile node - shadow (6 values a node),
 //   g: the sliders' stretches (2 a node, along the pile's two lateral axes e1, e2; E puts them on the
 //   nodes' translations), each the chain's stretch under its own force lambda_lat = E^T lambda.
@@ -22,7 +22,8 @@
 
 namespace femorax {
 
-inline constexpr int kPileBand = 2;  // nodes on each side that a node's spring is linked to
+inline constexpr int kPileBand = 2;     // the fewest nodes on each side a node's spring is linked to
+inline constexpr int kPileMaxBand = 8;  // the most (the run-time band is a pile's own, up to this)
 
 inline constexpr int kPileSliderSoils = 4;  // soils a pile's sliders can follow
 
@@ -31,16 +32,17 @@ struct PileSpring {
   using Chain = SliderChain<kPileSliderParts>;
   static constexpr int MAX_NODES = NN;
   static constexpr int NDOF = 6 * NN;
-  static constexpr int LW = 6 * (kPileBand + 1);   // entries of a row of L
+  static constexpr int LW = 6 * (kPileMaxBand + 1);  // entries of a row of L (storage)
   static constexpr int NS = 2 * NN;                // sliders
   static constexpr int NSOILS = kPileSliderSoils;  // soils the sliders can follow
-  static constexpr int SB = 2 * kPileBand + 1;     // half band of S in sliders
-  static constexpr int AB = SB + 1;                // half band of I + C S (C couples a node's two sliders)
+  static constexpr int SB = 2 * kPileMaxBand + 1;  // half band of S in sliders (storage)
+  static constexpr int AB = SB + 1;                // half band of I + C S (C couples a node's two sliders; storage)
   static constexpr int NSTATE = NS * Chain::NSTATE + 1;
   static constexpr int FLAG = NS * Chain::NSTATE;
 
   struct Params {
     int n;                    // pile nodes used
+    int band;                 // nodes on each side a node is linked to (kPileBand to kPileMaxBand)
     int sliders;              // 0: the elastic spring only
     // The soils whose material stage switches the sliders on (the model's material indices, -1 unused):
     // the sliders act while any of them is in its plastic stage (1), as the soil around the pile does.
@@ -57,8 +59,12 @@ struct PileSpring {
   // The pile nodes used, within the size class (a bound the compilers can see).
   FEMORAX_HD static int used(const Params& p) { return p.n < 0 ? 0 : p.n > NN ? NN : p.n; }
 
-  FEMORAX_HD static int first_column(int i) {
-    const int a = i / 6 - kPileBand;
+  // The pile's band within the storage's (a bound the compilers can see), and the bands in sliders.
+  FEMORAX_HD static int band(const Params& p) { return p.band < 0 ? 0 : p.band > kPileMaxBand ? kPileMaxBand : p.band; }
+  FEMORAX_HD static int sb(const Params& p) { return 2 * band(p) + 1; }
+  FEMORAX_HD static int ab(const Params& p) { return sb(p) + 1; }
+  FEMORAX_HD static int first_column(const Params& p, int i) {
+    const int a = i / 6 - band(p);
     return a > 0 ? 6 * a : 0;
   }
   // w = L^T v, then y = L w: y = K_b v (v, w, y of 6 n values; w is work memory).
@@ -66,11 +72,11 @@ struct PileSpring {
     const int nd = 6 * used(p);
     for (int j = 0; j < nd; ++j) w[j] = 0.0;
     for (int i = 0; i < nd; ++i) {
-      const int j0 = first_column(i);
+      const int j0 = first_column(p, i);
       for (int j = j0; j <= i; ++j) w[j] += p.L[i * LW + (j - j0)] * v[i];
     }
     for (int i = 0; i < nd; ++i) {
-      const int j0 = first_column(i);
+      const int j0 = first_column(p, i);
       double s = 0.0;
       for (int j = j0; j <= i; ++j) s += p.L[i * LW + (j - j0)] * w[j];
       y[i] = s;
@@ -78,14 +84,14 @@ struct PileSpring {
   }
   // S = E^T K_b E from L and the frame (once, on the host, after L and e are set).
   FEMORAX_HD static void setup(Params& p) {
-    const int nd = 6 * used(p), ns = 2 * used(p);
+    const int nd = 6 * used(p), ns = 2 * used(p), sbp = sb(p);
     for (int k = 0; k < NS * (2 * SB + 1); ++k) p.S[k] = 0.0;
     double v[NDOF], w[NDOF], y[NDOF];
     for (int q = 0; q < ns; ++q) {
       for (int i = 0; i < nd; ++i) v[i] = 0.0;
       for (int k = 0; k < 3; ++k) v[6 * (q / 2) + k] = p.e[q % 2 + 1][k];
       apply_table(p, v, w, y);
-      for (int r = (q - SB > 0 ? q - SB : 0); r <= q + SB && r < ns; ++r) {
+      for (int r = (q - sbp > 0 ? q - sbp : 0); r <= q + sbp && r < ns; ++r) {
         double s = 0.0;
         for (int k = 0; k < 3; ++k) s += p.e[r % 2 + 1][k] * y[6 * (r / 2) + k];
         p.S[r * (2 * SB + 1) + (q - r + SB)] = s;
@@ -96,7 +102,7 @@ struct PileSpring {
   // The forces on the pile nodes (6 n values; the shadows take the opposite) from the gap.
   FEMORAX_HD static void compute(const Params& p, Strided<const double> committed, Strided<double> trial, const double* gap,
                                  double* lambda) {
-    const int nd = 6 * used(p), ns = 2 * used(p), W = 2 * SB + 1;
+    const int nd = 6 * used(p), ns = 2 * used(p), W = 2 * SB + 1, sbp = sb(p);
     double base[NDOF], w[NDOF];
     apply_table(p, gap, w, base);
     for (int k = 0; k < NSTATE; ++k) trial[k] = committed[k];
@@ -122,7 +128,7 @@ struct PileSpring {
       double force[NS];
       for (int q = 0; q < ns; ++q) {
         force[q] = lat0[q];
-        for (int r = (q - SB > 0 ? q - SB : 0); r <= q + SB && r < ns; ++r) force[q] -= p.S[q * W + (r - q + SB)] * g[r];
+        for (int r = (q - sbp > 0 ? q - sbp : 0); r <= q + sbp && r < ns; ++r) force[q] -= p.S[q * W + (r - q + SB)] * g[r];
       }
       for (int a = 0; a < ns / 2; ++a) {
         const int qx = 2 * a, qy = 2 * a + 1;
@@ -149,7 +155,7 @@ struct PileSpring {
       // (I + C S) dg = -F, banded, no pivoting (similar to a symmetric positive definite matrix).
       form_system(p, comp, A);
       for (int q = 0; q < ns; ++q) f[q] = -f[q];
-      solve_system(ns, A, f);
+      solve_system(ns, ab(p), A, f);
       for (int q = 0; q < ns; ++q) g[q] += f[q];
     }
     if (!converged) trial[FLAG] = -1.0;
@@ -199,7 +205,7 @@ struct PileSpring {
       f[qy] = cc[1][0] * rate[qx] + cc[1][1] * rate[qy];
     }
     form_system(p, comp, A);
-    solve_system(ns, A, f);
+    solve_system(ns, ab(p), A, f);
     double v[NDOF] = {}, y[NDOF];  // all of v zeroed: gcc cannot see that only the first nd are read
     for (int q = 0; q < ns; ++q)
       for (int k = 0; k < 3; ++k) v[6 * (q / 2) + k] += p.e[q % 2 + 1][k] * f[q];
@@ -210,7 +216,7 @@ struct PileSpring {
   // A = I + C S (half band AB): row q of C has its node's two entries (comp[q][0] on the node's x slider,
   // comp[q][1] on its y slider).
   FEMORAX_HD static void form_system(const Params& p, const double (*comp)[2], double* A) {
-    const int ns = 2 * used(p), W = 2 * SB + 1, WA = 2 * AB + 1;
+    const int ns = 2 * used(p), W = 2 * SB + 1, WA = 2 * AB + 1, sbp = sb(p);
     for (int q = 0; q < ns; ++q) {
       for (int c = 0; c < WA; ++c) A[q * WA + c] = c == AB ? 1.0 : 0.0;
       const int q0 = 2 * (q / 2);
@@ -218,25 +224,25 @@ struct PileSpring {
         const int k = q0 + t;  // C[q][k]: then S's row k
         const double ck = comp[q][t];
         if (ck == 0.0) continue;
-        for (int r = (k - SB > 0 ? k - SB : 0); r <= k + SB && r < ns; ++r) A[q * WA + (r - q + AB)] += ck * p.S[k * W + (r - k + SB)];
+        for (int r = (k - sbp > 0 ? k - sbp : 0); r <= k + sbp && r < ns; ++r) A[q * WA + (r - q + AB)] += ck * p.S[k * W + (r - k + SB)];
       }
     }
   }
-  // Solves A x = f in place (banded elimination without pivoting, half band AB).
-  FEMORAX_HD static void solve_system(int ns, double* A, double* f) {
+  // Solves A x = f in place (banded elimination without pivoting, half band abp <= AB; the storage's AB).
+  FEMORAX_HD static void solve_system(int ns, int abp, double* A, double* f) {
     const int WA = 2 * AB + 1;
     for (int k = 0; k < ns; ++k) {
       const double piv = A[k * WA + AB];
-      for (int r = k + 1; r <= k + AB && r < ns; ++r) {
+      for (int r = k + 1; r <= k + abp && r < ns; ++r) {
         const double m = A[r * WA + (k - r + AB)] / piv;
         if (m == 0.0) continue;
-        for (int c = k; c <= k + AB && c < ns; ++c) A[r * WA + (c - r + AB)] -= m * A[k * WA + (c - k + AB)];
+        for (int c = k; c <= k + abp && c < ns; ++c) A[r * WA + (c - r + AB)] -= m * A[k * WA + (c - k + AB)];
         f[r] -= m * f[k];
       }
     }
     for (int k = ns - 1; k >= 0; --k) {
       double sum = f[k];
-      for (int c = k + 1; c <= k + AB && c < ns; ++c) sum -= A[k * WA + (c - k + AB)] * f[c];
+      for (int c = k + 1; c <= k + abp && c < ns; ++c) sum -= A[k * WA + (c - k + AB)] * f[c];
       f[k] = sum / A[k * WA + AB];
     }
   }

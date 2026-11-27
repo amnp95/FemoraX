@@ -194,7 +194,8 @@ std::vector<double> pile_fine_flexibility(const PatchRefinement& r, const std::v
 }
 
 PileSpringTable pile_spring_table(const std::vector<double>& fine, const std::vector<double>& coarse,
-                                  std::size_t pile_node_count, int band_nodes) {
+                                  std::size_t pile_node_count, int band_nodes, double floor_fraction) {
+  if (!(floor_fraction > 0.0)) floor_fraction = kPileFlexibilityFloor;
   const std::size_t n = 6 * pile_node_count;
   if (fine.size() != n * n || coarse.size() != n * n) throw io::ModelError("pile interface: the flexibilities of a pile do not have its size");
   const auto N = static_cast<Eigen::Index>(n);
@@ -202,6 +203,7 @@ PileSpringTable pile_spring_table(const std::vector<double>& fine, const std::ve
   const Eigen::MatrixXd Ff = Eigen::Map<const RowMatrix>(fine.data(), N, N), Fc = Eigen::Map<const RowMatrix>(coarse.data(), N, N);
   PileSpringTable out;
   out.n = n;
+  out.band = band_nodes;
   out.active.assign(pile_node_count, 0);
   std::vector<Eigen::Index> dofs;
   for (std::size_t a = 0; a < pile_node_count; ++a) {
@@ -224,10 +226,8 @@ PileSpringTable pile_spring_table(const std::vector<double>& fine, const std::ve
   } else {
     // In some motions the coarse bricks are already as soft as the fine soil (seen on distorted bricks
     // with two pile nodes a brick: 1 to 3 motions of 150, -1e-4 of the largest value; docs/design.md,
-    // "The connections along the pile"). Nothing is missing there: the spring is made nearly a tie in
-    // those motions, their flexibility raised to kPileFlexibilityFloor times the fine soil's smallest
-    // (the spring then at most 1 / kPileFlexibilityFloor times the soil's stiffest response at the pile),
-    // instead of refusing the pile.
+    // "The connections along the pile"). Little or nothing is missing there: those motions' flexibility
+    // is raised to kPileFlexibilityFloor times the fine soil's smallest, instead of refusing the pile.
     Eigen::MatrixXd Fa(na, na);
     for (Eigen::Index i = 0; i < na; ++i)
       for (Eigen::Index j = 0; j < na; ++j)
@@ -236,7 +236,7 @@ PileSpringTable pile_spring_table(const std::vector<double>& fine, const std::ve
     if (!(fine_min > 0.0)) throw io::ModelError("pile interface: the fine patch's flexibility of a pile is not positive definite");
     const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(dF);
     const Eigen::VectorXd& ev = es.eigenvalues();
-    const double floor = kPileFlexibilityFloor * fine_min;
+    const double floor = floor_fraction * fine_min;
     Eigen::VectorXd inv(na);
     for (Eigen::Index i = 0; i < na; ++i) {
       if (ev(i) < floor) ++out.floored;
