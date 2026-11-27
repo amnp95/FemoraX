@@ -40,7 +40,7 @@ constexpr double R = 0.3, Esoil = 30.0e3, nusoil = 0.3, Ep = 30.0e6;
 int sid(int i, int j, int k) { return 1 + (i * (ny + 1) + j) * (nz + 1) + k; }
 
 // above: segments of 0.5 m standing out of the ground over the 3 m in it (then segments is 6).
-Model pile_model(int segments = 6, int above = 0) {
+Model pile_model(int segments = 6, int above = 0, double radius = R) {
   Model m;
   for (int i = 0; i <= nx; ++i)
     for (int j = 0; j <= ny; ++j)
@@ -55,7 +55,7 @@ Model pile_model(int segments = 6, int above = 0) {
           }
       }
   m.materials.push_back({1, femorax::io::ElasticIsotropicData{Esoil, nusoil, 2.0}, {}});
-  const double A = M_PI * R * R, I = M_PI * R * R * R * R / 4.0;
+  const double A = M_PI * radius * radius, I = M_PI * radius * radius * radius * radius / 4.0;
   m.materials.push_back({2, femorax::io::ElasticSection3dData{Ep, A, I, I, Ep / 2.4, 2.0 * I}, {}});
   femorax::io::ElementGroup soil;
   soil.id = "soil";
@@ -84,7 +84,7 @@ Model pile_model(int segments = 6, int above = 0) {
   beam.beam.vecxz = {1.0, 0.0, 0.0};
   beam.beam.points = 3;
   femorax::io::PileInterface face;
-  face.radius = R;
+  face.radius = radius;
   for (int s = 0; s < segments; ++s) {
     beam.tags.push_back(500 + s);
     beam.connectivity.insert(beam.connectivity.end(), {1000 + s, 1001 + s});
@@ -889,6 +889,19 @@ TEST(PileRun, TheParallelSetupGivesTheSameSprings) {
   }
   ASSERT_EQ(params[0].size(), 3u);
   EXPECT_TRUE(params[0] == params[1]);
+}
+
+// A pile wider than the bricks around it (1.4 m in 1 m bricks) is warned: the method is for bricks larger
+// than the pile.
+TEST(PileRun, APileWiderThanItsBricksIsWarned) {
+  for (const double radius : {R, 0.7}) {
+    Model m = pile_model(6, 0, radius);
+    const auto piles = femorax::compile::add_pile_springs(m);
+    ASSERT_EQ(piles.size(), 1u);
+    bool warned = false;
+    for (const auto& w : piles[0].warnings) warned = warned || w.find("narrower than its diameter") != std::string::npos;
+    EXPECT_EQ(warned, radius > 0.5) << "radius " << radius;
+  }
 }
 
 }  // namespace

@@ -3112,7 +3112,8 @@ fine model's:
 Two findings. (i) With bricks smaller than the pile the spring is 8-9 % high in the moment for one pile
 (on 1 m bricks: 0.2-6 %), and the rigid tie is about as good (5 % high to 9 % low): the method is for
 bricks larger than the pile (its premise: the coarse bricks cannot resolve the pile), so the setup
-should say so (a warning when the bricks are smaller than the diameter: to do). (ii) The group adds
+should say so (done: a warning when the bricks around a pile are narrower than its diameter,
+`PileRun.APileWiderThanItsBricksIsWarned`). (ii) The group adds
 5-8 % on both brick sizes, so it is not the coarse soil between the piles: each pile's table measured
 with the other pile absent misses part of their near-field interaction under shaking (statically the
 same pair was within 1.4 % at a third of the load). The neighbour factor's setup with yielding soil took

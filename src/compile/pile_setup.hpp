@@ -49,7 +49,8 @@ namespace femorax::compile {
 // axis). Warnings (PileOfInterface::warnings): piles of different interfaces closer than 6 diameters
 // (they do not see each other's yielding), and a node spacing outside the node-spacing study's rule
 // (docs/design.md: longer than a quarter of the pile's active length D (E_pile / E_soil)^(2/7), elastic
-// sections only, or than 1.5 times the soil bricks' size along the pile). Refused: a
+// sections only, or than 1.5 times the soil bricks' size along the pile), and soil bricks narrower than
+// the pile's diameter (the method is for bricks larger than the pile). Refused: a
 // PressureDependMultiYield brick in a patch, bricks of both element types in one patch, a pile with more
 // nodes than the size class (io::kPileSpringNodes).
 struct PileSetupOptions {

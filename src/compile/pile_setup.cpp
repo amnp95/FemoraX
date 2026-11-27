@@ -493,6 +493,23 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
         Es += E[i] / static_cast<double>(patch.size());
       }
       const double D = 2.0 * face.radius;
+      // The bricks the pile stands in, across it: the method is for bricks larger than the pile.
+      double across = 1e300;
+      for (const auto b : seed) {
+        for (int d = 1; d <= 2; ++d) {
+          double lo = 1e300, hi = -1e300;
+          for (const auto& c : geo[static_cast<std::size_t>(b)]) {
+            const double t = c[0] * e[d][0] + c[1] * e[d][1] + c[2] * e[d][2];
+            lo = std::min(lo, t);
+            hi = std::max(hi, t);
+          }
+          across = std::min(across, hi - lo);
+        }
+      }
+      if (across < D)
+        pile.warnings.push_back(name + ": the soil bricks around it (" + std::to_string(across) + " across) are narrower than its diameter " +
+                                std::to_string(D) + "; the spring is for bricks larger than the pile (under shaking 8-9 % high in the moments on "
+                                "bricks of 0.8 D, where the rigid tie of embedded nodes is about as good; docs/design.md)");
       std::string why;
       if (delta > 1.5 * h) why = "longer than 1.5 times the soil bricks' size along the pile (" + std::to_string(h) + ")";
       // The active length, for a pile of an elastic section.
