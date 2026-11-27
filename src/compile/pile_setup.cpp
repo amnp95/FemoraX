@@ -853,6 +853,85 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
         const BrickSearch& search = *ib.search;
         std::map<std::pair<std::int32_t, double>, PileSoftening> curve_of;  // by material tag (and depth's stress for sand)
         const auto nd = static_cast<std::size_t>(6 * n);
+        // The plan size of brick b perpendicular to the pile (the slices' brick size).
+        const auto plan_size = [&](std::int32_t b) {
+          double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+          for (const auto& c : geo[static_cast<std::size_t>(b)])
+            for (std::size_t q = 0; q < 3; ++q) {
+              lo[q] = std::min(lo[q], c[q]);
+              hi[q] = std::max(hi[q], c[q]);
+            }
+          double sz = 0.0;
+          for (int d = 1; d <= 2; ++d) {
+            double ext = 0.0;
+            for (std::size_t q = 0; q < 3; ++q) ext += std::abs(params.e[d][q]) * (hi[q] - lo[q]);
+            sz += 0.5 * ext;
+          }
+          return sz;
+        };
+        // The vertical effective stress at pile node a in PressureDependMultiYield brick b (at least a
+        // quarter of its tributary length below the ground), from the brick's own vertical body force;
+        // 0 when the brick has none.
+        const auto sand_sigma_v = [&](std::size_t a, std::int32_t b) {
+          const auto& og = model.elements[ib.origin[static_cast<std::size_t>(b)].first];
+          const double gamma = -og.body_force[2];
+          double trib_a = 0.0;
+          for (const std::size_t s2 : {a > 0 ? a - 1 : n, a})
+            if (s2 + 1 < n) trib_a += 0.5 * std::abs(pile.x[s2 + 1][2] - pile.x[s2][2]);
+          return gamma > 0.0 ? gamma * std::max(ib.ztop - pile.x[a][2], 0.25 * trib_a) : 0.0;
+        };
+        if (options.pressure_dependent_elastic) {
+          // Sand: one slice a depth, each a slow nonlinear slab solve; every distinct one first, in threads
+          // (each slice is solved alone, so the curves do not depend on the threads).
+          struct SliceJob {
+            std::pair<std::int32_t, double> key;
+            SliceSoil soil;
+            double sz = 0.0;
+          };
+          std::vector<SliceJob> slices;
+          for (std::size_t a = 0; a < n; ++a) {
+            Point3 xi{};
+            std::array<double, 8> N{};
+            const std::int32_t b = search.locate(pile.x[a], xi, N);
+            if (b < 0 || tie_node[a]) continue;
+            const io::NDMaterial& mt = *mat_all[static_cast<std::size_t>(b)];
+            if (!std::get_if<io::PressureDependMultiYieldData>(&mt.data)) continue;
+            const double sigma_v = sand_sigma_v(a, b);
+            if (!(sigma_v > 0.0)) continue;
+            const std::pair<std::int32_t, double> skey{mt.tag, std::round(sigma_v * 1e6) / 1e6};
+            bool seen = curve_of.count(skey) > 0;
+            for (const auto& j : slices) seen = seen || j.key == skey;
+            if (seen) continue;
+            SliceJob j;
+            j.key = skey;
+            j.soil.sand = &mt;
+            j.soil.sigma_v = sigma_v;
+            j.sz = plan_size(b);
+            slices.push_back(j);
+          }
+          unsigned nt = options.threads > 0 ? static_cast<unsigned>(options.threads) : std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+          nt = std::max(1u, std::min<unsigned>(nt, static_cast<unsigned>(slices.size())));
+          std::vector<PileSoftening> curves(slices.size());
+          std::vector<std::exception_ptr> errors(slices.size());
+          std::atomic<std::size_t> next{0};
+          const auto worker = [&]() {
+            for (std::size_t j = next++; j < slices.size(); j = next++) {
+              try {
+                curves[j] = softening_of(slices[j].soil, face.radius, slices[j].sz, element);
+              } catch (...) {
+                errors[j] = std::current_exception();
+              }
+            }
+          };
+          std::vector<std::thread> pool;
+          for (unsigned t = 1; t < nt; ++t) pool.emplace_back(worker);
+          if (!slices.empty()) worker();
+          for (auto& th : pool) th.join();
+          for (std::size_t j = 0; j < slices.size(); ++j) {
+            if (errors[j]) std::rethrow_exception(errors[j]);
+            curve_of.emplace(slices[j].key, std::move(curves[j]));
+          }
+        }
         for (std::size_t a = 0; a < n; ++a) {
           Point3 xi{};
           std::array<double, 8> N{};
@@ -865,15 +944,8 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
           if (!pi && !pd) continue;  // elastic soil: the spring alone
           double sigma_v = 0.0, sand_scale = 0.0;  // sand: the node's vertical effective stress; the chain's force scale
           if (pd) {
-            // The vertical stress at the node's depth (at least a quarter of its tributary length below
-            // the ground), from the brick's own vertical body force.
-            const auto& og = model.elements[ib.origin[static_cast<std::size_t>(b)].first];
-            const double gamma = -og.body_force[2];
-            double trib_a = 0.0;
-            for (const std::size_t s2 : {a > 0 ? a - 1 : n, a})
-              if (s2 + 1 < n) trib_a += 0.5 * std::abs(pile.x[s2 + 1][2] - pile.x[s2][2]);
-            sigma_v = gamma * std::max(ib.ztop - pile.x[a][2], 0.25 * trib_a);
-            if (!(gamma > 0.0)) {
+            sigma_v = sand_sigma_v(a, b);
+            if (!(sigma_v > 0.0)) {
               pile.warnings.push_back(name + ": pile node " + std::to_string(a) + " stands in PressureDependMultiYield bricks without a vertical body force: no slider (the elastic spring alone)");
               continue;
             }
@@ -885,19 +957,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
           const std::pair<std::int32_t, double> ckey{mt.tag, pd ? std::round(sigma_v * 1e6) / 1e6 : 0.0};
           auto it = curve_of.find(ckey);
           if (it == curve_of.end()) {
-            // The plan size of the brick holding the node, perpendicular to the pile.
-            double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
-            for (const auto& c : geo[static_cast<std::size_t>(b)])
-              for (std::size_t q = 0; q < 3; ++q) {
-                lo[q] = std::min(lo[q], c[q]);
-                hi[q] = std::max(hi[q], c[q]);
-              }
-            double sz = 0.0;
-            for (int d = 1; d <= 2; ++d) {
-              double ext = 0.0;
-              for (std::size_t q = 0; q < 3; ++q) ext += std::abs(params.e[d][q]) * (hi[q] - lo[q]);
-              sz += 0.5 * ext;
-            }
+            const double sz = plan_size(b);  // the plan size of the brick holding the node
             if (pi) {
               it = curve_of.emplace(ckey, softening_of(pimy_input(*pi), face.radius, sz, element)).first;
             } else {
