@@ -62,6 +62,8 @@ int node_count(ElementType t) {
   return 0;
 }
 
+int node_count(const ElementGroup& g) { return g.type == ElementType::PileSpring ? 2 * g.pile_class : node_count(g.type); }
+
 const char* to_string(Integrator i) {
   switch (i) {
     case Integrator::ExplicitDifference: return "ExplicitDifference";
@@ -873,7 +875,7 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
           eg.beam.tolerance = *tol;
         }
       }
-      const int nn = node_count(eg.type);
+      const int nn = node_count(eg);
       auto tags = g.dataset_int("tags");
       auto conn = g.dataset_int("connectivity", nn);
       if (conn.rows() != tags.rows()) invalid(g.path() + ": tags and connectivity must have the same number of rows");
@@ -897,7 +899,7 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
       }
       eg.lumped = true;
     }
-    const int nn = node_count(eg.type);
+    const int nn = node_count(eg);
     auto tags = g.dataset_int("tags");
     auto conn = g.dataset_int("connectivity", nn);
     if (conn.rows() != tags.rows()) {
@@ -1607,7 +1609,7 @@ void validate(Model& m) {
       invalid(where + (beam ? ": section " : ": material ") + std::to_string(g.material) + " does not exist");
     }
     const int need_ndf = g.type == ElementType::TrussSection ? g.truss.node_ndf : beam ? 6 : 3;
-    const int nn = node_count(g.type);
+    const int nn = node_count(g);
     for (std::size_t e = 0; e < g.size(); ++e) {
       const auto tag = g.tags[e];
       if (tag <= 0) invalid(where + "/tags: element tag " + std::to_string(tag) + " is not positive");

@@ -19,6 +19,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include "compile/batches.hpp"
 #include "compile/pile_interface.hpp"
 #include "compile/pile_setup.hpp"
 #include "compile/pile_table.hpp"
@@ -38,7 +39,8 @@ constexpr double R = 0.3, Esoil = 30.0e3, nusoil = 0.3, Ep = 30.0e6;
 
 int sid(int i, int j, int k) { return 1 + (i * (ny + 1) + j) * (nz + 1) + k; }
 
-Model pile_model() {
+// above: segments of 0.5 m standing out of the ground over the 3 m in it (then segments is 6).
+Model pile_model(int segments = 6, int above = 0) {
   Model m;
   for (int i = 0; i <= nx; ++i)
     for (int j = 0; j <= ny; ++j)
@@ -69,10 +71,11 @@ Model pile_model() {
                                                            sid(i + 1, j, k + 1), sid(i + 1, j + 1, k + 1), sid(i, j + 1, k + 1)});
       }
   m.elements.push_back(soil);
-  for (int a = 0; a <= 6; ++a) {  // from the ground surface down to z = 2, a free tip
+  if (above > 0) segments = 6 + above;
+  for (int a = 0; a <= segments; ++a) {  // from the ground surface (or above it) down to z = 2, a free tip
     m.nodes.tags.push_back(1000 + a);
     m.nodes.ndf.push_back(6);
-    m.nodes.coords.insert(m.nodes.coords.end(), {1.45, 1.55, 5.0 - 0.5 * a});
+    m.nodes.coords.insert(m.nodes.coords.end(), {1.45, 1.55, above > 0 ? 5.0 + 0.5 * above - 0.5 * a : 5.0 - 3.0 * a / segments});
   }
   femorax::io::ElementGroup beam;
   beam.id = "pile";
@@ -82,7 +85,7 @@ Model pile_model() {
   beam.beam.points = 3;
   femorax::io::PileInterface face;
   face.radius = R;
-  for (int s = 0; s < 6; ++s) {
+  for (int s = 0; s < segments; ++s) {
     beam.tags.push_back(500 + s);
     beam.connectivity.insert(beam.connectivity.end(), {1000 + s, 1001 + s});
     face.elements.push_back(500 + s);
@@ -123,8 +126,30 @@ Eigen::MatrixXd beam_stiffness(const std::vector<Point3>& pile) {
   return K;
 }
 
+// The spring's elastic table K_b as the setup made it, from the group's bytes (size class NN).
+template <int NN>
+Eigen::MatrixXd table_of(const femorax::io::ElementGroup& g, int expect_nodes) {
+  using S = femorax::PileSpring<NN>;
+  typename S::Params sp;
+  EXPECT_EQ(g.pile_class, NN);
+  EXPECT_EQ(g.element_params.size(), sizeof(sp));
+  std::memcpy(&sp, g.element_params.data(), sizeof(sp));
+  EXPECT_EQ(sp.n, expect_nodes);
+  const auto n = static_cast<Eigen::Index>(6 * expect_nodes);
+  Eigen::MatrixXd Kt(n, n);
+  std::vector<double> d(static_cast<std::size_t>(n)), w(static_cast<std::size_t>(S::NDOF)), col(static_cast<std::size_t>(n));
+  for (Eigen::Index j = 0; j < n; ++j) {
+    std::fill(d.begin(), d.end(), 0.0);
+    d[static_cast<std::size_t>(j)] = 1.0;
+    S::apply_table(sp, d.data(), w.data(), col.data());
+    for (Eigen::Index i = 0; i < n; ++i) Kt(i, j) = col[static_cast<std::size_t>(i)];
+  }
+  return Kt;
+}
+
 TEST(PileRun, AStaticPushOnThePilesHeadGivesTheHostsAnswer) {
-  Model m = pile_model();
+  for (const int segments : {6}) {
+  Model m = pile_model(segments);
   const Model plain = m;  // before the setup: for the host's coarse flexibility
   const auto piles = femorax::compile::add_pile_springs(m);
   ASSERT_EQ(piles.size(), 1u);
@@ -133,18 +158,8 @@ TEST(PileRun, AStaticPushOnThePilesHeadGivesTheHostsAnswer) {
   // The spring's table as the setup made it.
   const auto& g = m.elements.back();
   ASSERT_EQ(g.type, femorax::io::ElementType::PileSpring);
-  Spring::Params sp;
-  ASSERT_EQ(g.element_params.size(), sizeof(sp));
-  std::memcpy(&sp, g.element_params.data(), sizeof(sp));
-  ASSERT_EQ(sp.n, 7);
-  Eigen::MatrixXd Kt(n, n);
-  std::vector<double> d(static_cast<std::size_t>(n)), w(static_cast<std::size_t>(Spring::NDOF)), col(static_cast<std::size_t>(n));
-  for (Eigen::Index j = 0; j < n; ++j) {
-    std::fill(d.begin(), d.end(), 0.0);
-    d[static_cast<std::size_t>(j)] = 1.0;
-    Spring::apply_table(sp, d.data(), w.data(), col.data());
-    for (Eigen::Index i = 0; i < n; ++i) Kt(i, j) = col[static_cast<std::size_t>(i)];
-  }
+  const int nn = segments + 1;
+  const Eigen::MatrixXd Kt = nn <= 16 ? table_of<16>(g, nn) : table_of<32>(g, nn);
   // The model's bricks' flexibility on the shadows (every brick, the fixed nodes held).
   std::vector<std::array<double, 3>> x;
   for (std::size_t i = 0; i < plain.nodes.tags.size(); ++i) x.push_back({plain.nodes.coords[3 * i], plain.nodes.coords[3 * i + 1], plain.nodes.coords[3 * i + 2]});
@@ -223,10 +238,11 @@ TEST(PileRun, AStaticPushOnThePilesHeadGivesTheHostsAnswer) {
     if (!r.empty()) row = r;
   }
   ASSERT_EQ(row.size(), 7u);
-  std::printf("[pile run] head sideways: run %.6e, host %.6e (%.3e); rotation run %.6e host %.6e\n", row[1], host(0),
+  std::printf("[pile run] %d segments: head sideways: run %.6e, host %.6e (%.3e); rotation run %.6e host %.6e\n", segments, row[1], host(0),
               std::abs(row[1] - host(0)) / std::abs(host(0)), row[5], host(4));
   EXPECT_NEAR(row[1], host(0), 1e-8 * std::abs(host(0)));
   EXPECT_NEAR(row[5], host(4), 1e-8 * std::abs(host(4)) + 1e-14);
+  }
 }
 
 // An explicit run: the same model with masses (the soil's density, the pile's 2.5 t/m3), strong
@@ -511,6 +527,33 @@ TEST(PileRun, NewmarkFollowsCentralDifference) {
     std::printf("[pile run] %s clay: Newmark against CentralDifference over 0.1 s: %.2e of the peak head displacement %.4f mm\n",
                 yielding ? "yielding" : "elastic", diff / peak, 1e3 * peak);
     EXPECT_LT(diff / peak, 3e-2);  // halving both steps: 1.97e-2 -> 7.95e-3 over 0.2 s (elastic)
+  }
+}
+
+// The size classes: a pile of 0.5 m segments standing 7 m (21 nodes) or 15 m (37 nodes) out of the
+// ground over its 3 m in it takes the class 32 or 64: its group holds the class, its connectivity twice
+// the class's nodes, its parameters the setup's table (positive definite), and the compile step builds
+// its batch. (Piles of short segments cost the setup a lot: a 3 m pile of 20 segments, small bricks of
+// 0.15 m along it, took more than 15 minutes; docs/handoff.md.)
+TEST(PileRun, LongerPilesTakeTheLargerSizeClasses) {
+  for (const int above : {14, 30}) {
+    Model m = pile_model(6, above);
+    femorax::compile::add_pile_springs(m);
+    const auto& g = m.elements.back();
+    ASSERT_EQ(g.type, femorax::io::ElementType::PileSpring);
+    const int nn = 7 + above, cls = above == 14 ? 32 : 64;
+    EXPECT_EQ(g.pile_class, cls);
+    EXPECT_EQ(g.connectivity.size(), static_cast<std::size_t>(2 * cls));
+    EXPECT_EQ(femorax::io::node_count(g), 2 * cls);
+    const Eigen::MatrixXd Kt = cls == 32 ? table_of<32>(g, nn) : table_of<64>(g, nn);
+    EXPECT_LT((Kt - Kt.transpose()).norm(), 1e-9 * Kt.norm());
+    // The nodes above the ground have no spring; the 7 in the ground do.
+    EXPECT_EQ(Kt.topRows(6 * above).norm(), 0.0);
+    EXPECT_GT(Kt.bottomRightCorner(42, 42).ldlt().vectorD().minCoeff(), 0.0);
+    const auto c = femorax::compile::compile_model(m, femorax::compile::CompileOptions{});
+    std::size_t springs = 0;
+    for (const auto& b : c.batches) springs += b.nnode == 2 * cls ? static_cast<std::size_t>(b.count) : 0u;
+    EXPECT_EQ(springs, 1u);
   }
 }
 

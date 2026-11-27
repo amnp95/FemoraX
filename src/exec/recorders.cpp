@@ -48,7 +48,7 @@ io::VtkhdfMesh build_mesh(const io::Model& m, const std::vector<std::int32_t>& o
   };
   std::map<std::int32_t, Ele> all;
   for (const auto& g : m.elements) {
-    const int nn = io::node_count(g.type);
+    const int nn = io::node_count(g);
     // OpenSees' vtktypes: VTK_LINE for the beams and the truss, VTK_HEXAHEDRON for the bricks.
     const std::uint8_t vtk = io::uses_section(g.type) ? io::kVtkLine : io::kVtkHexahedron;
     for (std::size_t e = 0; e < g.tags.size(); ++e) all[g.tags[e]] = {g.connectivity.data() + e * nn, nn, vtk};

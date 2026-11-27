@@ -471,9 +471,11 @@ struct TrussSection3dEntry {
 
 // The pile-soil spring (docs/design.md, "Embedded piles", step 8): one element a pile, made by the
 // compile step's setup; its parameters are the group's bytes (the setup's PileSpring Params).
+template <int NN>
 struct PileSpringEntry {
   template <class Mat>
-  using Element = PileSpringElement<io::kPileSpringNodes>;
+  using Element = PileSpringElement<NN>;
+  static bool accepts(const io::ElementGroup& g) { return g.pile_class == NN; }
   static constexpr io::ElementType type = io::ElementType::PileSpring;
   static constexpr MaterialKind kind = MaterialKind::None;
   static constexpr const char* name = "pileSpring";
@@ -489,7 +491,8 @@ struct PileSpringEntry {
 
 using Elements = TypeList<StdBrickEntry, SSPbrickEntry, DispBeam3dEntry<2>, DispBeam3dEntry<3>, DispBeam3dEntry<4>,
                           DispBeam3dEntry<5>, ForceBeam3dEntry<3>, ForceBeam3dEntry<4>, ForceBeam3dEntry<5>,
-                          ForceBeam3dEntry<6>, ForceBeam3dEntry<7>, TrussSection3dEntry<3>, TrussSection3dEntry<6>, PileSpringEntry>;
+                          ForceBeam3dEntry<6>, ForceBeam3dEntry<7>, TrussSection3dEntry<3>, TrussSection3dEntry<6>, PileSpringEntry<16>,
+                          PileSpringEntry<32>, PileSpringEntry<64>>;
 
 // Whether an element entry is paired with a material entry at all (an entry may narrow its
 // materials with `takes`; every other pair of matching kinds is formed).

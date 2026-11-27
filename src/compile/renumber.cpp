@@ -32,7 +32,7 @@ Graph node_graph(const io::Model& m) {
   const auto idx = index_of_tag(m);
   std::vector<std::vector<Index>> nbr(static_cast<std::size_t>(N));
   for (const auto& g : m.elements) {
-    const int nn = io::node_count(g.type);
+    const int nn = io::node_count(g);
     for (std::size_t e = 0; e < g.size(); ++e)
       for (int a = 0; a < nn; ++a)
         for (int b = 0; b < nn; ++b)
@@ -165,7 +165,7 @@ Ordering compute_ordering(const io::Model& m, Renumbering mode) {
   const auto idx = index_of_tag(m);
   std::vector<Index> key;
   for (const auto& g : m.elements) {
-    const int nn = io::node_count(g.type);
+    const int nn = io::node_count(g);
     for (std::size_t e = 0; e < g.size(); ++e) {
       Index k = INT32_MAX;
       for (int a = 0; a < nn; ++a) k = std::min(k, o.node_rank[idx.at(g.connectivity[e * nn + a])]);
@@ -186,7 +186,7 @@ std::int32_t node_bandwidth(const io::Model& m, const std::vector<std::int32_t>&
   const auto idx = index_of_tag(m);
   std::int32_t bw = 0;
   for (const auto& g : m.elements) {
-    const int nn = io::node_count(g.type);
+    const int nn = io::node_count(g);
     for (std::size_t e = 0; e < g.size(); ++e)
       for (int a = 0; a < nn; ++a)
         for (int b = 0; b < nn; ++b) {

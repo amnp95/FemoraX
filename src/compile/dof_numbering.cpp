@@ -414,7 +414,7 @@ DofNumbering number_dofs(const io::Model& model, const std::vector<std::int32_t>
         if (grp.type != io::ElementType::StdBrick && grp.type != io::ElementType::SSPbrick)
           throw io::UnsupportedComponent("unsupported component: " + what + ": the host must be an 8-node brick "
                                          "(stdBrick, SSPbrick) so far");
-        const int nn = io::node_count(grp.type);
+        const int nn = io::node_count(grp);
         std::int32_t host[8];
         double xe[8][3];
         for (int a = 0; a < nn; ++a) {

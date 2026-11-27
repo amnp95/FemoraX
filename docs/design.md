@@ -2933,6 +2933,16 @@ largest moment and its depth). Then the rule in the setup: a warning naming the 
 is outside it. Also to test in step 10: a pile that yields itself (a fiber section in a force beam)
 against a fine model; so far every comparison had an elastic pile.
 
+The size classes 32 and 64 (2026-11-27): `ElementGroup::pile_class` and `io::node_count(group)` (a
+pile spring's nodes are twice its class), `PileSpringEntry<16>`, `<32>`, `<64>` (picked by the group's
+class, `accepts`), the setup's choice of the smallest class that holds the pile (more than 64 nodes
+refused); `PileSpring::used(p)` bounds the used nodes by the class (gcc's array-bounds warnings);
+the tests' reference assembly keeps its element buffers on the heap (the class 64's 768 DOFs
+overflowed the thread-local storage the aarch64 linker allows). Test
+(`PileRun.LongerPilesTakeTheLargerSizeClasses`, piles of 0.5 m segments standing out of the ground:
+21 and 37 nodes): the group's class, connectivity and table, and the compile step's batch. A run
+through the solver of a class 32 or 64 pile: not yet.
+
 The node-spacing study, elastic part (2026-11-27, `PileTable.DISABLED_TheNodeSpacingStudy`, release
 build, 25 minutes; log `/work/08189/amnp95/femorax_logs/pile_spacing2_20261127.log`). A 0.6 m pile 12 D
 long in a 7.2 x 7.2 x 9.6 m box of elastic soil, a sideways head force; the method as the setup builds

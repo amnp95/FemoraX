@@ -51,13 +51,16 @@ struct PileSpring {
     Chain::Params chain[NS];  // slider 2 a + d: node a, lateral axis e[d + 1]
   };
 
+  // The pile nodes used, within the size class (a bound the compilers can see).
+  FEMORAX_HD static int used(const Params& p) { return p.n < 0 ? 0 : p.n > NN ? NN : p.n; }
+
   FEMORAX_HD static int first_column(int i) {
     const int a = i / 6 - kPileBand;
     return a > 0 ? 6 * a : 0;
   }
   // w = L^T v, then y = L w: y = K_b v (v, w, y of 6 n values; w is work memory).
   FEMORAX_HD static void apply_table(const Params& p, const double* v, double* w, double* y) {
-    const int nd = 6 * p.n;
+    const int nd = 6 * used(p);
     for (int j = 0; j < nd; ++j) w[j] = 0.0;
     for (int i = 0; i < nd; ++i) {
       const int j0 = first_column(i);
@@ -72,7 +75,7 @@ struct PileSpring {
   }
   // S = E^T K_b E from L and the frame (once, on the host, after L and e are set).
   FEMORAX_HD static void setup(Params& p) {
-    const int nd = 6 * p.n, ns = 2 * p.n;
+    const int nd = 6 * used(p), ns = 2 * used(p);
     for (int k = 0; k < NS * (2 * SB + 1); ++k) p.S[k] = 0.0;
     double v[NDOF], w[NDOF], y[NDOF];
     for (int q = 0; q < ns; ++q) {
@@ -90,7 +93,7 @@ struct PileSpring {
   // The forces on the pile nodes (6 n values; the shadows take the opposite) from the gap.
   FEMORAX_HD static void compute(const Params& p, Strided<const double> committed, Strided<double> trial, const double* gap,
                                  double* lambda) {
-    const int nd = 6 * p.n, ns = 2 * p.n, W = 2 * SB + 1;
+    const int nd = 6 * used(p), ns = 2 * used(p), W = 2 * SB + 1;
     double base[NDOF], w[NDOF];
     apply_table(p, gap, w, base);
     for (int k = 0; k < NSTATE; ++k) trial[k] = committed[k];
@@ -165,7 +168,7 @@ struct PileSpring {
   // committed state). Symmetric positive semi-definite (K_b^-1 + E C E^T, inverted).
   FEMORAX_HD static void tangent_apply(const Params& p, Strided<const double> committed, const double* lambda, const double* dgap,
                                        double* dlambda) {
-    const int nd = 6 * p.n, ns = 2 * p.n, W = 2 * SB + 1;
+    const int nd = 6 * used(p), ns = 2 * used(p), W = 2 * SB + 1;
     double base[NDOF], w[NDOF];
     apply_table(p, dgap, w, base);
     if (!p.sliders) {

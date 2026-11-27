@@ -1621,16 +1621,8 @@ no idea tested yet). No plan for the element is approved yet.
   * Committed: the node-spacing study, elastic part (docs/design.md, "The node-spacing study"): a
     spacing of 2 h or more is refused by the setup, the active length sets the spacing (Delta <= L_a / 4),
     bricks of 4 D cost 3-5 % in the head. Not yet: the yielding part, the warning in the setup.
-  * NOT committed (no time left for the full check): the size classes 32 and 64 (piles of 17 to 64
-    nodes), as a patch: /work/08189/amnp95/femorax_logs/pile_size_classes_20261127.patch
-    (`git apply` it). Contents: io::node_count(group) and ElementGroup::pile_class,
-    PileSpringEntry<16/32/64>, the setup's class choice, PileSpring::used(p) (gcc's bounds warning), the
-    reference assembly's buffers on the heap (the class 64's 768 DOFs overflowed the thread-local
-    storage: R_AARCH64_TLSLE relocation truncated), PileRun.LongerPilesTakeTheLargerSizeClasses (piles
-    partly above the ground: 21 and 37 nodes; class, connectivity, table, compile step). Release build
-    with -Werror, the 51 Pile / LinearConstraints / MaterialState tests pass in 29 s. Earlier it looked
-    slow: my edit had made node_count(group) call itself (fixed in the patch). NEXT: apply, run
-    scripts/check.sh (registry and io changed), commit.
+  * The size classes 32 and 64: committed on 2026-11-27 after the full check (debug 383, release 386,
+    ubsan 380); the patch in the logs is no longer needed.
   * The "15 minutes for a 3 m pile of 20 segments" was most likely the same self-calling node_count
     (it ran with that edit): time it again after applying the patch. Small bricks longer than a segment
     do break the tie (no small node in a segment): that part is real.

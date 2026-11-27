@@ -88,7 +88,13 @@ void assemble_batch(const compile::Compiled& c, const compile::Batch& b, const s
     }
     const PointArray<double> tr{trial.data(), 1, Mat::NSTATE};
     const PointArray<const double> co{committed.data(), 1, Mat::NSTATE};
-    static thread_local double Kt[NDOF][NDOF], K0[NDOF][NDOF], Kc[NDOF][NDOF], Me[NDOF * NDOF];
+    // On the heap: large elements (a pile spring of 64 nodes has 768 DOFs) would overflow the thread-local
+    // storage the linker allows.
+    static thread_local std::vector<double> store(4 * static_cast<std::size_t>(NDOF) * NDOF);
+    auto Kt = reinterpret_cast<double (*)[NDOF]>(store.data());
+    auto K0 = reinterpret_cast<double (*)[NDOF]>(store.data() + static_cast<std::size_t>(NDOF) * NDOF);
+    auto Kc = reinterpret_cast<double (*)[NDOF]>(store.data() + 2 * static_cast<std::size_t>(NDOF) * NDOF);
+    double* Me = store.data() + 3 * static_cast<std::size_t>(NDOF) * NDOF;
     double fe[NDOF];
     Elem::template compute<true>(p, Rayleigh{}, xe, ue, ve, co, tr, fe, Kt);
     if constexpr (!PointwiseElement<Elem>) {

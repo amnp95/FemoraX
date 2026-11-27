@@ -67,7 +67,7 @@ struct PileSpringElement {
   }
 
   FEMORAX_HD static void gap_of(const Params& p, const double* ue, double* gap) {
-    for (int i = 0; i < 6 * p.n; ++i) gap[i] = ue[i] - ue[HALF + i];
+    for (int i = 0; i < 6 * Spring::used(p); ++i) gap[i] = ue[i] - ue[HALF + i];
   }
 
   // fe = [lambda; -lambda]. WantK: the tangent [Kt, -Kt; -Kt, Kt] (tests and reference assemblies only:
@@ -79,7 +79,7 @@ struct PileSpringElement {
     gap_of(p, ue, gap);
     Spring::compute(p, committed.point(0), trial.point(0), gap, lambda);
     for (int i = 0; i < NDOF; ++i) fe[i] = 0.0;
-    for (int i = 0; i < 6 * p.n; ++i) {
+    for (int i = 0; i < 6 * Spring::used(p); ++i) {
       fe[i] = lambda[i];
       fe[HALF + i] = -lambda[i];
     }
@@ -87,11 +87,11 @@ struct PileSpringElement {
       for (int i = 0; i < NDOF; ++i)
         for (int j = 0; j < NDOF; ++j) Ke[i][j] = 0.0;
       double d[HALF] = {}, col[HALF] = {};
-      for (int j = 0; j < 6 * p.n; ++j) {
-        for (int i = 0; i < 6 * p.n; ++i) d[i] = 0.0;
+      for (int j = 0; j < 6 * Spring::used(p); ++j) {
+        for (int i = 0; i < 6 * Spring::used(p); ++i) d[i] = 0.0;
         d[j] = 1.0;
         Spring::tangent_apply(p, committed.point(0), lambda, d, col);
-        for (int i = 0; i < 6 * p.n; ++i) {
+        for (int i = 0; i < 6 * Spring::used(p); ++i) {
           Ke[i][j] = Ke[HALF + i][HALF + j] = col[i];
           Ke[i][HALF + j] = Ke[HALF + i][j] = -col[i];
         }
@@ -105,7 +105,7 @@ struct PileSpringElement {
                                         const double* ue, const double* x, PointArray<const double> committed,
                                         PointArray<double> trial, bool diagonal, double* y) {
     for (int a = 0; a < NDOF; ++a) y[a] = 0.0;
-    const int nd = 6 * p.n;
+    const int nd = 6 * Spring::used(p);
     double gap[HALF] = {}, lambda[HALF] = {}, d[HALF] = {}, out[HALF] = {}, work[HALF] = {};
     if (!k.initial) {
       gap_of(p, ue, gap);
@@ -147,7 +147,7 @@ struct PileSpringElement {
   FEMORAX_HD static double max_omega_sq(const Params& p, const double (*)[NDM], PointArray<const double>,
                                         const double* extra_mass = nullptr) {
     if (!extra_mass) return 0.0;
-    const int nd = 6 * p.n;
+    const int nd = 6 * Spring::used(p);
     double d[HALF] = {}, col[HALF] = {}, work[HALF] = {}, rows[HALF] = {};
     for (int i = 0; i < nd; ++i) rows[i] = 0.0;
     for (int j = 0; j < nd; ++j) {

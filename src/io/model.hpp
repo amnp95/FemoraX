@@ -148,7 +148,8 @@ bool has_material_stage(const NDMaterial& m);
 // ---------------------------------------------------------------------------
 enum class ElementType { StdBrick, SSPbrick, DispBeamColumn, ForceBeamColumn, TrussSection, PileSpring };
 // The pile-soil spring (docs/design.md, "Embedded piles"): made by the compile step's setup, in memory only.
-inline constexpr int kPileSpringNodes = 16;  // pile nodes of the spring element's size class
+inline constexpr int kPileSpringNodes = 16;     // pile nodes of the spring element's smallest size class
+inline constexpr int kPileSpringMaxNodes = 64;  // and of its largest (classes 16, 32, 64)
 // The beam-column elements (two 6-DOF nodes, a section and a transformation).
 inline bool is_beam(ElementType t) { return t == ElementType::DispBeamColumn || t == ElementType::ForceBeamColumn; }
 // The elements whose "material" is a section (the sections' tag space).
@@ -156,6 +157,9 @@ inline bool uses_section(ElementType t) { return is_beam(t) || t == ElementType:
 
 const char* to_string(ElementType t);
 int node_count(ElementType t);
+struct ElementGroup;
+// The nodes of each element of a group: node_count(type), or a pile spring's class.
+int node_count(const ElementGroup& g);
 
 struct ElementGroup {
   std::string id;                       // group name in /elements
@@ -190,8 +194,11 @@ struct ElementGroup {
     bool do_rayleigh = false;
     int node_ndf = 6;
   } truss;
+  // A pile spring's size class (pile nodes; the element has twice as many nodes: the pile's, then
+  // their shadows). Set by the compile step's setup.
+  int pile_class = kPileSpringNodes;
   std::vector<std::int32_t> tags;       // [M]
-  std::vector<std::int32_t> connectivity;  // [M * node_count(type)], node tags
+  std::vector<std::int32_t> connectivity;  // [M * node_count(group)], node tags
   Metadata meta;
   std::size_t size() const { return tags.size(); }
 };

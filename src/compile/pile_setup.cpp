@@ -213,7 +213,6 @@ PileSoftening softening_of(const PressureIndependMultiYieldInput& soil, double R
 std::vector<PileOfInterface> add_pile_springs(io::Model& model) {
   std::vector<PileOfInterface> piles = add_pile_shadows(model);
   if (piles.empty()) return piles;
-  using Elem = PileSpringElement<io::kPileSpringNodes>;
   // The model's nodes by index, and their tags.
   std::unordered_map<std::int32_t, std::int32_t> index_of;
   std::vector<std::array<double, 3>> x(model.nodes.tags.size());
@@ -241,9 +240,11 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model) {
     const io::PileInterface& face = model.pile_interfaces[pile.interface];
     const std::string name = "pile interface " + std::to_string(pile.interface) + ", the pile from node " + std::to_string(pile.nodes.front());
     const std::size_t n = pile.nodes.size();
-    if (n > static_cast<std::size_t>(io::kPileSpringNodes))
+    if (n > static_cast<std::size_t>(io::kPileSpringMaxNodes))
       throw io::UnsupportedComponent("unsupported component: " + name + " has " + std::to_string(n) + " nodes, more than the " +
-                                     std::to_string(io::kPileSpringNodes) + " of the spring's size class so far");
+                                     std::to_string(io::kPileSpringMaxNodes) + " of the spring's largest size class");
+    // The smallest size class that holds the pile: 16, 32 or 64 nodes.
+    const int pile_class = n <= 16 ? 16 : n <= 32 ? 32 : 64;
     // The interface's bricks (as add_pile_shadows takes them), by node index, with their soil.
     std::vector<BrickNodes> bricks;
     std::vector<Brick8> geo;
@@ -334,82 +335,89 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model) {
     const auto coarse = pile_coarse_flexibility(x, bricks, patch, E, nu, held_mesh_nodes(r), pile_shadows(pile.x, face.radius, pts, bricks), n,
                                                 *types.begin() == io::ElementType::SSPbrick ? PileSoilElement::SSPbrick : PileSoilElement::StdBrick);
     const PileSpringTable table = pile_spring_table(fine, coarse, n, kPileBand);
-    Elem::Params params = pile_spring_params<Elem::Spring>(table, pile.x);
-    // The sliders, at the pile nodes in PressureIndependMultiYield soil (the brick that holds the node).
-    {
-      const double D = 2.0 * face.radius;
-      const PileSoilElement element = *types.begin() == io::ElementType::SSPbrick ? PileSoilElement::SSPbrick : PileSoilElement::StdBrick;
-      const BrickSearch search(geo);
-      std::map<std::int32_t, PileSoftening> curve_of;  // by material tag
-      const auto nd = static_cast<std::size_t>(6 * n);
-      for (std::size_t a = 0; a < n; ++a) {
-        Point3 xi{};
-        std::array<double, 8> N{};
-        const std::int32_t b = search.locate(pile.x[a], xi, N);
-        if (b < 0) continue;  // above the ground: no soil, no slider
-        const io::NDMaterial& mt = *mat_all[static_cast<std::size_t>(b)];
-        const auto* pi = std::get_if<io::PressureIndependMultiYieldData>(&mt.data);
-        if (!pi) continue;  // elastic soil: the spring alone
-        if (pi->frictionAng != 0.0 || pi->cohesi <= 0.0)
-          throw io::UnsupportedComponent("unsupported component: " + name + ": PressureIndependMultiYield " + std::to_string(mt.tag) +
-                                         " has a friction angle; the slider is fitted to a cohesive soil so far");
-        auto it = curve_of.find(mt.tag);
-        if (it == curve_of.end()) {
-          // The plan size of the brick holding the node, perpendicular to the pile.
-          double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
-          for (const auto& c : geo[static_cast<std::size_t>(b)])
-            for (std::size_t q = 0; q < 3; ++q) {
-              lo[q] = std::min(lo[q], c[q]);
-              hi[q] = std::max(hi[q], c[q]);
+    const auto build = [&]<int NN>() {
+      using Elem = PileSpringElement<NN>;
+      typename Elem::Params params = pile_spring_params<typename Elem::Spring>(table, pile.x);
+      // The sliders, at the pile nodes in PressureIndependMultiYield soil (the brick that holds the node).
+      {
+        const double D = 2.0 * face.radius;
+        const PileSoilElement element = *types.begin() == io::ElementType::SSPbrick ? PileSoilElement::SSPbrick : PileSoilElement::StdBrick;
+        const BrickSearch search(geo);
+        std::map<std::int32_t, PileSoftening> curve_of;  // by material tag
+        const auto nd = static_cast<std::size_t>(6 * n);
+        for (std::size_t a = 0; a < n; ++a) {
+          Point3 xi{};
+          std::array<double, 8> N{};
+          const std::int32_t b = search.locate(pile.x[a], xi, N);
+          if (b < 0) continue;  // above the ground: no soil, no slider
+          const io::NDMaterial& mt = *mat_all[static_cast<std::size_t>(b)];
+          const auto* pi = std::get_if<io::PressureIndependMultiYieldData>(&mt.data);
+          if (!pi) continue;  // elastic soil: the spring alone
+          if (pi->frictionAng != 0.0 || pi->cohesi <= 0.0)
+            throw io::UnsupportedComponent("unsupported component: " + name + ": PressureIndependMultiYield " + std::to_string(mt.tag) +
+                                           " has a friction angle; the slider is fitted to a cohesive soil so far");
+          auto it = curve_of.find(mt.tag);
+          if (it == curve_of.end()) {
+            // The plan size of the brick holding the node, perpendicular to the pile.
+            double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+            for (const auto& c : geo[static_cast<std::size_t>(b)])
+              for (std::size_t q = 0; q < 3; ++q) {
+                lo[q] = std::min(lo[q], c[q]);
+                hi[q] = std::max(hi[q], c[q]);
+              }
+            double sz = 0.0;
+            for (int d = 1; d <= 2; ++d) {
+              double ext = 0.0;
+              for (std::size_t q = 0; q < 3; ++q) ext += std::abs(params.e[d][q]) * (hi[q] - lo[q]);
+              sz += 0.5 * ext;
             }
-          double sz = 0.0;
-          for (int d = 1; d <= 2; ++d) {
-            double ext = 0.0;
-            for (std::size_t q = 0; q < 3; ++q) ext += std::abs(params.e[d][q]) * (hi[q] - lo[q]);
-            sz += 0.5 * ext;
+            it = curve_of.emplace(mt.tag, softening_of(pimy_input(*pi), face.radius, sz, element)).first;
           }
-          it = curve_of.emplace(mt.tag, softening_of(pimy_input(*pi), face.radius, sz, element)).first;
-        }
-        double trib = 0.0;
-        for (const std::size_t s2 : {a > 0 ? a - 1 : n, a})
-          if (s2 + 1 < n) {
-            double len = 0.0;
-            for (std::size_t q = 0; q < 3; ++q) len += (pile.x[s2 + 1][q] - pile.x[s2][q]) * (pile.x[s2 + 1][q] - pile.x[s2][q]);
-            trib += 0.5 * std::sqrt(len);
+          double trib = 0.0;
+          for (const std::size_t s2 : {a > 0 ? a - 1 : n, a})
+            if (s2 + 1 < n) {
+              double len = 0.0;
+              for (std::size_t q = 0; q < 3; ++q) len += (pile.x[s2 + 1][q] - pile.x[s2][q]) * (pile.x[s2 + 1][q] - pile.x[s2][q]);
+              trib += 0.5 * std::sqrt(len);
+            }
+          for (int d = 0; d < 2; ++d) {
+            double F0 = 0.0;
+            for (std::size_t i = 0; i < 3; ++i)
+              for (std::size_t j = 0; j < 3; ++j)
+                F0 += params.e[d + 1][i] * params.e[d + 1][j] * (fine[(6 * a + i) * nd + 6 * a + j] - coarse[(6 * a + i) * nd + 6 * a + j]);
+            if (F0 > 0.0) pile_slider_chain(it->second, pi->cohesi * D, trib, F0, 1.0, params.chain[2 * a + static_cast<std::size_t>(d)]);
           }
-        for (int d = 0; d < 2; ++d) {
-          double F0 = 0.0;
-          for (std::size_t i = 0; i < 3; ++i)
-            for (std::size_t j = 0; j < 3; ++j)
-              F0 += params.e[d + 1][i] * params.e[d + 1][j] * (fine[(6 * a + i) * nd + 6 * a + j] - coarse[(6 * a + i) * nd + 6 * a + j]);
-          if (F0 > 0.0) pile_slider_chain(it->second, pi->cohesi * D, trib, F0, 1.0, params.chain[2 * a + static_cast<std::size_t>(d)]);
+          // The sliders act once this soil's material stage is plastic (set_material_stage).
+          const auto mi = static_cast<int>(&mt - model.materials.data());
+          int slot = -1;
+          for (int i = 0; i < Elem::Spring::NSOILS && slot < 0; ++i)
+            if (params.slider_material[i] == mi) slot = i;
+          for (int i = 0; i < Elem::Spring::NSOILS && slot < 0; ++i)
+            if (params.slider_material[i] < 0) slot = i;
+          if (slot < 0)
+            throw io::UnsupportedComponent("unsupported component: " + name + ": its sliders follow more than " +
+                                           std::to_string(Elem::Spring::NSOILS) + " soils");
+          params.slider_material[slot] = mi;
         }
-        // The sliders act once this soil's material stage is plastic (set_material_stage).
-        const auto mi = static_cast<int>(&mt - model.materials.data());
-        int slot = -1;
-        for (int i = 0; i < Elem::Spring::NSOILS && slot < 0; ++i)
-          if (params.slider_material[i] == mi) slot = i;
-        for (int i = 0; i < Elem::Spring::NSOILS && slot < 0; ++i)
-          if (params.slider_material[i] < 0) slot = i;
-        if (slot < 0)
-          throw io::UnsupportedComponent("unsupported component: " + name + ": its sliders follow more than " +
-                                         std::to_string(Elem::Spring::NSOILS) + " soils");
-        params.slider_material[slot] = mi;
       }
-    }
-    io::ElementGroup g;
-    g.id = "pile_spring_" + std::to_string(k);
-    g.type = io::ElementType::PileSpring;
-    g.material = none_tag;
-    g.tags = {next_element++};
-    for (int half = 0; half < 2; ++half)
-      for (std::size_t a = 0; a < static_cast<std::size_t>(io::kPileSpringNodes); ++a) {
-        const auto& list = half == 0 ? pile.nodes : pile.shadows;
-        g.connectivity.push_back(list[std::min(a, n - 1)]);
-      }
-    g.element_params.resize(sizeof(Elem::Params));
-    std::memcpy(g.element_params.data(), &params, sizeof(Elem::Params));
-    model.elements.push_back(std::move(g));
+      io::ElementGroup g;
+      g.id = "pile_spring_" + std::to_string(k);
+      g.type = io::ElementType::PileSpring;
+      g.pile_class = NN;
+      g.material = none_tag;
+      g.tags = {next_element++};
+      for (int half = 0; half < 2; ++half)
+        for (std::size_t a = 0; a < static_cast<std::size_t>(NN); ++a) {
+          const auto& list = half == 0 ? pile.nodes : pile.shadows;
+          g.connectivity.push_back(list[std::min(a, n - 1)]);
+        }
+      g.element_params.resize(sizeof(typename Elem::Params));
+      std::memcpy(g.element_params.data(), &params, sizeof(typename Elem::Params));
+      model.elements.push_back(std::move(g));
+    };
+    if (pile_class == 16) build.template operator()<16>();
+    else if (pile_class == 32) build.template operator()<32>();
+    else build.template operator()<64>();
   }
   // Last: pointers into the materials table were held above.
   model.materials.push_back({none_tag, io::NoMaterialData{}, {}});
