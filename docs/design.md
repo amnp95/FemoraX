@@ -3548,7 +3548,11 @@ than its diameter gets no spring; the soil nodes of the bricks within R + a quar
 segment, the one the ground cuts included) follow its cross-sections as an Euler-Bernoulli beam's
 (`pile_tie` on the model's own mesh; weighted DOFs of the pile's nodes), the bricks inside it are left out
 (by tag, after the soil mass of the other piles is taken off). On Femora's example it gives the judge's
-own-mesh numbers exactly. Test: `PileRun.ASectionTieWhenTheMeshResolvesThePile`. To keep in mind: in
+own-mesh numbers exactly. Where it takes over (`section_tie_below`, 0.5 of the diameter): on the shaking
+test's 0.5 m bricks around a 0.6 m pile (0.83 D, Newmark reference) the section tie gives head / moment
+0.982 / 1.183 (elastic) and 0.981 / 1.185 (yielding) where the spring gives 0.985 / 0.979 and 0.990 / 0.984;
+on Femora's 0.4 D the section tie is within 3 % and the spring is useless. Test:
+`PileRun.ASectionTieWhenTheMeshResolvesThePile`. To keep in mind: in
 explicit stages the tied nodes' masses are lumped with the dominant lumping, which gives the pile extra
 inertia (the bias of the explicit fine references above); exact in implicit stages.
 

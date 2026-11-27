@@ -256,13 +256,14 @@ Model shaking_model(Kind kind, bool yielding) {
       face.elements = m.elements[1].tags;
       m.pile_interfaces.push_back(face);
       if (std::getenv("FEMORAX_PILE_BAND") || std::getenv("FEMORAX_PILE_RINGS") || std::getenv("FEMORAX_PILE_HAT_SHADOWS") ||
-          std::getenv("FEMORAX_PILE_KEEP_SOIL_MASS") || (sand && yielding)) {  // experiments: the setup here, with this band or rings
+          std::getenv("FEMORAX_PILE_KEEP_SOIL_MASS") || std::getenv("FEMORAX_PILE_SECTION_TIE") || (sand && yielding)) {  // experiments: the setup here, with this band or rings
         femorax::compile::PileSetupOptions po;
         if (const char* band = std::getenv("FEMORAX_PILE_BAND")) po.band = std::atoi(band);
         if (const char* rings = std::getenv("FEMORAX_PILE_RINGS")) po.rings = std::atoi(rings);
         if (std::getenv("FEMORAX_PILE_HAT_SHADOWS")) po.dual_shadows = false;
         if (std::getenv("FEMORAX_PILE_KEEP_SOIL_MASS")) po.remove_soil_mass = false;
         po.pressure_dependent_elastic = sand && yielding;
+        po.section_tie_when_resolved = std::getenv("FEMORAX_PILE_SECTION_TIE") != nullptr;  // an experiment
         femorax::compile::add_pile_springs(m, po);
       }
       // An experiment (FEMORAX_PILE_INCLUSION = "hs" or "dilute"): the bricks the pile passes through

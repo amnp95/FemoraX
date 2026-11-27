@@ -87,6 +87,10 @@ struct PileSetupOptions {
   // instead of a spring, which has nothing to add there (docs/design.md, "The section tie"). Off by default
   // until decided with the user; the bricks narrower than the pile are warned about either way.
   bool section_tie_when_resolved = false;
+  // Where the section tie takes over: bricks across the pile narrower than this fraction of its diameter
+  // (Femora's lateral pile, bricks of 0.4 D: the section tie within 3 % of the judge; a shaken pile on
+  // bricks of 0.83 D: the spring within 2 %, the section tie 18 % high in the moment).
+  double section_tie_below = 0.5;
 };
 // The model's pile interfaces are cleared once set up (run_model sets up a model that still has them).
 std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupOptions& options = {});

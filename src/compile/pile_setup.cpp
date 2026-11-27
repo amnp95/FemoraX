@@ -556,7 +556,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
           }
           across_t = std::min(across_t, hi - lo);
         }
-      if (across_t < 2.0 * face.radius) {
+      if (across_t < options.section_tie_below * 2.0 * face.radius) {
         if (collect) return;
         PatchRefinement own;
         own.x = x;

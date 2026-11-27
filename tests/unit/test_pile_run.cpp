@@ -918,7 +918,7 @@ TEST(PileRun, ASectionTieWhenTheMeshResolvesThePile) {
     return n;
   };
   for (const bool tie : {false, true}) {
-    Model m = pile_model(6, 0, 0.7);
+    Model m = pile_model(6, 0, 1.1);  // bricks of 1 m, under half the pile's 2.2 m
     const std::size_t before = bricks_of(m), weighted_before = m.weighted_dofs.size();
     femorax::compile::PileSetupOptions po;
     po.section_tie_when_resolved = tie;
