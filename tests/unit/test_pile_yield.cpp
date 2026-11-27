@@ -308,7 +308,13 @@ struct ClayBlock {
   std::vector<std::int32_t> all;
   BrickSheets sheets;
   PileSoftening curve;
-  explicit ClayBlock(int nx_ = 3) : nx(nx_), m(grid(nx_, ny, nz)) {
+  // Layers (upper_su > 0): bricks above layer_z have a clay of cohesion upper_su (soil 1), the others
+  // the block's clay (soil 0); the same moduli.
+  double layer_z = 1e300;
+  std::vector<PressureIndependMultiYieldInput> soils;
+  std::vector<int> soil_of;  // [brick]
+  std::vector<PileSoftening> curves;
+  explicit ClayBlock(int nx_ = 3, double upper_su = 0.0, double layer_z_ = 4.0) : nx(nx_), m(grid(nx_, ny, nz)) {
     const double G = Es / 2.6;
     soil.refShearModul = G;
     soil.refBulkModul = G * 2.6 / (3.0 * 0.4);
@@ -316,13 +322,29 @@ struct ClayBlock {
     soil.peakShearStra = 0.1;
     soil.refPress = 100.0;
     soil.numberOfYieldSurf = 20;
+    soils = {soil};
+    if (upper_su > 0.0) {
+      layer_z = layer_z_;
+      soils.push_back(soil);
+      soils.back().cohesi = upper_su;
+    }
     geo.resize(m.bricks.size());
     for (std::size_t b = 0; b < geo.size(); ++b)
       for (std::size_t a = 0; a < 8; ++a) geo[b][a] = m.x[static_cast<std::size_t>(m.bricks[b][a])];
     all.resize(m.bricks.size());
     for (std::size_t b = 0; b < all.size(); ++b) all[b] = static_cast<std::int32_t>(b);
     sheets = brick_sheets(m.bricks);
-    // The softening curve: a slab of 3 x 3 bricks, one brick thick (as the setup measures it).
+    soil_of.assign(m.bricks.size(), 0);
+    for (std::size_t b = 0; b < m.bricks.size(); ++b) {
+      double zc = 0.0;
+      for (const auto nd : m.bricks[b]) zc += 0.125 * m.x[static_cast<std::size_t>(nd)][2];
+      soil_of[b] = zc > layer_z ? 1 : 0;
+    }
+    for (const auto& so : soils) curves.push_back(curve_of(so));
+    curve = curves[0];
+  }
+  // The softening curve of a soil: a slab of 3 x 3 bricks, one brick thick (as the setup measures it).
+  PileSoftening curve_of(const PressureIndependMultiYieldInput& so) const {
     const int sn = 3;
     const Grid sm = grid(sn, sn, 1);
     const std::vector<Point3> sp{{1.5, 1.5, 1.0}, {1.5, 1.5, 0.0}};
@@ -346,10 +368,13 @@ struct ClayBlock {
     for (std::size_t n = 0; n < sm.x.size(); ++n) held_c[n] = side2(sm.x[n]);
     std::vector<double> steps{1e-7};
     for (int i = 1; i <= 24; ++i) steps.push_back(1e-6 + 0.04 * std::pow(i / 24.0, 2));
-    const PileSlicePush fine = pile_slab_push(sr.x, sr.bricks, soil, section, held_f, 2, {1.0, 0.0, 0.0}, 1.0, steps);
-    const PileSlicePush coarse = pile_slab_load(sm.x, sm.bricks, soil, pile_section_mean(spts, sm.bricks), held_c, 2, {1.0, 0.0, 0.0}, 1.0, fine.p);
-    curve = pile_softening(fine, coarse);
+    const PileSlicePush fine = pile_slab_push(sr.x, sr.bricks, so, section, held_f, 2, {1.0, 0.0, 0.0}, 1.0, steps);
+    const PileSlicePush coarse = pile_slab_load(sm.x, sm.bricks, so, pile_section_mean(spts, sm.bricks), held_c, 2, {1.0, 0.0, 0.0}, 1.0, fine.p);
+    return pile_softening(fine, coarse);
   }
+  // The soil at a pile node (as the setup's brick search takes it: a node on a layer face goes to the
+  // lower brick).
+  int soil_at(const Point3& x) const { return x[2] > layer_z + 1e-9 ? 1 : 0; }
   double hb() const { return pile_small_brick(R, h_near); }
   bool on_side(const std::array<double, 3>& p) const { return p[0] < 1e-9 || p[0] > nx - 1e-9 || p[1] < 1e-9 || p[1] > ny - 1e-9 || p[2] < 1e-9; }
   static std::vector<Point3> pile_of(double delta, double x0 = 1.5) {
@@ -429,7 +454,9 @@ History fine_history(const ClayBlock& c, double delta, double EA, double EI, dou
     for (const auto nd : r.bricks[b2]) same = same && owner[static_cast<std::size_t>(nd)] == o;
     inside[b2] = same && o >= 0;
   }
-  PileSoilBlock block(r.x, r.bricks, c.soil, inside);
+  std::vector<int> small_soil(r.bricks.size());
+  for (std::size_t b2 = 0; b2 < r.bricks.size(); ++b2) small_soil[b2] = c.soil_of[static_cast<std::size_t>(c.all[static_cast<std::size_t>(r.parent[b2])])];
+  PileSoilBlock block(r.x, r.bricks, c.soils, small_soil, inside);
   Eigen::VectorXd q = Eigen::VectorXd::Zero(nq);
   std::vector<double> u(3 * r.x.size()), f(3 * r.x.size());
   std::vector<PileTriplet> kt;
@@ -525,16 +552,18 @@ History method_history(const ClayBlock& c, double delta, double EA, double EI, d
       const auto a = static_cast<Eigen::Index>(q / 2);
       Eigen::Vector3d ax(spring.e[q % 2 + 1][0], spring.e[q % 2 + 1][1], spring.e[q % 2 + 1][2]);
       const double F0 = ax.dot(dF.block(6 * a, 6 * a, 3, 3) * ax);
-      PileSoftening curve = c.curve;
+      const int layer = c.soil_at(pile[q / 2]);
+      const double su_here = c.soils[static_cast<std::size_t>(layer)].cohesi;
+      PileSoftening curve = c.curves[static_cast<std::size_t>(layer)];
       if (neighbours)
         for (std::size_t j = 0; j < npile; ++j) {
           if (j == i) continue;
           const double dx = x0s[j] - x0s[i], dist = std::abs(dx);
           const double c2 = ax(0) * ax(0);  // the line of the piles is along x
           if (dist >= 6.0 * 2 * c.R) continue;
-          for (std::size_t k = 0; k < curve.p.size(); ++k) curve.factor[k] *= pile_neighbour_factor(*neighbours, dist / (2 * c.R), curve.p[k] / (c.su * 2 * c.R), c2);
+          for (std::size_t k = 0; k < curve.p.size(); ++k) curve.factor[k] *= pile_neighbour_factor(*neighbours, dist / (2 * c.R), curve.p[k] / (su_here * 2 * c.R), c2);
         }
-      pile_slider_chain(curve, c.su * 2 * c.R, (q / 2 == 0 || q / 2 == np - 1) ? 0.5 * delta : delta, F0, 1.0, spring.chain[q]);
+      pile_slider_chain(curve, su_here * 2 * c.R, (q / 2 == 0 || q / 2 == np - 1) ? 0.5 * delta : delta, F0, 1.0, spring.chain[q]);
     }
     spring.sliders = 1;
     P[i] = Eigen::MatrixXd::Zero(nb1, 3 * nfree);
@@ -545,7 +574,7 @@ History method_history(const ClayBlock& c, double delta, double EA, double EI, d
             P[i](6 * sh.node + static_cast<Eigen::Index>(row), 3 * eq[static_cast<std::size_t>(t.brick_node)] + t.dir) += t.weight;
   }
   const Eigen::Index nq = nb + 3 * nfree;
-  PileSoilBlock block(c.m.x, c.m.bricks, c.soil);
+  PileSoilBlock block(c.m.x, c.m.bricks, c.soils, c.soil_of);
   std::vector<std::vector<double>> committed(npile, std::vector<double>(S16::NSTATE, 0.0)), trial = committed;
   std::vector<double> lambda(static_cast<std::size_t>(S16::NDOF)), col(static_cast<std::size_t>(S16::NDOF));
   std::vector<std::vector<double>> lambdas(npile);
@@ -703,6 +732,23 @@ TEST(PileYield, DISABLED_OneLoadCycle) {
               1e3 * h.head[top], 1e3 * ref.head[top], 1e3 * h.head[zero_down], 1e3 * ref.head[zero_down], 1e3 * h.head[bottom], 1e3 * ref.head[bottom],
               1e3 * h.head[end], 1e3 * ref.head[end], 100.0 * worst / peak);
   EXPECT_LT(worst, 0.15 * peak);
+}
+
+// Step 10, layers: the clay block with a soft upper layer (cohesion 15 kPa from z = 4 to the surface,
+// 30 kPa below; the same moduli), the stiff pile pushed to 100 kN; each pile node's chain from its own
+// layer's curve (as the setup does). Against the reference with both layers. A measurement.
+TEST(PileYield, DISABLED_TwoLayersOfClay) {
+  const ClayBlock c(3, 15.0, 4.0);
+  const std::vector<double> loads{12.5, 25.0, 37.5, 50.0, 62.5, 75.0, 87.5, 100.0};
+  const double R = c.R, Ep = 30.0e6, EA = Ep * M_PI * R * R, EI = Ep * M_PI * R * R * R * R / 4.0, GJ = Ep / 2.4 * M_PI * R * R * R * R / 2.0;
+  const History ref = fine_history(c, 0.25, EA, EI, GJ, loads);
+  ASSERT_TRUE(ref.ok) << "the reference stopped at load " << ref.head.size();
+  const History h = method_history(c, 0.5, EA, EI, GJ, loads);
+  ASSERT_TRUE(h.ok) << "the method stopped at load " << h.head.size();
+  std::printf("[pile yield, layers] head / moment over the reference's:");
+  for (const std::size_t st : {1u, 3u, 5u, 7u})
+    std::printf("  %.0f kN: %.3f / %.3f (%.2f mm)", loads[st], h.head[st] / ref.head[st], h.moment[st] / ref.moment[st], 1e3 * ref.head[st]);
+  std::printf("\n");
 }
 
 }  // namespace

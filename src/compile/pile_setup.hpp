@@ -60,6 +60,9 @@ struct PileSetupOptions {
   const PileNeighbourTable* neighbour_table = nullptr;
   // The spring's size class at least this (16, 32 or 64; tests): 0 takes the smallest that holds the pile.
   int min_class = 0;
+  // Threads for the distinct patch problems: 0 takes the machine's, at most 16 (each problem holds a sparse
+  // factorization); the results are the same for any number.
+  int threads = 0;
 };
 // The model's pile interfaces are cleared once set up (run_model sets up a model that still has them).
 std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupOptions& options = {});

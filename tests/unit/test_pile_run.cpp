@@ -873,4 +873,22 @@ TEST(PileRun, RunModelSetsUpTheInterfaces) {
   EXPECT_EQ(a[2], b[2]);
 }
 
+// Step 11, the setup in parallel: three piles at different places in their bricks (three distinct patch
+// problems) set up with one thread and with three: every spring the same, bit for bit.
+TEST(PileRun, TheParallelSetupGivesTheSameSprings) {
+  std::vector<std::vector<unsigned char>> params[2];
+  for (int run = 0; run < 2; ++run) {
+    Model m = wide_grid({2.45, 5.3, 7.65});
+    femorax::compile::PileSetupOptions opt;
+    opt.threads = run == 0 ? 1 : 3;
+    const auto piles = femorax::compile::add_pile_springs(m, opt);
+    ASSERT_EQ(piles.size(), 3u);
+    for (const auto& p : piles) EXPECT_FALSE(p.table_reused);
+    for (const auto& g : m.elements)
+      if (g.type == femorax::io::ElementType::PileSpring) params[run].push_back(g.element_params);
+  }
+  ASSERT_EQ(params[0].size(), 3u);
+  EXPECT_TRUE(params[0] == params[1]);
+}
+
 }  // namespace

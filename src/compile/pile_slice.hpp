@@ -59,14 +59,17 @@ struct PileSoftening {
 };
 PileSoftening pile_softening(const PileSlicePush& fine, const PileSlicePush& coarse);
 
-// A block of yielding soil for the setup's host models and their tests: stdBrick elements with one
-// PressureIndependMultiYield soil (plastic stage), their state held here. evaluate: the nodal forces
+// A block of yielding soil for the setup's host models and their tests: stdBrick elements with
+// PressureIndependMultiYield soils (one, or one per brick for layers; plastic stage), their state held here. evaluate: the nodal forces
 // (3 a node, added to f) and, when asked, the tangent's entries, from the committed state at the
 // displacements u; commit: the last evaluation's state becomes the committed one. skip[brick]: left out.
 class PileSoilBlock {
  public:
   PileSoilBlock(std::vector<std::array<double, 3>> x, std::vector<BrickNodes> bricks, const PressureIndependMultiYieldInput& soil,
                 std::vector<char> skip = {});
+  // Layers: soils[soil_of[brick]] for each brick.
+  PileSoilBlock(std::vector<std::array<double, 3>> x, std::vector<BrickNodes> bricks, const std::vector<PressureIndependMultiYieldInput>& soils,
+                std::vector<int> soil_of, std::vector<char> skip = {});
   void evaluate(const std::vector<double>& u, std::vector<double>& f, std::vector<PileTriplet>* tangent);
   void commit() { committed_ = trial_; }
   std::size_t nodes() const { return x_.size(); }
@@ -75,7 +78,8 @@ class PileSoilBlock {
   std::vector<std::array<double, 3>> x_;
   std::vector<BrickNodes> bricks_;
   std::vector<char> skip_;
-  StdBrick<PressureIndependMultiYield<20>>::Params params_{};
+  std::vector<StdBrick<PressureIndependMultiYield<20>>::Params> params_;
+  std::vector<int> soil_of_;
   std::vector<double> committed_, trial_;
 };
 

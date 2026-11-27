@@ -10,12 +10,32 @@
 
 namespace femorax::compile {
 
-std::vector<std::int32_t> patch_bricks(const std::vector<BrickNodes>& bricks, const std::vector<std::int32_t>& seed,
+BrickAdjacency brick_adjacency(const std::vector<BrickNodes>& bricks) {
+  std::int32_t top = -1;
+  for (const auto& b : bricks)
+    for (const auto n : b) {
+      if (n < 0) throw io::ModelError("pile interface: a brick with a negative node id");
+      top = std::max(top, n);
+    }
+  BrickAdjacency a;
+  a.start.assign(static_cast<std::size_t>(top) + 2, 0);
+  for (const auto& b : bricks)
+    for (const auto n : b) ++a.start[static_cast<std::size_t>(n) + 1];
+  for (std::size_t n = 1; n < a.start.size(); ++n) a.start[n] += a.start[n - 1];
+  a.bricks.resize(static_cast<std::size_t>(a.start.back()));
+  std::vector<std::int32_t> fill(a.start.begin(), a.start.end() - 1);
+  for (std::size_t b = 0; b < bricks.size(); ++b)
+    for (const auto n : bricks[b]) a.bricks[static_cast<std::size_t>(fill[static_cast<std::size_t>(n)]++)] = static_cast<std::int32_t>(b);
+  return a;
+}
+
+std::vector<std::int32_t> patch_bricks(const std::vector<BrickNodes>& bricks, const std::vector<std::int32_t>& seed, int rings) {
+  return patch_bricks(bricks, brick_adjacency(bricks), seed, rings);
+}
+
+std::vector<std::int32_t> patch_bricks(const std::vector<BrickNodes>& bricks, const BrickAdjacency& adj, const std::vector<std::int32_t>& seed,
                                        int rings) {
   if (rings < 0) throw io::ModelError("pile interface: the number of rings of a patch cannot be negative");
-  std::map<std::int32_t, std::vector<std::int32_t>> of_node;  // node -> its bricks
-  for (std::size_t b = 0; b < bricks.size(); ++b)
-    for (const auto n : bricks[b]) of_node[n].push_back(static_cast<std::int32_t>(b));
   std::vector<char> in(bricks.size(), 0);
   std::vector<std::int32_t> front;
   for (const auto b : seed) {
@@ -30,11 +50,13 @@ std::vector<std::int32_t> patch_bricks(const std::vector<BrickNodes>& bricks, co
     std::vector<std::int32_t> next;
     for (const auto b : front)
       for (const auto n : bricks[static_cast<std::size_t>(b)])
-        for (const auto c : of_node[n])
+        for (auto k = adj.start[static_cast<std::size_t>(n)]; k < adj.start[static_cast<std::size_t>(n) + 1]; ++k) {
+          const auto c = adj.bricks[static_cast<std::size_t>(k)];
           if (!in[static_cast<std::size_t>(c)]) {
             in[static_cast<std::size_t>(c)] = 1;
             next.push_back(c);
           }
+        }
     front = std::move(next);
   }
   std::vector<std::int32_t> out;

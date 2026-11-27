@@ -28,6 +28,13 @@ using BrickNodes = std::array<std::int32_t, 8>;  // stdBrick / SSPbrick node ord
 // Sorted, without repetition. seed: indices of bricks (as the bricks of a pile's surface points).
 std::vector<std::int32_t> patch_bricks(const std::vector<BrickNodes>& bricks, const std::vector<std::int32_t>& seed,
                                        int rings);
+// The same with the bricks of each node found once (a mesh's adjacency, for many patches of one mesh).
+struct BrickAdjacency {
+  std::vector<std::int32_t> start, bricks;  // node n's bricks: bricks[start[n] .. start[n + 1])
+};
+BrickAdjacency brick_adjacency(const std::vector<BrickNodes>& bricks);
+std::vector<std::int32_t> patch_bricks(const std::vector<BrickNodes>& bricks, const BrickAdjacency& adjacency, const std::vector<std::int32_t>& seed,
+                                       int rings);
 
 struct BrickSheets {
   std::int32_t count = 0;

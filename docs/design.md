@@ -3030,8 +3030,15 @@ the same pile set up alone within 1.9e-15. The benchmark (`explicit_force_pile_s
 benchmarks/README.md; Vista gg, 40^3 column with 100 piles of 21 nodes): the setup 4.7 s (one patch
 problem solved, 99 reused); the force evaluation 348 us without and 561 us with the piles on 144
 threads (+61 %), +18 % on 16 threads, +3.8 % on one: little work that spreads badly (100 spring
-elements, one thread each), a candidate for later. Not yet: the setup in parallel (only distinct
-problems cost; one here), a saved setup file.
+elements, one thread each), a candidate for later.
+The setup in parallel (2026-11-27): a first pass finds each pile's patch problem and its key, the
+distinct problems are solved in threads (`PileSetupOptions::threads`; 0: the machine's, at most 16,
+each holding a sparse factorization), and a second pass builds the springs; each problem is solved
+alone and kept by its key, so the springs do not depend on the threads (`PileRun.TheParallelSetupGivesTheSameSprings`:
+three distinct piles, one thread against three, bit for bit). A patch's search for its neighbouring
+bricks built a map over every brick of the mesh at each call; each interface's brick adjacency is now
+built once (`brick_adjacency`; the same patches). The benchmark's setup (100 piles, one distinct
+problem): 4.7 s -> 1.5 s. Not yet: a saved setup file (with the reader).
 
 One load cycle, step 10 (2026-11-27, `PileYield.DISABLED_OneLoadCycle`, release build, 45 s; log
 `pile_cycle3_20261127.log`): the stiff pile in the clay block pushed to +100 kN, reversed to -100 kN and
@@ -3042,6 +3049,15 @@ converge): the head 2.055 / 2.117 mm at +100 kN, 0.338 / 0.398 mm back at 0, -2.
 -100 kN, -0.338 / -0.389 mm at the end; within 2.9 % of the peak over the whole cycle. The permanent
 offset after unloading is about 15 % small: the chain's Masing unloading is a little stiffer than the
 yielding soil's, a known limit of the chain (noted, not modelled).
+
+Layers, step 10 (2026-11-27, `PileYield.DISABLED_TwoLayersOfClay`; log `pile_layers_20261127.log`): the
+clay block with a soft upper layer (cohesion 15 kPa above z = 4, 30 kPa below, the same moduli; the host
+soil block now takes a soil per brick), the stiff pile pushed to 100 kN, each pile node's chain from its
+own layer's curve (as the setup does: a node on a layer face takes the lower brick's soil). Head /
+moment over the fine model's: 25 kN 0.995 / 1.010 (0.42 mm), 50 kN 0.965 / 0.984, 75 kN 0.923 / 0.950,
+100 kN 0.867 / 0.915 (2.97 mm). So within 3.5 % to half the load and 13 % stiff at the largest, where
+the soft layer at the head is near its limit load: the known weakness near the limit (step 5), larger
+here because 100 kN is a heavier load for 15 kPa clay than 150 kN is for 30 kPa.
 
 A pile group, step 10 (2026-11-27, `PileYield.DISABLED_TwoPilesInLine`, release build, a few minutes;
 log `pile_group_20261127.log`): two piles 2 m (3.3 D) apart in x in a 5 x 3 x 5 block of the clay, both

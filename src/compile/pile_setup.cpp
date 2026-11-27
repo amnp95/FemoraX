@@ -139,6 +139,10 @@ std::vector<PileOfInterface> add_pile_shadows(io::Model& model) {
 
 }  // namespace femorax::compile
 
+#include <atomic>
+#include <exception>
+#include <functional>
+#include <thread>
 #include <memory>
 #include <set>
 
@@ -292,6 +296,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
     std::vector<io::ElementType> type;
     std::vector<const io::NDMaterial*> mat;
     std::unique_ptr<BrickSearch> search;
+    BrickAdjacency adjacency;
   };
   std::vector<InterfaceBricks> interface_bricks(model.pile_interfaces.size());
   for (std::size_t fi = 0; fi < model.pile_interfaces.size(); ++fi) {
@@ -341,13 +346,23 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
       for (const auto t : face.bricks) take(model.elements[at.at(t).first], at.at(t).second);
     }
     ib.search = std::make_unique<BrickSearch>(ib.geo);
+    ib.adjacency = brick_adjacency(ib.bricks);
     interface_bricks[fi] = std::move(ib);
   }
   // Piles that are translated copies of one another (the same patch, soil and geometry relative to the
   // pile's head) share their measured flexibilities (step 11).
   std::map<std::string, std::pair<std::vector<double>, std::vector<double>>> flex_cache;
 
-  for (std::size_t k = 0; k < piles.size(); ++k) {
+  // Pass 1 (collect) finds the distinct patch problems, which are then solved in parallel; pass 2
+  // (build) makes the springs from them. The results do not depend on the threads: each problem is
+  // solved alone and kept by its key.
+  struct Job {
+    std::string key;
+    std::function<std::pair<std::vector<double>, std::vector<double>>()> run;
+  };
+  std::vector<Job> jobs;
+  std::set<std::string> queued;
+  const auto process = [&](std::size_t k, bool collect) {
     PileOfInterface& pile = piles[k];
     const io::PileInterface& face = model.pile_interfaces[pile.interface];
     const std::string name = "pile interface " + std::to_string(pile.interface) + ", the pile from node " + std::to_string(pile.nodes.front());
@@ -369,7 +384,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
     std::vector<std::int32_t> seed;
     for (const auto& p : pts)
       if (p.brick >= 0) seed.push_back(p.brick);
-    const std::vector<std::int32_t> patch = patch_bricks(bricks, seed, 1);
+    const std::vector<std::int32_t> patch = patch_bricks(bricks, ib.adjacency, seed, 1);
     std::vector<BrickNodes> pb;
     std::vector<double> E, nu;
     std::set<io::ElementType> types;
@@ -438,15 +453,22 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
         }
       }
     }
-    auto cached = flex_cache.find(key);
-    pile.table_reused = cached != flex_cache.end();
-    if (!pile.table_reused) {
-      const PatchRefinement r = refine_patch(x, bricks, patch, sheets, patch_cuts(x, bricks, patch, sheets, pile.x, face.radius, pts, opt), &held_faces);
-      auto fine_v = pile_fine_flexibility(r, E, nu, pile.x, face.radius, pile_small_brick(face.radius, opt.h_near), PileTieRule::Mean, &pile.embedded);
-      auto coarse_v = pile_coarse_flexibility(x, bricks, patch, E, nu, held_mesh_nodes(r), pile_shadows(pile.x, face.radius, pts, bricks), n,
-                                              *types.begin() == io::ElementType::SSPbrick ? PileSoilElement::SSPbrick : PileSoilElement::StdBrick);
-      cached = flex_cache.emplace(key, std::make_pair(std::move(fine_v), std::move(coarse_v))).first;
+    if (collect) {
+      pile.table_reused = !queued.insert(key).second;
+      if (!pile.table_reused) {
+        const auto* xp = &x;
+        const auto* bp = &bricks;
+        const PileSoilElement element = *types.begin() == io::ElementType::SSPbrick ? PileSoilElement::SSPbrick : PileSoilElement::StdBrick;
+        jobs.push_back({key, [xp, bp, patch, sheets, pts, opt, held_faces, E, nu, px = pile.x, emb = pile.embedded, R = face.radius, n, element]() {
+                          const PatchRefinement r = refine_patch(*xp, *bp, patch, sheets, patch_cuts(*xp, *bp, patch, sheets, px, R, pts, opt), &held_faces);
+                          auto fine_v = pile_fine_flexibility(r, E, nu, px, R, pile_small_brick(R, opt.h_near), PileTieRule::Mean, &emb);
+                          auto coarse_v = pile_coarse_flexibility(*xp, *bp, patch, E, nu, held_mesh_nodes(r), pile_shadows(px, R, pts, *bp), n, element);
+                          return std::make_pair(std::move(fine_v), std::move(coarse_v));
+                        }});
+      }
+      return;
     }
+    const auto cached = flex_cache.find(key);
     const std::vector<double>& fine = cached->second.first;
     const std::vector<double>& coarse = cached->second.second;
     const PileSpringTable table = pile_spring_table(fine, coarse, n, kPileBand);
@@ -601,7 +623,33 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
     if (pile_class == 16) build.template operator()<16>();
     else if (pile_class == 32) build.template operator()<32>();
     else build.template operator()<64>();
+  };
+  for (std::size_t k = 0; k < piles.size(); ++k) process(k, true);
+  {
+    unsigned nt = options.threads > 0 ? static_cast<unsigned>(options.threads) : std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+    nt = std::max(1u, std::min<unsigned>(nt, static_cast<unsigned>(jobs.size())));
+    std::vector<std::pair<std::vector<double>, std::vector<double>>> results(jobs.size());
+    std::vector<std::exception_ptr> errors(jobs.size());
+    std::atomic<std::size_t> next{0};
+    const auto worker = [&]() {
+      for (std::size_t j = next++; j < jobs.size(); j = next++) {
+        try {
+          results[j] = jobs[j].run();
+        } catch (...) {
+          errors[j] = std::current_exception();
+        }
+      }
+    };
+    std::vector<std::thread> pool;
+    for (unsigned t = 1; t < nt; ++t) pool.emplace_back(worker);
+    worker();
+    for (auto& th : pool) th.join();
+    for (std::size_t j = 0; j < jobs.size(); ++j) {
+      if (errors[j]) std::rethrow_exception(errors[j]);  // the first in the piles' order
+      flex_cache.emplace(jobs[j].key, std::move(results[j]));
+    }
   }
+  for (std::size_t k = 0; k < piles.size(); ++k) process(k, false);
   // Last: pointers into the materials table were held above.
   model.materials.push_back({none_tag, io::NoMaterialData{}, {}});
   // The interfaces are set up: a model run (or set up) again does not add their springs twice.

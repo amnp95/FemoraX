@@ -298,14 +298,27 @@ PileNeighbourTable pile_neighbour_table(const PressureIndependMultiYieldInput& s
 
 PileSoilBlock::PileSoilBlock(std::vector<std::array<double, 3>> x, std::vector<BrickNodes> bricks,
                              const PressureIndependMultiYieldInput& soil, std::vector<char> skip)
-    : x_(std::move(x)), bricks_(std::move(bricks)), skip_(std::move(skip)) {
+    : PileSoilBlock(std::move(x), std::move(bricks), std::vector<PressureIndependMultiYieldInput>{soil}, {}, std::move(skip)) {}
+
+PileSoilBlock::PileSoilBlock(std::vector<std::array<double, 3>> x, std::vector<BrickNodes> bricks,
+                             const std::vector<PressureIndependMultiYieldInput>& soils, std::vector<int> soil_of, std::vector<char> skip)
+    : x_(std::move(x)), bricks_(std::move(bricks)), skip_(std::move(skip)), soil_of_(std::move(soil_of)) {
   if (skip_.empty()) skip_.assign(bricks_.size(), 0);
-  if (skip_.size() != bricks_.size()) throw io::ModelError("pile interface: a soil block's skip list does not have its bricks' size");
-  if (Mat::setup(soil, params_.mat) != Mat::Ok) throw io::ModelError("pile interface: the soil of a block is not a valid PressureIndependMultiYield material");
-  params_.mat.loadStage = 1;
+  if (soil_of_.empty()) soil_of_.assign(bricks_.size(), 0);
+  if (skip_.size() != bricks_.size() || soil_of_.size() != bricks_.size())
+    throw io::ModelError("pile interface: a soil block's skip or soil list does not have its bricks' size");
+  params_.resize(soils.size());
+  for (std::size_t i = 0; i < soils.size(); ++i) {
+    if (Mat::setup(soils[i], params_[i].mat) != Mat::Ok) throw io::ModelError("pile interface: the soil of a block is not a valid PressureIndependMultiYield material");
+    params_[i].mat.loadStage = 1;
+  }
+  for (const int k : soil_of_)
+    if (k < 0 || static_cast<std::size_t>(k) >= soils.size()) throw io::ModelError("pile interface: a soil block's brick names a soil it does not have");
   const std::size_t ns = static_cast<std::size_t>(Mat::NSTATE);
   committed_.assign(bricks_.size() * 8 * ns, 0.0);
-  for (std::size_t g = 0; g < bricks_.size() * 8; ++g) Mat::initial_state(params_.mat, Strided<double>{committed_.data() + g * ns, 1});
+  for (std::size_t e = 0; e < bricks_.size(); ++e)
+    for (std::size_t g = 0; g < 8; ++g)
+      Mat::initial_state(params_[static_cast<std::size_t>(soil_of_[e])].mat, Strided<double>{committed_.data() + (8 * e + g) * ns, 1});
   trial_ = committed_;
 }
 
@@ -321,7 +334,7 @@ void PileSoilBlock::evaluate(const std::vector<double>& u, std::vector<double>& 
         xe[a][k] = x_[static_cast<std::size_t>(bricks_[e][a])][k];
         ue[3 * a + k] = u[3 * static_cast<std::size_t>(bricks_[e][a]) + k];
       }
-    Brick::compute<true>(params_, Rayleigh{}, xe, ue, ve, PointArray<const double>{committed_.data() + e * per, 1, static_cast<int>(ns)},
+    Brick::compute<true>(params_[static_cast<std::size_t>(soil_of_[e])], Rayleigh{}, xe, ue, ve, PointArray<const double>{committed_.data() + e * per, 1, static_cast<int>(ns)},
                          PointArray<double>{trial_.data() + e * per, 1, static_cast<int>(ns)}, fe, Ke);
     for (std::size_t i = 0; i < 24; ++i) {
       const auto gi = 3 * bricks_[e][i / 3] + static_cast<std::int32_t>(i % 3);
