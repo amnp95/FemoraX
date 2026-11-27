@@ -16,11 +16,13 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -172,7 +174,121 @@ Model base_model(const std::vector<std::array<double, 3>>& x, const std::vector<
   return m;
 }
 
-enum class Kind { Method, Fine, RigidTie, MethodAlone, MortarTie };
+enum class Kind { Method, Fine, RigidTie, MethodAlone, MortarTie, Solid, Hole };
+
+// The truth references (docs/design.md, "Embedded piles", the references with a round pile): the box
+// meshed to fit the pile's circle (a square core, rings to the circle, rings graded out to the box's
+// square sides; layers of dz_near from 1 m below the tip to the ground, graded below), one pile at the
+// box's centre. Kind::Solid: the pile made of bricks of the pile's material (its modulus and density
+// scaled so the meshed polygon has the round section's EI and mass), its sections read by virtual
+// 6-DOF nodes at the beam nodes' places (weighted DOFs: the section's area-weighted mean displacement
+// and least-squares rotation), so every model is read the same way. Kind::Hole: the soil outside the
+// circle only, the pile a beam whose cross-sections carry the nodes on the circle (the beam's cubic
+// shape between its nodes) and the soil nodes inside the circle on the tip's plane.
+struct RingMeshSize {
+  int n = 4, nr1 = 2, nr2 = 12;  // core divisions per side (4 n around), rings inside the circle, rings outside
+  double dz_near = 0.125;        // layer thickness from 1 m below the tip to the ground
+};
+RingMeshSize ring_size;
+
+struct RingMesh {
+  std::vector<std::array<double, 3>> x;
+  std::vector<BrickNodes> bricks;
+  std::vector<char> in_circle;  // [brick]: inside the pile's circle (in plan)
+  std::vector<double> z;        // the layers' levels
+  int np = 0, n_in = 0;         // nodes per layer; the first n_in of a layer lie within the circle
+  std::vector<double> area;     // [node of a layer]: its share of the circle's area (0 outside)
+  double A_poly = 0.0, I_poly = 0.0;
+};
+
+RingMesh ring_mesh(double tip) {
+  const int n = ring_size.n, nr1 = ring_size.nr1, nr2 = ring_size.nr2;
+  const double W = 0.5 * nx * brick, cx = W, cy = 0.5 * ny * brick, a = 0.5 * R, top = nz * brick;
+  const int na = 4 * n, nk = nr1 + nr2;
+  RingMesh m;
+  std::vector<std::array<double, 2>> xy;
+  for (int p = 0; p <= n; ++p)
+    for (int q = 0; q <= n; ++q) xy.push_back({-a + 2 * a * p / n, -a + 2 * a * q / n});
+  const auto core = [&](int p, int q) { return p * (n + 1) + q; };
+  const auto unit = [&](int j, double ux, double uy) {
+    switch ((j / n) % 4) {
+      case 0: return std::array<double, 2>{ux, uy};
+      case 1: return std::array<double, 2>{-uy, ux};
+      case 2: return std::array<double, 2>{-ux, -uy};
+      default: return std::array<double, 2>{uy, -ux};
+    }
+  };
+  const auto ring = [&](int k, int j) {
+    j = ((j % na) + na) % na;
+    if (k == 0) {
+      const int side = j / n, i = j % n;
+      return side == 0 ? core(n, i) : side == 1 ? core(n - i, n) : side == 2 ? core(0, n - i) : core(i, 0);
+    }
+    return (n + 1) * (n + 1) + (k - 1) * na + j;
+  };
+  for (int k = 1; k <= nk; ++k)
+    for (int j = 0; j < na; ++j) {
+      const double t = -1.0 + 2.0 * (j % n) / n, phi = t * M_PI / 4;
+      const auto c0 = unit(j, a, a * t), c1 = unit(j, R * std::cos(phi), R * std::sin(phi)), c2 = unit(j, W, W * t);
+      if (k <= nr1) {
+        const double s = static_cast<double>(k) / nr1;
+        xy.push_back({(1 - s) * c0[0] + s * c1[0], (1 - s) * c0[1] + s * c1[1]});
+      } else {
+        const double s = std::pow(static_cast<double>(k - nr1) / nr2, 1.7);
+        xy.push_back({(1 - s) * c1[0] + s * c2[0], (1 - s) * c1[1] + s * c2[1]});
+      }
+    }
+  struct Quad {
+    int v[4];
+    bool inside;
+  };
+  std::vector<Quad> quads;
+  for (int p = 0; p < n; ++p)
+    for (int q = 0; q < n; ++q) quads.push_back({{core(p, q), core(p + 1, q), core(p + 1, q + 1), core(p, q + 1)}, true});
+  for (int k = 1; k <= nk; ++k)
+    for (int j = 0; j < na; ++j) quads.push_back({{ring(k - 1, j), ring(k, j), ring(k, j + 1), ring(k - 1, j + 1)}, k <= nr1});
+  m.np = static_cast<int>(xy.size());
+  m.n_in = (n + 1) * (n + 1) + nr1 * na;
+  m.area.assign(static_cast<std::size_t>(m.np), 0.0);
+  for (const auto& qd : quads) {
+    if (!qd.inside) continue;
+    double ar = 0.0;
+    for (int c = 0; c < 4; ++c) {
+      const auto& p0 = xy[static_cast<std::size_t>(qd.v[c])];
+      const auto& p1 = xy[static_cast<std::size_t>(qd.v[(c + 1) % 4])];
+      ar += 0.5 * (p0[0] * p1[1] - p1[0] * p0[1]);
+    }
+    for (const int v : qd.v) m.area[static_cast<std::size_t>(v)] += 0.25 * ar;
+  }
+  for (int j = 0; j < na; ++j) {  // the polygon on the circle: its area and second moment about y
+    const auto& p0 = xy[static_cast<std::size_t>(ring(nr1, j))];
+    const auto& p1 = xy[static_cast<std::size_t>(ring(nr1, j + 1))];
+    const double cr = p0[0] * p1[1] - p1[0] * p0[1];
+    m.A_poly += 0.5 * cr;
+    m.I_poly += cr * (p0[0] * p0[0] + p0[0] * p1[0] + p1[0] * p1[0]) / 12.0;
+  }
+  // The layers: dz_near from the ground down to 1 m below the tip, then growing by 1.3 to the base.
+  const double zf = std::max(tip - 1.0, 0.0);
+  const int nf = static_cast<int>(std::lround((top - zf) / ring_size.dz_near));
+  for (int l = 0; l <= nf; ++l) m.z.push_back(top - (top - zf) * l / nf);
+  for (double dz = ring_size.dz_near * 1.3, zc = zf; zc > 1e-9;) {
+    zc = zc - dz < 0.3 * dz ? 0.0 : zc - dz;
+    m.z.push_back(zc);
+    dz *= 1.3;
+  }
+  std::reverse(m.z.begin(), m.z.end());
+  const int nl = static_cast<int>(m.z.size());
+  for (int l = 0; l < nl; ++l)
+    for (const auto& p : xy) m.x.push_back({cx + p[0], cy + p[1], m.z[static_cast<std::size_t>(l)]});
+  for (int l = 0; l + 1 < nl; ++l)
+    for (const auto& qd : quads) {
+      BrickNodes b{};
+      for (int c = 0; c < 8; ++c) b[static_cast<std::size_t>(c)] = static_cast<std::int32_t>((c < 4 ? l : l + 1) * m.np + qd.v[c % 4]);
+      m.bricks.push_back(b);
+      m.in_circle.push_back(qd.inside);
+    }
+  return m;
+}
 
 Model shaking_model(Kind kind, bool yielding) {
   const auto x0 = grid_x();
@@ -183,7 +299,68 @@ Model shaking_model(Kind kind, bool yielding) {
     for (std::size_t a = 0; a < 8; ++a) geo[b][a] = x0[static_cast<std::size_t>(b0[b][a])];
   const BrickSearch search(geo);
   Model m;
-  if (kind == Kind::Fine) {
+  if (kind == Kind::Solid) {
+    // The pile made of bricks (see ring_mesh); its sections read by virtual nodes at the beam nodes.
+    const auto pile = pile_nodes(0);
+    const double tip = pile.back()[2];
+    const RingMesh rm = ring_mesh(tip);
+    std::vector<char> is_pile(rm.bricks.size(), 0);
+    for (std::size_t b = 0; b < rm.bricks.size(); ++b) {
+      const double zc = 0.5 * (rm.x[static_cast<std::size_t>(rm.bricks[b][0])][2] + rm.x[static_cast<std::size_t>(rm.bricks[b][4])][2]);
+      is_pile[b] = rm.in_circle[b] && zc > tip;
+    }
+    m = base_model(rm.x, rm.bricks, &is_pile, yielding);
+    m.elements.erase(m.elements.begin() + 1);  // no beam: the pile's nodes are virtual
+    const double Ic = M_PI * R * R * R * R / 4.0, Ac = M_PI * R * R;
+    m.materials.push_back({3, femorax::io::ElasticIsotropicData{Ep * Ic / rm.I_poly, 0.2, rho_pile * Ac / rm.A_poly}, {}});
+    femorax::io::ElementGroup sp;
+    sp.id = "solid pile";
+    sp.type = femorax::io::ElementType::StdBrick;
+    sp.material = 3;
+    sp.lumped = true;
+    for (std::size_t b = 0; b < rm.bricks.size(); ++b) {
+      if (!is_pile[b]) continue;
+      sp.tags.push_back(static_cast<std::int32_t>(b + 1));
+      for (const auto nd : rm.bricks[b]) sp.connectivity.push_back(nd + 1);
+    }
+    m.elements.push_back(sp);
+    const double cx = pile[0][0], cy = pile[0][1];
+    for (std::size_t a = 0; a < pile.size(); ++a) {
+      int l = -1;
+      for (std::size_t k = 0; k < rm.z.size(); ++k)
+        if (std::abs(rm.z[k] - pile[a][2]) < 1e-9) l = static_cast<int>(k);
+      if (l < 0) throw std::runtime_error("ring mesh: no layer at a pile node");
+      double A = 0.0, Sxx = 0.0, Syy = 0.0;
+      for (int q = 0; q < rm.n_in; ++q) {
+        const auto& xq = rm.x[static_cast<std::size_t>(l * rm.np + q)];
+        const double w = rm.area[static_cast<std::size_t>(q)], dx = xq[0] - cx, dy = xq[1] - cy;
+        A += w;
+        Sxx += w * dx * dx;
+        Syy += w * dy * dy;
+      }
+      std::array<femorax::io::WeightedDof, 6> rows;
+      for (int d = 0; d < 6; ++d) {
+        rows[static_cast<std::size_t>(d)].node = pile_node_tag(0, a);
+        rows[static_cast<std::size_t>(d)].dof = d;
+      }
+      for (int q = 0; q < rm.n_in; ++q) {
+        const auto node = static_cast<std::int32_t>(l * rm.np + q + 1);
+        const auto& xq = rm.x[static_cast<std::size_t>(node - 1)];
+        const double w = rm.area[static_cast<std::size_t>(q)], dx = xq[0] - cx, dy = xq[1] - cy;
+        if (w == 0.0) continue;
+        for (int d = 0; d < 3; ++d) rows[static_cast<std::size_t>(d)].terms.push_back({node, d, w / A});
+        rows[3].terms.push_back({node, 2, w * dy / Syy});    // w = theta_x y - theta_y x
+        rows[4].terms.push_back({node, 2, -w * dx / Sxx});
+        rows[5].terms.push_back({node, 0, -w * dy / (Sxx + Syy)});  // u = -theta_z y, v = theta_z x
+        rows[5].terms.push_back({node, 1, w * dx / (Sxx + Syy)});
+      }
+      for (auto& r : rows) m.weighted_dofs.push_back(r);
+    }
+    std::printf("[pile truth] solid pile: %zu bricks (%zu in the pile), %d around, %zu layers; polygon area %.4f, I %.4f of the circle's\n", rm.bricks.size(), sp.tags.size(),
+                4 * ring_size.n, rm.z.size() - 1, rm.A_poly / Ac, rm.I_poly / Ic);
+    return m;
+  }
+  if (kind == Kind::Fine || kind == Kind::Hole) {
     std::vector<std::int32_t> all(b0.size());
     for (std::size_t b = 0; b < all.size(); ++b) all[b] = static_cast<std::int32_t>(b);
     const BrickSheets sheets = brick_sheets(b0);
@@ -198,7 +375,20 @@ Model shaking_model(Kind kind, bool yielding) {
       const auto own = patch_cuts(x0, b0, all, sheets, pile, R, pts, opt);
       cuts = cuts.empty() ? own : merge_patch_cuts(cuts, own, 0.45 * opt.h_near);
     }
-    PatchRefinement r = refine_patch(x0, b0, all, sheets, cuts);
+    PatchRefinement r;
+    double margin = 0.25 * pile_small_brick(R, opt.h_near) + 1e-9;
+    if (kind == Kind::Hole) {  // the round mesh: the nodes on the circle and inside it are the pile's
+      const RingMesh rm = ring_mesh(pile_nodes(0).back()[2]);
+      r.x = rm.x;
+      r.bricks = rm.bricks;
+      r.parent.assign(rm.bricks.size(), 0);
+      r.coarse_node.assign(rm.x.size(), -1);
+      r.on_cut.assign(rm.x.size(), 0);
+      margin = 1e-6 * R;
+      std::printf("[pile truth] beam in a round hole: %zu bricks before the hole, %d around, %zu layers\n", rm.bricks.size(), 4 * ring_size.n, rm.z.size() - 1);
+    } else {
+      r = refine_patch(x0, b0, all, sheets, cuts);
+    }
     // Each small node inside a pile's circle follows that pile (the tie's columns below 6 x its nodes).
     std::vector<int> owner(r.x.size(), -1);
     std::vector<std::vector<femorax::io::WeightedDof::Term>> rows(3 * r.x.size());
@@ -207,7 +397,7 @@ Model shaking_model(Kind kind, bool yielding) {
     const bool unconnected = std::getenv("FEMORAX_PILE_UNCONNECTED") != nullptr;
     for (std::size_t p = 0; p < npile && !unconnected; ++p) {
       const auto pile = pile_nodes(p);
-      const auto tied = pile_tied_nodes(r.x, pile, R, 0.25 * pile_small_brick(R, opt.h_near) + 1e-9);
+      const auto tied = pile_tied_nodes(r.x, pile, R, margin);
       for (const auto& t : tied) owner[static_cast<std::size_t>(t.node)] = static_cast<int>(p);
       const PileTie tie = pile_tie(r, pile, tied);
       const int nb = static_cast<int>(6 * pile.size());
@@ -762,6 +952,106 @@ TEST(PileShake, DISABLED_SandAround6mPile) {
   pile_segs = 6;
   ff_x = ff_y = 1.0;
   sand = implicit = false;
+}
+
+// The truth references (Kind::Solid, Kind::Hole) at two mesh sizes against the staircase fine model,
+// the spring, the rigid tie and the mortar tie: the 3 m pile at the centre of the 7 m box, the 0.5 s
+// pulse, Newmark at 1e-3 s (exact masses). Ratios over the finest solid pile. FEMORAX_TRUTH_CASES:
+// "elastic", "yielding" or both (default); FEMORAX_TRUTH_KINDS: a subset of "sA sB hA hB fine spring
+// rigid mortar" (default: all).
+TEST(PileShake, DISABLED_TheTruthReferences) {
+  pile_dx = {0.0};
+  distort = false;
+  brick = 1.0;
+  nx = ny = nz = 7;
+  pulse = 0.5;
+  implicit = true;
+  const double dt = std::getenv("FEMORAX_PILE_DT") ? std::atof(std::getenv("FEMORAX_PILE_DT")) : 1.0e-3;
+  const double seconds = std::getenv("FEMORAX_PILE_SECONDS") ? std::atof(std::getenv("FEMORAX_PILE_SECONDS")) : 1.2;
+  const int steps = static_cast<int>(std::lround(seconds / dt));
+  const fs::path dir = fs::temp_directory_path() / ("femorax_test_pile_truth_" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  const std::string cases = std::getenv("FEMORAX_TRUTH_CASES") ? std::getenv("FEMORAX_TRUTH_CASES") : "elastic yielding";
+  const std::string kinds = std::getenv("FEMORAX_TRUTH_KINDS") ? std::getenv("FEMORAX_TRUTH_KINDS") : "sA sB hA hB fine spring rigid mortar";
+  const auto wanted = [&](const std::string& k) { return (" " + kinds + " ").find(" " + k + " ") != std::string::npos; };
+  const RingMeshSize A{4, 2, 12, 0.125}, B{6, 3, 18, 0.0625};
+  sand = std::getenv("FEMORAX_TRUTH_SAND") != nullptr;  // PressureDependMultiYield sand, gravity first
+  for (const bool yielding : {false, true}) {
+    if (sand && !yielding) continue;
+    const std::string what = sand ? "sand" : yielding ? "yielding" : "elastic";
+    if (cases.find(what) == std::string::npos) continue;
+    struct Run {
+      std::string name;
+      Shake h;
+    };
+    std::vector<Run> runs;
+    const auto run = [&](const std::string& name, Kind kind, const RingMeshSize& size) {
+      if (!wanted(name)) return;
+      ring_size = size;
+      const auto t0 = std::chrono::steady_clock::now();
+      Shake h = head_history(shaking_model(kind, yielding), yielding, dt, steps, (dir / (name + ".txt")).string());
+      const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      if (h.head.size() < static_cast<std::size_t>(steps)) {
+        std::printf("[pile truth] %s, %s: stopped early (%zu records)\n", what.c_str(), name.c_str(), h.head.size());
+        return;
+      }
+      double hp = 0.0, mp = 0.0;
+      for (std::size_t k = 0; k < h.head.size(); ++k) {
+        hp = std::max(hp, std::abs(h.head[k]));
+        mp = std::max(mp, h.moment[k]);
+      }
+      std::printf("[pile truth] %s, %-6s: head %.4f mm, largest moment %.4f kN m (%.0f s)\n", what.c_str(), name.c_str(), 1e3 * hp, mp, sec);
+      std::fflush(stdout);
+      runs.push_back({name, std::move(h)});
+    };
+    run("sA", Kind::Solid, A);
+    run("sB", Kind::Solid, B);
+    run("hA", Kind::Hole, A);
+    run("hB", Kind::Hole, B);
+    run("fine", Kind::Fine, A);
+    run("spring", Kind::Method, A);
+    run("rigid", Kind::RigidTie, A);
+    run("mortar", Kind::MortarTie, A);
+    if (runs.empty()) continue;
+    const Shake& ref = runs.front().h;  // the first run that finished (sB when only it and later ones run)
+    const auto peak = [](const std::vector<double>& v) {
+      double p = 0.0;
+      for (const double x : v) p = std::max(p, std::abs(x));
+      return p;
+    };
+    const auto env_err = [](const std::vector<double>& a, const std::vector<double>& r) {
+      double e = 0.0, pk = 0.0;
+      for (std::size_t i = 0; i < r.size() && i < a.size(); ++i) {
+        e = std::max(e, std::abs(a[i] - r[i]));
+        pk = std::max(pk, r[i]);
+      }
+      return pk > 0.0 ? e / pk : 0.0;
+    };
+    const Shake* sB = &ref;
+    for (const auto& r : runs)
+      if (r.name == "sB") sB = &r.h;
+    for (const auto& r : runs)
+      std::printf("[pile truth] %s, %-6s over the finest solid pile: head %.3f, moment %.3f; envelopes along the pile: displacement %.3f, moment %.3f\n", what.c_str(),
+                  r.name.c_str(), peak(r.h.head) / peak(sB->head), peak(r.h.moment) / peak(sB->moment), env_err(r.h.u_env, sB->u_env), env_err(r.h.m_env, sB->m_env));
+    if (const char* out_dir = std::getenv("FEMORAX_PILE_PROFILES")) {
+      std::ofstream out(std::string(out_dir) + "/truth_" + what + ".csv");
+      out << "kind,depth";
+      for (const auto& r : runs) out << "," << r.name;
+      out << "\n";
+      for (std::size_t a = 0; a < sB->u_env.size(); ++a) {
+        out << "u," << 0.5 * static_cast<double>(a);
+        for (const auto& r : runs) out << "," << r.h.u_env[a];
+        out << "\n";
+      }
+      for (std::size_t a = 0; a < sB->m_env.size(); ++a) {
+        out << "M," << 0.5 * static_cast<double>(a) + 0.25;
+        for (const auto& r : runs) out << "," << r.h.m_env[a];
+        out << "\n";
+      }
+    }
+    std::fflush(stdout);
+  }
+  implicit = sand = false;
 }
 
 TEST(PileShake, DISABLED_TheSpringWithNewmark) {
