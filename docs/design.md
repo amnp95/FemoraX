@@ -3077,9 +3077,17 @@ the largest bending moment (EI times each element's mean curvature):
 So the spring removes most of the rigid tie's excess moment (39 % and 56 % to 14.5 % and 4 %). The head
 histories differ by about 30 % of the peak for both coarse models: after the pulse the coarse and the
 fine soil ring at different frequencies (the soil's own motion is the coarse mesh's, a known limit), so
-peaks and moments are the measures. Open: the elastic case's 14.5 % in the moment (above the plan's
-10 %): to be looked at with a bigger box and a pulse whose wavelengths the coarse bricks resolve (here
-the 3 m box rings at the coarse mesh's few modes).
+peaks and moments are the measures. The small box's elastic 14.5 % in the moment was the box: in a
+7 x 7 x 7 m box under a 0.5 s pulse (`PileShake.DISABLED_ABiggerBoxAndALongerPulse`, 2 minutes; log
+`pile_shake_big_20261127.log`; the fine model 0.2-0.8 ms a step):
+
+| clay | the spring | the rigid tie |
+|---|---|---|
+| elastic (head 0.659 mm, moment 1.77 kN m) | 1.033 / 0.998 | 1.016 / 2.717 |
+| yielding (2.152 mm, 6.04 kN m) | 1.093 / 1.058 | 1.032 / 2.605 |
+
+So under shaking the spring gives the pile's moments within 6 % where the rigid tie overstates them 2.6
+to 2.7 times (the Python study: 2 to 6 times), and the head within 3 % (elastic) and 9 % (yielding).
 
 A pile group, step 10 (2026-11-27, `PileYield.DISABLED_TwoPilesInLine`, release build, a few minutes;
 log `pile_group_20261127.log`): two piles 2 m (3.3 D) apart in x in a 5 x 3 x 5 block of the clay, both

@@ -37,7 +37,9 @@ namespace fs = std::filesystem;
 using femorax::io::Model;
 using namespace femorax::compile;
 
-constexpr int nx = 3, ny = 3, nz = 5;
+// The box (set by each test; odd sizes put the pile at the centre of the middle brick column).
+int nx = 3, ny = 3, nz = 5;
+double pulse = 0.25;  // the base pulse's period
 constexpr double R = 0.3, Esoil = 30.0e3, nusoil = 0.3, rho_soil = 2.0, Ep = 30.0e6, rho_pile = 2.5, su = 30.0;
 constexpr std::int32_t kPileNode = 100000, kPileElem = 90000;
 
@@ -59,7 +61,7 @@ std::vector<BrickNodes> grid_bricks() {
 }
 std::vector<Point3> pile_nodes() {
   std::vector<Point3> p;
-  for (int a = 0; a <= 6; ++a) p.push_back({1.5, 1.5, 5.0 - 0.5 * a});
+  for (int a = 0; a <= 6; ++a) p.push_back({0.5 * nx, 0.5 * ny, 1.0 * nz - 0.5 * a});
   return p;
 }
 bool on_side(const std::array<double, 3>& p) { return p[0] < 1e-9 || p[0] > nx - 1e-9 || p[1] < 1e-9 || p[1] > ny - 1e-9 || p[2] < 1e-9; }
@@ -205,7 +207,7 @@ Shake head_history(Model m, bool yielding, double dt, int steps, const std::stri
   femorax::io::PathSeries ps;
   ps.tag = 1;
   ps.dt = dt;
-  const double Tp = 0.25, amp = yielding ? 6.0 : 2.0;  // a one-sine pulse of 0.25 s
+  const double Tp = pulse, amp = yielding ? 6.0 : 2.0;  // a one-sine pulse
   for (int k = 0; k <= steps + 2; ++k) {
     const double t = k * dt;
     ps.values.push_back(t < Tp ? amp * std::sin(2.0 * M_PI * t / Tp) : 0.0);
@@ -257,19 +259,23 @@ Shake head_history(Model m, bool yielding, double dt, int steps, const std::stri
   return h;
 }
 
-TEST(PileShake, DISABLED_TheSpringAgainstAFineModelUnderShaking) {
+void compare(int box, int depth, double period, double seconds) {
+  nx = ny = box;
+  nz = depth;
+  pulse = period;
   const fs::path dir = fs::temp_directory_path() / ("femorax_test_pile_shake_" + std::to_string(::getpid()));
   fs::create_directories(dir);
   const double dt = 2.0e-5;
-  const int steps = 40000;  // 0.8 s
+  const int steps = static_cast<int>(std::lround(seconds / dt));
   for (const bool yielding : {false, true}) {
     const char* what = yielding ? "yielding" : "elastic";
     const auto fine = head_history(shaking_model(Kind::Fine, yielding), yielding, dt, steps, (dir / "fine.txt").string());
     const auto method = head_history(shaking_model(Kind::Method, yielding), yielding, dt, steps, (dir / "method.txt").string());
     const auto rigid = head_history(shaking_model(Kind::RigidTie, yielding), yielding, dt, steps, (dir / "rigid.txt").string());
-    ASSERT_EQ(fine.head.size(), static_cast<std::size_t>(steps));
-    ASSERT_EQ(method.head.size(), fine.head.size());
-    ASSERT_EQ(rigid.head.size(), fine.head.size());
+    if (fine.head.size() != static_cast<std::size_t>(steps) || method.head.size() != fine.head.size() || rigid.head.size() != fine.head.size()) {
+      ADD_FAILURE() << "a run stopped early";
+      return;
+    }
     const auto peak_of = [](const std::vector<double>& v) {
       double p = 0.0;
       for (const double x : v) p = std::max(p, std::abs(x));
@@ -277,11 +283,17 @@ TEST(PileShake, DISABLED_TheSpringAgainstAFineModelUnderShaking) {
     };
     const double hf = peak_of(fine.head), hm = peak_of(method.head), hr = peak_of(rigid.head);
     const double mf = peak_of(fine.moment), mm = peak_of(method.moment), mr = peak_of(rigid.moment);
-    std::printf("[pile shake] %s clay: the head's peak (relative to the base) fine %.3f mm, the spring %.3f, the rigid tie %.3f; the largest "
+    std::printf("[pile shake] %d x %d x %d box, pulse %.2f s, %s clay: the head's peak (relative to the base) fine %.3f mm, the spring %.3f, the rigid tie %.3f; the largest "
                 "moment fine %.3f kN m, the spring %.3f (%.3f), the rigid tie %.3f (%.3f)\n",
-                what, 1e3 * hf, hm / hf, hr / hf, mf, mm, mm / mf, mr, mr / mf);
+                nx, ny, nz, pulse, what, 1e3 * hf, hm / hf, hr / hf, mf, mm, mm / mf, mr, mr / mf);
     std::fflush(stdout);
   }
 }
+
+TEST(PileShake, DISABLED_TheSpringAgainstAFineModelUnderShaking) { compare(3, 5, 0.25, 0.8); }
+
+// The same in a bigger box (7 x 7 x 7 m) under a longer pulse (0.5 s), whose waves the coarse bricks
+// resolve better: the open point of the small box's elastic moment.
+TEST(PileShake, DISABLED_ABiggerBoxAndALongerPulse) { compare(7, 7, 0.5, 1.2); }
 
 }  // namespace
