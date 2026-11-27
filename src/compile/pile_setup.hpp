@@ -81,6 +81,12 @@ struct PileSetupOptions {
   // curve at each pile node's depth (pile_slab_push with the material and sigma_v; docs/design.md, "Sand
   // around a pile"). Off by default until it is verified against fine sand models.
   bool pressure_dependent_elastic = false;
+  // A pile whose bricks are narrower than its diameter (the mesh resolves the pile, as in Femora's
+  // examples) gets its cross-sections tied to the soil nodes inside its circle (each follows the section
+  // as an Euler-Bernoulli beam's, within R + a quarter of a brick; the bricks inside the pile left out)
+  // instead of a spring, which has nothing to add there (docs/design.md, "The section tie"). Off by default
+  // until decided with the user; the bricks narrower than the pile are warned about either way.
+  bool section_tie_when_resolved = false;
 };
 // The model's pile interfaces are cleared once set up (run_model sets up a model that still has them).
 std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupOptions& options = {});

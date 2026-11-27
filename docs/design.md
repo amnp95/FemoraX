@@ -3527,6 +3527,31 @@ medium dense sand at 19 and 57 kPa, 21 s): the small-strain stiffness 1.66e5 and
 0.39-0.40 of it, the coarse slice too stiff (softening 2.5-4.0 at the curve's end). Clay's slices keep their
 numbers to the last digit.
 
+**Femora's laterally loaded pile, and the section tie (2026-11-27, asked by the user: Femora's examples;
+logs `/work/08189/amnp95/femorax_logs/femora_lateral_pile/`).** Femora's example (`laterally_loaded_pile.py`:
+a 1 m pile, 11 m long, 1 m above the ground, E_pile / E_soil = 50, in elastic soil whose bricks are graded
+to 0.4 x 0.4 x 0.3 m around the pile; 1 MN at the head, static) exported by Femora, converted by
+`tcl_to_femorax.py` (`generateInterfacePoints` read as `/interfaces/piles`; `--pile-interface rigid` for the
+rigid tie) and run by FemoraX, against OpenSees 955ceb0's run of Femora's own Tcl (its embedded beam
+interface) and a judge: the same model with the pile's cross-sections tied to the soil nodes inside its
+circle as the fine references are (`PileFemora.DISABLED_TheModelsPileWithItsSectionTied`, a test reading the
+model file: on the model's own mesh and on the mesh refined to 0.24 m around the pile). Head / ground /
+largest moment: the judge refined 8.05 mm / 3.89 mm / 940 kN m, on the model's own mesh 7.87 / 3.79 / 911
+(within 2-3 %: converged); OpenSees 7.38 / 3.54 / 1,021 (0.92 / 1.09); the rigid tie 13.6 / 7.3 / 1,342; the
+spring 62 / 45 / 2,175 with zig-zag profiles, and 12,400 GMRES iterations per load step (the section tie:
+4.5). The spring is wrong there by construction: with bricks of 0.4 D the mesh resolves the pile, the coarse
+model's soil inside the pile's volume is soft soil, and a spring in series can only add flexibility (the
+setup warned: bricks narrower than the pile, 18 floored motions). Femora's pile examples are all built
+that way (bricks of 0.24-0.67 m around piles of 1 m). **The section tie** (`PileSetupOptions::
+section_tie_when_resolved`, off by default until decided with the user): a pile whose bricks are narrower
+than its diameter gets no spring; the soil nodes of the bricks within R + a quarter brick of its axis (every
+segment, the one the ground cuts included) follow its cross-sections as an Euler-Bernoulli beam's
+(`pile_tie` on the model's own mesh; weighted DOFs of the pile's nodes), the bricks inside it are left out
+(by tag, after the soil mass of the other piles is taken off). On Femora's example it gives the judge's
+own-mesh numbers exactly. Test: `PileRun.ASectionTieWhenTheMeshResolvesThePile`. To keep in mind: in
+explicit stages the tied nodes' masses are lumped with the dominant lumping, which gives the pile extra
+inertia (the bias of the explicit fine references above); exact in implicit stages.
+
 **Known weak spots (from the tests, updated 2026-11-27 with the Newmark references):** heavy yielding near
 the soil's limit load (the slices' limit load is about 14 % high: 5-13 % stiff in the head at the largest
 loads, more in a soft layer); a short pile on bricks a third of its length under shaking (9-12 % low in the

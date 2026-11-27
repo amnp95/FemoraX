@@ -112,6 +112,11 @@ def parse_analysis(lines: list[str], i: int) -> tuple[dict, int]:
         tok = s.split()
         if tok[0] == "constraints":
             a["constraint_handler"] = tok[1]
+            if tok[1] == "Penalty":
+                # FemoraX eliminates every constraint exactly (no penalty): Transformation is its
+                # counterpart; a model whose constraints differ under the two would differ anyway.
+                print(f"note: analysis {name}: constraints Penalty written as Transformation (FemoraX's exact elimination)")
+                a["constraint_handler"] = "Transformation"
         elif tok[0] == "numberer":
             a["numberer"] = tok[1]
         elif tok[0] == "system":
@@ -354,6 +359,7 @@ def convert(tcl: Path) -> dict:
     uniform_defs: dict[int, dict] = {}
     uniform_regions: list[tuple[list[int], int]] = []
     drm = None
+    pile_faces: dict[str, dict] = {}   # Femora's EmbeddedBeamSolidInterface by name (schema 1.12)
     series = None
     pattern = None
     simple_series: dict[int, tuple[str, float]] = {}     # tag -> (Constant | Linear, factor), schema 1.8
@@ -515,11 +521,13 @@ def convert(tcl: Path) -> dict:
                     masses.append((int(tok[1]), d, float(v)))
         elif head == "element":
             # `-lumped` (Femora's brick option `lumped=True`): the group's mass type.
-            lumped = len(tok) == 16 and tok[15] == "-lumped"
-            if tok[1] != "stdBrick" or not (len(tok) == 15 or lumped):
+            # The body force is optional (OpenSees: 0 0 0).
+            lumped = tok[-1] == "-lumped"
+            core = tok[:-1] if lumped else tok
+            if tok[1] != "stdBrick" or len(core) not in (12, 15):
                 raise Unsupported(s)
-            elements.append((int(tok[2]), [int(x) for x in tok[3:11]], int(tok[11]),
-                             (float(tok[12]), float(tok[13]), float(tok[14]), 1.0 if lumped else 0.0)))
+            bf = tuple(float(x) for x in core[12:15]) if len(core) == 15 else (0.0, 0.0, 0.0)
+            elements.append((int(tok[2]), [int(x) for x in tok[3:11]], int(tok[11]), bf + (1.0 if lumped else 0.0,)))
         elif head == "equalDOF":
             ties.append((int(tok[1]), int(tok[2]), [int(x) for x in tok[3:]]))
         elif head == "fix":
@@ -648,6 +656,44 @@ def convert(tcl: Path) -> dict:
                 raise Unsupported(s)
             pattern = (int(tok[2]), int(tok[3]), int(tok[5]))
             process.append(("pattern", {"tag": w.i32(pattern[0])}, {}))
+        elif "[generateInterfacePoints" in s:
+            # Femora's EmbeddedBeamSolidInterface: `set maxEleTag [generateInterfacePoints -beamEle t ...
+            # -solidEle t ... -radius r ...]`, one call per beam path and partition, named by the
+            # `set EmbeddedBeamSolid_<name>_beam<i>_part<j>_startTag` line after it. FemoraX's own
+            # pile-soil interface (schema 1.12, the measured spring) in place of OpenSees' penalty points.
+            body = s[s.index("[generateInterfacePoints") + 1:].rstrip("]").split()
+            beams_, solids_, radius_ = [], [], None
+            k = 1
+            while k < len(body):
+                if body[k] == "-beamEle":
+                    beams_.append(int(body[k + 1])); k += 2
+                elif body[k] == "-solidEle":
+                    solids_.append(int(body[k + 1])); k += 2
+                elif body[k] == "-radius":
+                    radius_ = float(body[k + 1]); k += 2
+                elif body[k] == "-shape" and body[k + 1] != "circle":
+                    raise Unsupported(s + " (FemoraX's interface: circular piles only)")
+                elif body[k] in ("-gPenalty", "-lagrange"):
+                    k += 1
+                else:
+                    k += 2
+            if radius_ is None or not beams_:
+                raise Unsupported(s)
+            name = "piles"
+            for la in lines[i + 1:i + 3]:
+                mm = re.match(r"set EmbeddedBeamSolid_(.+)_beam\d+_part\d+_startTag", la.strip())
+                if mm:
+                    name = mm.group(1)
+                    break
+            face = pile_faces.setdefault(name, {"radius": radius_, "elements": [], "bricks": []})
+            if face["radius"] != radius_:
+                raise Unsupported(f"interface {name}: two radii")
+            face["elements"] += [b for b in beams_ if b not in face["elements"]]
+            face["bricks"] += [b for b in solids_ if b not in face["bricks"]]
+        elif head == "recorder" and tok[1] == "Element":
+            # the embedded beam interface's recorders and Femora's beam_force recorders (XML element
+            # files): not converted; member forces come with the VTKHDF recorder's force3D / localForce3D
+            print("warning: not converted: " + s[:90] + "...")
         elif head == "recorder" and tok[1] == "Node":
             o = {"-precision": tok[tok.index("-precision") + 1], "-file": tok[tok.index("-file") + 1]}
             n0, d0 = tok.index("-node"), tok.index("-dof")
@@ -691,7 +737,7 @@ def convert(tcl: Path) -> dict:
             process.append(("set_time", {"time": w.f64(float(tok[1]))}, {}))
         elif s in ("remove recorders", "record"):
             pass  # the end of a recording: FemoraX's recorders close with the run
-        elif head in ("wipe", "model", "if", "}", "exit", "wipeAnalysis", "puts", "flush") or head.startswith("set"):
+        elif head in ("wipe", "model", "if", "}", "exit", "wipeAnalysis", "puts", "flush", "barrier") or head.startswith("set"):
             pass
         else:
             raise Unsupported(s)
@@ -700,7 +746,53 @@ def convert(tcl: Path) -> dict:
                 transfs=transfs, beams=beams, trusses=trusses, masses=masses, elements=elements, ties=ties,
                 rigid_links=rigid_links, diaphragms=diaphragms, embedded=embedded,
                 fixes=fixes, node_fixes=node_fixes, regions=regions, global_rayleigh=global_rayleigh, simple_series=simple_series, plain_patterns=plain_patterns, uniform_defs=uniform_defs, uniform_regions=uniform_regions, series=series, pattern=pattern, drm=drm, recorder=recorder,
-                node_recorders=node_recorders, process=process)
+                node_recorders=node_recorders, process=process, pile_faces=pile_faces)
+
+
+def rigid_pile_ties(m: dict) -> None:
+    """--pile-interface rigid: every node of an interface's beams embedded (with its rotations) in the
+    interface brick that holds it (natural coordinates by Newton); a node in no brick stays free."""
+    import numpy as np
+    xyz = {t: np.array(x) for (t, *x) in m["nodes"]}
+    conn = {e: c for (e, c, _mat, _b) in m["elements"]}
+    beam_nodes = {e: c for (e, c, _k) in m["beams"]}
+    sgn = np.array([[-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1], [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]], float)
+    def locate(p, bricks):
+        for b in bricks:
+            X = np.array([xyz[n] for n in conn[b]])
+            if np.any(p < X.min(0) - 1e-9) or np.any(p > X.max(0) + 1e-9):
+                continue
+            xi = np.zeros(3)
+            for _ in range(30):
+                N = 0.125 * np.prod(1 + sgn * xi, axis=1)
+                dN = np.stack([0.125 * sgn[:, k] * np.prod(np.delete(1 + sgn * xi, k, axis=1), axis=1) for k in range(3)], 1)
+                r = N @ X - p
+                if np.linalg.norm(r) < 1e-12:
+                    break
+                xi -= np.linalg.solve(X.T @ dN, r)
+            if np.all(np.abs(xi) <= 1 + 1e-9):
+                return b
+        return None
+    seen = set()
+    for (axis, c, dofs, tol) in m["fixes"]:  # nodes on a fixed plane stay as they are (fixed, not embedded)
+        for t, x in xyz.items():
+            if abs(x[axis] - c) <= tol and any(dofs):
+                seen.add(t)
+    for (t, flags) in m["node_fixes"]:
+        if any(flags):
+            seen.add(t)
+    m.setdefault("embedded_host", [])
+    for face in m["pile_faces"].values():
+        for e in face["elements"]:
+            for n in beam_nodes[e]:
+                if n in seen:
+                    continue
+                seen.add(n)
+                b = locate(xyz[n], face["bricks"])
+                if b is not None:
+                    m["embedded_host"].append((n, b, 1))
+    m["pile_faces"] = {}
+    print(f"note: --pile-interface rigid: {len(m['embedded_host'])} pile nodes embedded in their bricks")
 
 
 def mp_constraints(m: dict) -> dict:
@@ -714,7 +806,13 @@ def mp_constraints(m: dict) -> dict:
         g["rigid_diaphragm"] = w.node(groups={f"{k:06d}": w.node(attrs={"perp": w.i32(p), "master": w.i32(mm)},
                                                                  data={"slaves": w.i32(sl)})
                                               for k, (p, mm, sl) in enumerate(m["diaphragms"])})
-    if m["embedded"]:
+    if m.get("embedded_host"):
+        if m["embedded"]:
+            raise Unsupported("embedded nodes in tetrahedra and in bricks together")
+        g["embedded_node"] = w.node(data={"node": w.i32([x[0] for x in m["embedded_host"]]),
+                                          "host": w.i32([x[1] for x in m["embedded_host"]]),
+                                          "rot": w.i32([x[2] for x in m["embedded_host"]])})
+    elif m["embedded"]:
         g["embedded_node"] = w.node(data={"node": w.i32([x[0] for x in m["embedded"]]),
                                           "host": w.i32([-1] * len(m["embedded"])),
                                           "rot": w.i32([x[2] for x in m["embedded"]]),
@@ -941,7 +1039,14 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
                                                     data={"nodes": w.i32(nn), "dofs": w.i32(dd)})
                                        for name, (f, prec, t, nn, dd, resp) in m["node_recorders"].items()}}),
         "process": w.node(groups=steps),
+        **({"interfaces": w.node(groups={"piles": w.node(groups={
+            f"{k:06d}": w.node(attrs={"radius": w.f64(f["radius"]), "name": name},
+                               data={"elements": w.i32(f["elements"]), "bricks": w.i32(f["bricks"])})
+            for k, (name, f) in enumerate(m["pile_faces"].items())})})} if m["pile_faces"] else {}),
     })
+    if m["pile_faces"]:
+        print(f"note: {len(m['pile_faces'])} EmbeddedBeamSolidInterface(s) written as FemoraX's pile-soil interface "
+              "(the measured spring, schema 1.12), not OpenSees' penalty points")
     w.write(path, tree)
 
 
@@ -959,9 +1064,20 @@ def main() -> int:
     ap.add_argument("--uniform-skip-truss", action="store_true",
                     help="leave trussSection elements out of every Uniform damping region, as OpenSees does "
                          "(its TrussSection takes no damping; FemoraX damps braces: docs/deviations.md)")
+    ap.add_argument("--pile-interface", default="spring", choices=("spring", "rigid"),
+                    help="Femora's EmbeddedBeamSolidInterface as FemoraX's pile-soil interface (spring, the default) "
+                         "or as each pile node embedded with its rotations in the brick it stands in (rigid, a study)")
+    ap.add_argument("--solver-max-iterations", type=int, default=None, metavar="N",
+                    help="every analysis step's Krylov iteration limit (schema 0.3's solver_max_iterations)")
     o = ap.parse_args()
     try:
         model = convert(o.tcl)
+        if o.solver_max_iterations:
+            for kind, a, _d in model["process"]:
+                if kind == "analysis":
+                    a["solver_max_iterations"] = o.solver_max_iterations
+        if o.pile_interface == "rigid":
+            rigid_pile_ties(model)
         model["uniform_fit"] = o.uniform_fit
         model["uniform_skip_truss"] = o.uniform_skip_truss
         write_model(model, o.out, femorax_vtkhdf=o.recorder, explicit_dt=o.explicit,

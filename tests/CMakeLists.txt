@@ -65,7 +65,8 @@ add_executable(femorax_unit_tests
   unit/test_pile_setup.cpp
   unit/test_pile_run.cpp
   unit/test_pile_shake.cpp
-  unit/test_pile_profiles.cpp)
+  unit/test_pile_profiles.cpp
+  unit/test_pile_femora.cpp)
 target_link_libraries(femorax_unit_tests PRIVATE femorax::exec femorax::solvers femorax::compile GTest::gtest
                       Eigen3::Eigen HDF5::HDF5)
 # test_contracts.cpp declares mock elements and materials whose traits only the concepts

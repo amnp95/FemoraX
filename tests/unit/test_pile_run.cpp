@@ -17,6 +17,7 @@
 #include <sstream>
 #include <string>
 #include <unistd.h>
+#include <set>
 #include <vector>
 
 #include "compile/batches.hpp"
@@ -903,6 +904,69 @@ TEST(PileRun, APileWiderThanItsBricksIsWarned) {
     bool warned = false;
     for (const auto& w : piles[0].warnings) warned = warned || w.find("narrower than its diameter") != std::string::npos;
     EXPECT_EQ(warned, radius > 0.5) << "radius " << radius;
+  }
+}
+
+// The section tie (PileSetupOptions::section_tie_when_resolved): a pile wider than its bricks gets no
+// spring; its cross-sections are tied to the soil nodes inside its circle (weighted DOFs of the pile's
+// nodes) and the bricks inside it are left out; the model runs. Off, the spring as before.
+TEST(PileRun, ASectionTieWhenTheMeshResolvesThePile) {
+  const auto bricks_of = [](const Model& mm) {
+    std::size_t n = 0;
+    for (const auto& g : mm.elements)
+      if (g.type == femorax::io::ElementType::StdBrick) n += g.tags.size();
+    return n;
+  };
+  for (const bool tie : {false, true}) {
+    Model m = pile_model(6, 0, 0.7);
+    const std::size_t before = bricks_of(m), weighted_before = m.weighted_dofs.size();
+    femorax::compile::PileSetupOptions po;
+    po.section_tie_when_resolved = tie;
+    const auto piles = femorax::compile::add_pile_springs(m, po);
+    ASSERT_EQ(piles.size(), 1u);
+    bool spring = false;
+    for (const auto& g : m.elements) spring = spring || g.type == femorax::io::ElementType::PileSpring;
+    EXPECT_EQ(spring, !tie);
+    if (!tie) continue;
+    ASSERT_FALSE(piles[0].notes.empty());
+    EXPECT_NE(piles[0].notes.back().find("cross-sections are tied"), std::string::npos);
+    EXPECT_LT(bricks_of(m), before);  // the bricks inside the pile are left out
+    std::set<std::int32_t> pile_nodes(piles[0].nodes.begin(), piles[0].nodes.end());
+    std::size_t soil_rows = 0;
+    for (const auto& w : m.weighted_dofs) {
+      bool on_pile = !w.terms.empty();
+      for (const auto& t : w.terms) on_pile = on_pile && pile_nodes.count(t.node);
+      soil_rows += on_pile ? 1 : 0;
+    }
+    EXPECT_GT(soil_rows, 0u);
+    EXPECT_GT(m.weighted_dofs.size(), weighted_before);
+    // A sideways push on the head moves it.
+    femorax::io::SimpleSeries ls;
+    ls.tag = 7;
+    ls.linear = true;
+    ls.factor = 1.0;
+    m.simple_series.push_back(ls);
+    femorax::io::PlainPattern pp;
+    pp.tag = 8;
+    pp.series = 7;
+    pp.node = {piles[0].nodes.front()};
+    pp.dof = {1};
+    pp.value = {10.0};
+    m.plain_patterns.push_back(pp);
+    m.process.push_back({"p", "", femorax::io::PatternStep{8}});
+    femorax::io::AnalysisStep st;
+    st.name = "push";
+    st.type = femorax::io::AnalysisType::Static;
+    st.integrator = femorax::io::Integrator::LoadControl;
+    st.load_increment = 1.0;
+    st.num_steps = 1;
+    st.algorithm = femorax::io::Algorithm::Linear;
+    st.solver_max_iterations = 20000;
+    st.numberer = "Plain";
+    st.system = "BandGeneral";
+    m.process.push_back({"s", "", st});
+    femorax::exec::RunOptions o;
+    EXPECT_NO_THROW(femorax::exec::run_model(m, o));
   }
 }
 
