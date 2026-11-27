@@ -1631,6 +1631,6 @@ no idea tested yet). No plan for the element is approved yet.
     with -Werror, the 51 Pile / LinearConstraints / MaterialState tests pass in 29 s. Earlier it looked
     slow: my edit had made node_count(group) call itself (fixed in the patch). NEXT: apply, run
     scripts/check.sh (registry and io changed), commit.
-  * Also seen: a 3 m pile of 20 segments takes the setup more than 15 minutes (small bricks of
-    0.15 m along the pile); small bricks longer than a segment break the tie (no small node in a
-    segment). Either accept Delta >= D / 2 or let the tie work without a node in every segment.
+  * The "15 minutes for a 3 m pile of 20 segments" was most likely the same self-calling node_count
+    (it ran with that edit): time it again after applying the patch. Small bricks longer than a segment
+    do break the tie (no small node in a segment): that part is real.

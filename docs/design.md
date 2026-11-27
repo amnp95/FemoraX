@@ -2957,10 +2957,10 @@ softer one) the head is within 3.5 % and the moment within 4 %; at L_a / Delta o
 is 14-17 % off. (iii) Bricks of 4 D cost about 3-5 % in the head at every spacing (the patch with one
 ring, not the spacing). Proposed rule for the setup's warning: Delta <= min(L_a / 4, 1.5 h), and
 refuse Delta >= 2 h (as now). Still to do: the yielding part (sliders), and a warning in the setup.
-(iv) Found on the way: a pile of short segments is expensive to set up, because the small bricks along
-the pile are as long as its shortest segment (the tie needs a small node in every segment): a 3 m pile
-of 20 segments (0.15 m) took more than 15 minutes. So Delta >= D / 2 in practice, or the tie must
-allow small bricks longer than a segment.
+(iv) The tie needs a small node in every pile segment: small bricks longer than a segment are refused
+(no small node inside the pile), so the small bricks along the pile stay as long as its shortest
+segment. (A 3 m pile of 20 segments seemed to take the setup more than 15 minutes; that run had the
+size-class edit's self-calling node_count, so it is not a measurement: to be timed again.)
 
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
