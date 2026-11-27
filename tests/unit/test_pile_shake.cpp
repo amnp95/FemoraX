@@ -369,4 +369,15 @@ TEST(PileShake, DISABLED_OnePileOnSmallerBricks) { compare(7, 7, 0.5, 1.2, {0.0}
 // on a straight line): the spring against the fine model refined from the same distorted bricks.
 TEST(PileShake, DISABLED_OnePileInDistortedBricks) { compare(7, 7, 0.5, 1.2, {0.0}, 1.0, true); }
 
+// The pair far apart: 4 m (6.7 D) in a 9 m box, and one pile alone in the same box: whether the pair's
+// extra error is the piles' near-field interaction (it should then fade with the spacing).
+TEST(PileShake, DISABLED_TwoPilesFarApart) {
+  compare(9, 7, 0.5, 1.2, {-2.0, 2.0});
+  compare(9, 7, 0.5, 1.2, {0.0});
+}
+
+// One pile where the far pair's first pile stands (2.5 m from a fixed wall of the 9 m box): whether the
+// pair's error is the position (the soil's motion near the wall) rather than the second pile.
+TEST(PileShake, DISABLED_OnePileOffCentre) { compare(9, 7, 0.5, 1.2, {-2.0}); }
+
 }  // namespace

@@ -3120,6 +3120,21 @@ same pair was within 1.4 % at a third of the load). The neighbour factor's setup
 130 s here (`pile_neighbour_table`, once per soil): to be cached in the saved setup file. Its single
 section and pairs are now solved in threads (the same table: `PileSlice.DISABLED_TheNeighbourTableOfAClay`
 gives the stored values; 29 s instead of about 2 minutes on a gg node).
+Where the pair's extra error comes from (`PileShake.DISABLED_TwoPilesFarApart`, `DISABLED_OnePileOffCentre`;
+logs `pile_shake_far_20261127.log`): in a 9 x 9 x 7 m box, head / moment over the fine model's:
+
+| case | elastic | yielding |
+|---|---|---|
+| one pile at the centre (4.5 m from the fixed walls) | 1.080 / 1.020 | 1.089 / 1.071 |
+| one pile 2.5 m from a wall | 1.075 / 1.061 | 1.050 / 1.199 |
+| two piles 4 m (6.7 D) apart, each 2.5 m from a wall | 1.108 / 1.111 | 1.098 / 1.248 |
+
+(the rigid tie: 3.1-3.8 times in the moment in every case). So the pair's excess does not fade with the
+spacing: most of it is the position near a fixed wall, where the coarse soil moves differently from the
+fine (and yields more, near the wall), and the second pile adds about 5 %. Measuring neighbours' tables
+together would not remove the larger part. What would: finer coarse bricks near walls, or a wider box
+(a model's real boundaries are far from its piles, or absorbing).
+
 Distorted bricks under shaking (`PileShake.DISABLED_OnePileInDistortedBricks`: the 7 m box's interior
 nodes moved by up to 0.12 m, the same pulse; the fine model refines the same distorted bricks), head /
 moment over the fine model's: elastic, the spring 1.370 / 1.048, the rigid tie 1.293 / 1.504; yielding,
