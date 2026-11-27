@@ -131,7 +131,9 @@ Model base_model(const std::vector<std::array<double, 3>>& x, const std::vector<
   beam.material = 2;
   beam.beam.vecxz = {1.0, 0.0, 0.0};
   beam.beam.points = 3;
-  beam.beam.density = (net_pile_density && !skip) ? rho_pile - rho_soil : rho_pile;
+  // FEMORAX_PILE_RHO_FACTOR (an experiment): the pile's density scaled.
+  const double rho_factor = std::getenv("FEMORAX_PILE_RHO_FACTOR") ? std::atof(std::getenv("FEMORAX_PILE_RHO_FACTOR")) : 1.0;
+  beam.beam.density = rho_factor * ((net_pile_density && !skip) ? rho_pile - rho_soil : rho_pile);
   for (std::size_t p = 0; p < pile_dx.size(); ++p) {
     const auto pile = pile_nodes(p);
     for (std::size_t a = 0; a < pile.size(); ++a) {
@@ -178,15 +180,23 @@ Model shaking_model(Kind kind, bool yielding) {
     // Each small node inside a pile's circle follows that pile (the tie's columns below 6 x its nodes).
     std::vector<int> owner(r.x.size(), -1);
     std::vector<std::vector<femorax::io::WeightedDof::Term>> rows(3 * r.x.size());
-    for (std::size_t p = 0; p < npile; ++p) {
+    // FEMORAX_PILE_UNCONNECTED (an experiment): the meshes alone, the pile tied to nothing (and the
+    // bricks inside it kept), so the ground's motion shows the two soil meshes without a pile.
+    const bool unconnected = std::getenv("FEMORAX_PILE_UNCONNECTED") != nullptr;
+    for (std::size_t p = 0; p < npile && !unconnected; ++p) {
       const auto pile = pile_nodes(p);
       const auto tied = pile_tied_nodes(r.x, pile, R, 0.25 * pile_small_brick(R, opt.h_near) + 1e-9);
       for (const auto& t : tied) owner[static_cast<std::size_t>(t.node)] = static_cast<int>(p);
       const PileTie tie = pile_tie(r, pile, tied);
       const int nb = static_cast<int>(6 * pile.size());
+      // FEMORAX_PILE_FINE_TIE (an experiment): "lateral" keeps the tie's horizontal rows only (the
+      // vertical motion of the pile's section free), "none" ties nothing (the hole in the soil only).
+      const char* tie_mode = std::getenv("FEMORAX_PILE_FINE_TIE");
+      const bool lateral_only = tie_mode && std::string(tie_mode) == "lateral";
       for (const auto& t : tie.T) {
         const auto n = static_cast<std::size_t>(t.row / 3);
         if (owner[n] != static_cast<int>(p) || t.col >= nb || t.value == 0.0) continue;
+        if (lateral_only && t.row % 3 == 2) continue;
         rows[static_cast<std::size_t>(t.row)].push_back({pile_node_tag(p, static_cast<std::size_t>(t.col / 6)), t.col % 6, t.value});
       }
     }
@@ -195,12 +205,18 @@ Model shaking_model(Kind kind, bool yielding) {
       const int o = owner[static_cast<std::size_t>(r.bricks[b][0])];
       bool same = o >= 0;
       for (const auto nd : r.bricks[b]) same = same && owner[static_cast<std::size_t>(nd)] == o;
-      inside[b] = same;
+      // "lateral" and "keep": the soil inside the pile kept (for "keep" fully tied, so it adds only its
+      // load and mass: the same loads as the coarse models, whose bricks fill the pile's volume)
+      inside[b] = same && !(std::getenv("FEMORAX_PILE_FINE_TIE") && (std::string(std::getenv("FEMORAX_PILE_FINE_TIE")) == "lateral" ||
+                                                                       std::string(std::getenv("FEMORAX_PILE_FINE_TIE")) == "keep"));
     }
     m = base_model(r.x, r.bricks, &inside, yielding);
-    for (std::size_t n = 0; n < r.x.size(); ++n) {
+    const char* tie_mode = std::getenv("FEMORAX_PILE_FINE_TIE");
+    const bool no_tie = tie_mode && std::string(tie_mode) == "none";
+    const bool lateral_only = tie_mode && std::string(tie_mode) == "lateral";
+    for (std::size_t n = 0; n < r.x.size() && !no_tie; ++n) {
       if (owner[n] < 0 || on_side(r.x[n])) continue;
-      for (int k = 0; k < 3; ++k) {
+      for (int k = 0; k < (lateral_only ? 2 : 3); ++k) {
         femorax::io::WeightedDof w;
         w.node = static_cast<std::int32_t>(n + 1);
         w.dof = k;
@@ -210,16 +226,20 @@ Model shaking_model(Kind kind, bool yielding) {
     }
   } else {
     m = base_model(x0, b0, nullptr, yielding);
-    if (kind == Kind::Method || kind == Kind::MethodAlone) {
+    if (std::getenv("FEMORAX_PILE_UNCONNECTED")) {
+      // the coarse mesh alone (see the fine branch)
+    } else if (kind == Kind::Method || kind == Kind::MethodAlone) {
       femorax::io::PileInterface face;  // every pile in one interface: they soften each other
       face.radius = R;
       face.elements = m.elements[1].tags;
       m.pile_interfaces.push_back(face);
-      if (std::getenv("FEMORAX_PILE_BAND") || std::getenv("FEMORAX_PILE_RINGS") || std::getenv("FEMORAX_PILE_HAT_SHADOWS")) {  // experiments: the setup here, with this band or rings
+      if (std::getenv("FEMORAX_PILE_BAND") || std::getenv("FEMORAX_PILE_RINGS") || std::getenv("FEMORAX_PILE_HAT_SHADOWS") ||
+          std::getenv("FEMORAX_PILE_KEEP_SOIL_MASS")) {  // experiments: the setup here, with this band or rings
         femorax::compile::PileSetupOptions po;
         if (const char* band = std::getenv("FEMORAX_PILE_BAND")) po.band = std::atoi(band);
         if (const char* rings = std::getenv("FEMORAX_PILE_RINGS")) po.rings = std::atoi(rings);
         if (std::getenv("FEMORAX_PILE_HAT_SHADOWS")) po.dual_shadows = false;
+        if (std::getenv("FEMORAX_PILE_KEEP_SOIL_MASS")) po.remove_soil_mass = false;
         femorax::compile::add_pile_springs(m, po);
       }
       // An experiment (FEMORAX_PILE_INCLUSION = "hs" or "dilute"): the bricks the pile passes through
@@ -333,8 +353,16 @@ Shake head_history(Model m, bool yielding, double dt, int steps, const std::stri
     const double t = k * dt;
     ps.values.push_back(t < Tp ? amp * std::sin(2.0 * M_PI * t / Tp) : 0.0);
   }
-  m.time_series.push_back(ps);
-  m.patterns.push_back({2, 1, 1, 0.0, 1.0, {}});
+  // FEMORAX_PILE_STATIC (an experiment): one static step under a horizontal body force of 2 m/s^2 on
+  // the soil (no pattern, no time stepping), for the soil's static restraint by each connection.
+  const bool static_run = std::getenv("FEMORAX_PILE_STATIC") != nullptr;
+  if (static_run) {
+    for (auto& g : m.elements)
+      if (g.type == femorax::io::ElementType::StdBrick) g.body_force = {2.0 * rho_soil, 0.0, 0.0};
+  } else {
+    m.time_series.push_back(ps);
+    m.patterns.push_back({2, 1, 1, 0.0, 1.0, {}});
+  }
   femorax::io::RayleighRegion reg;
   reg.id = "all";
   reg.alphaM = 1.0;
@@ -368,8 +396,25 @@ Shake head_history(Model m, bool yielding, double dt, int steps, const std::stri
     }
   }
   m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
+  // FEMORAX_PILE_LINE (an experiment): the ground surface's x displacement along y = 5 (a grid line
+  // of every model, 0.5 m from the pile's axis), each node's peak written to <dir>/<file>.line.csv.
+  std::vector<double> line_x;
+  if (std::getenv("FEMORAX_PILE_LINE")) {
+    femorax::io::NodeRecorder lr;
+    lr.file = file + ".line";
+    lr.response = femorax::io::NodeResponse::Disp;
+    lr.dofs = {1};
+    lr.precision = 17;
+    for (std::size_t i = 0; i < m.nodes.tags.size(); ++i)
+      if (m.nodes.ndf[i] == 3 && std::abs(m.nodes.coords[3 * i + 1] - 5.0) < 1e-9 && std::abs(m.nodes.coords[3 * i + 2] - nz * brick) < 1e-9) {
+        lr.nodes.push_back(m.nodes.tags[i]);
+        line_x.push_back(m.nodes.coords[3 * i]);
+      }
+    m.recorders.push_back({"line", lr, {}});
+    m.process.push_back({"0l", "", femorax::io::RecorderStep{"line"}});
+  }
   if (yielding) m.process.push_back({"s", "", femorax::io::UpdateMaterialStageStep{{1}, 1}});
-  m.process.push_back({"1", "", femorax::io::PatternStep{2}});
+  if (!static_run) m.process.push_back({"1", "", femorax::io::PatternStep{2}});
   femorax::io::AnalysisStep st;
   st.name = "shake";
   st.type = femorax::io::AnalysisType::Transient;
@@ -385,12 +430,38 @@ Shake head_history(Model m, bool yielding, double dt, int steps, const std::stri
     st.test_tol = 1e-8;
     st.test_max_iter = 30;
   }
+  if (static_run) {
+    st.type = femorax::io::AnalysisType::Static;
+    st.integrator = femorax::io::Integrator::LoadControl;
+    st.load_increment = 1.0;
+    st.num_steps = 1;
+    st.algorithm = femorax::io::Algorithm::Newton;
+    st.test_type = femorax::io::TestType::NormDispIncr;
+    st.test_tol = 1e-12;
+    st.test_max_iter = 10;
+    st.solver_tolerance = 1e-11;
+    st.solver_max_iterations = 200000;
+  }
   st.numberer = "Plain";
   st.system = "BandGeneral";
   m.process.push_back({"2", "", st});
   femorax::exec::RunOptions o;
   o.verbose = true;
   femorax::exec::run_model(m, o);
+  if (const char* line_dir = std::getenv("FEMORAX_PILE_LINE")) {
+    std::vector<double> peak(line_x.size(), 0.0);
+    std::ifstream lin(file + ".line");
+    for (std::string line; std::getline(lin, line);) {
+      std::istringstream ss(line);
+      std::vector<double> r;
+      for (double v; ss >> v;) r.push_back(v);
+      if (r.size() != line_x.size()) continue;
+      for (std::size_t i = 0; i < r.size(); ++i) peak[i] = std::max(peak[i], std::abs(r[i]));
+    }
+    std::ofstream out(std::string(line_dir) + "/" + fs::path(file).stem().string() + ".line.csv");
+    out << "x,peak\n";
+    for (std::size_t i = 0; i < peak.size(); ++i) out << line_x[i] << "," << peak[i] << "\n";
+  }
   Shake h;
   const double EI = Ep * M_PI * R * R * R * R / 4.0, len = 0.5;
   std::ifstream in(file);
@@ -428,11 +499,19 @@ void compare(int box, int depth, double period, double seconds, std::vector<doub
   nx = ny = static_cast<int>(std::lround(box / brick));
   nz = static_cast<int>(std::lround(depth / brick));
   pulse = period;
+  // FEMORAX_PILE_PULSE, FEMORAX_PILE_SECONDS (experiments): another pulse and run length (a pulse far
+  // longer than the layer's period loads the model quasi-statically).
+  if (const char* v = std::getenv("FEMORAX_PILE_PULSE")) pulse = std::atof(v);
+  if (const char* v = std::getenv("FEMORAX_PILE_SECONDS")) seconds = std::atof(v);
   const fs::path dir = fs::temp_directory_path() / ("femorax_test_pile_shake_" + std::to_string(::getpid()));
   fs::create_directories(dir);
-  const double dt = 2.0e-5;
+  // FEMORAX_PILE_IMPLICIT (an experiment): every model through Newmark with Newton at 1e-3 s (the
+  // exact constraint mass T^T M T, where the explicit stages lump the tied nodes' masses).
+  if (std::getenv("FEMORAX_PILE_IMPLICIT")) implicit = true;
+  const double dt = std::getenv("FEMORAX_PILE_DT") ? std::atof(std::getenv("FEMORAX_PILE_DT")) : implicit ? 1.0e-3 : 2.0e-5;
   const int steps = static_cast<int>(std::lround(seconds / dt));
   for (const bool yielding : {false, true}) {
+    if (yielding && std::getenv("FEMORAX_PILE_ELASTIC_ONLY")) continue;
     const char* what = yielding ? "yielding" : "elastic";
     const auto fine = head_history(shaking_model(Kind::Fine, yielding), yielding, dt, steps, (dir / "fine.txt").string());
     const auto method = head_history(shaking_model(Kind::Method, yielding), yielding, dt, steps, (dir / "method.txt").string());
@@ -498,7 +577,8 @@ void compare(int box, int depth, double period, double seconds, std::vector<doub
                   env_err(rigid.m_env, fine.m_env), env_err(mortar_h.m_env, fine.m_env));
       if (const char* out_dir = std::getenv("FEMORAX_PILE_PROFILES")) {
         char name[256];
-        std::snprintf(name, sizeof name, "%s/shake_%dx%dx%d_b%.2f_L%d_T%.2f_%s%s.csv", out_dir, nx, ny, nz, brick, pile_segs, pulse, what, distort ? "_dist" : "");
+        std::snprintf(name, sizeof name, "%s/shake_%dx%dx%d_b%.2f_L%d_T%.2f_n%zu_dx%.1f_%s%s.csv", out_dir, nx, ny, nz, brick, pile_segs, pulse, pile_dx.size(), pile_dx[0], what,
+                      distort ? "_dist" : "");
         std::ofstream out(name);
         out << "kind,depth,fine,spring,rigid,mortar\n";
         for (std::size_t a = 0; a < fine.u_env.size(); ++a)

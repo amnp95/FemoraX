@@ -3438,14 +3438,68 @@ slices are not simply too strong near the surface (Matlock's wedge): near either
 differs from a flat slice (the wedge at the ground, the soil above a buried head), in opposite directions.
 A measured correction needs 3D slices at the ends (a free top; a head under soil); not built.
 
-**Known weak spots (from the tests, updated 2026-11-27):** heavy yielding near the soil's limit load (the
-slices' limit load is about 14 % high: 5-13 % stiff in the head at the largest loads, more in a soft
-layer); loads at an angle to the sliders' axes (fixed: the slider in the lateral plane); piles near a fixed boundary and pile pairs under shaking (6-25 % high in the moment, mostly
-the coarse soil's motion near the wall); bricks narrower than the pile (8-9 % high, the rigid tie as
-good: warned); a long flexible pile in a resonating layer (7-13 % high in the head and the moment, the
-rigid tie as good or better there: kinematic loading); pressure-dependent and degrading soils, friction, gaps: refused or later. Shaken, in
-groups, in layers, through a cycle and in distorted bricks the spring stays within 0.2-14 % in the
-moments where the rigid tie is 1.4-3.8 times too high.
+**The shaking references were biased: every shaking comparison repeated with Newmark references
+(2026-11-27, gg node; logs `/work/08189/amnp95/femorax_logs/pile_long_puzzle_20261127/` and
+`pile_shake_implicit_20261127/`).** The puzzle of the long piles (the spring model's ground 3 % above the
+fine model's) taken apart in `PileShake` (new test-only switches: `FEMORAX_PILE_UNCONNECTED`,
+`_RHO_FACTOR`, `_KEEP_SOIL_MASS`, `_FINE_TIE`, `_PULSE`, `_SECONDS`, `_STATIC`, `_LINE`, `_IMPLICIT`, `_DT`):
+- Without a pile the coarse and the fine mesh agree at the ground point within 0.4 % (static and
+  dynamic): not the coarse soil.
+- A static solve (a horizontal body force on the soil) with the same loads in both models (the fine model's
+  soil inside the pile kept and fully tied, as the coarse bricks fill the pile's volume): the pile changes
+  the ground 0.5 m and 2.5 m from its axis by +1.68 % and -0.06 % in the fine model and by +2.01 % and
+  +0.06 % in the spring's: the spring passes the pile's restraint on to the soil (the static runs that
+  looked otherwise had less load in the fine model's pile).
+- What remained was the fine reference itself. Its pile is tied to the small nodes inside its circle as
+  weighted DOFs, and an explicit stage lumps such rows with the dominant lumping
+  `m |w_i| sum_j |w_j|` ("Exact constraints", step 4; the Hermite rows' weights sum to more than one in
+  magnitude, and their rotation terms give rotary inertia), so the fine model's pile carried more inertia
+  and more alphaM damping than the soil it replaces. With Newmark (the exact `T^T M T`) the fine model's
+  6 m pile head moves 5 % more (quasi-static: 1.427 -> 1.498 mm) and the spring model, which has no
+  weighted rows with mass (the shadows are massless), gives the same result with either scheme (1.498 mm
+  both); without a pile the two schemes agree (1.146 mm both). Newmark at 1e-3 s and 5e-4 s agree to
+  four digits.
+
+So every shaking ratio above that used an explicit fine reference is superseded. With Newmark references
+(head / largest moment over the fine model's; in brackets the envelope errors along the pile,
+displacement / moment, over the fine model's largest value):
+
+| case | elastic: spring | elastic: rigid tie | yielding: spring | yielding: rigid tie |
+|---|---|---|---|---|
+| 3 m pile, 3 x 3 x 5 m box | 0.970 / 0.971 (0.094 / 0.140) | 0.921 / 1.539 | 0.902 / 0.929 (0.103 / 0.182) | 0.864 / 1.569 |
+| 3 m pile, 7 m box | 0.965 / 0.885 (0.035 / 0.124) | 1.007 / 2.749 | 0.987 / 0.918 (0.014 / 0.082) | 1.026 / 2.656 |
+| the same, distorted bricks | 0.962 / 1.016 (0.050 / 0.180) | 0.950 / 1.445 | 0.982 / 1.065 (0.057 / 0.179) | 0.961 / 1.412 |
+| 3 m pile, 9 m box, centre | 1.008 / 0.890 (0.008 / 0.110) | 1.045 / 3.635 | 0.986 / 0.935 (0.015 / 0.065) | 1.021 / 3.580 |
+| 3 m pile, 9 m box, 2.5 m from a wall | 1.011 / 0.880 (0.011 / 0.131) | 1.019 / 3.743 | 0.949 / 0.981 (0.051 / 0.039) | 0.962 / 3.074 |
+| two 3 m piles 2 m apart, 7 m box | 0.964 / 0.888 (0.037 / 0.145) | 1.002 / 2.824 | 0.983 / 0.901 (0.017 / 0.117) | 1.007 / 2.612 |
+| two 3 m piles 4 m apart, 9 m box | 1.026 / 0.884 (0.026 / 0.130) | 1.036 / 3.684 | 0.955 / 0.973 (0.045 / 0.049) | 0.962 / 2.954 |
+| 3 m pile on 0.5 m bricks, 7 m box | 0.985 / 0.979 (0.014 / 0.024) | 1.040 / 1.537 | 0.990 / 0.984 (0.010 / 0.018) | 1.046 / 1.569 |
+| two 3 m piles on 0.5 m bricks | 0.999 / 0.987 (0.001 / 0.015) | 1.065 / 1.571 | | |
+| 6 m pile, 11 m box, 0.5 s pulse | 0.997 / 0.962 (0.007 / 0.049) | 1.031 / 1.390 | 0.982 / 0.991 (0.018 / 0.016) | 1.030 / 0.930 |
+| 6 m pile, 0.25 s pulse | 0.997 / 1.026 (0.003 / 0.034) | 1.036 / 1.231 | 0.964 / 1.052 (0.036 / 0.064) | 1.044 / 0.713 |
+| 20 m pile | 0.998 / 1.034 (0.007 / 0.054) | 1.004 / 1.334 | | |
+| 30 m pile | 0.998 / 1.086 (0.007 / 0.086) | 1.004 / 1.063 | | |
+
+The ground 2.5 m from the long piles: the spring's model 1.000-1.005 of the fine model's (the coarse
+mesh's own 1.008). Two earlier conclusions change: (i) the long piles have no excess (the soil mass in the
+pile's volume, taken off since 2026-11-27, still helps the short pile's moment: kept, 0.934 instead of
+0.885 in the 7 m box, but the shortfall below is not inertial); (ii) on bricks smaller than the pile the
+spring is within 2.4 % in every envelope, so the setup's warning for bricks narrower than the pile rests on
+the biased reference (to be decided with the user).
+**Open: the short pile's moment on bricks a third of its length.** A 3 m pile (L / D = 5) on 1 m
+bricks gets 9-12 % less moment than the fine model in elastic clay (2-8 % in yielding clay), the same
+shape along the pile. It is static, not inertial (a 4 s pulse: 0.880), and no setup option moves it (a band
+of 8 nodes 0.887, two rings 0.884, hat shadows 0.769); on 0.5 m bricks it is gone (0.979). The head-load
+suites (static, loads on the pile) are within 3 %: the shortfall is in the loading by the soil's own
+motion (kinematic interaction), which the table, measured with loads on the pile, does not check.
+
+**Known weak spots (from the tests, updated 2026-11-27 with the Newmark references):** heavy yielding near
+the soil's limit load (the slices' limit load is about 14 % high: 5-13 % stiff in the head at the largest
+loads, more in a soft layer); a short pile on bricks a third of its length under shaking (9-12 % low in the
+moment, above; on bricks a sixth of its length within 2 %); the pile's ends in yielding soil (6 % stiff at a head at the ground, 14 %
+soft at a buried head); pressure-dependent and degrading soils, friction, gaps: refused or later. Under
+shaking, in groups, near walls, on distorted bricks and on bricks smaller than the pile the spring's
+moments are within 0.9-1.07 of the fine model's where the rigid tie is 1.2-3.7 times too high.
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
