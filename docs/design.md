@@ -2886,10 +2886,11 @@ Step 8d, first part (2026-11-27): an explicit run (`PileRun.AnExplicitRunSettles
 same model with masses (soil 2 t/m3, the pile 2.5 t/m3 with its rotary inertia), alphaM 40 on every
 element, a constant 10 kN head force, CentralDifference at 2e-5 s for 1.2 s: it settles at the static
 run's head displacement within 3.5e-12 and its rotation likewise. The stage's stable step is 7.15e-5 s
-with the spring; the pile's own elements (0.5 m, c = 3,460 m/s) allow about 0.58 L / c = 8.4e-5 s, so
-the spring's element bound lowers the step by about 15 % here, partly its conservatism (the row-sum
-bound was 2.7 times the exact eigenvalue in `PileSpring.AsAnElement`): an exact element eigenvalue at
-the start of a stage would recover most of it, if a model shows the step to matter.
+(correction, 2026-11-27: the fine model and the rigid tie, which have no spring, have the same step, so
+the pile's own beam elements set it, not the spring). The spring's bound is now the smaller of the row
+sums of |M^-1 K_b| and of |M^-1/2 K_b M^-1/2| (both upper bounds; the second much tighter when a node's
+rotational masses are far below its translational ones): 1.40 times the exact eigenvalue in
+`PileSpring.AsAnElement` (2.7 before).
 
 The sliders in the setup (2026-11-27): `add_pile_springs` fits a chain per pile node and lateral axis
 when the brick holding the node is PressureIndependMultiYield: the softening curve of that soil from a
@@ -3387,6 +3388,42 @@ the mass taken off. Test: `PileRun.TheSoilMassInThePilesVolumeIsTakenOff` (rho p
 1e-6 rounding of the filled fractions; tags kept; the stage step names the copies). Under shaking
 (`PileShake`, elastic clay; head / moment over the fine model's): the 6 m pile 1.069 / 1.070 -> 1.051 /
 1.037; the 3 m pile in the 7 m box 1.033 / 0.998 -> 1.009 / 0.946.
+
+**The physics under the slices, against a closed form (2026-11-27, asked by the user).** A rigid disc of
+radius R pushed sideways in an elastic ring held at Ro, plane strain, has the stiffness per length
+k = 8 pi G (1 - nu) / [(3 - 4 nu) ln(Ro / R) - (Ro^2 - R^2) / ((3 - 4 nu) (Ro^2 + R^2))] (Baguelin, Frank
+& Said 1977; derived again here from Navier's equations for the mode u_r = f(r) cos t, u_t = g(r) sin t).
+FemoraX's slab solver (the one the sliders' curves come from) on a polar mesh refined twice:
+`PileSlice.ADiscInARingHasTheClosedFormStiffness`, Ro = 10 R: nu 0.3 1.028 / 1.007 / 1.002 of the closed
+form, nu 0.45 1.083 / 1.021 / 1.005 (trilinear bricks slightly stiff near incompressibility). So the soil
+mechanics the spring is measured with converges to exact elasticity.
+
+**Profiles under shaking and with yielding soil (2026-11-27).** The shaking test now records the envelopes
+along the pile (each node's largest displacement, each element's largest moment over the run; CSV with
+FEMORAX_PILE_PROFILES). Largest difference over the fine model's largest value, displacement / moment:
+
+| case | the spring | the rigid tie | the mortar tie |
+|---|---|---|---|
+| 3 m pile, 7 m box, elastic | 0.008 / 0.079 | 0.049 / 2.50 | 0.012 / 0.36 |
+| 3 m pile, yielding | 0.044 / 0.030 | 0.040 / 2.39 | 0.023 / 0.39 |
+| 6 m pile, 11 m box, elastic | 0.048 / 0.054 | 0.034 / 1.31 | 0.035 / 0.38 |
+| 6 m pile, yielding | 0.078 / 0.107 | 0.033 / 0.90 | 0.047 / 0.45 |
+| 20 m pile, elastic | 0.046 / 0.110 | 0.015 / 0.86 | 0.029 / 0.39 |
+
+The spring follows the shapes (the rigid tie zig-zags, the mortar tie is a staircase, one value a brick);
+on the long piles its whole displacement profile, the tip included, is 4-8 % above the fine model's, as is
+the soil 2.5 m away (3-5 %), while the rigid tie's soil agrees within 1 %. Static, yielding clay
+(`PileYield.DISABLED_TheSlidersAgainstAFineYieldingModel` at 150 kN): the spring with sliders within 6.3 %
+in displacement and 6.2 % in moment along the pile (without sliders 41 % and 21 %).
+Two hypotheses for the long piles' remaining excess, tested: the soil mass in the pile's volume (a third
+to a half of it, now taken off) and the inclusion effect (the pile's rigid cross-section stiffening the
+soil around it, which the spring does not give): the bricks around the pile stiffened by (1 + f) / (1 - f)
+or 1 + 2 f (f = 0.28) barely changed the soil's motion (1.030 -> 1.027) and made the moments worse (1.037
+-> 1.09-1.11): rejected (`FEMORAX_PILE_INCLUSION` in test_pile_shake.cpp, kept as the record). Still open.
+**Yielding near the failure load, a hypothesis not yet tested:** the slices are plane strain at every depth,
+but near the ground surface the soil fails in a wedge at a much lower force (p-y curves take a depth factor
+for it, Matlock 1970); this would make the spring too strong near the head at heavy loads (6 % at 150 kN
+here, 13 % with a soft upper layer). A measured correction (3D slices with a free top) is the next step.
 
 **Known weak spots (from the tests, updated 2026-11-27):** heavy yielding near the soil's limit load (the
 slices' limit load is about 14 % high: 5-13 % stiff in the head at the largest loads, more in a soft

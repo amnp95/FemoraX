@@ -1670,3 +1670,9 @@ no idea tested yet). No plan for the element is approved yet.
   bond locks, an interface material fits one mesh only. Fixed in the setup: the tip section on distorted bricks, the
   floor for a missing flexibility that is not positive. Open, to propose to the user: the run-time band (one brick, or the
   whole table when floored). Not yet: shaking profiles, yielding soil profiles, the H200.
+- 2026-11-27, night 3 (gg node; all six items approved by the user): per-pile band (2-8, about one brick), the floor 0.3
+  with a band of at least 4, the soil mass in the pile's volume taken off the bricks, the spring's tighter omega^2 bound,
+  the ring check against Baguelin's closed form, envelope profiles under shaking and static yielding profiles. Report:
+  https://claude.ai/artifact/Mh789R91Fi4kn6JWeVqrZh (profiles of the connections: https://claude.ai/artifact/MMZTik4oQg7orjNisLvd96).
+  Open: the long piles' 4-8 % excess under shaking (soil mass a third to a half; the inclusion effect rejected), the
+  near-surface wedge for yielding (to measure with 3D slices with a free top), the H200 check of the spring's changes.

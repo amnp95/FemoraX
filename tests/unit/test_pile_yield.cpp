@@ -13,7 +13,10 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
 #include <functional>
+#include <string>
 #include <vector>
 
 #include "compile/pile_interface.hpp"
@@ -178,6 +181,23 @@ TEST(PileYield, DISABLED_TheSlidersAgainstAFineYieldingModel) {
 
   // The reference: [pile DOFs; free small nodes].
   std::vector<double> head_fine, moment_fine;
+  Eigen::VectorXd q_fine_last;  // the pile at the largest load
+  // The moment at each pile node (the mean of its elements' end moments) and the displacement along the load.
+  const auto profiles = [&](const Eigen::VectorXd& qp, std::vector<double>& u, std::vector<double>& mo) {
+    const std::size_t nn = static_cast<std::size_t>(qp.size() / 6);
+    u.assign(nn, 0.0);
+    mo.assign(nn, 0.0);
+    std::vector<int> cnt(nn, 0);
+    for (std::size_t a = 0; a < nn; ++a) u[a] = qp(static_cast<Eigen::Index>(6 * a));
+    for (std::size_t sg = 0; sg < beam_elements.size(); ++sg) {
+      const Eigen::VectorXd fe = beam_elements[sg] * qp.segment(static_cast<Eigen::Index>(6 * sg), 12);
+      mo[sg] += std::hypot(fe(4), fe(5));
+      mo[sg + 1] += std::hypot(fe(10), fe(11));
+      cnt[sg]++;
+      cnt[sg + 1]++;
+    }
+    for (std::size_t a = 0; a < nn; ++a) mo[a] /= std::max(cnt[a], 1);
+  };
   {
     const Eigen::Index nq = nb + 3 * tie.free_count;
     std::vector<Triplet> tt;
@@ -221,6 +241,7 @@ TEST(PileYield, DISABLED_TheSlidersAgainstAFineYieldingModel) {
       block.commit();
       head_fine.push_back(q(0));
       moment_fine.push_back(largest_moment(beam_elements, q.head(nb)));
+      q_fine_last = q.head(nb);
     }
   }
 
@@ -291,6 +312,26 @@ TEST(PileYield, DISABLED_TheSlidersAgainstAFineYieldingModel) {
       if (step % 2 == 1) std::printf("  %.0f kN: %.3f / %.3f", H, q(0) / head_fine[step], largest_moment(beam_elements, q.head(nb)) / moment_fine[step]);
     }
     std::printf("\n");
+    {  // The profiles at the largest load: the largest difference along the pile over the fine model's largest value.
+      std::vector<double> uf, mf, um, mm;
+      profiles(q_fine_last, uf, mf);
+      profiles(Eigen::VectorXd(q.head(nb)), um, mm);
+      double eu = 0.0, em = 0.0, pu = 0.0, pm = 0.0;
+      for (std::size_t a = 0; a < uf.size(); ++a) {
+        eu = std::max(eu, std::abs(um[a] - uf[a]));
+        em = std::max(em, std::abs(mm[a] - mf[a]));
+        pu = std::max(pu, std::abs(uf[a]));
+        pm = std::max(pm, mf[a]);
+      }
+      std::printf("[pile yield] %s, the profiles at %.0f kN: displacement %.3f, moment %.3f\n", sliders ? "the spring with sliders" : "the elastic spring     ",
+                  loads.back(), eu / pu, em / pm);
+      if (const char* dir = std::getenv("FEMORAX_PILE_PROFILES")) {
+        std::ofstream out(std::string(dir) + (sliders ? "/yield_sliders.csv" : "/yield_elastic_spring.csv"));
+        out << "kind,depth,fine,method\n";
+        for (std::size_t a = 0; a < uf.size(); ++a) out << "u," << 0.5 * static_cast<double>(a) << "," << uf[a] << "," << um[a] << "\n";
+        for (std::size_t a = 0; a < mf.size(); ++a) out << "M," << 0.5 * static_cast<double>(a) << "," << mf[a] << "," << mm[a] << "\n";
+      }
+    }
     std::fflush(stdout);
   }
   std::printf("[pile yield] the fine model: head");

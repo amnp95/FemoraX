@@ -12,6 +12,8 @@
 
 #include <array>
 
+#include <cmath>
+
 #include "physics/common/strided.hpp"
 #include "physics/contracts.hpp"
 #include "physics/explicit_stability.hpp"
@@ -148,19 +150,29 @@ struct PileSpringElement {
                                         const double* extra_mass = nullptr) {
     if (!extra_mass) return 0.0;
     const int nd = 6 * Spring::used(p);
-    double d[HALF] = {}, col[HALF] = {}, work[HALF] = {}, rows[HALF] = {};
-    for (int i = 0; i < nd; ++i) rows[i] = 0.0;
+    // Two upper bounds of the largest eigenvalue of K_b phi = omega^2 M phi (massless DOFs held), the
+    // smaller taken: the row sums of |M^-1 K_b| and those of |M^-1/2 K_b M^-1/2| (Gershgorin on the
+    // symmetric form: much tighter when a node's rotational masses are far below its translational ones).
+    double d[HALF] = {}, col[HALF] = {}, work[HALF] = {}, rows[HALF] = {}, srows[HALF] = {};
+    for (int i = 0; i < nd; ++i) rows[i] = srows[i] = 0.0;
     for (int j = 0; j < nd; ++j) {
       if (!(extra_mass[j] > 0.0)) continue;
       for (int i = 0; i < nd; ++i) d[i] = 0.0;
       d[j] = 1.0;
       Spring::apply_table(p, d, work, col);
-      for (int i = 0; i < nd; ++i) rows[i] += col[i] < 0.0 ? -col[i] : col[i];
+      for (int i = 0; i < nd; ++i) {
+        const double a = col[i] < 0.0 ? -col[i] : col[i];
+        rows[i] += a;
+        if (extra_mass[i] > 0.0) srows[i] += a / std::sqrt(extra_mass[i] * extra_mass[j]);
+      }
     }
-    double worst = 0.0;
+    double worst = 0.0, sworst = 0.0;
     for (int i = 0; i < nd; ++i)
-      if (extra_mass[i] > 0.0 && rows[i] / extra_mass[i] > worst) worst = rows[i] / extra_mass[i];
-    return worst;
+      if (extra_mass[i] > 0.0) {
+        if (rows[i] / extra_mass[i] > worst) worst = rows[i] / extra_mass[i];
+        if (srows[i] > sworst) sworst = srows[i];
+      }
+    return sworst < worst ? sworst : worst;
   }
   FEMORAX_HD static double critical_dt(const Params& p, const Rayleigh&, ExplicitScheme scheme, const double (*xe)[NDM],
                                        PointArray<const double> committed, const double* extra_mass = nullptr) {

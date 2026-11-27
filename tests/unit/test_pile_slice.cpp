@@ -400,3 +400,58 @@ TEST(PileSlice, DISABLED_TheLimitLoadWithVerySmallBricks) {
 }
 
 }  // namespace
+
+namespace {
+// The physics under the slices (asked by the user, 2026-11-27: is there physics in the spring?): a rigid
+// disc of radius R pushed sideways in an elastic ring held at Ro, plane strain, has the closed-form
+// stiffness per length (Baguelin, Frank & Said 1977; derived again from Navier's equations for the mode
+// u_r = f(r) cos t, u_t = g(r) sin t, 2026-11-27)
+//   k = 8 pi G (1 - nu) / [(3 - 4 nu) ln(Ro / R) - (Ro^2 - R^2) / ((3 - 4 nu) (Ro^2 + R^2))].
+// FemoraX's slab solver (the one the sliders' curves come from), on a polar mesh of the ring refined
+// twice, must converge to it.
+double ring_stiffness(int nr, int nt, double R, double Ro, double G, double nu, femorax::compile::PileSoilElement element) {
+  const double t = 0.1;  // the slab's thickness
+  std::vector<std::array<double, 3>> x;
+  std::vector<femorax::compile::BrickNodes> bricks;
+  const auto id = [&](int i, int j, int k) { return static_cast<std::int32_t>((i * nt + (j % nt)) * 2 + k); };
+  for (int i = 0; i <= nr; ++i) {
+    const double r = R * std::pow(Ro / R, static_cast<double>(i) / nr);  // graded: rings closer near the disc
+    for (int j = 0; j < nt; ++j) {
+      const double th = 2.0 * M_PI * j / nt;
+      for (int k = 0; k < 2; ++k) x.push_back({r * std::cos(th), r * std::sin(th), t * k});
+    }
+  }
+  for (int i = 0; i < nr; ++i)
+    for (int j = 0; j < nt; ++j)
+      bricks.push_back({id(i, j, 0), id(i + 1, j, 0), id(i + 1, j + 1, 0), id(i, j + 1, 0), id(i, j, 1), id(i + 1, j, 1), id(i + 1, j + 1, 1), id(i, j + 1, 1)});
+  std::vector<std::int32_t> section;
+  std::vector<char> held(x.size(), 0);
+  for (int j = 0; j < nt; ++j)
+    for (int k = 0; k < 2; ++k) {
+      section.push_back(id(0, j, k));
+      held[static_cast<std::size_t>(id(nr, j, k))] = 1;
+    }
+  femorax::PressureIndependMultiYieldInput soil{};
+  soil.refShearModul = G;
+  soil.refBulkModul = 2.0 * G * (1.0 + nu) / (3.0 * (1.0 - 2.0 * nu));
+  soil.cohesi = 1e9;  // elastic
+  soil.peakShearStra = 0.1;
+  soil.refPress = 100.0;
+  soil.numberOfYieldSurf = 20;
+  const auto push = femorax::compile::pile_slab_push(x, bricks, soil, section, held, 2, {1.0, 0.0, 0.0}, t, {1e-6}, element);
+  return push.p.front() / push.y.front();
+}
+}  // namespace
+
+TEST(PileSlice, ADiscInARingHasTheClosedFormStiffness) {
+  const double R = 0.3, Ro = 3.0, G = 11.5e3;
+  for (const double nu : {0.3, 0.45}) {
+    const double exact = 8.0 * M_PI * G * (1.0 - nu) / ((3.0 - 4.0 * nu) * std::log(Ro / R) - (Ro * Ro - R * R) / ((3.0 - 4.0 * nu) * (Ro * Ro + R * R)));
+    std::vector<double> k;
+    for (const int m : {1, 2, 4}) k.push_back(ring_stiffness(8 * m, 16 * m, R, Ro, G, nu, femorax::compile::PileSoilElement::StdBrick));
+    std::printf("[pile slice] a rigid disc in a ring, nu %.2f: closed form %.6g; FemoraX's slab %.6g / %.6g / %.6g (ratios %.4f / %.4f / %.4f)\n", nu, exact, k[0],
+                k[1], k[2], k[0] / exact, k[1] / exact, k[2] / exact);
+    EXPECT_NEAR(k[2] / exact, 1.0, 0.01);
+    EXPECT_LT(std::abs(k[2] / exact - 1.0), std::abs(k[0] / exact - 1.0));  // converging
+  }
+}

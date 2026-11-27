@@ -212,6 +212,59 @@ Model shaking_model(Kind kind, bool yielding) {
       face.radius = R;
       face.elements = m.elements[1].tags;
       m.pile_interfaces.push_back(face);
+      // An experiment (FEMORAX_PILE_INCLUSION = "hs" or "dilute"): the bricks the pile passes through
+      // stiffened as a soil with a rigid fibre of their pile fraction f, by (1 + f) / (1 - f) (Hashin-Shtrikman's
+      // bound for rigid fibres) or 1 + 2 f (a dilute rigid fibre): the pile's cross-section does not shear
+      // with the soil around it, which the spring (on the pile's own motions) does not give.
+      if (const char* mode = std::getenv("FEMORAX_PILE_INCLUSION"); mode && !yielding) {
+        auto& soil = m.elements[0];
+        femorax::io::ElementGroup stiff = soil;
+        stiff.id = "soil around the pile";
+        stiff.tags.clear();
+        stiff.connectivity.clear();
+        std::vector<std::int32_t> tags, conn;
+        double fsum = 0.0;
+        int count = 0;
+        for (std::size_t e = 0; e < b0.size(); ++e) {
+          double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+          for (const auto a : b0[e])
+            for (int k = 0; k < 3; ++k) {
+              lo[k] = std::min(lo[k], x0[static_cast<std::size_t>(a)][static_cast<std::size_t>(k)]);
+              hi[k] = std::max(hi[k], x0[static_cast<std::size_t>(a)][static_cast<std::size_t>(k)]);
+            }
+          bool has = false;
+          double fe = 0.0;
+          for (std::size_t p = 0; p < npile; ++p) {
+            const auto pile = pile_nodes(p);
+            const double zt = pile.back()[2], zh = pile.front()[2];
+            if (pile[0][0] > lo[0] && pile[0][0] < hi[0] && pile[0][1] > lo[1] && pile[0][1] < hi[1]) {
+              const double dz = std::max(0.0, std::min(hi[2], zh) - std::max(lo[2], zt));
+              if (dz > 0.0) {
+                has = true;
+                fe += M_PI * R * R * dz / ((hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]));
+              }
+            }
+          }
+          if (has) {
+            stiff.tags.push_back(soil.tags[e]);
+            stiff.connectivity.insert(stiff.connectivity.end(), soil.connectivity.begin() + static_cast<std::ptrdiff_t>(8 * e),
+                                      soil.connectivity.begin() + static_cast<std::ptrdiff_t>(8 * e + 8));
+            fsum += fe;
+            ++count;
+          } else {
+            tags.push_back(soil.tags[e]);
+            conn.insert(conn.end(), soil.connectivity.begin() + static_cast<std::ptrdiff_t>(8 * e), soil.connectivity.begin() + static_cast<std::ptrdiff_t>(8 * e + 8));
+          }
+        }
+        const double f = count ? fsum / count : 0.0;
+        const double factor = std::string(mode) == "hs" ? (1.0 + f) / (1.0 - f) : 1.0 + 2.0 * f;
+        soil.tags = tags;
+        soil.connectivity = conn;
+        stiff.material = 3;
+        m.materials.push_back({3, femorax::io::ElasticIsotropicData{Esoil * factor, nusoil, rho_soil}, {}});
+        m.elements.insert(m.elements.begin() + 1, stiff);
+        std::printf("[pile shake] inclusion experiment (%s): %d bricks, pile fraction %.3f, modulus x %.3f\n", mode, count, f, factor);
+      }
       if (kind == Kind::MethodAlone) {  // set up here, without the neighbour factor
         femorax::compile::PileSetupOptions po;
         po.neighbours = false;
@@ -254,6 +307,8 @@ struct Shake {
   std::vector<double> head;    // the head's x displacement, every step
   std::vector<double> moment;  // the largest bending moment along the pile, every step
   double free_field = 0.0;     // the peak x displacement of the ground surface at (ff_x, ff_y)
+  std::vector<double> u_env;   // the first pile: each node's largest |x displacement| over the run
+  std::vector<double> m_env;   // the first pile: each element's largest |moment| over the run
 };
 
 // Runs a model through run_model under the base pulse: the head's x displacement and the largest
@@ -336,6 +391,13 @@ Shake head_history(Model m, bool yielding, double dt, int steps, const std::stri
     const std::size_t per = 2 * static_cast<std::size_t>(pile_segs + 1);
     if (r.size() != 1 + per * pile_dx.size()) continue;
     h.head.push_back(r[1]);
+    if (h.u_env.empty()) {
+      h.u_env.assign(static_cast<std::size_t>(pile_segs + 1), 0.0);
+      h.m_env.assign(static_cast<std::size_t>(pile_segs), 0.0);
+    }
+    for (std::size_t a = 0; a <= static_cast<std::size_t>(pile_segs); ++a) h.u_env[a] = std::max(h.u_env[a], std::abs(r[1 + 2 * a]));
+    for (std::size_t a = 0; a < static_cast<std::size_t>(pile_segs); ++a)
+      h.m_env[a] = std::max(h.m_env[a], std::abs(EI * (r[1 + 2 * a + 3] - r[1 + 2 * a + 1]) / len));
     double mmax = 0.0;
     for (std::size_t p = 0; p < pile_dx.size(); ++p)
       for (std::size_t a = 0; a < static_cast<std::size_t>(pile_segs); ++a) {
@@ -388,8 +450,10 @@ void compare(int box, int depth, double period, double seconds, std::vector<doub
                     pile_dx.size(), ha / hf0, ma / mf0);
       }
     }
+    Shake mortar_h;
     {
       const auto mortar = head_history(shaking_model(Kind::MortarTie, yielding), yielding, dt, steps, (dir / "mortar.txt").string());
+      mortar_h = mortar;
       if (mortar.head.size() == fine.head.size()) {
         double ho = 0.0, mo = 0.0, hf0 = 0.0, mf0 = 0.0;
         for (std::size_t k = 0; k < fine.head.size(); ++k) {
@@ -409,6 +473,32 @@ void compare(int box, int depth, double period, double seconds, std::vector<doub
     std::printf("[pile shake] %d x %d x %d %sbricks of %.2f m, %zu piles, pulse %.2f s, %s clay: the head's peak (relative to the base) fine %.3f mm, the spring %.3f, the rigid tie %.3f; the largest "
                 "moment fine %.3f kN m, the spring %.3f (%.3f), the rigid tie %.3f (%.3f)\n",
                 nx, ny, nz, distort ? "distorted " : "", brick, pile_dx.size(), pulse, what, 1e3 * hf, hm / hf, hr / hf, mf, mm, mm / mf, mr, mr / mf);
+    {  // The envelopes along the first pile: the largest displacement at each node and moment in each element.
+      const auto env_err = [](const std::vector<double>& a, const std::vector<double>& r) {
+        double e = 0.0, pk = 0.0;
+        for (std::size_t i = 0; i < r.size() && i < a.size(); ++i) {
+          e = std::max(e, std::abs(a[i] - r[i]));
+          pk = std::max(pk, r[i]);
+        }
+        return pk > 0.0 ? e / pk : 0.0;
+      };
+      std::printf("[pile shake] %s clay, the envelopes along the pile (largest difference over the fine model's largest value): displacement: the spring "
+                  "%.3f, the rigid tie %.3f, the mortar tie %.3f; moment: the spring %.3f, the rigid tie %.3f, the mortar tie %.3f\n",
+                  what, env_err(method.u_env, fine.u_env), env_err(rigid.u_env, fine.u_env), env_err(mortar_h.u_env, fine.u_env), env_err(method.m_env, fine.m_env),
+                  env_err(rigid.m_env, fine.m_env), env_err(mortar_h.m_env, fine.m_env));
+      if (const char* out_dir = std::getenv("FEMORAX_PILE_PROFILES")) {
+        char name[256];
+        std::snprintf(name, sizeof name, "%s/shake_%dx%dx%d_b%.2f_L%d_T%.2f_%s%s.csv", out_dir, nx, ny, nz, brick, pile_segs, pulse, what, distort ? "_dist" : "");
+        std::ofstream out(name);
+        out << "kind,depth,fine,spring,rigid,mortar\n";
+        for (std::size_t a = 0; a < fine.u_env.size(); ++a)
+          out << "u," << 0.5 * static_cast<double>(a) << "," << fine.u_env[a] << "," << method.u_env[a] << "," << rigid.u_env[a] << ","
+              << (a < mortar_h.u_env.size() ? mortar_h.u_env[a] : 0.0) << "\n";
+        for (std::size_t a = 0; a < fine.m_env.size(); ++a)
+          out << "M," << 0.5 * static_cast<double>(a) + 0.25 << "," << fine.m_env[a] << "," << method.m_env[a] << "," << rigid.m_env[a] << ","
+              << (a < mortar_h.m_env.size() ? mortar_h.m_env[a] : 0.0) << "\n";
+      }
+    }
     std::printf("[pile shake] %s clay, the ground's peak at (%.1f, %.1f) m: fine %.3f mm, the spring's model %.3f, the rigid tie's %.3f\n", what, ff_x, ff_y,
                 1e3 * fine.free_field, method.free_field / fine.free_field, rigid.free_field / fine.free_field);
     std::fflush(stdout);
