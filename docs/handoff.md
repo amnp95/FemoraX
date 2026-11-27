@@ -1631,3 +1631,18 @@ no idea tested yet). No plan for the element is approved yet.
   with 100 piles. STEP 9 NEEDS THE USER: the proposed schema 1.12 text is in docs/design.md ("Step 9, the schema
   text: a proposal"); ask for approval before touching schema/.
 - The full check passed on b393ba1 (the parallel setup; 2026-11-27: debug 389, release 392, ubsan 386).
+- Session summary, 2026-11-27 (6-hour gg node; CPU only). Committed, every step with its check:
+  * size classes 32 / 64 (piles up to 64 nodes), every class through the solver;
+  * the neighbour factor and the warnings in the setup (interfaces closer than 6 D, node spacing
+    outside the rule, bricks narrower than the pile); soil looked up outside the sections' tag space;
+  * reuse of translated patch problems, the setup in parallel threads, the brick adjacency built once
+    (100 piles: setup 4.7 s -> 1.5 s), the neighbour table in threads (2 min -> 29 s);
+  * run_model sets up pile interfaces itself (the reader's hook for schema 1.12);
+  * studies (docs/design.md, "Embedded piles"): node spacing with yielding clay; one load cycle; two
+    piles in line (static); layers; shaking through run_model against fine FemoraX models (one pile,
+    a pair, bigger box, distorted bricks, bricks smaller than the pile); a push at 45 degrees;
+    benchmark explicit_force_pile_springs (100 piles; +61 % on 144 threads, a later candidate).
+  * deviation entry and support-table row.
+- Waiting for the user (not started): (1) schema 1.12 text (docs/design.md, "Step 9 ... a proposal");
+  (2) the slider answering the resultant force (the 45-degree study: 4-10 % stiff); (3) groups under
+  shaking 5-8 % high in the moment: measure neighbouring piles' tables together?; (4) GPU check (gh node).
