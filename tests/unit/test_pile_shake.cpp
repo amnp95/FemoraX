@@ -142,7 +142,7 @@ Model base_model(const std::vector<std::array<double, 3>>& x, const std::vector<
   return m;
 }
 
-enum class Kind { Method, Fine, RigidTie, MethodAlone };
+enum class Kind { Method, Fine, RigidTie, MethodAlone, MortarTie };
 
 Model shaking_model(Kind kind, bool yielding) {
   const auto x0 = grid_x();
@@ -213,6 +213,23 @@ Model shaking_model(Kind kind, bool yielding) {
         femorax::compile::PileSetupOptions po;
         po.neighbours = false;
         femorax::compile::add_pile_springs(m, po);
+      }
+    } else if (kind == Kind::MortarTie) {
+      // The mortar tie, for testing only: each pile node's six DOFs equal its shadow's, the weighted mean
+      // displacement and rotation of the soil over the pile's surface near the node (an integral tie
+      // over the surface, as OpenSees' embedded beam interface; the method's spring made infinitely stiff).
+      for (std::size_t p = 0; p < npile; ++p) {
+        const auto pile = pile_nodes(p);
+        auto pts = pile_surface_points(pile, R, 12, 3);
+        locate_surface_points(search, pts);
+        for (const auto& sh : pile_shadows(pile, R, pts, b0))
+          for (std::size_t row = 0; row < 6; ++row) {
+            femorax::io::WeightedDof w;
+            w.node = pile_node_tag(p, static_cast<std::size_t>(sh.node));
+            w.dof = static_cast<int>(row);
+            for (const auto& t : sh.rows[row]) w.terms.push_back({t.brick_node + 1, t.dir, t.weight});
+            m.weighted_dofs.push_back(w);
+          }
       }
     } else {
       // The rigid tie: each pile node embedded (with its rotations) in the brick it stands in.
@@ -345,6 +362,22 @@ void compare(int box, int depth, double period, double seconds, std::vector<doub
         }
         std::printf("[pile shake] %zu piles, yielding clay, the spring without the neighbour factor: head %.3f, moment %.3f of the fine model's\n",
                     pile_dx.size(), ha / hf0, ma / mf0);
+      }
+    }
+    {
+      const auto mortar = head_history(shaking_model(Kind::MortarTie, yielding), yielding, dt, steps, (dir / "mortar.txt").string());
+      if (mortar.head.size() == fine.head.size()) {
+        double ho = 0.0, mo = 0.0, hf0 = 0.0, mf0 = 0.0;
+        for (std::size_t k = 0; k < fine.head.size(); ++k) {
+          ho = std::max(ho, std::abs(mortar.head[k]));
+          mo = std::max(mo, mortar.moment[k]);
+          hf0 = std::max(hf0, std::abs(fine.head[k]));
+          mf0 = std::max(mf0, fine.moment[k]);
+        }
+        std::printf("[pile shake] %s clay, the mortar tie (each pile node tied exactly to its shadow): head %.3f, moment %.3f of the fine model's\n",
+                    what, ho / hf0, mo / mf0);
+      } else {
+        std::printf("[pile shake] %s clay, the mortar tie stopped early\n", what);
       }
     }
     const double hf = peak_of(fine.head), hm = peak_of(method.head), hr = peak_of(rigid.head);

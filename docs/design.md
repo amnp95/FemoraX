@@ -3182,7 +3182,19 @@ So on these meshes OpenSees' interface gives the pile's moments 19-27 % low on 1
 high on 0.5 m bricks (its moment 1.43 -> 2.28 kN m between the two): strongly mesh dependent, where the
 spring stays within 6 % on bricks larger than the pile. Not separated yet: the two programs' other
 differences (OpenSees' beams have no rotary inertia; its stdBrick is OpenSees' own), which an OpenSees
-run with a rigid tie would measure. Run times (1,200 steps of 1e-3 s): OpenSees 376 s (elastic) and
+run with a rigid tie would measure.
+What OpenSees' element enforces (read in `EmbeddedBeamInterfaceP::setDomain`): not a gap at each surface
+point but, per beam node and DOF, the integral over the pile's surface of (soil displacement - the
+pile surface's), weighted by the beam's force-interpolation functions (the 8 x 10 points are its
+integration points): a mortar tie, by a penalty (`-gLagrange`: the same integral by multipliers). The
+same kind of tie in FemoraX, for testing only (`Kind::MortarTie` in `test_pile_shake.cpp`: each pile node's
+six DOFs equal to its shadow's, the method's spring made infinitely stiff), in the 7 m box: head / moment
+0.994 / 0.644 (elastic) and 1.012 / 0.609 (yielding). So a mortar tie to coarse bricks gives too little
+bending (the pile is made to follow the coarse bricks' averaged motion, which has almost no curvature
+within a brick), OpenSees' 0.81 / 0.73 lies on that side, and the strict tie at the axis (the embedded
+nodes with their rotations, which jump from brick to brick) gives far too much (2.6-2.7 times). The
+measured spring between the pile and the same average is what brings the moment to the fine model's
+(0.998 / 1.058). Run times (1,200 steps of 1e-3 s): OpenSees 376 s (elastic) and
 279 s (yielding) on one core; FemoraX with the spring and Newmark about 28 s each on one thread
 (57 s for both, setups included) and about 10 s each on 16 threads; FemoraX explicit (60,000 steps of
 2e-5 s) 4.9 s and 7.8 s on 32 threads. The penalty makes an explicit OpenSees run impractical (a stable
