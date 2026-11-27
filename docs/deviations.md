@@ -635,6 +635,34 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   `LinearConstraints.EmbeddedNodeInABrickReproducesLinearFields`,
   `DrmFreeField.AnEmbeddedNodeInsideTheBoxFollowsItsHost`, `system.constraints_vs_stored_opensees`.
 
+### Embedded piles — a measured spring instead of a penalty tie (plan approved with the user, 2026-11-26; in memory only until schema 1.12)
+- OpenSees: `EmbeddedBeamInterfaceP` / `EmbeddedBeamInterfaceL` (commit 955ceb0), Femora's
+  `EmbeddedBeamSolidInterface` for OpenSees: the beam's points tied to the solid elements around them
+  by a penalty (`penalty_param`, 1e12 by default) over surface points of the pile; the pile then grabs
+  the nodes of the bricks it stands in, and the soil reacts as if the pile were as wide as the bricks.
+- Difference: FemoraX joins each pile node to the soil's mean motion around it (a virtual node: a
+  weighted sum of the bricks' DOFs, exact) through a spring table measured before the run: the soil's
+  flexibility on the pile from a fine mesh of the pile's patch minus the same through the patch's own
+  coarse bricks, banded along the pile; in PressureIndependMultiYield clay a slider per node and
+  lateral axis, fitted to a softening curve measured with the soil law on slices, softened by the
+  neighbouring piles of the same interface (docs/design.md, "Embedded piles").
+- Why: on a coarse soil mesh a tied pile is 2 to 8 times too stiff in the head and its moments under
+  shaking 2 to 6 times too large (the Python study and the C++ tests: the rigid tie gives 0.32 to
+  0.52 of the refined model's head displacement, rotation and settlement); the measured spring is
+  right on the coarse mesh, needs no penalty (no step cost from a stiff tie) and no mesh fitted to the
+  pile.
+- Effect on results: no OpenSees comparison is meaningful (the two interfaces model different
+  things); against fine FemoraX models: elastic, the pile's head within 1.5 % (displacement), 1.2 %
+  (rotation) and 2.8 % (settlement) of a pile of solid elements; a table from one ring of bricks within
+  2 % of the whole model's; yielding clay, the head within 1 % up to half the load and 5 to 11 % stiff at
+  the largest loads (the slices' limit load is about 14 % high, docs/design.md, step 5); with a node
+  spacing of at most a quarter of the pile's active length, within 3.5 % (head) and 4 % (moment).
+  Limits: straight piles only, bonded (no gap or slip), clay without friction for the sliders,
+  PressureDependMultiYield around a pile refused.
+- Test: `PileTable.*`, `PileSlice.*`, `PileSpring.*`, `PileSetup.*`, `PileRun.*`, and the
+  measurements `PileTable.DISABLED_ASolidPileJudgesTheTieRules`, `PileTable.DISABLED_TheNodeSpacingStudy`,
+  `PileYield.DISABLED_*`.
+
 ### Force-based beams with yielding sections — each update iterates from the committed state (2026-11-22)
 - OpenSees: `SRC/element/forceBeamColumn/ForceBeamColumn3d.cpp`, commit 955ceb0: `update()` is
   incremental from the element's last *trial* state (the basic forces, the section deformations

@@ -48,6 +48,7 @@ Status: **supported**, **in progress** (milestone named), or **planned**.
 | equalDOF | in progress (1a) | |
 | laminar boundary | in progress (1a) | Femora exports it as equalDOF pairs |
 | rigidDiaphragm, rigidLink (beam, bar) | in progress | exact (u = T q), explicit with exact block masses and implicit; schema 1.2; against OpenSees' Transformation handler within 3.4e-15 (a diaphragm frame with a rigid link; docs/design.md, "Exact constraints u = T q") |
+| pile-soil interface (Femora's EmbeddedBeamSolidInterface; FemoraX's measured spring) | in progress (2026-11-27: in memory, explicit and implicit stages on CPUs; the schema text is a proposal, docs/design.md step 9; the H200 owed) | straight piles of dispBeamColumn or forceBeamColumn elements, up to 64 nodes, in stdBrick or SSPbrick soil of ElasticIsotropic or PressureIndependMultiYield (sliders for clay without friction; neighbour factor for piles of one interface); the spring between each pile node and the soil's mean motion around it, measured on a refined patch before the run; not OpenSees' penalty (docs/deviations.md, "Embedded piles"); against fine FemoraX models within 1.5-4 % elastic, 1-11 % yielding |
 | ASDEmbeddedNodeElement (embedded node) | in progress | an exact tie to its host brick's shape functions (not OpenSees' penalty); `-rot`: the rotations tied to half the curl of the host's displacement; `-K`, `-KP` ignored; schema 1.2 (a host brick, or OpenSees' four corners); OpenSees' penalty converges to it as 1 / K (1.7e-7 at K = 1e12); docs/deviations.md |
 
 ## Damping
