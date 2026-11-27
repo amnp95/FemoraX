@@ -294,4 +294,237 @@ TEST(PileYield, DISABLED_TheSlidersAgainstAFineYieldingModel) {
   std::printf("\n");
 }
 
+
+// The node-spacing study with yielding clay (docs/design.md, "The node-spacing study"): the same block
+// and clay, a pile 3 m long at the block's centre, pushed sideways at its head to 150 kN. The
+// reference: the pile with nodes every 0.25 m tied to the block refined (small bricks of R / 2). The
+// method at node spacings of 0.5, 0.75, 1.0 and 1.5 m (0.83 to 2.5 D) on the block's 1 m bricks: its
+// table, the chains with each node's tributary length, the sliders on. For E_pile / E_soil 1000 (to
+// 150 kN) and 100 (to 75 kN). A measurement (release build, a few minutes).
+TEST(PileYield, DISABLED_TheNodeSpacingWithYieldingClay) {
+  using S16 = femorax::PileSpring<16>;
+  const int nx = 3, ny = 3, nz = 5;
+  const double R = 0.3, su = 30.0, G = 30.0e3 / 2.6, h_near = 0.15, Es = 30.0e3;
+  PressureIndependMultiYieldInput soil{};
+  soil.refShearModul = G;
+  soil.refBulkModul = G * 2.6 / (3.0 * 0.4);
+  soil.cohesi = su;
+  soil.peakShearStra = 0.1;
+  soil.refPress = 100.0;
+  soil.numberOfYieldSurf = 20;
+  const Grid m = grid(nx, ny, nz);
+  std::vector<Brick8> geo(m.bricks.size());
+  for (std::size_t b = 0; b < geo.size(); ++b)
+    for (std::size_t a = 0; a < 8; ++a) geo[b][a] = m.x[static_cast<std::size_t>(m.bricks[b][a])];
+  std::vector<std::int32_t> all(m.bricks.size());
+  for (std::size_t b = 0; b < all.size(); ++b) all[b] = static_cast<std::int32_t>(b);
+  const BrickSheets sheets = brick_sheets(m.bricks);
+  const auto on_side = [&](const std::array<double, 3>& p) { return p[0] < 1e-9 || p[0] > nx - 1e-9 || p[1] < 1e-9 || p[1] > ny - 1e-9 || p[2] < 1e-9; };
+  const double hb = pile_small_brick(R, h_near);
+  const std::vector<double> E(m.bricks.size(), Es), nu(m.bricks.size(), 0.3);
+  const auto pile_of = [](double delta) {
+    std::vector<Point3> pile;
+    const int ns = static_cast<int>(std::lround(3.0 / delta));
+    for (int i = 0; i <= ns; ++i) pile.push_back({1.5, 1.5, 5.0 - 3.0 * i / ns});
+    return pile;
+  };
+  // The softening curve: a slab of the block's plan, one brick thick (as the test above).
+  PileSoftening curve;
+  {
+    const Grid sm = grid(nx, ny, 1);
+    const std::vector<Point3> sp{{1.5, 1.5, 1.0}, {1.5, 1.5, 0.0}};
+    std::vector<Brick8> sgeo(sm.bricks.size());
+    for (std::size_t b = 0; b < sgeo.size(); ++b)
+      for (std::size_t a = 0; a < 8; ++a) sgeo[b][a] = sm.x[static_cast<std::size_t>(sm.bricks[b][a])];
+    auto spts = pile_surface_points(sp, R, 12, 3);
+    locate_surface_points(BrickSearch(sgeo), spts);
+    std::vector<std::int32_t> spatch(sm.bricks.size());
+    for (std::size_t b = 0; b < spatch.size(); ++b) spatch[b] = static_cast<std::int32_t>(b);
+    const BrickSheets ssheets = brick_sheets(sm.bricks);
+    PatchCutOptions sopt;
+    sopt.h_near = h_near;
+    sopt.h_along = 1.0;
+    const PatchRefinement sr = refine_patch(sm.x, sm.bricks, spatch, ssheets, patch_cuts(sm.x, sm.bricks, spatch, ssheets, sp, R, spts, sopt));
+    std::vector<std::int32_t> section;
+    for (const auto& t : pile_tied_nodes(sr.x, sp, R, 0.25 * hb + 1e-9)) section.push_back(t.node);
+    const auto side2 = [&](const std::array<double, 3>& p) { return p[0] < 1e-9 || p[0] > nx - 1e-9 || p[1] < 1e-9 || p[1] > ny - 1e-9; };
+    std::vector<char> held_f(sr.x.size()), held_c(sm.x.size());
+    for (std::size_t n = 0; n < sr.x.size(); ++n) held_f[n] = side2(sr.x[n]);
+    for (std::size_t n = 0; n < sm.x.size(); ++n) held_c[n] = side2(sm.x[n]);
+    std::vector<double> steps{1e-7};
+    for (int i = 1; i <= 24; ++i) steps.push_back(1e-6 + 0.04 * std::pow(i / 24.0, 2));
+    const PileSlicePush fine = pile_slab_push(sr.x, sr.bricks, soil, section, held_f, 2, {1.0, 0.0, 0.0}, 1.0, steps);
+    const PileSlicePush coarse = pile_slab_load(sm.x, sm.bricks, soil, pile_section_mean(spts, sm.bricks), held_c, 2, {1.0, 0.0, 0.0}, 1.0, fine.p);
+    curve = pile_softening(fine, coarse);
+  }
+  const std::vector<double> loads0{12.5, 25.0, 37.5, 50.0, 62.5, 75.0, 87.5, 100.0, 112.5, 125.0, 137.5, 150.0};
+  for (const double Ep : {30.0e6, 3.0e6}) {
+    // The softer pile to half the load (at 150 kN its head's soil fails: no fine solution).
+    std::vector<double> loads = loads0;
+    for (auto& H : loads) H *= Ep > 1e7 ? 1.0 : 0.5;
+    const double EA = Ep * M_PI * R * R, EI = Ep * M_PI * R * R * R * R / 4.0, GJ = Ep / 2.4 * M_PI * R * R * R * R / 2.0;
+    // The reference.
+    std::vector<double> head_fine, moment_fine;
+    {
+      const auto pile = pile_of(0.25);
+      const auto nb = static_cast<Eigen::Index>(6 * pile.size());
+      std::vector<Eigen::MatrixXd> beam_elements;
+      const Eigen::MatrixXd Kb = beam_stiffness(pile, EA, EI, GJ, &beam_elements);
+      auto pts = pile_surface_points(pile, R, 12, 3);
+      locate_surface_points(BrickSearch(geo), pts);
+      PatchCutOptions opt;
+      opt.h_near = h_near;
+      opt.h_along = 0.25;
+      PatchRefinement r = refine_patch(m.x, m.bricks, all, sheets, patch_cuts(m.x, m.bricks, all, sheets, pile, R, pts, opt));
+      for (std::size_t n = 0; n < r.x.size(); ++n) r.on_cut[n] = on_side(r.x[n]);
+      const auto tied = pile_tied_nodes(r.x, pile, R, 0.25 * hb + 1e-9);
+      const PileTie tie = pile_tie(r, pile, tied);
+      const Eigen::Index nq = nb + 3 * tie.free_count;
+      std::vector<Triplet> tt;
+      for (const auto& t : tie.T) tt.emplace_back(t.row, t.col, t.value);
+      Sparse T(static_cast<Eigen::Index>(3 * r.x.size()), nq);
+      T.setFromTriplets(tt.begin(), tt.end());
+      std::vector<Triplet> kb;
+      for (Eigen::Index i = 0; i < nb; ++i)
+        for (Eigen::Index j = 0; j < nb; ++j)
+          if (Kb(i, j) != 0.0) kb.emplace_back(i, j, Kb(i, j));
+      Sparse Kbs(nq, nq);
+      Kbs.setFromTriplets(kb.begin(), kb.end());
+      PileSoilBlock block(r.x, r.bricks, soil, tie.inside);
+      Eigen::VectorXd q = Eigen::VectorXd::Zero(nq);
+      std::vector<double> u(3 * r.x.size()), f(3 * r.x.size());
+      std::vector<PileTriplet> kt;
+      for (const double H : loads) {
+        bool ok = false;
+        for (int it = 0; it < 40; ++it) {
+          const Eigen::VectorXd us = T * q;
+          std::copy(us.data(), us.data() + us.size(), u.begin());
+          std::fill(f.begin(), f.end(), 0.0);
+          kt.clear();
+          block.evaluate(u, f, &kt);
+          Eigen::VectorXd res = T.transpose() * Eigen::Map<Eigen::VectorXd>(f.data(), static_cast<Eigen::Index>(f.size())) + Kbs * q;
+          res(0) -= H;
+          if (res.norm() <= 1e-8 * H) {
+            ok = true;
+            break;
+          }
+          std::vector<Triplet> ks;
+          ks.reserve(kt.size());
+          for (const auto& t : kt) ks.emplace_back(t.row, t.col, t.value);
+          Sparse Ks(static_cast<Eigen::Index>(3 * r.x.size()), static_cast<Eigen::Index>(3 * r.x.size()));
+          Ks.setFromTriplets(ks.begin(), ks.end());
+          const Sparse K = Sparse(T.transpose() * Ks * T) + Kbs;
+          Eigen::SimplicialLDLT<Sparse> ldlt(K);
+          q -= ldlt.solve(res);
+        }
+        ASSERT_TRUE(ok) << "the fine model at " << H;
+        block.commit();
+        head_fine.push_back(q(0));
+        moment_fine.push_back(largest_moment(beam_elements, q.head(nb)));
+      }
+      std::printf("[spacing, yielding] E_pile / E_soil %.0f, the reference (%zu small bricks): head %.3f mm at %.0f kN, %.3f mm at %.0f kN\n", Ep / Es,
+                  r.bricks.size(), 1e3 * head_fine[3], loads[3], 1e3 * head_fine[11], loads[11]);
+      std::fflush(stdout);
+    }
+    // The method at each spacing.
+    for (const double delta : {0.5, 0.75, 1.0, 1.5}) {
+      const auto pile = pile_of(delta);
+      const std::size_t np = pile.size();
+      const auto nb = static_cast<Eigen::Index>(6 * np);
+      std::vector<Eigen::MatrixXd> beam_elements;
+      const Eigen::MatrixXd Kb = beam_stiffness(pile, EA, EI, GJ, &beam_elements);
+      auto pts = pile_surface_points(pile, R, 12, 3);
+      locate_surface_points(BrickSearch(geo), pts);
+      PatchCutOptions opt;
+      opt.h_near = h_near;
+      opt.h_along = delta;
+      PatchRefinement r = refine_patch(m.x, m.bricks, all, sheets, patch_cuts(m.x, m.bricks, all, sheets, pile, R, pts, opt));
+      for (std::size_t n = 0; n < r.x.size(); ++n) r.on_cut[n] = on_side(r.x[n]);
+      const auto tied = pile_tied_nodes(r.x, pile, R, 0.25 * hb + 1e-9);
+      const auto shadows = pile_shadows(pile, R, pts, m.bricks);
+      const auto fine_flex = pile_fine_flexibility(r, E, nu, pile, tied);
+      const auto coarse_flex = pile_coarse_flexibility(m.x, m.bricks, all, E, nu, held_mesh_nodes(r), shadows, np);
+      const PileSpringTable table = pile_spring_table(fine_flex, coarse_flex, np, femorax::kPileBand);
+      S16::Params spring = pile_spring_params<S16>(table, pile);
+      Eigen::Map<const Eigen::MatrixXd> Ff(fine_flex.data(), nb, nb), Fc(coarse_flex.data(), nb, nb);
+      const Eigen::MatrixXd dF = Ff - Fc;
+      for (std::size_t q = 0; q < 2 * np; ++q) {
+        const auto a = static_cast<Eigen::Index>(q / 2);
+        Eigen::Vector3d ax(spring.e[q % 2 + 1][0], spring.e[q % 2 + 1][1], spring.e[q % 2 + 1][2]);
+        const double F0 = ax.dot(dF.block(6 * a, 6 * a, 3, 3) * ax);
+        pile_slider_chain(curve, su * 2 * R, (q / 2 == 0 || q / 2 == np - 1) ? 0.5 * delta : delta, F0, 1.0, spring.chain[q]);
+      }
+      spring.sliders = 1;
+      std::vector<std::int32_t> eq(m.x.size(), -1);
+      Eigen::Index nfree = 0;
+      for (std::size_t n = 0; n < m.x.size(); ++n)
+        if (!on_side(m.x[n])) eq[n] = static_cast<std::int32_t>(nfree++);
+      Eigen::MatrixXd P = Eigen::MatrixXd::Zero(nb, 3 * nfree);
+      for (const auto& sh : shadows)
+        for (std::size_t row = 0; row < 6; ++row)
+          for (const auto& t : sh.rows[row])
+            if (eq[static_cast<std::size_t>(t.brick_node)] >= 0) P(6 * sh.node + static_cast<Eigen::Index>(row), 3 * eq[static_cast<std::size_t>(t.brick_node)] + t.dir) += t.weight;
+      const Eigen::Index nq = nb + 3 * nfree;
+      PileSoilBlock block(m.x, m.bricks, soil);
+      std::vector<double> committed(S16::NSTATE, 0.0), trial(S16::NSTATE), lambda(static_cast<std::size_t>(nb)), col(static_cast<std::size_t>(nb));
+      Eigen::VectorXd q = Eigen::VectorXd::Zero(nq);
+      std::vector<double> u(3 * m.x.size(), 0.0), f(3 * m.x.size());
+      std::vector<PileTriplet> kt;
+      std::printf("[spacing, yielding] E_pile / E_soil %.0f, Delta / D %.2f, head / moment over the reference's:", Ep / Es, delta / (2 * R));
+      for (std::size_t step = 0; step < loads.size(); ++step) {
+        const double H = loads[step];
+        bool ok = false;
+        for (int it = 0; it < 60; ++it) {
+          for (std::size_t n = 0; n < m.x.size(); ++n)
+            for (std::size_t k = 0; k < 3; ++k) u[3 * n + k] = eq[n] >= 0 ? q(nb + 3 * eq[n] + static_cast<Eigen::Index>(k)) : 0.0;
+          std::fill(f.begin(), f.end(), 0.0);
+          kt.clear();
+          block.evaluate(u, f, &kt);
+          const Eigen::VectorXd gap = q.head(nb) - P * q.tail(3 * nfree);
+          std::vector<double> gapv(static_cast<std::size_t>(S16::NDOF), 0.0);
+          std::copy(gap.data(), gap.data() + nb, gapv.begin());
+          S16::compute(spring, {committed.data(), 1}, {trial.data(), 1}, gapv.data(), lambda.data());
+          ASSERT_TRUE(S16::converged({trial.data(), 1}));
+          const Eigen::Map<Eigen::VectorXd> lam(lambda.data(), nb);
+          Eigen::VectorXd res = Eigen::VectorXd::Zero(nq);
+          res.head(nb) = Kb * q.head(nb) + lam;
+          res.tail(3 * nfree) = -P.transpose() * lam;
+          for (std::size_t n = 0; n < m.x.size(); ++n)
+            if (eq[n] >= 0)
+              for (std::size_t k = 0; k < 3; ++k) res(nb + 3 * eq[n] + static_cast<Eigen::Index>(k)) += f[3 * n + k];
+          res(0) -= H;
+          if (res.norm() <= 1e-8 * H) {
+            ok = true;
+            break;
+          }
+          Eigen::MatrixXd Kt(nb, nb);
+          for (Eigen::Index j = 0; j < nb; ++j) {
+            std::vector<double> dv(static_cast<std::size_t>(S16::NDOF), 0.0);
+            dv[static_cast<std::size_t>(j)] = 1.0;
+            S16::tangent_apply(spring, {committed.data(), 1}, lambda.data(), dv.data(), col.data());
+            for (Eigen::Index i = 0; i < nb; ++i) Kt(i, j) = col[static_cast<std::size_t>(i)];
+          }
+          Eigen::MatrixXd K = Eigen::MatrixXd::Zero(nq, nq);
+          K.topLeftCorner(nb, nb) = Kb + Kt;
+          K.topRightCorner(nb, 3 * nfree) = -Kt * P;
+          K.bottomLeftCorner(3 * nfree, nb) = -P.transpose() * Kt;
+          K.bottomRightCorner(3 * nfree, 3 * nfree) = P.transpose() * Kt * P;
+          for (const auto& t : kt) {
+            const auto ni = static_cast<std::size_t>(t.row / 3), nj = static_cast<std::size_t>(t.col / 3);
+            if (eq[ni] >= 0 && eq[nj] >= 0) K(nb + 3 * eq[ni] + t.row % 3, nb + 3 * eq[nj] + t.col % 3) += t.value;
+          }
+          q -= K.ldlt().solve(res);
+        }
+        ASSERT_TRUE(ok) << "the coarse model at " << H;
+        block.commit();
+        committed = trial;
+        if (step == 3 || step == 7 || step == 11)
+          std::printf("  %.0f kN: %.3f / %.3f", H, q(0) / head_fine[step], largest_moment(beam_elements, q.head(nb)) / moment_fine[step]);
+      }
+      std::printf("\n");
+      std::fflush(stdout);
+    }
+  }
+}
+
 }  // namespace

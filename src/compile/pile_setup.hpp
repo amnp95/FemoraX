@@ -24,6 +24,7 @@ struct PileOfInterface {
   std::vector<Point3> x;              // the pile nodes' coordinates
   std::vector<char> embedded;         // [segment]: wholly in the soil
   std::vector<std::string> warnings;  // from add_pile_springs: the node spacing, piles of other interfaces nearby
+  bool table_reused = false;          // its patch problem was an earlier pile's, translated (add_pile_springs)
 };
 
 // Adds the virtual nodes, their weighted DOFs and the fixes to `model`; returns the piles. Refused: a

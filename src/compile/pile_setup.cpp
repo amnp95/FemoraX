@@ -139,6 +139,7 @@ std::vector<PileOfInterface> add_pile_shadows(io::Model& model) {
 
 }  // namespace femorax::compile
 
+#include <memory>
 #include <set>
 
 #include "compile/pile_patch.hpp"
@@ -283,22 +284,25 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
     for (const auto t : g.tags) next_element = std::max(next_element, t);
   ++next_element;
 
-  for (std::size_t k = 0; k < piles.size(); ++k) {
-    PileOfInterface& pile = piles[k];
-    const io::PileInterface& face = model.pile_interfaces[pile.interface];
-    const std::string name = "pile interface " + std::to_string(pile.interface) + ", the pile from node " + std::to_string(pile.nodes.front());
-    const std::size_t n = pile.nodes.size();
-    if (n > static_cast<std::size_t>(io::kPileSpringMaxNodes))
-      throw io::UnsupportedComponent("unsupported component: " + name + " has " + std::to_string(n) + " nodes, more than the " +
-                                     std::to_string(io::kPileSpringMaxNodes) + " of the spring's largest size class");
-    // The smallest size class that holds the pile: 16, 32 or 64 nodes.
-    const int pile_class = n <= 16 ? 16 : n <= 32 ? 32 : 64;
-    // The interface's bricks (as add_pile_shadows takes them), by node index, with their soil.
+  // Each interface's bricks (as add_pile_shadows takes them), by node index, with their soil, once.
+  struct InterfaceBricks {
     std::vector<BrickNodes> bricks;
     std::vector<Brick8> geo;
-    std::vector<double> E_all, nu_all;
-    std::vector<io::ElementType> type_all;
-    std::vector<const io::NDMaterial*> mat_all;
+    std::vector<double> E, nu;
+    std::vector<io::ElementType> type;
+    std::vector<const io::NDMaterial*> mat;
+    std::unique_ptr<BrickSearch> search;
+  };
+  std::vector<InterfaceBricks> interface_bricks(model.pile_interfaces.size());
+  for (std::size_t fi = 0; fi < model.pile_interfaces.size(); ++fi) {
+    const io::PileInterface& face = model.pile_interfaces[fi];
+    InterfaceBricks ib;
+    auto& bricks = ib.bricks;
+    auto& geo = ib.geo;
+    auto& E_all = ib.E;
+    auto& nu_all = ib.nu;
+    auto& type_all = ib.type;
+    auto& mat_all = ib.mat;
     const auto take = [&](const io::ElementGroup& g, std::size_t e) {
       BrickNodes b{};
       Brick8 bx{};
@@ -336,8 +340,32 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
         for (std::size_t e = 0; e < model.elements[g].tags.size(); ++e) at[model.elements[g].tags[e]] = {g, e};
       for (const auto t : face.bricks) take(model.elements[at.at(t).first], at.at(t).second);
     }
+    ib.search = std::make_unique<BrickSearch>(ib.geo);
+    interface_bricks[fi] = std::move(ib);
+  }
+  // Piles that are translated copies of one another (the same patch, soil and geometry relative to the
+  // pile's head) share their measured flexibilities (step 11).
+  std::map<std::string, std::pair<std::vector<double>, std::vector<double>>> flex_cache;
+
+  for (std::size_t k = 0; k < piles.size(); ++k) {
+    PileOfInterface& pile = piles[k];
+    const io::PileInterface& face = model.pile_interfaces[pile.interface];
+    const std::string name = "pile interface " + std::to_string(pile.interface) + ", the pile from node " + std::to_string(pile.nodes.front());
+    const std::size_t n = pile.nodes.size();
+    if (n > static_cast<std::size_t>(io::kPileSpringMaxNodes))
+      throw io::UnsupportedComponent("unsupported component: " + name + " has " + std::to_string(n) + " nodes, more than the " +
+                                     std::to_string(io::kPileSpringMaxNodes) + " of the spring's largest size class");
+    // The smallest size class that holds the pile: 16, 32 or 64 nodes.
+    const int pile_class = n <= 16 ? 16 : n <= 32 ? 32 : 64;
+    const InterfaceBricks& ib = interface_bricks[pile.interface];
+    const auto& bricks = ib.bricks;
+    const auto& geo = ib.geo;
+    const auto& E_all = ib.E;
+    const auto& nu_all = ib.nu;
+    const auto& type_all = ib.type;
+    const auto& mat_all = ib.mat;
     auto pts = pile_surface_points(pile.x, face.radius, 12, 3);
-    locate_surface_points(BrickSearch(geo), pts);
+    locate_surface_points(*ib.search, pts);
     std::vector<std::int32_t> seed;
     for (const auto& p : pts)
       if (p.brick >= 0) seed.push_back(p.brick);
@@ -378,10 +406,49 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
       for (std::size_t q = 0; q < 3; ++q) len += (pile.x[a + 1][q] - pile.x[a][q]) * (pile.x[a + 1][q] - pile.x[a][q]);
       opt.h_along = std::min(opt.h_along, std::sqrt(len));
     }
-    const PatchRefinement r = refine_patch(x, bricks, patch, sheets, patch_cuts(x, bricks, patch, sheets, pile.x, face.radius, pts, opt), &held_faces);
-    const auto fine = pile_fine_flexibility(r, E, nu, pile.x, face.radius, pile_small_brick(face.radius, opt.h_near), PileTieRule::Mean, &pile.embedded);
-    const auto coarse = pile_coarse_flexibility(x, bricks, patch, E, nu, held_mesh_nodes(r), pile_shadows(pile.x, face.radius, pts, bricks), n,
-                                                *types.begin() == io::ElementType::SSPbrick ? PileSoilElement::SSPbrick : PileSoilElement::StdBrick);
+    // The key of this pile's patch problem: everything it depends on, relative to the pile's head,
+    // positions rounded to 1e-7 R.
+    std::string key;
+    {
+      const auto put = [&key](long long v) { key.append(reinterpret_cast<const char*>(&v), sizeof v); };
+      const auto len = [&](double v) { put(std::llround(v / (1e-7 * face.radius))); };
+      const auto num = [&](double v) {  // nine significant digits and the exponent
+        int ex = 0;
+        const double mant = std::frexp(v, &ex);
+        put(std::llround(mant * 1e9));
+        put(ex);
+      };
+      len(face.radius);
+      put(static_cast<long long>(n));
+      put(static_cast<long long>(*types.begin()));
+      for (const auto& xa : pile.x)
+        for (std::size_t q = 0; q < 3; ++q) len(xa[q] - pile.x[0][q]);
+      for (const char em : pile.embedded) put(em);
+      for (std::size_t i = 0; i < patch.size(); ++i) {
+        const auto& bn = bricks[static_cast<std::size_t>(patch[i])];
+        for (const auto node : bn)
+          for (std::size_t q = 0; q < 3; ++q) len(x[static_cast<std::size_t>(node)][q] - pile.x[0][q]);
+        num(E[i]);
+        num(nu[i]);
+        for (const auto& f : faces) {
+          std::array<std::int32_t, 4> fk{};
+          for (std::size_t q = 0; q < 4; ++q) fk[q] = bn[static_cast<std::size_t>(f[q])];
+          std::sort(fk.begin(), fk.end());
+          put(held_faces.count(fk) ? 1 : 0);
+        }
+      }
+    }
+    auto cached = flex_cache.find(key);
+    pile.table_reused = cached != flex_cache.end();
+    if (!pile.table_reused) {
+      const PatchRefinement r = refine_patch(x, bricks, patch, sheets, patch_cuts(x, bricks, patch, sheets, pile.x, face.radius, pts, opt), &held_faces);
+      auto fine_v = pile_fine_flexibility(r, E, nu, pile.x, face.radius, pile_small_brick(face.radius, opt.h_near), PileTieRule::Mean, &pile.embedded);
+      auto coarse_v = pile_coarse_flexibility(x, bricks, patch, E, nu, held_mesh_nodes(r), pile_shadows(pile.x, face.radius, pts, bricks), n,
+                                              *types.begin() == io::ElementType::SSPbrick ? PileSoilElement::SSPbrick : PileSoilElement::StdBrick);
+      cached = flex_cache.emplace(key, std::make_pair(std::move(fine_v), std::move(coarse_v))).first;
+    }
+    const std::vector<double>& fine = cached->second.first;
+    const std::vector<double>& coarse = cached->second.second;
     const PileSpringTable table = pile_spring_table(fine, coarse, n, kPileBand);
     // The node-spacing study's rule (docs/design.md, "The node-spacing study"): a warning, not a refusal.
     {
@@ -431,7 +498,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
       {
         const double D = 2.0 * face.radius;
         const PileSoilElement element = *types.begin() == io::ElementType::SSPbrick ? PileSoilElement::SSPbrick : PileSoilElement::StdBrick;
-        const BrickSearch search(geo);
+        const BrickSearch& search = *ib.search;
         std::map<std::int32_t, PileSoftening> curve_of;  // by material tag
         const auto nd = static_cast<std::size_t>(6 * n);
         for (std::size_t a = 0; a < n; ++a) {

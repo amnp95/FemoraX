@@ -652,4 +652,98 @@ TEST(PileRun, ANodeSpacingOutsideTheRuleIsWarned) {
   }
 }
 
+// Step 11, reuse: in a 9 x 3 x 5 grid two piles at x = 2.45 and 5.45 (the same position in their brick
+// columns, their patches away from the sides) are translated copies: the second pile reuses the first's
+// patch problem (its spring is the first's bit for bit), and its table equals, to rounding, the table of the
+// same pile set up alone.
+Model wide_grid(const std::vector<double>& pile_x) {
+  const int wx = 9, wy = 3, wz = 5;
+  const auto id = [&](int i, int j, int k) { return 1 + (i * (wy + 1) + j) * (wz + 1) + k; };
+  Model m;
+  for (int i = 0; i <= wx; ++i)
+    for (int j = 0; j <= wy; ++j)
+      for (int k = 0; k <= wz; ++k) {
+        m.nodes.tags.push_back(id(i, j, k));
+        m.nodes.ndf.push_back(3);
+        m.nodes.coords.insert(m.nodes.coords.end(), {1.0 * i, 1.0 * j, 1.0 * k});
+        if (i == 0 || i == wx || j == 0 || j == wy || k == 0)
+          for (int d = 1; d <= 3; ++d) {
+            m.fix.node.push_back(id(i, j, k));
+            m.fix.dof.push_back(d);
+          }
+      }
+  m.materials.push_back({1, femorax::io::ElasticIsotropicData{Esoil, nusoil, 2.0}, {}});
+  const double A = M_PI * R * R, I = M_PI * R * R * R * R / 4.0;
+  m.materials.push_back({2, femorax::io::ElasticSection3dData{Ep, A, I, I, Ep / 2.4, 2.0 * I}, {}});
+  femorax::io::ElementGroup soil;
+  soil.id = "soil";
+  soil.type = femorax::io::ElementType::StdBrick;
+  soil.material = 1;
+  soil.lumped = true;
+  int tag = 1;
+  for (int i = 0; i < wx; ++i)
+    for (int j = 0; j < wy; ++j)
+      for (int k = 0; k < wz; ++k) {
+        soil.tags.push_back(tag++);
+        soil.connectivity.insert(soil.connectivity.end(), {id(i, j, k), id(i + 1, j, k), id(i + 1, j + 1, k), id(i, j + 1, k), id(i, j, k + 1),
+                                                           id(i + 1, j, k + 1), id(i + 1, j + 1, k + 1), id(i, j + 1, k + 1)});
+      }
+  m.elements.push_back(soil);
+  femorax::io::ElementGroup beam;
+  beam.id = "piles";
+  beam.type = femorax::io::ElementType::DispBeamColumn;
+  beam.material = 2;
+  beam.beam.vecxz = {1.0, 0.0, 0.0};
+  beam.beam.points = 3;
+  femorax::io::PileInterface face;
+  face.radius = R;
+  for (std::size_t p = 0; p < pile_x.size(); ++p) {
+    const int nbase = 1000 * static_cast<int>(p + 1), ebase = 500 + 100 * static_cast<int>(p);
+    for (int a = 0; a <= 6; ++a) {
+      m.nodes.tags.push_back(nbase + a);
+      m.nodes.ndf.push_back(6);
+      m.nodes.coords.insert(m.nodes.coords.end(), {pile_x[p], 1.55, 5.0 - 0.5 * a});
+    }
+    for (int sg = 0; sg < 6; ++sg) {
+      beam.tags.push_back(ebase + sg);
+      beam.connectivity.insert(beam.connectivity.end(), {nbase + sg, nbase + sg + 1});
+      face.elements.push_back(ebase + sg);
+    }
+  }
+  m.elements.push_back(beam);
+  m.pile_interfaces.push_back(face);
+  return m;
+}
+
+TEST(PileRun, ATranslatedPileReusesThePatchProblem) {
+  Model both = wide_grid({2.45, 5.45}), alone = wide_grid({5.45});
+  const auto pb = femorax::compile::add_pile_springs(both);
+  const auto pa = femorax::compile::add_pile_springs(alone);
+  ASSERT_EQ(pb.size(), 2u);
+  ASSERT_EQ(pa.size(), 1u);
+  EXPECT_FALSE(pb[0].table_reused);
+  EXPECT_TRUE(pb[1].table_reused);
+  EXPECT_FALSE(pa[0].table_reused);
+  const auto params_of = [](const Model& m, std::int32_t head) {
+    for (const auto& g : m.elements)
+      if (g.type == femorax::io::ElementType::PileSpring && g.connectivity.front() == head) return g.element_params;
+    return std::vector<unsigned char>{};
+  };
+  const auto second = params_of(both, 2000), first = params_of(both, 1000);
+  ASSERT_FALSE(second.empty());
+  EXPECT_TRUE(first == second);  // the two copies have one spring, bit for bit
+  // The same pile solved on its own (in other absolute coordinates): the same table to rounding.
+  const auto spring_of = [](const Model& m, std::int32_t head) {
+    for (const auto& g : m.elements)
+      if (g.type == femorax::io::ElementType::PileSpring && g.connectivity.front() == head) return table_of<16>(g, 7);
+    return Eigen::MatrixXd();
+  };
+  const Eigen::MatrixXd Kr = spring_of(both, 2000), Ks = spring_of(alone, 1000);
+  ASSERT_EQ(Kr.rows(), 42);
+  ASSERT_EQ(Ks.rows(), 42);
+  std::printf("[pile run] reuse: the reused table against the pile set up alone: %.2e of its largest entry\n",
+              (Kr - Ks).cwiseAbs().maxCoeff() / Ks.cwiseAbs().maxCoeff());
+  EXPECT_LT((Kr - Ks).cwiseAbs().maxCoeff(), 1e-9 * Ks.cwiseAbs().maxCoeff());
+}
+
 }  // namespace

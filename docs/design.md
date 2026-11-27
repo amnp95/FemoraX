@@ -2990,6 +2990,17 @@ of a pile group with the real table against a fine yielding model (step 10); the
 the run (they are returned; there is no caller in the run yet, since the reader has no interface:
 step 9).
 
+Step 11, first part: reuse (2026-11-27). The setup gathers each interface's bricks and builds their
+search once (before: for every pile, over every brick of the model), and a pile whose patch problem is
+a translated copy of an earlier pile's (the patch's bricks, their soil and held faces, the pile's nodes
+and embedded segments, all relative to the pile's head, positions rounded to 1e-7 R; the patch bricks
+in the same order) reuses that pile's two flexibilities (`PileOfInterface::table_reused`). A regular
+group on a regular mesh is solved once per distinct position in the bricks. Test
+(`PileRun.ATranslatedPileReusesThePatchProblem`, two piles 3 m apart in a 9 x 3 x 5 grid): the second
+reuses the first's problem (the two springs bit for bit the same), and its table equals the table of
+the same pile set up alone within 1.9e-15. Not yet: the setup in parallel, a saved setup file, a
+benchmark with many piles.
+
 **Known weak spots (from the tests):** heavy yielding in a tight group (the worst moment 0.90); the
 soil's own motion under shaking is the coarse mesh's; the yielding-soil cases were compared with a
 beam tied to the fine mesh, not with a pile of solid elements; the combined model was not shaken; two
