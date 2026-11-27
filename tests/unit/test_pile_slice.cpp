@@ -455,3 +455,83 @@ TEST(PileSlice, ADiscInARingHasTheClosedFormStiffness) {
     EXPECT_LT(std::abs(k[2] / exact - 1.0), std::abs(k[0] / exact - 1.0));  // converging
   }
 }
+
+// Sand (PressureDependMultiYield, OpenSees' medium dense sand, drained): the confined slice at two
+// depths' vertical stresses, fine and coarse, and the softening curve between them. Deeper (more
+// confined) sand is stiffer and stronger; the coarse bricks are too stiff and yield later.
+namespace {
+femorax::io::NDMaterial medium_dense_sand() {
+  femorax::io::PressureDependMultiYieldData d;
+  d.rho = 1.9;
+  d.refShearModul = 7.5e4;
+  d.refBulkModul = 2.0e5;
+  d.frictionAng = 33.0;
+  d.peakShearStra = 0.1;
+  d.refPress = 80.0;
+  d.pressDependCoe = 0.5;
+  d.PTAng = 27.0;
+  d.contrac = 0.07;
+  d.dilat1 = 0.4;
+  d.dilat2 = 2.0;
+  d.liquefac1 = 10.0;
+  d.liquefac2 = 0.015;
+  d.liquefac3 = 1.0;
+  d.noYieldSurf = 20;
+  return {1, d, {}};
+}
+}  // namespace
+
+TEST(PileSlice, DISABLED_ASandSliceAtTwoDepths) {
+  const double R = 0.3, D = 0.6;
+  const auto sand = medium_dense_sand();
+  const int nx = 5, ny = 5;
+  std::vector<std::array<double, 3>> x;
+  for (int i = 0; i <= nx; ++i)
+    for (int j = 0; j <= ny; ++j)
+      for (int k = 0; k <= 1; ++k) x.push_back({1.0 * i, 1.0 * j, 1.0 * k});
+  std::vector<BrickNodes> bricks;
+  const auto id = [&](int i, int j, int k) { return static_cast<std::int32_t>((i * (ny + 1) + j) * 2 + k); };
+  for (int i = 0; i < nx; ++i)
+    for (int j = 0; j < ny; ++j)
+      bricks.push_back({id(i, j, 0), id(i + 1, j, 0), id(i + 1, j + 1, 0), id(i, j + 1, 0), id(i, j, 1), id(i + 1, j, 1), id(i + 1, j + 1, 1), id(i, j + 1, 1)});
+  const std::vector<Point3> pile{{2.5, 2.5, 1.0}, {2.5, 2.5, 0.0}};
+  std::vector<femorax::compile::Brick8> geo(bricks.size());
+  for (std::size_t b = 0; b < geo.size(); ++b)
+    for (std::size_t a = 0; a < 8; ++a) geo[b][a] = x[static_cast<std::size_t>(bricks[b][a])];
+  auto pts = femorax::compile::pile_surface_points(pile, R, 12, 3);
+  femorax::compile::locate_surface_points(femorax::compile::BrickSearch(geo), pts);
+  std::vector<std::int32_t> patch(bricks.size());
+  for (std::size_t b = 0; b < patch.size(); ++b) patch[b] = static_cast<std::int32_t>(b);
+  const auto sheets = femorax::compile::brick_sheets(bricks);
+  femorax::compile::PatchCutOptions opt;
+  opt.h_near = 0.5 * R;
+  opt.h_along = 1.0;
+  const auto r = femorax::compile::refine_patch(x, bricks, patch, sheets, femorax::compile::patch_cuts(x, bricks, patch, sheets, pile, R, pts, opt));
+  std::vector<std::int32_t> section;
+  for (const auto& t : femorax::compile::pile_tied_nodes(r.x, pile, R, 0.25 * femorax::compile::pile_small_brick(R, opt.h_near) + 1e-9)) section.push_back(t.node);
+  const auto side = [&](const std::array<double, 3>& p) { return p[0] < 1e-9 || p[0] > nx - 1e-9 || p[1] < 1e-9 || p[1] > ny - 1e-9; };
+  std::vector<char> held_f(r.x.size()), held_c(x.size());
+  for (std::size_t n = 0; n < r.x.size(); ++n) held_f[n] = side(r.x[n]);
+  for (std::size_t n = 0; n < x.size(); ++n) held_c[n] = side(x[n]);
+  std::vector<double> steps{1e-7 * D};
+  for (int i = 1; i <= 24; ++i) steps.push_back(1e-6 * D + 0.067 * D * (i / 24.0) * (i / 24.0));
+  const auto mean = femorax::compile::pile_section_mean(pts, bricks);
+  double k_prev = 0.0, p_prev = 0.0;
+  for (const double sigma_v : {19.0, 57.0}) {  // 1 m and 3 m below the ground (unit weight 19 kN/m3)
+    const auto fine = femorax::compile::pile_slab_push(r.x, r.bricks, sand, sigma_v, section, held_f, 2, {1.0, 0.0, 0.0}, 1.0, steps);
+    ASSERT_GE(fine.y.size(), 5u) << "sigma_v " << sigma_v;  // shallow sand reaches its limit within the steps: the curve stops there
+    for (std::size_t i = 1; i < fine.y.size(); ++i) EXPECT_GT(fine.p[i], fine.p[i - 1]);  // the force rises
+    const double k0 = fine.p[0] / fine.y[0];
+    EXPECT_GT(k0, k_prev);           // deeper sand is stiffer
+    EXPECT_GT(fine.p.back(), p_prev);  // and stronger
+    k_prev = k0;
+    p_prev = fine.p.back();
+    const auto coarse = femorax::compile::pile_slab_load(x, bricks, sand, sigma_v, mean, held_c, 2, {1.0, 0.0, 0.0}, 1.0, fine.p);
+    const auto soft = femorax::compile::pile_softening(fine, coarse);
+    std::printf("[pile slice, sand] sigma_v %.0f kPa: %zu of %zu steps, elastic stiffness %.4e kN/m per m; coarse %zu steps\n", sigma_v, fine.y.size(), steps.size(),
+                k0, coarse.y.size());
+    for (std::size_t i = 0; i < soft.p.size(); i += 3)
+      std::printf("[pile slice, sand]   y %.5f m: p %.2f kN/m (%.2f sigma_v D), secant / elastic %.3f, softening %.3f\n", fine.y[i], fine.p[i], fine.p[i] / (sigma_v * D),
+                  fine.p[i] / fine.y[i] / k0, soft.factor[i]);
+  }
+}

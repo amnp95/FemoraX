@@ -74,6 +74,13 @@ struct PileSetupOptions {
   int rings = 1;
   // The shadows' weights (tests): false takes the plain hat-weighted mean instead of the dual one.
   bool dual_shadows = true;
+  // An experiment (tests; off by default): soil of PressureDependMultiYield around a pile taken as elastic
+  // with its moduli at the geostatic confinement of each brick's centre, Gref (p' / pref)^d and the same for
+  // the bulk modulus, p' = gamma z (1 + 2 K0) / 3 below the highest brick node, gamma the brick's own
+  // vertical body force and K0 = nu / (1 - nu) of the reference moduli; the sliders from the sand's own
+  // curve at each pile node's depth (pile_slab_push with the material and sigma_v; docs/design.md, "Sand
+  // around a pile"). Off by default until it is verified against fine sand models.
+  bool pressure_dependent_elastic = false;
 };
 // The model's pile interfaces are cleared once set up (run_model sets up a model that still has them).
 std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupOptions& options = {});

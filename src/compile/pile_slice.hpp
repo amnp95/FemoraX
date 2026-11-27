@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "compile/pile_patch.hpp"
+#include "io/model.hpp"
 #include "compile/pile_table.hpp"
 #include "physics/elements/std_brick.hpp"
 #include "physics/interfaces/slider_chain.hpp"
@@ -50,6 +51,19 @@ PileSlicePush pile_slab_load(const std::vector<std::array<double, 3>>& x, const 
                              const PressureIndependMultiYieldInput& soil, const std::vector<PileMeanWeight>& mean,
                              const std::vector<char>& held, int axis, const std::array<double, 3>& dir, double thickness,
                              const std::vector<double>& forces, PileSoilElement element = PileSoilElement::StdBrick);
+
+// The same for a confined soil (PressureDependMultiYield, sand): the model's own material, the slice
+// first brought to the vertical effective stress sigma_v (compression positive) of its depth with the
+// lateral stress K0 sigma_v of the material's elastic stage (the slab's thickness along `axis` taken
+// as vertical), then the plastic stage, then pushed (or loaded through `mean`).
+PileSlicePush pile_slab_push(const std::vector<std::array<double, 3>>& x, const std::vector<BrickNodes>& bricks, const io::NDMaterial& soil,
+                             double sigma_v, const std::vector<std::int32_t>& section, const std::vector<char>& held, int axis,
+                             const std::array<double, 3>& dir, double thickness, const std::vector<double>& steps,
+                             PileSoilElement element = PileSoilElement::StdBrick);
+PileSlicePush pile_slab_load(const std::vector<std::array<double, 3>>& x, const std::vector<BrickNodes>& bricks, const io::NDMaterial& soil,
+                             double sigma_v, const std::vector<PileMeanWeight>& mean, const std::vector<char>& held, int axis,
+                             const std::array<double, 3>& dir, double thickness, const std::vector<double>& forces,
+                             PileSoilElement element = PileSoilElement::StdBrick);
 
 // The softening of the missing flexibility with the force per length: at each force of the fine curve,
 // (the fine slice's secant flexibility - the coarse slice's at the same force) / (the same in the first,

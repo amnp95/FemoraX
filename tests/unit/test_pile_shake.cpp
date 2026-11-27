@@ -47,6 +47,7 @@ bool distort = false;
 int pile_segs = 6;  // the pile's segments of 0.5 m
 double ff_x = 1.0, ff_y = 1.0;
 bool net_pile_density = false;  // the coarse models' pile with rho_pile - rho_soil (their bricks keep the soil where the pile stands)  // the soil node recorded as the far field (m)
+bool sand = false;  // the yielding soil is PressureDependMultiYield (medium dense sand, drained) with gravity first
 bool implicit = false;  // Newmark with Newton (OpenSees' path) instead of CentralDifference  // the interior nodes moved by up to 0.12 bricks (smooth fields)  // the piles' x offsets from the box's centre (a group: several)
 constexpr double R = 0.3, Esoil = 30.0e3, nusoil = 0.3, rho_soil = 2.0, Ep = 30.0e6, rho_pile = 2.5, su = 30.0;
 constexpr std::int32_t kPileNode = 100000, kPileElem = 90000;
@@ -97,7 +98,27 @@ Model base_model(const std::vector<std::array<double, 3>>& x, const std::vector<
         m.fix.dof.push_back(d);
       }
   }
-  if (yielding) {
+  if (yielding && sand) {
+    // OpenSees' medium dense sand (kPa, t, m): rho 1.9, Gr 7.5e4, Br 2e5, 33 degrees, gamma_max 0.1, pr 80,
+    // d 0.5, PT 27 degrees, contrac 0.07, dilat 0.4 2, liquefac 10 0.015 1.
+    femorax::io::PressureDependMultiYieldData d;
+    d.rho = 1.9;
+    d.refShearModul = 7.5e4;
+    d.refBulkModul = 2.0e5;
+    d.frictionAng = 33.0;
+    d.peakShearStra = 0.1;
+    d.refPress = 80.0;
+    d.pressDependCoe = 0.5;
+    d.PTAng = 27.0;
+    d.contrac = 0.07;
+    d.dilat1 = 0.4;
+    d.dilat2 = 2.0;
+    d.liquefac1 = 10.0;
+    d.liquefac2 = 0.015;
+    d.liquefac3 = 1.0;
+    d.noYieldSurf = 20;
+    m.materials.push_back({1, d, {}});
+  } else if (yielding) {
     femorax::io::PressureIndependMultiYieldData d;
     d.rho = rho_soil;
     d.refShearModul = Esoil / (2.0 * (1.0 + nusoil));
@@ -119,6 +140,7 @@ Model base_model(const std::vector<std::array<double, 3>>& x, const std::vector<
   soil.type = femorax::io::ElementType::StdBrick;
   soil.material = 1;
   soil.lumped = true;
+  if (yielding && sand) soil.body_force = {0.0, 0.0, -1.9 * 9.81};
   for (std::size_t e = 0; e < bricks.size(); ++e) {
     if (skip && (*skip)[e]) continue;
     soil.tags.push_back(static_cast<std::int32_t>(e + 1));
@@ -234,12 +256,13 @@ Model shaking_model(Kind kind, bool yielding) {
       face.elements = m.elements[1].tags;
       m.pile_interfaces.push_back(face);
       if (std::getenv("FEMORAX_PILE_BAND") || std::getenv("FEMORAX_PILE_RINGS") || std::getenv("FEMORAX_PILE_HAT_SHADOWS") ||
-          std::getenv("FEMORAX_PILE_KEEP_SOIL_MASS")) {  // experiments: the setup here, with this band or rings
+          std::getenv("FEMORAX_PILE_KEEP_SOIL_MASS") || (sand && yielding)) {  // experiments: the setup here, with this band or rings
         femorax::compile::PileSetupOptions po;
         if (const char* band = std::getenv("FEMORAX_PILE_BAND")) po.band = std::atoi(band);
         if (const char* rings = std::getenv("FEMORAX_PILE_RINGS")) po.rings = std::atoi(rings);
         if (std::getenv("FEMORAX_PILE_HAT_SHADOWS")) po.dual_shadows = false;
         if (std::getenv("FEMORAX_PILE_KEEP_SOIL_MASS")) po.remove_soil_mass = false;
+        po.pressure_dependent_elastic = sand && yielding;
         femorax::compile::add_pile_springs(m, po);
       }
       // An experiment (FEMORAX_PILE_INCLUSION = "hs" or "dilute"): the bricks the pile passes through
@@ -348,7 +371,7 @@ Shake head_history(Model m, bool yielding, double dt, int steps, const std::stri
   femorax::io::PathSeries ps;
   ps.tag = 1;
   ps.dt = dt;
-  const double Tp = pulse, amp = yielding ? 6.0 : 2.0;  // a one-sine pulse
+  const double Tp = pulse, amp = std::getenv("FEMORAX_PILE_AMP") ? std::atof(std::getenv("FEMORAX_PILE_AMP")) : sand ? 3.0 : yielding ? 6.0 : 2.0;  // a one-sine pulse
   for (int k = 0; k <= steps + 2; ++k) {
     const double t = k * dt;
     ps.values.push_back(t < Tp ? amp * std::sin(2.0 * M_PI * t / Tp) : 0.0);
@@ -429,6 +452,13 @@ Shake head_history(Model m, bool yielding, double dt, int steps, const std::stri
     st.test_type = femorax::io::TestType::NormDispIncr;
     st.test_tol = 1e-8;
     st.test_max_iter = 30;
+    if (sand && yielding) {  // soft sand near the surface: a looser test and Femora's retry and substeps
+      st.test_tol = 1e-7;
+      st.test_max_iter = 50;
+      st.max_retries = 3;
+      st.num_sublevels = 3;
+      st.num_substeps = 4;
+    }
   }
   if (static_run) {
     st.type = femorax::io::AnalysisType::Static;
@@ -445,6 +475,30 @@ Shake head_history(Model m, bool yielding, double dt, int steps, const std::stri
   st.numberer = "Plain";
   st.system = "BandGeneral";
   m.process.push_back({"2", "", st});
+  if (yielding && sand) {
+    // Gravity first: one static step in the elastic stage, then the switch to plastic; the recorders and the
+    // shaking after them (a static plastic step does not converge with the iterative solver: soft sand at the surface).
+    std::vector<femorax::io::ProcessStep> kept;
+    for (auto& ps_ : m.process)
+      if (ps_.id != "s") kept.push_back(ps_);
+    femorax::io::AnalysisStep g;
+    g.name = "gravity";
+    g.type = femorax::io::AnalysisType::Static;
+    g.integrator = femorax::io::Integrator::LoadControl;
+    g.load_increment = 1.0;
+    g.num_steps = 1;
+    g.algorithm = femorax::io::Algorithm::Newton;
+    g.test_type = femorax::io::TestType::NormDispIncr;
+    g.test_tol = 1e-10;
+    g.test_max_iter = 30;
+    g.solver_max_iterations = 200000;
+    g.numberer = "Plain";
+    g.system = "BandGeneral";
+    std::vector<femorax::io::ProcessStep> all = {{"g0", "", g}, {"gs", "", femorax::io::UpdateMaterialStageStep{{1}, 1}},
+                                                  {"gt", "", femorax::io::SetTimeStep{0.0}}};  // the pulse starts at t = 0
+    all.insert(all.end(), kept.begin(), kept.end());
+    m.process = all;
+  }
   femorax::exec::RunOptions o;
   o.verbose = true;
   femorax::exec::run_model(m, o);
@@ -512,11 +566,14 @@ void compare(int box, int depth, double period, double seconds, std::vector<doub
   const int steps = std::getenv("FEMORAX_PILE_STATIC") ? 1 : static_cast<int>(std::lround(seconds / dt));
   for (const bool yielding : {false, true}) {
     if (yielding && std::getenv("FEMORAX_PILE_ELASTIC_ONLY")) continue;
-    const char* what = yielding ? "yielding" : "elastic";
+    if (!yielding && sand) continue;  // the sand runs: PressureDependMultiYield only
+    const char* what = sand ? "sand" : yielding ? "yielding" : "elastic";
     const auto fine = head_history(shaking_model(Kind::Fine, yielding), yielding, dt, steps, (dir / "fine.txt").string());
     const auto method = head_history(shaking_model(Kind::Method, yielding), yielding, dt, steps, (dir / "method.txt").string());
     const auto rigid = head_history(shaking_model(Kind::RigidTie, yielding), yielding, dt, steps, (dir / "rigid.txt").string());
-    if (fine.head.size() != static_cast<std::size_t>(steps) || method.head.size() != fine.head.size() || rigid.head.size() != fine.head.size()) {
+    // Substeps (Femora's recovery) record too, so a run has at least `steps` records.
+    const auto short_of = [&](const Shake& h) { return h.head.size() < static_cast<std::size_t>(steps); };
+    if (short_of(fine) || short_of(method) || short_of(rigid)) {
       ADD_FAILURE() << "a run stopped early";
       return;
     }
@@ -543,11 +600,13 @@ void compare(int box, int depth, double period, double seconds, std::vector<doub
     {
       const auto mortar = head_history(shaking_model(Kind::MortarTie, yielding), yielding, dt, steps, (dir / "mortar.txt").string());
       mortar_h = mortar;
-      if (mortar.head.size() == fine.head.size()) {
+      if (!short_of(mortar)) {
         double ho = 0.0, mo = 0.0, hf0 = 0.0, mf0 = 0.0;
-        for (std::size_t k = 0; k < fine.head.size(); ++k) {
+        for (std::size_t k = 0; k < mortar.head.size(); ++k) {
           ho = std::max(ho, std::abs(mortar.head[k]));
           mo = std::max(mo, mortar.moment[k]);
+        }
+        for (std::size_t k = 0; k < fine.head.size(); ++k) {
           hf0 = std::max(hf0, std::abs(fine.head[k]));
           mf0 = std::max(mf0, fine.moment[k]);
         }
@@ -683,6 +742,25 @@ TEST(PileShake, DISABLED_A30mPile) {
   compare(11, 35, 0.5, 1.5);
   pile_segs = 6;
   ff_x = ff_y = 1.0;
+}
+
+// The spring in PressureDependMultiYield sand (drained medium dense sand, gravity first), with the setup's
+// experiment pressure_dependent_elastic (an elastic spring at each brick's geostatic moduli, no sliders):
+// how far an elastic spring is from the fine sand model. Newmark references (exact masses).
+TEST(PileShake, DISABLED_SandAround3mPile) {
+  sand = implicit = true;
+  compare(7, 7, 0.5, 1.2);
+  sand = implicit = false;
+}
+TEST(PileShake, DISABLED_SandAround6mPile) {
+  sand = implicit = true;
+  pile_segs = 12;
+  ff_x = 3.0;
+  ff_y = 5.0;
+  compare(11, 10, 0.5, 1.2);
+  pile_segs = 6;
+  ff_x = ff_y = 1.0;
+  sand = implicit = false;
 }
 
 TEST(PileShake, DISABLED_TheSpringWithNewmark) {

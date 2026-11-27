@@ -176,7 +176,20 @@ PressureIndependMultiYieldInput pimy_input(const io::PressureIndependMultiYieldD
 // The softening curve (pile_softening) of a section of radius R in a slab of 3 x 3 bricks of plan size
 // b, one brick thick, the section at the centre: the fine slab refined (R / 2 across), the coarse one
 // loaded through the section's mean; pushed to 7 % of the diameter.
+// The soil of a slice: a cohesive PressureIndependMultiYield (no confinement), or the model's own
+// PressureDependMultiYield at a vertical effective stress.
+struct SliceSoil {
+  const PressureIndependMultiYieldInput* clay = nullptr;
+  const io::NDMaterial* sand = nullptr;
+  double sigma_v = 0.0;
+};
+PileSoftening softening_of(const SliceSoil& soil, double R, double b, PileSoilElement element);
 PileSoftening softening_of(const PressureIndependMultiYieldInput& soil, double R, double b, PileSoilElement element) {
+  SliceSoil s;
+  s.clay = &soil;
+  return softening_of(s, R, b, element);
+}
+PileSoftening softening_of(const SliceSoil& soil, double R, double b, PileSoilElement element) {
   std::vector<std::array<double, 3>> x;
   for (int i = 0; i <= 3; ++i)
     for (int j = 0; j <= 3; ++j)
@@ -210,9 +223,12 @@ PileSoftening softening_of(const PressureIndependMultiYieldInput& soil, double R
   const double D = 2.0 * R;
   std::vector<double> steps{1e-7 * D};
   for (int i = 1; i <= 24; ++i) steps.push_back(1e-6 * D + 0.067 * D * (i / 24.0) * (i / 24.0));
-  const PileSlicePush fine = pile_slab_push(r.x, r.bricks, soil, section, held_f, 2, {1.0, 0.0, 0.0}, b, steps);
+  const PileSlicePush fine = soil.clay ? pile_slab_push(r.x, r.bricks, *soil.clay, section, held_f, 2, {1.0, 0.0, 0.0}, b, steps)
+                                      : pile_slab_push(r.x, r.bricks, *soil.sand, soil.sigma_v, section, held_f, 2, {1.0, 0.0, 0.0}, b, steps);
   if (fine.y.size() < 3) throw io::ModelError("pile interface: the fine slice of a soil did not converge");
-  const PileSlicePush coarse = pile_slab_load(x, bricks, soil, pile_section_mean(pts, bricks), held_c, 2, {1.0, 0.0, 0.0}, b, fine.p, element);
+  const auto mean = pile_section_mean(pts, bricks);
+  const PileSlicePush coarse = soil.clay ? pile_slab_load(x, bricks, *soil.clay, mean, held_c, 2, {1.0, 0.0, 0.0}, b, fine.p, element)
+                                        : pile_slab_load(x, bricks, *soil.sand, soil.sigma_v, mean, held_c, 2, {1.0, 0.0, 0.0}, b, fine.p, element);
   return pile_softening(fine, coarse);
 }
 
@@ -415,6 +431,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
     std::vector<std::pair<std::size_t, std::size_t>> origin;  // [brick]: its element group and index in it
     std::unique_ptr<BrickSearch> search;
     BrickAdjacency adjacency;
+    double ztop = 0.0;  // the highest brick node of the model (the ground surface)
   };
   std::vector<InterfaceBricks> interface_bricks(model.pile_interfaces.size());
   for (std::size_t fi = 0; fi < model.pile_interfaces.size(); ++fi) {
@@ -426,6 +443,11 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
     auto& nu_all = ib.nu;
     auto& type_all = ib.type;
     auto& mat_all = ib.mat;
+    double ztop = -1e300;  // the highest brick node (the ground surface, for pressure_dependent_elastic)
+    for (const auto& g : model.elements)
+      if (g.type == io::ElementType::StdBrick || g.type == io::ElementType::SSPbrick)
+        for (const auto t : g.connectivity) ztop = std::max(ztop, x[static_cast<std::size_t>(index_of.at(t))][2]);
+    ib.ztop = ztop;
     const auto take = [&](std::size_t gi, std::size_t e) {
       const io::ElementGroup& g = model.elements[gi];
       ib.origin.push_back({gi, e});
@@ -442,6 +464,19 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
         nu = el->nu;
       } else if (const auto* pi = std::get_if<io::PressureIndependMultiYieldData>(&mt.data)) {
         const double G = pi->refShearModul, K = pi->refBulkModul;
+        E = 9.0 * K * G / (3.0 * K + G);
+        nu = (3.0 * K - 2.0 * G) / (2.0 * (3.0 * K + G));
+      } else if (const auto* pd = std::get_if<io::PressureDependMultiYieldData>(&mt.data); pd && options.pressure_dependent_elastic) {
+        double zc = 0.0;
+        for (const auto& c : bx) zc += 0.125 * c[2];
+        const double G0 = pd->refShearModul, K0m = pd->refBulkModul;
+        const double nu0 = (3.0 * K0m - 2.0 * G0) / (2.0 * (3.0 * K0m + G0));
+        const double k0 = nu0 / (1.0 - nu0);
+        const double gamma = -g.body_force[2];
+        const double pref = pd->refPress > 0.0 ? pd->refPress : pd->pa;
+        const double p = std::max(gamma * (ztop - zc) * (1.0 + 2.0 * k0) / 3.0, 0.0) + pd->c;
+        const double f = std::pow(p / pref, pd->pressDependCoe);
+        const double G = G0 * f, K = K0m * f;
         E = 9.0 * K * G / (3.0 * K + G);
         nu = (3.0 * K - 2.0 * G) / (2.0 * (3.0 * K + G));
       } else {
@@ -677,7 +712,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
         const double D = 2.0 * face.radius;
         const PileSoilElement element = *types.begin() == io::ElementType::SSPbrick ? PileSoilElement::SSPbrick : PileSoilElement::StdBrick;
         const BrickSearch& search = *ib.search;
-        std::map<std::int32_t, PileSoftening> curve_of;  // by material tag
+        std::map<std::pair<std::int32_t, double>, PileSoftening> curve_of;  // by material tag (and depth's stress for sand)
         const auto nd = static_cast<std::size_t>(6 * n);
         for (std::size_t a = 0; a < n; ++a) {
           Point3 xi{};
@@ -686,11 +721,29 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
           if (b < 0) continue;  // above the ground: no soil, no slider
           const io::NDMaterial& mt = *mat_all[static_cast<std::size_t>(b)];
           const auto* pi = std::get_if<io::PressureIndependMultiYieldData>(&mt.data);
-          if (!pi) continue;  // elastic soil: the spring alone
-          if (pi->frictionAng != 0.0 || pi->cohesi <= 0.0)
+          const auto* pd = options.pressure_dependent_elastic ? std::get_if<io::PressureDependMultiYieldData>(&mt.data) : nullptr;
+          if (!pi && !pd) continue;  // elastic soil: the spring alone
+          double sigma_v = 0.0, sand_scale = 0.0;  // sand: the node's vertical effective stress; the chain's force scale
+          if (pd) {
+            // The vertical stress at the node's depth (at least a quarter of its tributary length below
+            // the ground), from the brick's own vertical body force.
+            const auto& og = model.elements[ib.origin[static_cast<std::size_t>(b)].first];
+            const double gamma = -og.body_force[2];
+            double trib_a = 0.0;
+            for (const std::size_t s2 : {a > 0 ? a - 1 : n, a})
+              if (s2 + 1 < n) trib_a += 0.5 * std::abs(pile.x[s2 + 1][2] - pile.x[s2][2]);
+            sigma_v = gamma * std::max(ib.ztop - pile.x[a][2], 0.25 * trib_a);
+            if (!(gamma > 0.0)) {
+              pile.warnings.push_back(name + ": pile node " + std::to_string(a) + " stands in PressureDependMultiYield bricks without a vertical body force: no slider (the elastic spring alone)");
+              continue;
+            }
+          }
+          if (pi && (pi->frictionAng != 0.0 || pi->cohesi <= 0.0))
             throw io::UnsupportedComponent("unsupported component: " + name + ": PressureIndependMultiYield " + std::to_string(mt.tag) +
                                            " has a friction angle; the slider is fitted to a cohesive soil so far");
-          auto it = curve_of.find(mt.tag);
+          // Clay: one curve a soil; sand: one a soil and depth.
+          const std::pair<std::int32_t, double> ckey{mt.tag, pd ? std::round(sigma_v * 1e6) / 1e6 : 0.0};
+          auto it = curve_of.find(ckey);
           if (it == curve_of.end()) {
             // The plan size of the brick holding the node, perpendicular to the pile.
             double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
@@ -705,7 +758,14 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
               for (std::size_t q = 0; q < 3; ++q) ext += std::abs(params.e[d][q]) * (hi[q] - lo[q]);
               sz += 0.5 * ext;
             }
-            it = curve_of.emplace(mt.tag, softening_of(pimy_input(*pi), face.radius, sz, element)).first;
+            if (pi) {
+              it = curve_of.emplace(ckey, softening_of(pimy_input(*pi), face.radius, sz, element)).first;
+            } else {
+              SliceSoil ss;
+              ss.sand = &mt;
+              ss.sigma_v = sigma_v;
+              it = curve_of.emplace(ckey, softening_of(ss, face.radius, sz, element)).first;
+            }
           }
           double trib = 0.0;
           for (const std::size_t s2 : {a > 0 ? a - 1 : n, a})
@@ -724,7 +784,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
             if (!(F0 > 0.0)) continue;
             // The neighbours of this interface at this depth, each in line with this axis by cos^2.
             PileSoftening curve = it->second;
-            if (options.neighbours) {
+            if (options.neighbours && pi) {  // the neighbour table is a cohesive soil's (none for sand yet)
               std::vector<std::pair<double, double>> near;  // spacing in diameters, cos^2
               for (std::size_t m = 0; m < piles.size(); ++m) {
                 if (m == k || piles[m].interface != pile.interface) continue;
@@ -760,7 +820,11 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
               for (std::size_t i = 0; i < curve.factor.size() && i < curve_axes[1].factor.size(); ++i)
                 curve.factor[i] = 0.5 * (curve_axes[0].factor[i] + curve_axes[1].factor[i]);
             const double F0 = both ? 0.5 * (F0_axes[0] + F0_axes[1]) : (F0_axes[0] > 0.0 ? F0_axes[0] : F0_axes[1]);
-            pile_slider_chain(curve, pi->cohesi * D, trib, F0, 1.0, params.chain[2 * a]);
+            // The chain's thresholds at fixed multiples of a force scale: cohesion x diameter for clay; for
+            // sand the curve's own last force over 15 (the thresholds then span the curve).
+            if (pd)
+              for (const double pv : curve.p) sand_scale = std::max(sand_scale, pv / 15.0);
+            pile_slider_chain(curve, pd ? sand_scale : pi->cohesi * D, trib, F0, 1.0, params.chain[2 * a]);
             params.chain[2 * a + 1] = params.chain[2 * a];
           }
           // The sliders act once this soil's material stage is plastic (set_material_stage).

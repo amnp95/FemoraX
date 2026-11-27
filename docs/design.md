@@ -3478,7 +3478,7 @@ displacement / moment, over the fine model's largest value):
 | 6 m pile, 11 m box, 0.5 s pulse | 0.997 / 0.962 (0.007 / 0.049) | 1.031 / 1.390 | 0.982 / 0.991 (0.018 / 0.016) | 1.030 / 0.930 |
 | 6 m pile, 0.25 s pulse | 0.997 / 1.026 (0.003 / 0.034) | 1.036 / 1.231 | 0.964 / 1.052 (0.036 / 0.064) | 1.044 / 0.713 |
 | 20 m pile | 0.998 / 1.034 (0.007 / 0.054) | 1.004 / 1.334 | 0.984 / 0.986 (0.016 / 0.027) | 1.003 / 0.849 |
-| 30 m pile | 0.998 / 1.086 (0.007 / 0.086) | 1.004 / 1.063 | | |
+| 30 m pile | 0.998 / 1.086 (0.007 / 0.086) | 1.004 / 1.063 | 0.984 / 0.986 (0.016 / 0.022) | 1.002 / 0.857 |
 
 The ground 2.5 m from the long piles: the spring's model 1.000-1.005 of the fine model's (the coarse
 mesh's own 1.008). Two earlier conclusions change: (i) the long piles have no excess (the soil mass in the
@@ -3501,6 +3501,31 @@ between the fine tie and the shadows (the fine sections' tilt grows with depth, 
 1 m and on 0.5 m bricks alike, while the real pile's moment is right on 0.5 m bricks: the input motion alone
 does not explain it. Not solved; the next idea is a table measured with the soil moving (an imposed strain on
 the patch's boundary) beside the one measured with loads on the pile.
+**Decided with the user (2026-11-27):** the exact patch correction (the pile joined to every coarse node of
+its patch through the fine patch condensed onto them, statically exact but 1-15 MB a pile and not positive)
+is dropped; the short pile's shortfall stays a known limit. The pile-end correction in yielding soil (3D
+slices at a head at the ground and at a buried head) is on hold: not every pile has its head at the
+ground surface.
+
+**Sand around a pile (2026-11-27, asked by the user: the sliders for any soil that does not degrade, not
+clay alone; logs `/work/08189/amnp95/femorax_logs/pile_sand_20261127/`).** The elastic table needs only the
+soil's moduli; the sliders need the soil's yielding curve, which for a pressure-dependent soil depends on
+the depth. So the slice is run with the model's own material at the vertical effective stress of each pile
+node's depth (`pile_slab_push` / `pile_slab_load` with an `io::NDMaterial` and `sigma_v`, PressureDependMultiYield
+so far): the slab is first given a uniform strain across it in the material's elastic stage
+(sigma_v = (K + 4 G / 3) strain, the lateral stresses K0 sigma_v), switched to the plastic stage, then pushed.
+Its Newton test is looser than clay's (2e-3 of the push's own first imbalance, 60 iterations): behind the
+pile the sand goes towards no confinement and Newton stalls near 1e-3 there; and shallow sand reaches its
+limit within the steps, where the curve stops (beyond its last force the slider keeps its last softening).
+The setup (`PileSetupOptions::pressure_dependent_elastic`, a test option for now) takes the moduli of each
+brick at its geostatic confinement for the table and, for a node in PressureDependMultiYield bricks, a curve
+at sigma_v = (the brick's vertical body force) x (the node's depth, at least a quarter of its tributary
+length), one per soil and depth; the chain's force scale is the curve's last force over 15 (cohesion x
+diameter for clay); no neighbour factor for sand yet. `PileSlice.DISABLED_ASandSliceAtTwoDepths` (OpenSees'
+medium dense sand at 19 and 57 kPa, 21 s): the small-strain stiffness 1.66e5 and 2.83e5 kN/m per m (about
+5.5 G at the confinement, sqrt(3) apart as the material's d = 0.5 says), the secant at 0.4 % of the diameter
+0.39-0.40 of it, the coarse slice too stiff (softening 2.5-4.0 at the curve's end). Clay's slices keep their
+numbers to the last digit.
 
 **Known weak spots (from the tests, updated 2026-11-27 with the Newmark references):** heavy yielding near
 the soil's limit load (the slices' limit load is about 14 % high: 5-13 % stiff in the head at the largest

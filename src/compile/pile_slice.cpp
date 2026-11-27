@@ -11,6 +11,8 @@
 #include <utility>
 
 #include "compile/pile_interface.hpp"
+#include "compile/registry.hpp"
+#include "physics/materials/pressure_depend_multi_yield.hpp"
 #include "io/h5.hpp"
 #include "physics/elements/ssp_brick.hpp"
 #include "physics/elements/std_brick.hpp"
@@ -22,18 +24,28 @@ namespace {
 using Mat = PressureIndependMultiYield<20>;
 
 template <class Brick>
-PileSlicePush slab_push(const std::vector<std::array<double, 3>>& x, const std::vector<BrickNodes>& bricks,
-                        const PressureIndependMultiYieldInput& soil, const std::vector<std::int32_t>& section,
-                        const std::vector<char>& held, int axis, const std::array<double, 3>& dir, double thickness,
-                        const std::vector<double>& steps, const std::vector<double>* load = nullptr,
-                        const std::vector<std::int32_t>* measured = nullptr) {
+typename Brick::Params pimy_params(const PressureIndependMultiYieldInput& soil) {
+  typename Brick::Params prm{};
+  if (Mat::setup(soil, prm.mat) != Mat::Ok) throw io::ModelError("pile interface: the soil of a slice is not a valid PressureIndependMultiYield material");
+  return prm;
+}
+
+// The slab solver, for any soil material of a brick (Brick::Params prm with the soil's parameters).
+// axial_strain: a uniform strain across the slab imposed first (the slab's depth's geostatic state:
+// with the plane's displacements held, an elastic stage step gives sigma_axis = (K + 4 G / 3) strain and
+// the others K0 times it), in the material's elastic stage, then the plastic stage; 0: the plastic stage
+// from the start (a soil without confinement).
+template <class Brick>
+PileSlicePush slab_push(const std::vector<std::array<double, 3>>& x, const std::vector<BrickNodes>& bricks, typename Brick::Params prm,
+                        double axial_strain, const std::vector<std::int32_t>& section, const std::vector<char>& held, int axis,
+                        const std::array<double, 3>& dir, double thickness, const std::vector<double>& steps,
+                        const std::vector<double>* load = nullptr, const std::vector<std::int32_t>* measured = nullptr) {
   // With `load` (a force on every DOF for a unit force per length) the steps are forces per length and
   // nothing is moved by hand; without it they are the section's displacements.
   const std::size_t nn = x.size(), ne = bricks.size();
   if (held.size() != nn || axis < 0 || axis > 2 || !(thickness > 0.0)) throw io::ModelError("pile interface: a slice's input is inconsistent");
-  typename Brick::Params prm{};
-  if (Mat::setup(soil, prm.mat) != Mat::Ok) throw io::ModelError("pile interface: the soil of a slice is not a valid PressureIndependMultiYield material");
-  prm.mat.loadStage = 1;
+  using SMat = typename Brick::Material;
+  prm.mat.loadStage = axial_strain != 0.0 ? 0 : 1;
   std::vector<char> in_section(nn, 0);
   for (const auto n : section) in_section[static_cast<std::size_t>(n)] = 1;
   std::vector<int> eq(3 * nn, -1);
@@ -44,21 +56,32 @@ PileSlicePush slab_push(const std::vector<std::array<double, 3>>& x, const std::
   std::vector<char> active(ne, 0);
   for (std::size_t e = 0; e < ne; ++e)
     for (const auto n : bricks[e]) active[e] = active[e] || !in_section[static_cast<std::size_t>(n)];
-  const std::size_t ns = static_cast<std::size_t>(Mat::NSTATE), ngp = static_cast<std::size_t>(Brick::NGP), per = ngp * ns;
+  const std::size_t ns = static_cast<std::size_t>(SMat::NSTATE), ngp = static_cast<std::size_t>(Brick::NGP), per = ngp * ns;
   std::vector<double> committed(ne * per), trial(ne * per);
   for (std::size_t e = 0; e < ne; ++e)
-    for (std::size_t g = 0; g < ngp; ++g) Mat::initial_state(prm.mat, Strided<double>{committed.data() + e * per + g * ns, 1});
+    for (std::size_t g = 0; g < ngp; ++g) SMat::initial_state(prm.mat, Strided<double>{committed.data() + e * per + g * ns, 1});
   trial = committed;
   std::vector<double> u(3 * nn, 0.0), f(3 * nn);
   PileSlicePush out;
   std::vector<Eigen::Triplet<double>> kt;
   // Newton from the current u (and the committed state) to the section's displacement lambda.
+  if (axial_strain != 0.0) {  // the geostatic state: every node's displacement across the slab
+    double x0 = 1e300;
+    for (const auto& p : x) x0 = std::min(x0, p[static_cast<std::size_t>(axis)]);
+    for (std::size_t n = 0; n < nn; ++n) u[3 * n + static_cast<std::size_t>(axis)] = axial_strain * (x[n][static_cast<std::size_t>(axis)] - x0);
+  }
   const auto solve_to = [&](double lambda) {
     for (const auto n : section)
-      for (std::size_t k = 0; k < 3; ++k) u[3 * static_cast<std::size_t>(n) + k] = lambda * dir[k];
+      for (std::size_t k = 0; k < 3; ++k)
+        if (static_cast<int>(k) != axis) u[3 * static_cast<std::size_t>(n) + k] = lambda * dir[k];
     bool converged = false;
     double reference = 0.0;
-    for (int it = 0; it < 40 && !converged; ++it) {
+    // A confined (sand) slice: PressureDependMultiYield's tangent is not the exact derivative, so Newton
+    // converges linearly, and behind the pile the sand goes towards no confinement, where it stalls near
+    // 1e-3 of the force: 2e-3 there, enough for a curve that shapes a slider (clay keeps its 1e-9 and 40).
+    const int max_it = axial_strain != 0.0 ? 60 : 40;
+    const double tol = axial_strain != 0.0 ? 2e-3 : 1e-9;
+    for (int it = 0; it < max_it && !converged; ++it) {
       std::fill(f.begin(), f.end(), 0.0);
       kt.clear();
       for (std::size_t e = 0; e < ne; ++e) {
@@ -85,15 +108,17 @@ PileSlicePush slab_push(const std::vector<std::array<double, 3>>& x, const std::
       double reaction = 0.0;
       for (std::size_t g = 0; g < 3 * nn; ++g) {
         if (eq[g] >= 0) r(eq[g]) = f[g] - (load ? lambda * (*load)[g] : 0.0);
-        else reaction += f[g] * f[g];
+        else if (axial_strain == 0.0 || static_cast<int>(g % 3) != axis) reaction += f[g] * f[g];
       }
       if (it == 0) {
         double applied = 0.0;
         if (load)
           for (const double v : *load) applied += lambda * lambda * v * v;
-        reference = std::max({r.norm(), std::sqrt(reaction), std::sqrt(applied)});
+        // A confined slice's reactions hold its geostatic stress, which says nothing about the push: its
+        // reference is the push's own first imbalance.
+        reference = axial_strain != 0.0 ? std::max({r.norm(), std::sqrt(applied), 1e-9 * std::sqrt(reaction)}) : std::max({r.norm(), std::sqrt(reaction), std::sqrt(applied)});
       }
-      if (r.norm() <= 1e-9 * std::max(reference, 1e-300)) {
+      if (r.norm() <= tol * std::max(reference, 1e-300)) {
         converged = true;
         break;
       }
@@ -107,6 +132,13 @@ PileSlicePush slab_push(const std::vector<std::array<double, 3>>& x, const std::
     }
     return converged;
   };
+  if (axial_strain != 0.0) {  // the geostatic state in the elastic stage, then the plastic stage
+    if (!solve_to(0.0)) throw io::ModelError("pile interface: a slice's geostatic state did not converge");
+    committed = trial;
+    prm.mat.loadStage = 1;
+    if (!solve_to(0.0)) throw io::ModelError("pile interface: a slice's switch to the plastic stage did not converge");
+    committed = trial;
+  }
   // A step that does not converge is cut in halves (from the last converged state), up to ten times.
   double reached = 0.0;
   std::vector<double> u_reached = u;
@@ -156,8 +188,55 @@ PileSlicePush pile_slab_push(const std::vector<std::array<double, 3>>& x, const 
                              const PressureIndependMultiYieldInput& soil, const std::vector<std::int32_t>& section,
                              const std::vector<char>& held, int axis, const std::array<double, 3>& dir, double thickness,
                              const std::vector<double>& steps, PileSoilElement element, const std::vector<std::int32_t>* measured) {
-  if (element == PileSoilElement::SSPbrick) return slab_push<SSPbrick<Mat>>(x, bricks, soil, section, held, axis, dir, thickness, steps, nullptr, measured);
-  return slab_push<StdBrick<Mat>>(x, bricks, soil, section, held, axis, dir, thickness, steps, nullptr, measured);
+  if (element == PileSoilElement::SSPbrick) return slab_push<SSPbrick<Mat>>(x, bricks, pimy_params<SSPbrick<Mat>>(soil), 0.0, section, held, axis, dir, thickness, steps, nullptr, measured);
+  return slab_push<StdBrick<Mat>>(x, bricks, pimy_params<StdBrick<Mat>>(soil), 0.0, section, held, axis, dir, thickness, steps, nullptr, measured);
+}
+
+namespace {
+
+// The soil of a confined slice: the model's material (PressureDependMultiYield) at the vertical
+// effective stress sigma_v (compression positive): the axial strain of its elastic stage that gives it.
+template <class Brick>
+PileSlicePush confined(const io::NDMaterial& soil, double sigma_v, const std::vector<std::array<double, 3>>& x,
+                       const std::vector<BrickNodes>& bricks, const std::vector<std::int32_t>& section, const std::vector<char>& held,
+                       int axis, const std::array<double, 3>& dir, double thickness, const std::vector<double>& steps,
+                       const std::vector<double>* load) {
+  typename Brick::Params prm{};
+  prm.mat = registry::PressureDependMultiYieldEntry<Brick::Material::MAX_SURFACES>::params(soil);
+  const auto& d = std::get<io::PressureDependMultiYieldData>(soil.data);
+  const double strain = -sigma_v / (d.refBulkModul + 4.0 * d.refShearModul / 3.0);
+  return slab_push<Brick>(x, bricks, prm, strain, section, held, axis, dir, thickness, steps, load);
+}
+
+template <template <class> class Elem>
+PileSlicePush confined_any(const io::NDMaterial& soil, double sigma_v, const std::vector<std::array<double, 3>>& x,
+                           const std::vector<BrickNodes>& bricks, const std::vector<std::int32_t>& section, const std::vector<char>& held,
+                           int axis, const std::array<double, 3>& dir, double thickness, const std::vector<double>& steps,
+                           const std::vector<double>* load) {
+  const auto* d = std::get_if<io::PressureDependMultiYieldData>(&soil.data);
+  if (!d) throw io::ModelError("pile interface: a confined slice needs a PressureDependMultiYield soil");
+  const int ns = d->noYieldSurf < 0 ? -d->noYieldSurf : d->noYieldSurf;
+  if (ns <= 20) return confined<Elem<PressureDependMultiYield<20>>>(soil, sigma_v, x, bricks, section, held, axis, dir, thickness, steps, load);
+  return confined<Elem<PressureDependMultiYield<40>>>(soil, sigma_v, x, bricks, section, held, axis, dir, thickness, steps, load);
+}
+
+}  // namespace
+
+PileSlicePush pile_slab_push(const std::vector<std::array<double, 3>>& x, const std::vector<BrickNodes>& bricks, const io::NDMaterial& soil,
+                             double sigma_v, const std::vector<std::int32_t>& section, const std::vector<char>& held, int axis,
+                             const std::array<double, 3>& dir, double thickness, const std::vector<double>& steps, PileSoilElement element) {
+  if (element == PileSoilElement::SSPbrick) return confined_any<SSPbrick>(soil, sigma_v, x, bricks, section, held, axis, dir, thickness, steps, nullptr);
+  return confined_any<StdBrick>(soil, sigma_v, x, bricks, section, held, axis, dir, thickness, steps, nullptr);
+}
+
+PileSlicePush pile_slab_load(const std::vector<std::array<double, 3>>& x, const std::vector<BrickNodes>& bricks, const io::NDMaterial& soil,
+                             double sigma_v, const std::vector<PileMeanWeight>& mean, const std::vector<char>& held, int axis,
+                             const std::array<double, 3>& dir, double thickness, const std::vector<double>& forces, PileSoilElement element) {
+  std::vector<double> load(3 * x.size(), 0.0);
+  for (const auto& m : mean)
+    for (std::size_t k = 0; k < 3; ++k) load[3 * static_cast<std::size_t>(m.node) + k] += thickness * m.weight * dir[k];
+  if (element == PileSoilElement::SSPbrick) return confined_any<SSPbrick>(soil, sigma_v, x, bricks, {}, held, axis, dir, thickness, forces, &load);
+  return confined_any<StdBrick>(soil, sigma_v, x, bricks, {}, held, axis, dir, thickness, forces, &load);
 }
 
 PileSlicePush pile_slab_load(const std::vector<std::array<double, 3>>& x, const std::vector<BrickNodes>& bricks,
@@ -169,8 +248,8 @@ PileSlicePush pile_slab_load(const std::vector<std::array<double, 3>>& x, const 
     if (m.node < 0 || static_cast<std::size_t>(m.node) >= x.size()) throw io::ModelError("pile interface: a slice's mean names a node the slab does not have");
     for (std::size_t k = 0; k < 3; ++k) load[3 * static_cast<std::size_t>(m.node) + k] += thickness * m.weight * dir[k];
   }
-  if (element == PileSoilElement::SSPbrick) return slab_push<SSPbrick<Mat>>(x, bricks, soil, {}, held, axis, dir, thickness, forces, &load);
-  return slab_push<StdBrick<Mat>>(x, bricks, soil, {}, held, axis, dir, thickness, forces, &load);
+  if (element == PileSoilElement::SSPbrick) return slab_push<SSPbrick<Mat>>(x, bricks, pimy_params<SSPbrick<Mat>>(soil), 0.0, {}, held, axis, dir, thickness, forces, &load);
+  return slab_push<StdBrick<Mat>>(x, bricks, pimy_params<StdBrick<Mat>>(soil), 0.0, {}, held, axis, dir, thickness, forces, &load);
 }
 
 std::vector<PileMeanWeight> pile_section_mean(const std::vector<PileSurfacePoint>& points, const std::vector<BrickNodes>& bricks) {
@@ -259,7 +338,7 @@ PileSlicePush push_unit_sections(const PressureIndependMultiYieldInput& soil, co
   std::vector<char> held(r.x.size(), 0);
   for (std::size_t n = 0; n < r.x.size(); ++n)
     held[n] = r.x[n][0] < 1e-9 || r.x[n][0] > b * nx - 1e-9 || r.x[n][1] < 1e-9 || r.x[n][1] > b * ny - 1e-9;
-  return slab_push<StdBrick<Mat>>(r.x, r.bricks, soil, section, held, 2, {1.0, 0.0, 0.0}, b, steps, nullptr, &first);
+  return slab_push<StdBrick<Mat>>(r.x, r.bricks, pimy_params<StdBrick<Mat>>(soil), 0.0, section, held, 2, {1.0, 0.0, 0.0}, b, steps, nullptr, &first);
 }
 
 // The displacement at a force on a curve (beyond its end: the end's secant).
