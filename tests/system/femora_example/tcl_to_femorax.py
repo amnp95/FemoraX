@@ -1051,7 +1051,7 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
     })
     if m["pile_faces"]:
         print(f"note: {len(m['pile_faces'])} EmbeddedBeamSolidInterface(s) written as FemoraX's pile-soil interface "
-              "(the measured spring, schema 1.12), not OpenSees' penalty points")
+              "(schema 1.12: OpenSees' EmbeddedBeamInterfaceP held exactly, without its penalty)")
     w.write(path, tree)
 
 

@@ -1858,3 +1858,14 @@ no idea tested yet). No plan for the element is approved yet.
     iterations a step); they test host logic, so consider marking them GPU-slow or shortening them on GPUs.
   * Next: the user's decisions (the direct solver plan, the schema wording for OpenSees' interface, a better interface
     later); with approval, the direct solver's step 1 (the probed matrix) and Femora's pile static against OpenSees.
+- 2026-11-29, a sixth gh-dev node (55 minutes; the user awake):
+  * Decided with the user: no direct solver for now; `/interfaces/piles` (schema 1.12) now means OpenSees'
+    EmbeddedBeamInterfaceP in exact form (the format unchanged, the version stays 1.12; schema/v0/README.md 3.6.1
+    rewritten); FemoraX's spring stays a developer option (`FEMORAX_PILE_SPRING=1`).
+  * Built: `check_supported` takes interfaces; `run_model` sets them up (`add_embedded_beam_interfaces`) and prints
+    each report; the two interface fixtures valid; `PileRunOpenSeesInterface.RunModelSetsUpTheInterface`; the
+    converter's note; the support table.
+  * On the branch `ebip-default`, NOT on master: the change touches `src/exec`, so it owes `scripts/check.sh` (every
+    preset and the H200, about an hour), which did not fit. Checked: the whole vista-cpu-release suite in a separate
+    build tree (result in the commit message). First thing on the next gh node: check out the branch, run
+    `scripts/check.sh`, then fast-forward master to it.

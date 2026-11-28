@@ -11,6 +11,7 @@
 #include <string>
 
 #include "compile/batches.hpp"
+#include "compile/embedded_beam_interface.hpp"
 #include "compile/pile_setup.hpp"
 #include "compile/local_time_stepping.hpp"
 #include "compile/lts_levels.hpp"
@@ -512,12 +513,24 @@ std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compil
 }
 
 RunReport run_model(const io::Model& model, const RunOptions& opt) {
-  // Pile-soil interfaces: the setup adds the piles' springs and virtual nodes to a copy of the model
-  // (docs/design.md, "Embedded piles"), which then runs as any other.
+  // Pile-soil interfaces: OpenSees' EmbeddedBeamInterfaceP in exact form (docs/design.md, "The pile interface"):
+  // the setup ties the piles' beam DOFs to the soil in a copy of the model, which then runs as any other.
+  if (!model.pile_interfaces.empty() && !opt.pile_spring) {
+    io::Model tied = model;
+    const double t0 = now();
+    const auto faces = compile::add_embedded_beam_interfaces(tied);
+    if (opt.verbose)
+      for (const auto& f : faces) {
+        std::printf("femorax: pile interface %s (OpenSees' EmbeddedBeamInterfaceP, exact): %d points, %d beam nodes, "
+                    "%d soil nodes, the tie's condition %.1e, setup %.2f s\n",
+                    f.name.c_str(), f.points, f.beam_nodes, f.solid_nodes, f.condition, now() - t0);
+        for (const auto& w : f.warnings) std::printf("femorax: warning: %s\n", w.c_str());
+      }
+    return run_model(tied, opt);
+  }
+  // FemoraX's measured spring (a developer option): the setup adds the piles' springs and virtual nodes to a copy
+  // of the model (docs/design.md, "Embedded piles").
   if (!model.pile_interfaces.empty()) {
-    if (!opt.pile_spring)
-      throw io::UnsupportedComponent("unsupported component: /interfaces/piles: the pile-soil interface (OpenSees' "
-                                     "EmbeddedBeamInterfaceP, what Femora writes) is not ported yet");
     io::Model with_springs = model;
     const double t0 = now();
     const auto piles = compile::add_pile_springs(with_springs);

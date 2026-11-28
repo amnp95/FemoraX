@@ -1054,15 +1054,19 @@ TEST(PileRun, TheSoilMassInThePilesVolumeIsTakenOff) {
 namespace {
 // The pile model with its interface set up in OpenSees' formulation, a head force H in a Plain pattern and a
 // recorder of the head's six DOFs; one stage: a static push or an explicit run (CentralDifference, alphaM 40).
-Model ebip_model(bool explicit_stage, double H, const std::string& file, double solver_tolerance = -1.0) {
+Model ebip_model(bool explicit_stage, double H, const std::string& file, double solver_tolerance = -1.0, bool setup = true) {
   Model m = pile_model();
   m.elements[1].beam.density = 2.5;
-  const auto rep = femorax::compile::add_embedded_beam_interfaces(m);
-  EXPECT_EQ(rep.size(), 1u);
+  const auto rep = setup ? femorax::compile::add_embedded_beam_interfaces(m) : std::vector<femorax::compile::EbipSetup>{};
+  if (setup) {
+    EXPECT_EQ(rep.size(), 1u);
+  }
   if (!rep.empty())
     std::printf("[ebip run] setup: %d points, %d beam nodes, %d soil nodes, the tie's condition %.1e, %zu warnings\n", rep[0].points,
                 rep[0].beam_nodes, rep[0].solid_nodes, rep[0].condition, rep[0].warnings.size());
-  EXPECT_TRUE(m.pile_interfaces.empty());
+  if (setup) {
+    EXPECT_TRUE(m.pile_interfaces.empty());
+  }
   if (explicit_stage) {
     femorax::io::RayleighRegion reg;
     reg.id = "all";
@@ -1217,6 +1221,38 @@ TEST(PileRunOpenSeesInterface, AStaticPushGivesTheHostsAnswer) {
   EXPECT_NEAR(row[5], stiffest[2], 1e-7 * std::abs(stiffest[2]));
   for (std::size_t i = 1; i < os.rows.size(); ++i)  // each step 100 times stiffer: closer to the exact tie
     EXPECT_LT(std::abs(os.rows[i][1] - row[1]), std::abs(os.rows[i - 1][1] - row[1]));
+}
+
+// run_model sets an interface up itself (OpenSees' interface, the default since 2026-11-29: what /interfaces/piles
+// means): a model that still has its interface runs as the same model set up by hand, bit for bit, static and
+// explicit; with the developer option it takes FemoraX's spring instead (another answer).
+TEST(PileRunOpenSeesInterface, RunModelSetsUpTheInterface) {
+  const fs::path dir = fs::temp_directory_path() / ("femorax_test_ebip_setup_" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  femorax::exec::RunOptions o;
+  o.verbose = false;
+  for (const bool explicit_stage : {false, true}) {
+    SCOPED_TRACE(explicit_stage ? "explicit" : "static");
+    const std::string a = (dir / "by_hand.txt").string(), b = (dir / "by_run.txt").string();
+    femorax::exec::run_model(ebip_model(explicit_stage, 10.0, a), o);
+    const Model left = ebip_model(explicit_stage, 10.0, b, -1.0, false);
+    ASSERT_EQ(left.pile_interfaces.size(), 1u);
+    femorax::exec::run_model(left, o);
+    const auto ra = last_row_of(a), rb = last_row_of(b);
+    ASSERT_EQ(ra.size(), 7u);
+    ASSERT_EQ(rb.size(), 7u);
+    for (std::size_t k = 0; k < ra.size(); ++k) EXPECT_EQ(ra[k], rb[k]) << k;
+    if (!explicit_stage) {
+      const std::string c = (dir / "spring.txt").string();
+      femorax::exec::RunOptions so = o;
+      so.pile_spring = true;
+      femorax::exec::run_model(ebip_model(false, 10.0, c, -1.0, false), so);
+      const auto rc = last_row_of(c);
+      ASSERT_EQ(rc.size(), 7u);
+      EXPECT_GT(std::abs(rc[1] - ra[1]), 1e-3 * std::abs(ra[1]));  // the spring is another interface
+    }
+  }
+  fs::remove_all(dir);
 }
 
 // An explicit run with the pile's mass as an exact block over the soil it follows (CentralDifference, strong

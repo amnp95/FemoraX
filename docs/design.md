@@ -3711,8 +3711,7 @@ moments are within 0.9-1.07 of the fine model's where the rigid tie is 1.2-3.7 t
 
 **The spring hidden (2026-11-28, agreed with the user).** In sand the spring is far off the truth (head 1.26,
 moment 3.07), so it is not the first version of the interface. `/interfaces/piles` now means OpenSees'
-EmbeddedBeamInterfaceP (below), which is not ported yet: `check_supported` and `run_model` refuse an interface
-as unsupported. The spring runs only as a developer option (`io::Capabilities::pile_spring`,
+EmbeddedBeamInterfaceP (below; ported and set up by `run_model` since 2026-11-29). The spring runs only as a developer option (`io::Capabilities::pile_spring`,
 `exec::RunOptions::pile_spring`; the app sets both from `FEMORAX_PILE_SPRING=1`). Nothing is deleted, and the pile
 tests turn the option on, so the spring's tests stay in the regular check.
 
@@ -3985,6 +3984,14 @@ largest moment (6 m pile, yielding clay: 9.701 / 34.48 against 9.705 mm / 34.51 
 0.066 / 0.060 ms a step (3 m pile, elastic, 343 bricks), 0.144 / 0.128 (6 m pile, elastic, 1,210 bricks), 0.176 / 0.171
 and 0.689 / 0.660 (yielding clay): 3-13 % on these small models with one pile, where the pile's block (one thread) and
 the expand / contract of its 42-78 rows are a visible part of a cheap step.
+**Step (e') done (2026-11-29, decided with the user):** `/interfaces/piles` (schema 1.12) now means OpenSees'
+interface; the format is unchanged, so the version stays 1.12 (`schema/v0/README.md` 3.6.1 rewritten). `check_supported`
+takes interfaces, `run_model` sets them up with `add_embedded_beam_interfaces` (Femora's 8 x 10 points) in a copy of the
+model and prints each interface's report and warnings; FemoraX's spring only with the developer option
+(`RunOptions::pile_spring`, `FEMORAX_PILE_SPRING=1`). Test: `PileRunOpenSeesInterface.RunModelSetsUpTheInterface` (a
+model that still has its interface runs as the model set up by hand, bit for bit, static and explicit; the spring
+option gives another answer); the two interface fixtures are valid now. Not decided: the direct solver for static
+stages (the user: not now); a better interface for bricks larger than the pile (later).
 
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
