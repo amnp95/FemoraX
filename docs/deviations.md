@@ -751,3 +751,18 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   measured.
 - Test: `EmbeddedBeamInterface.TheTangentAndForceAreOpenSees` (the 2 cm case, where OpenSees is right: the
   tangent within 7.1e-17 of OpenSees'); the deviation itself is visible in `ebip_inv_iso_mapping`'s return value.
+
+### EmbeddedBeamInterfaceP — a beam DOF fixed in the model keeps its fix; its own tie condition is dropped (2026-11-28)
+- OpenSees: `SRC/element/UWelements/EmbeddedBeamInterfaceP.cpp`, commit 955ceb0: the tie is a penalty on every
+  condition (6 per beam node), whatever the model fixes; a fixed beam DOF (a pile tip on a fixed base) stays fixed and
+  its conditions still pull the soil around it towards it.
+- Difference: FemoraX applies the tie exactly (the beam's DOFs slaved to the soil), so a beam DOF cannot be both
+  fixed and slaved: it keeps its fix, and the condition of the same node and DOF is dropped; the others are solved
+  for the remaining beam DOFs (`embedded_beam_interface_rows` with `held`).
+- Why: the exact form needs as many conditions as slaved DOFs. Pairing each fixed DOF with its own condition is the
+  natural choice, and where it occurs (a tip on a fixed base) the soil around the tip is fixed too, so that condition
+  holds anyway.
+- Effect on results: none where the soil at the fixed beam node is fixed too; elsewhere not measured.
+- Test: `PileFemora.DISABLED_OpenSeesInterfaceOnTheModel` (Femora's laterally loaded pile: three tip DOFs held; the
+  setup's warning names them).
+

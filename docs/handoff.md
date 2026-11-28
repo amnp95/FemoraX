@@ -1816,4 +1816,9 @@ no idea tested yet). No plan for the element is approved yet.
   * Against OpenSees' own runs of the same model (make_push.py, stored): OpenSees converges onto FemoraX's exact form
     as 1 / penalty (1.0001 at 1e12, 1 + 1e-8 at 1e16); at the user's 1e6 its head moves 1.59 times as much. Newmark
     against CentralDifference with the exact tie: 4e-3 of the peak, elastic and yielding clay.
+  * Femora's laterally loaded pile with OpenSees' exact tie: set up (a fixed tip handled: its DOFs keep their fix,
+    their own conditions dropped), but its static stage does not converge with CG and Jacobi (200,000 iterations; the
+    tie's condition 7.9e6, squared in T^T K T). Static stages with OpenSees' interface need the small-model direct
+    solver (to plan with the user); explicit stages are not affected. Next: that plan; OpenSees' run of the same Tcl
+    (7.38 mm) as the comparison once it runs; the report.
 

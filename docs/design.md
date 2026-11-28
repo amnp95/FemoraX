@@ -3922,6 +3922,16 @@ limit, verified in a whole run (the rotation likewise, within 3.9e-8 at 1e16). A
 exact (59 % more head displacement on this model). Implicit dynamics (`NewmarkFollowsCentralDifference`: a sudden
 100 kN head force, alphaM 5, 0.1 s; Newmark at 1e-4 s against CentralDifference at 2e-5 s): 4.1e-3 of the peak in
 elastic clay and 3.8e-3 in yielding clay (PressureIndependMultiYield), the schemes' time discretization.
+Femora's laterally loaded pile (2026-11-28; `PileFemora.DISABLED_OpenSeesInterfaceOnTheModel`, its model converted from
+Femora's Tcl; log `/work/08189/amnp95/femorax_logs/femora_lateral_pile/ebip/`): the setup takes it (1,456 points, 20 beam
+nodes, 220 soil nodes; the tie's condition 7.9e6: 0.55 m elements, the pile finely divided) and warns (bricks up to
+0.77 m around the 1 m pile, up to 6 pile nodes touching a brick). Its pile tip lies on the fixed base, so three beam
+DOFs are fixed: they keep their fix and their own conditions are dropped (`embedded_beam_interface_rows` with
+`held`; docs/deviations.md). The static stage did not converge: CG with Jacobi stopped at 200,000 iterations
+(residual 71 of 1e4) on its 6,756 equations. The exact tie's rows square the tie's condition in T^T K T, which an
+iterative solver with a diagonal preconditioner cannot handle at this size: the small-model direct solver (planned
+with the user before, for pushovers) is needed for static stages with OpenSees' interface. Explicit stages are not
+affected (no solve). Not yet compared with OpenSees' run of the same Tcl (head 7.38 mm at penalty 1e12).
 
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)

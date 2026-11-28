@@ -414,6 +414,33 @@ std::vector<double> embedded_beam_interface_stiffness(const EmbeddedBeamInterfac
   return K;
 }
 
+EbipRows embedded_beam_interface_rows(const EmbeddedBeamInterface& ebi, const std::vector<char>& held) {
+  const int ns = ebi.num_solid_dofs(), nb = ebi.num_beam_dofs();
+  if (nb == 0) throw std::invalid_argument("embedded beam interface: no points, no tie");
+  if (static_cast<int>(held.size()) != nb) throw std::invalid_argument("embedded beam interface: held has the wrong size");
+  std::vector<int> E;
+  for (int r = 0; r < nb; ++r)
+    if (!held[static_cast<std::size_t>(r)]) E.push_back(r);
+  const auto ne = static_cast<Eigen::Index>(E.size());
+  using RowMat = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+  const Eigen::Map<const RowMat> A(ebi.A.data(), ns, nb), B(ebi.B.data(), nb, nb);
+  Eigen::MatrixXd BEEt(ne, ne), AEt(ne, ns);
+  for (Eigen::Index i = 0; i < ne; ++i) {
+    for (Eigen::Index j = 0; j < ne; ++j) BEEt(i, j) = B(E[static_cast<std::size_t>(j)], E[static_cast<std::size_t>(i)]);
+    AEt.row(i) = A.col(E[static_cast<std::size_t>(i)]).transpose();
+  }
+  const Eigen::PartialPivLU<Eigen::MatrixXd> lu(BEEt);
+  EbipRows r;
+  r.condition = 1.0 / lu.rcond();
+  if (!std::isfinite(r.condition)) throw std::invalid_argument("embedded beam interface: the tie is singular");
+  const Eigen::MatrixXd WE = lu.solve(AEt);
+  r.W.assign(static_cast<std::size_t>(nb) * static_cast<std::size_t>(ns), 0.0);
+  for (Eigen::Index i = 0; i < ne; ++i)
+    for (Eigen::Index c = 0; c < ns; ++c)
+      r.W[static_cast<std::size_t>(E[static_cast<std::size_t>(i)]) * static_cast<std::size_t>(ns) + static_cast<std::size_t>(c)] = WE(i, c);
+  return r;
+}
+
 EbipRows embedded_beam_interface_rows(const EmbeddedBeamInterface& ebi) {
   const int ns = ebi.num_solid_dofs(), nb = ebi.num_beam_dofs();
   if (nb == 0) throw std::invalid_argument("embedded beam interface: no points, no tie");
@@ -499,9 +526,25 @@ std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model, int nP, in
     const EmbeddedBeamInterface ebi = embedded_beam_interface(beams, bricks, opt);
     if (ebi.points.empty())
       throw io::UnsupportedComponent("unsupported component: " + what + ": no point of its piles lies in a brick");
-    const EbipRows rows = embedded_beam_interface_rows(ebi);
     const int ns = ebi.num_solid_dofs(), nb = ebi.num_beam_dofs();
+    // Beam DOFs fixed in the model keep their fix (their own conditions dropped).
+    std::vector<char> held(static_cast<std::size_t>(nb), 0);
+    int held_count = 0;
+    {
+      std::unordered_map<std::int32_t, int> beam_index;
+      for (std::size_t i = 0; i < ebi.beam_nodes.size(); ++i) beam_index[ebi.beam_nodes[i]] = static_cast<int>(i);
+      for (std::size_t r = 0; r < model.fix.node.size(); ++r) {
+        const auto it = beam_index.find(model.fix.node[r]);
+        const int d = model.fix.dof[r] - 1;
+        if (it != beam_index.end() && d >= 0 && d < 6 && !held[static_cast<std::size_t>(6 * it->second + d)]) {
+          held[static_cast<std::size_t>(6 * it->second + d)] = 1;
+          ++held_count;
+        }
+      }
+    }
+    const EbipRows rows = held_count > 0 ? embedded_beam_interface_rows(ebi, held) : embedded_beam_interface_rows(ebi);
     for (int r = 0; r < nb; ++r) {
+      if (held[static_cast<std::size_t>(r)]) continue;
       io::WeightedDof w;
       w.node = ebi.beam_nodes[static_cast<std::size_t>(r / 6)];
       w.dof = r % 6;
@@ -546,6 +589,10 @@ std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model, int nP, in
                              std::to_string(widest) + " for a diameter of " + std::to_string(2.0 * pi.radius) +
                              ", and a brick touches up to " + std::to_string(most) +
                              " pile nodes (the pile may lock: too stiff, and its shear may zig-zag)");
+    if (held_count > 0)
+      rep.warnings.push_back(what + ": " + std::to_string(held_count) +
+                             " beam DOFs of the interface are fixed in the model; they keep their fix and their own tie "
+                             "conditions are dropped (OpenSees keeps them as penalties; docs/deviations.md)");
     if (ebi.points_not_converged > 0)
       rep.warnings.push_back(what + ": " + std::to_string(ebi.points_not_converged) +
                              " point searches did not converge in a brick and were left out of it (OpenSees would keep "

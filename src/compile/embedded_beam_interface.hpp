@@ -88,6 +88,11 @@ struct EbipRows {
   double condition = 0.0;
 };
 EbipRows embedded_beam_interface_rows(const EmbeddedBeamInterface& ebi);
+// The same with some beam DOFs held (fixed in the model): `held[r]` for beam DOF r (6 * beam node + dof). A held DOF
+// keeps its fix and its own condition (the same node and DOF) is dropped, so B(E, E)^T u_E = A(:, E)^T u_soil over
+// the others; the rows of held DOFs are empty. (OpenSees keeps every condition as a penalty against the fixed DOF;
+// at a fixed base the soil there is fixed too, so that condition holds anyway: docs/deviations.md.)
+EbipRows embedded_beam_interface_rows(const EmbeddedBeamInterface& ebi, const std::vector<char>& held);
 
 // The setup of a model's pile interfaces in OpenSees' formulation, exact form (docs/design.md, "The pile
 // interface", step c'): for each io::PileInterface, OpenSees' points on its beam elements (nP x nL per element,

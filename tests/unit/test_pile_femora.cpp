@@ -20,10 +20,12 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "compile/pile_interface.hpp"
 #include "compile/pile_patch.hpp"
+#include "compile/embedded_beam_interface.hpp"
 #include "compile/pile_setup.hpp"
 #include "compile/pile_table.hpp"
 #include "exec/explicit_analysis.hpp"
@@ -506,3 +508,25 @@ TEST(PileFemora, DISABLED_AFunnelMeshAlongThePile) {
 }
 
 }  // namespace
+
+// Femora's laterally loaded pile (FEMORAX_FEMORA_MODEL: its model converted from Femora's Tcl) with OpenSees'
+// embedded beam interface in FemoraX's exact form (compile::add_embedded_beam_interfaces), its VTKHDF written to
+// FEMORAX_FEMORA_OUT/femorax_ebip.vtkhdf: to be compared with OpenSees' run of Femora's own Tcl (penalty 1e12).
+TEST(PileFemora, DISABLED_OpenSeesInterfaceOnTheModel) {
+  const char* path = std::getenv("FEMORAX_FEMORA_MODEL");
+  if (!path) GTEST_SKIP() << "FEMORAX_FEMORA_MODEL is not set";
+  const std::string out = std::getenv("FEMORAX_FEMORA_OUT") ? std::getenv("FEMORAX_FEMORA_OUT") : fs::temp_directory_path().string();
+  Model m = femorax::io::read_model(path);
+  ASSERT_FALSE(m.pile_interfaces.empty());
+  const auto rep = femorax::compile::add_embedded_beam_interfaces(m);
+  for (const auto& r : rep) {
+    std::printf("[pile femora] OpenSees' interface: %d points, %d beam nodes, %d soil nodes, the tie's condition %.2e, %d searches not converged\n",
+                r.points, r.beam_nodes, r.solid_nodes, r.condition, r.searches_not_converged);
+    for (const auto& w : r.warnings) std::printf("[pile femora] warning: %s\n", w.c_str());
+  }
+  for (auto& rec : m.recorders)
+    if (auto* v = std::get_if<femorax::io::VtkhdfRecorder>(&rec.data)) v->file = out + "/femorax_ebip.vtkhdf";
+  femorax::exec::RunOptions o;
+  o.verbose = true;
+  femorax::exec::run_model(m, o);
+}
