@@ -1802,7 +1802,7 @@ no idea tested yet). No plan for the element is approved yet.
     static profiles of OpenSees' tie (zig-zag, locking). Those profiles are against the profile study's fine model, not
     the truth (the pile made of bricks): marked so in the report; checking them against the truth is owed.
   * End of node: the full check on d519800 was started with about 38 minutes left (log
-    /work/08189/amnp95/femorax_logs/gh_check_end_20261128/check.log). If its last line is not "exit 0", run
-    scripts/check.sh first thing on the next gh node. The commits since the last complete full check (5744526) are
+    /work/08189/amnp95/femorax_logs/gh_check_end_20261128/check.log). It finished in time: exit 0
+    (vista-cpu-debug 402, vista-cpu-release 405, vista-cpu-ubsan 399, vista-cuda-hopper90 400 tests, all passed). The commits since the last complete full check (5744526) are
     compile-step code, tests and docs only (d7b6c09, 23c6657, ca6ea30), each with its CPU-preset check.
 
