@@ -228,6 +228,7 @@ TEST(PileRun, AStaticPushOnThePilesHeadGivesTheHostsAnswer) {
   st.solver_max_iterations = 20000;  // a static stage with Jacobi: the small-model direct solver's case
   m.process.push_back({"2", "", st});
   femorax::exec::RunOptions o;
+  o.pile_spring = true;  // the hidden spring (a developer option)
   o.verbose = false;
   femorax::exec::run_model(m, o);
   std::ifstream in(nr.file);
@@ -317,6 +318,7 @@ TEST(PileRun, AnExplicitRunSettlesAtTheStaticAnswer) {
     return row;
   };
   femorax::exec::RunOptions o;
+  o.pile_spring = true;  // the hidden spring (a developer option)
   o.verbose = false;
   const std::string fs_ = (dir / "static.txt").string(), fe_ = (dir / "explicit.txt").string();
   femorax::exec::run_model(setup(false, fs_), o);
@@ -406,6 +408,7 @@ TEST(PileRun, YieldingClayAroundThePileSoftensTheHead) {
     return rows;
   };
   femorax::exec::RunOptions o;
+  o.pile_spring = true;  // the hidden spring (a developer option)
   o.verbose = false;
   const std::string fe_ = (dir / "elastic.txt").string(), fy_ = (dir / "yielding.txt").string();
   femorax::exec::run_model(setup(false, fe_), o);
@@ -510,6 +513,7 @@ TEST(PileRun, NewmarkFollowsCentralDifference) {
       return rows;
     };
     femorax::exec::RunOptions o;
+    o.pile_spring = true;  // the hidden spring (a developer option)
     o.verbose = false;
     const std::string fi = (dir / "newmark.txt").string(), fx = (dir / "central.txt").string();
     femorax::exec::run_model(setup(false, fi), o);
@@ -795,6 +799,7 @@ TEST(PileRun, EverySizeClassGivesTheSameRun) {
     st.solver_max_iterations = 20000;
     m.process.push_back({"2", "", st});
     femorax::exec::RunOptions o;
+    o.pile_spring = true;  // the hidden spring (a developer option)
     o.verbose = false;
     femorax::exec::run_model(m, o);
     std::ifstream in(nr.file);
@@ -857,6 +862,7 @@ TEST(PileRun, RunModelSetsUpTheInterfaces) {
     st.solver_max_iterations = 20000;
     m.process.push_back({"2", "", st});
     femorax::exec::RunOptions o;
+    o.pile_spring = true;  // the hidden spring (a developer option)
     o.verbose = false;
     femorax::exec::run_model(m, o);
     std::ifstream in(nr.file);
@@ -966,6 +972,7 @@ TEST(PileRun, ASectionTieWhenTheMeshResolvesThePile) {
     st.system = "BandGeneral";
     m.process.push_back({"s", "", st});
     femorax::exec::RunOptions o;
+    o.pile_spring = true;  // the hidden spring (a developer option)
     EXPECT_NO_THROW(femorax::exec::run_model(m, o));
   }
 }

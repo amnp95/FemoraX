@@ -717,6 +717,7 @@ Shake head_history(Model m, bool yielding, double dt, int steps, const std::stri
     m.process = all;
   }
   femorax::exec::RunOptions o;
+  o.pile_spring = true;  // the hidden spring (a developer option)
   o.verbose = true;
   femorax::exec::run_model(m, o);
   if (const char* line_dir = std::getenv("FEMORAX_PILE_LINE")) {

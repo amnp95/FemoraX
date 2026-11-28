@@ -24,6 +24,11 @@ constexpr const char* kOpenSeesHint = " Run this model with the OpenSees backend
 }  // namespace
 
 void check_supported(const Model& m, const Capabilities& caps) {
+  // Pile-soil interfaces (schema 1.12): OpenSees' EmbeddedBeamInterfaceP is not ported yet; FemoraX's
+  // measured spring runs them only as a developer option.
+  if (!m.pile_interfaces.empty() && !caps.pile_spring)
+    unsupported("/interfaces/piles: the pile-soil interface (OpenSees' EmbeddedBeamInterfaceP, what Femora "
+                "writes) is not ported yet");
   // Embedded nodes (schema 1.2): the host is an 8-node brick so far (or four corners).
   if (!m.embedded_nodes.empty()) {
     std::unordered_map<std::int32_t, ElementType> type_of;

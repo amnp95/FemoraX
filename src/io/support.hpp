@@ -22,6 +22,10 @@ struct Capabilities {
   bool h5drm = true;                      // the H5DRM pattern
   // Schema 0.7:
   bool uniform_damping = true;            // /damping/uniform (without factor_series)
+  // Schema 1.12: /interfaces/piles means OpenSees' EmbeddedBeamInterfaceP (what Femora writes), not
+  // ported yet, so an interface is unsupported. FemoraX's measured spring (docs/design.md, "Embedded
+  // piles") runs it instead only when a developer asks for it (the app: FEMORAX_PILE_SPRING=1).
+  bool pile_spring = false;
 };
 
 // Throws UnsupportedComponent naming the first thing the build cannot run, or ModelError

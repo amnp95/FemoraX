@@ -514,6 +514,9 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
   // Pile-soil interfaces: the setup adds the piles' springs and virtual nodes to a copy of the model
   // (docs/design.md, "Embedded piles"), which then runs as any other.
   if (!model.pile_interfaces.empty()) {
+    if (!opt.pile_spring)
+      throw io::UnsupportedComponent("unsupported component: /interfaces/piles: the pile-soil interface (OpenSees' "
+                                     "EmbeddedBeamInterfaceP, what Femora writes) is not ported yet");
     io::Model with_springs = model;
     const double t0 = now();
     const auto piles = compile::add_pile_springs(with_springs);

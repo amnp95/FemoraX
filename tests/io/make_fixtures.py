@@ -1045,8 +1045,8 @@ CASES = [
     ("element_loads_two_points", "implicit", "unsupported", "more than one beamPoint load",
      m_element_loads(kind="beamPoint", points=2)),
     # schema 1.12: pile-soil interfaces
-    ("piles_interface", "implicit", "valid", "", m_piles()),
-    ("piles_interface_bricks", "implicit", "valid", "", m_piles(bricks=True)),
+    ("piles_interface", "implicit", "unsupported", "EmbeddedBeamInterfaceP, what Femora writes) is not ported yet", m_piles()),
+    ("piles_interface_bricks", "implicit", "unsupported", "is not ported yet", m_piles(bricks=True)),
     ("piles_in_1_11_file", "implicit", "invalid", "was added in schema 1.12", m_piles(version=[1, 11])),
     ("piles_no_radius", "implicit", "invalid", "radius", m_piles(attrs={"radius": None})),
     ("piles_zero_radius", "implicit", "invalid", "must be positive", m_piles(attrs={"radius": np.float64(0.0)})),

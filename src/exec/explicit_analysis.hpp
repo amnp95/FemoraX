@@ -48,6 +48,10 @@ struct RunOptions {
   // above level 0 takes ratio^(levels-1) substeps (the stabilized leapfrog LTS, lts_nu). Only
   // undamped models without material state; with one level the stage is the usual one.
   bool local_time_stepping = false;
+  // Pile-soil interfaces through FemoraX's measured spring (docs/design.md, "Embedded piles"): a
+  // developer option, hidden while OpenSees' EmbeddedBeamInterfaceP is ported (the app sets it from
+  // FEMORAX_PILE_SPRING=1). Without it a model with /interfaces/piles is refused.
+  bool pile_spring = false;
   compile::LtsOptions lts{};
   double lts_nu = 0.05;
 };

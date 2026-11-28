@@ -18,6 +18,7 @@
 #include "io/support.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <string_view>
 
 namespace {
@@ -47,11 +48,24 @@ int cmd_info() {
 constexpr int kExitUnsupported = 3;
 constexpr int kExitInvalid = 4;
 
+// FemoraX's measured pile spring, hidden while OpenSees' EmbeddedBeamInterfaceP is ported: a developer
+// switch only (docs/design.md, "Embedded piles").
+bool pile_spring_requested() {
+  const char* v = std::getenv("FEMORAX_PILE_SPRING");
+  return v != nullptr && std::string_view(v) == "1";
+}
+
+femorax::io::Capabilities build_capabilities() {
+  femorax::io::Capabilities caps;
+  caps.pile_spring = pile_spring_requested();
+  return caps;
+}
+
 int cmd_check(const char* path) {
   try {
     const femorax::io::Model m = femorax::io::read_model(path);
     for (const auto& w : m.warnings) std::fprintf(stderr, "warning: %s\n", w.c_str());
-    femorax::io::check_supported(m, femorax::io::Capabilities{});
+    femorax::io::check_supported(m, build_capabilities());
     std::printf("%s: schema %d.%d, %zu nodes, %zu elements in %zu groups, %zu process steps\n",
                 path, m.version.major, m.version.minor, m.nodes.size(), m.element_count(),
                 m.elements.size(), m.process.size());
@@ -97,6 +111,7 @@ int main(int argc, char* argv[]) {
       return 1;
     }
     femorax::exec::RunOptions opt;
+    opt.pile_spring = pile_spring_requested();
     for (int i = 3; i < argc; ++i) {
       const std::string_view a = argv[i];
       if (a == "--renumbering" && i + 1 < argc) {
@@ -119,7 +134,7 @@ int main(int argc, char* argv[]) {
     try {
       const femorax::io::Model m = femorax::io::read_model(argv[2]);
       for (const auto& w : m.warnings) std::fprintf(stderr, "warning: %s\n", w.c_str());
-      femorax::io::check_supported(m, femorax::io::Capabilities{});
+      femorax::io::check_supported(m, build_capabilities());
       const auto r = femorax::exec::run_model(m, opt);
       if (opt.verbose) {
         std::printf("femorax: done in %.3f s (compile %.3f s, setup %.3f s), %lld records written\n",

@@ -251,6 +251,7 @@ Profile run_tied(const Model& m0, bool refine, double h_near_over_R, const std::
   std::printf("[pile femora] %s: %zu bricks (%zu inside the pile left out), %zu tied nodes, small brick across the pile %.3f m\n", refine ? "refined" : "own mesh",
               r.bricks.size(), static_cast<std::size_t>(std::count(tie.inside.begin(), tie.inside.end(), 1)), tied.size(), small);
   femorax::exec::RunOptions o;
+  o.pile_spring = true;  // the hidden spring (a developer option)
   o.verbose = true;
   femorax::exec::run_model(m, o);
   // The last record; the moment from the rotations (EI of the pile's section).
@@ -305,6 +306,7 @@ Profile run_setup(const Model& m0, const std::string& file, bool section_tie = t
   m.recorders.push_back({"pile", nr, {}});
   m.process.insert(m.process.begin(), {"rec", "", femorax::io::RecorderStep{"pile"}});
   femorax::exec::RunOptions o;
+  o.pile_spring = true;  // the hidden spring (a developer option)
   o.verbose = true;
   femorax::exec::run_model(m, o);
   double EI = 0.0;

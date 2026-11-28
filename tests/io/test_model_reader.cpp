@@ -297,6 +297,20 @@ TEST_F(ReaderFixtures, UnsupportedIsAlsoAModelError) {
   EXPECT_THROW(read_model(path("element_type.femorax.h5")), ModelError);
 }
 
+TEST_F(ReaderFixtures, PileInterfacesRunOnlyWithTheHiddenSpring) {
+  // /interfaces/piles means OpenSees' EmbeddedBeamInterfaceP, not ported yet: refused by default;
+  // FemoraX's measured spring takes it as a developer option (docs/design.md, "Embedded piles").
+  for (const char* f : {"piles_interface.femorax.h5", "piles_interface_bricks.femorax.h5"}) {
+    SCOPED_TRACE(f);
+    const Model m = read_model(path(f));
+    ASSERT_EQ(m.pile_interfaces.size(), 1u);
+    EXPECT_THROW(check_supported(m, Capabilities{}), UnsupportedComponent);
+    Capabilities spring;
+    spring.pile_spring = true;
+    EXPECT_NO_THROW(check_supported(m, spring));
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Every fixture in the manifest
 // ---------------------------------------------------------------------------
