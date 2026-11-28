@@ -81,6 +81,9 @@ struct PileSetupOptions {
   // curve at each pile node's depth (pile_slab_push with the material and sigma_v; docs/design.md, "Sand
   // around a pile"). Off by default until it is verified against fine sand models.
   bool pressure_dependent_elastic = false;
+  // Sliders on the springs of yielding soils (true); false: the elastic spring alone (a test option, to
+  // tell the sliders' share of a result from the elastic table's).
+  bool sliders = true;
   // A pile whose bricks are narrower than its diameter (the mesh resolves the pile, as in Femora's
   // examples) gets its cross-sections tied to the soil nodes inside its circle (each follows the section
   // as an Euler-Bernoulli beam's, within R + a quarter of a brick; the bricks inside the pile left out)

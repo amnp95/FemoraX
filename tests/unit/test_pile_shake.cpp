@@ -456,6 +456,7 @@ Model shaking_model(Kind kind, bool yielding) {
         if (std::getenv("FEMORAX_PILE_HAT_SHADOWS")) po.dual_shadows = false;
         if (std::getenv("FEMORAX_PILE_KEEP_SOIL_MASS")) po.remove_soil_mass = false;
         po.pressure_dependent_elastic = sand && yielding;
+        po.sliders = std::getenv("FEMORAX_PILE_NO_SLIDERS") == nullptr;  // an experiment: the elastic spring alone
         po.section_tie_when_resolved = std::getenv("FEMORAX_PILE_SECTION_TIE") != nullptr;  // an experiment
         femorax::compile::add_pile_springs(m, po);
       }

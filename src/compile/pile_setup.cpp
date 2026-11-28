@@ -880,7 +880,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
             if (s2 + 1 < n) trib_a += 0.5 * std::abs(pile.x[s2 + 1][2] - pile.x[s2][2]);
           return gamma > 0.0 ? gamma * std::max(ib.ztop - pile.x[a][2], 0.25 * trib_a) : 0.0;
         };
-        if (options.pressure_dependent_elastic) {
+        if (options.pressure_dependent_elastic && options.sliders) {
           // Sand: one slice a depth, each a slow nonlinear slab solve; every distinct one first, in threads
           // (each slice is solved alone, so the curves do not depend on the threads).
           struct SliceJob {
@@ -942,6 +942,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
           const auto* pi = std::get_if<io::PressureIndependMultiYieldData>(&mt.data);
           const auto* pd = options.pressure_dependent_elastic ? std::get_if<io::PressureDependMultiYieldData>(&mt.data) : nullptr;
           if (!pi && !pd) continue;  // elastic soil: the spring alone
+          if (!options.sliders) continue;  // the elastic spring alone (a test option)
           double sigma_v = 0.0, sand_scale = 0.0;  // sand: the node's vertical effective stress; the chain's force scale
           if (pd) {
             sigma_v = sand_sigma_v(a, b);
