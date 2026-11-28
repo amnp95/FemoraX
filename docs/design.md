@@ -4433,6 +4433,50 @@ changelog (checked 2026-11-06):
   ParCSR structures. Full 64-bit integers are not supported on the GPU; mixed 32/64-bit
   carries no documented GPU restriction.
 
+### A direct solver for small models (plan, 2026-11-29: for the user's approval, nothing built)
+
+**Why.** Three cases where the matrix-free Krylov solvers fail or are slow, all on small models:
+1. Static stages with OpenSees' exact pile tie: on Femora's laterally loaded pile (6,756 equations) CG with Jacobi did
+   not converge in 200,000 iterations, and Chebyshev of degree 8 did not finish in 13 minutes ("The pile interface").
+   The tie's rows square its condition number (7.9e6) in T^T K T.
+2. Pushovers to collapse: GMRES with Jacobi stopped converging at step 56 of the braced frame's pushover, where
+   OpenSees' direct solver goes on to 137 mm ("The validation matrix").
+3. Small structural models in implicit dynamics: Femora's braced frame (255 equations) takes 66 GMRES iterations a
+   step, 130 s on 16 threads against OpenSees' 56 s on one core.
+
+**What.** `femorax::DirectSolver` behind `femorax::LinearSolver` (`src/solvers/direct.{hpp,cpp}`), host only:
+- *The matrix from the operator, by probing.* The sparsity pattern comes from the elements' connectivity through the
+  constraint rows (the pattern of T^T K T, slots included; `compile/sparsity.hpp` extended). The matrix entries come
+  from the matrix-free operator applied to probe vectors, one per color of a distance-2 coloring of that pattern
+  (Curtis, Powell & Reid): about 81 applications for a brick mesh (27 nodes x 3 DOFs), more where a constraint couples
+  many DOFs (a pile with OpenSees' tie couples all its soil DOFs: about 660 on Femora's pile), independent of the model's
+  size, exact
+  (no approximation), and generic for every element, material and constraint that the operator already handles, so
+  no element needs a new function. The diagonal-block and the stored-tangent paths stay as they are.
+- *The factorization:* Eigen's SimplicialLDLT for symmetric stages (positive definite or not), SparseLU for general
+  ones (the declared tangent symmetry, as the Krylov choice uses), with a fill-reducing ordering (AMD). Re-formed when
+  the operator changes: every Newton iteration with Newton, once a step with ModifiedNewton (the existing tangent
+  source rules), once a stage with Linear.
+- *On GPUs:* the probes run on the device, the matrix and the factor live on the host; each solve copies two vectors
+  (small models only, so cheap). No vendor solver library.
+- *When it is used:* automatically below a size (proposed: 50,000 equations and a fill estimate within a memory
+  limit, checked before the stage), or always when the model asks for a direct system and is small enough (Femora
+  writes `system BandGeneral`, `UmfPack`, `SparseSYM`, ...; today FemoraX ignores it); above the limit the Krylov
+  solvers as now, with a message when a direct system was asked for. A developer override for studies.
+
+**Decisions for the user:** (a) Eigen in production for this solver (today Eigen is allowed in tests and in the pile
+setup only: CLAUDE.md, "Conventions"); (b) the size limit and whether the model's `system` chooses it; (c) the order
+against other work.
+
+**Verification:** the probed matrix against the tests' reference assembly (to rounding, with constraints and OpenSees'
+tie); solves against Eigen on the reference matrix; Femora's laterally loaded pile static against OpenSees (7.38 mm)
+and against the explicit relaxation (7.28 mm); the braced frame's pushover to collapse against OpenSees; the braced
+frame's run time against OpenSees'; the stages' results unchanged where the Krylov solvers converge (within their
+tolerance).
+
+**Steps (one commit each):** (1) the pattern of T^T K T and the probing, against the reference assembly; (2) the solver
+behind `LinearSolver`, its choice in the implicit stage, the memory check; (3) the system tests and timings.
+
 ## Precision and hardware
 
 - FP64 throughout (one exception: the internals of machine-learned materials, see

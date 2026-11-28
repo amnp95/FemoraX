@@ -1843,3 +1843,5 @@ no idea tested yet). No plan for the element is approved yet.
     1.4e-7 / 1.5e-6. The zig-zag is OpenSees' own.
   * A warning when an interface's beams have no mass of their own (the explicit step bound would not cover them).
   * The report: section 13.
+  * The small-model direct solver: a plan written in design.md ("A direct solver for small models"), not approved
+    yet: the user decides Eigen in production, the size limit and the order.
