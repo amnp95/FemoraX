@@ -3823,6 +3823,37 @@ for a vertical pile standing out of the soil and for two piles in one command (4
 (1e-14) and the forces balance; B's condition 1.4e4 with 6 elements and 2.7e5 with 24, without the tilts 3.9 and
 4.0.
 
+**OpenSees' tie and the reduced tie in the profile study (2026-11-28,
+`PileProfiles.DISABLED_TheConnectionsAlongThePile` with FEMORAX_PILE_PROFILE_ONLY=ebip; logs
+`/work/08189/amnp95/femorax_logs/ebip_profiles_20261128/`).** The same static head loads, pile and fine reference as
+"The connections along the pile" (pile position (3.31, 3.46)), with OpenSees' tie built from the port's own A and B
+(OpenSees' 8 x 10 points), the reduced tie (no tilt conditions), both as penalties at 1e6 and 1e8 times the soil's
+stiffness (the same numbers to three digits: the exact limit), the least-squares mortar of the earlier study and the
+spring. Lateral load, E_pile / E_soil 1000, head / largest moment over the fine model's, and the shear's variation
+(1: as smooth as the fine model):
+
+| bricks, node spacing (pile nodes per brick) | OpenSees' tie | reduced tie | least-squares mortar | spring |
+|---|---|---|---|---|
+| h 1 D, nodes every 0.5 D (2) | 0.67 / 1.36 / 83 | 0.70 / 1.49 / 86 | 0.83 / 1.17 / 24 | 0.99 / 1.00 / 1.00 |
+| h 1 D, every 1 D (1) | 0.83 / 0.91 / 0.85 | 0.87 / 0.96 / 0.92 | 0.84 / 0.91 / 1.02 | 0.98 / 1.00 / 1.00 |
+| h 2 D, every 0.5 D (4) | 0.39 / 0.07 / 4.5 | 0.56 / 1.60 / 57 | 0.63 / 1.27 / 19 | 1.00 / 1.01 / 1.00 |
+| h 2 D, every 1 D (2) | 0.54 / 1.03 / 19 | 0.62 / 1.33 / 21 | 0.64 / 1.10 / 12 | 1.00 / 1.01 / 1.00 |
+| h 4 D, every 0.5 D (8) | 0.14 / 0.003 / 0.12 | 0.21 / 1.25 / 21 | 0.21 / 0.73 / 6.3 | 0.98 / 0.99 / 1.00 |
+| h 4 D, every 1 D (4) | 0.14 / 0.07 / 1.0 | 0.23 / 0.91 / 7.9 | 0.21 / 0.65 / 4.0 | 0.97 / 0.99 / 1.00 |
+
+Axial (settlement over the fine model's): OpenSees' tie 0.84 (1 D), 0.62 (2 D), 0.33 (4 D); the spring 0.97-1.01. The
+softer pile (E ratio 100) and distorted bricks: the same picture. What it says:
+- Leaving out the tilt conditions does not remove the zig-zag: the reduced tie zig-zags as much as OpenSees' tie
+  or more. The zig-zag comes from tying the pile exactly to soil that moves linearly inside each brick, with two or
+  more pile nodes in a brick; the near-singular tilt conditions are a flaw of their own, not its cause.
+- Every exact tie locks on bricks larger than the pile: OpenSees' tie gives 0.54-0.83 of the head's displacement
+  on bricks of 1-2 D and 0.14 on bricks of 4 D, where the pile hardly bends (the largest moment 0.003-0.07 of the fine
+  model's: the pile's six conditions per node leave it no freedom inside a brick). It is close only with one pile node
+  per brick of about the pile's size (head 0.83, moment 0.91, smooth).
+- So the reduced exact tie is not worth building as the production form (step (c) dropped, pending the user).
+  OpenSees' element (step (b)) remains the form that reproduces OpenSees; on coarse bricks it reproduces OpenSees'
+  locking too.
+
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
 **The problem.** An explicit stage steps every element at the smallest stable step of the

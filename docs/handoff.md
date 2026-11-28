@@ -1783,3 +1783,8 @@ no idea tested yet). No plan for the element is approved yet.
     distortion in 1 m bricks; docs/deviations.md). Next: step (b), the penalty form through the kernels (propose
     the kernel layout first: A and B are sparse per interface; the force is eps [A g; -B g], g = A^T u_s - B^T u_b).
     The reference build needs the `python3/3.11.8` module to reconfigure (scripts/vista_opensees.sh loads it).
+  * The profile study with the port's own OpenSees tie and the reduced tie (design.md, "OpenSees' tie and the reduced
+    tie in the profile study"): the reduced tie zig-zags as much as OpenSees' (the zig-zag comes from the exact tie to
+    coarse bricks, not from the tilt conditions), and every exact tie locks on bricks larger than the pile (OpenSees'
+    tie: head 0.14 of the fine model's on bricks of 4 D). Step (c) dropped pending the user's decision; step (b)
+    (OpenSees' penalty form in the kernels) is for reproducing OpenSees.

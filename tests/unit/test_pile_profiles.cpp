@@ -41,6 +41,7 @@
 #include <string>
 #include <vector>
 
+#include "compile/embedded_beam_interface.hpp"
 #include "compile/linear_constraints.hpp"
 #include "compile/pile_interface.hpp"
 #include "compile/pile_patch.hpp"
@@ -399,6 +400,83 @@ Connection mortar_opensees(const Mesh& m, const Soil& s, const std::vector<Point
   return c;
 }
 
+// OpenSees' EmbeddedBeamInterfaceP as ported (compile/embedded_beam_interface.hpp: OpenSees' points, nP x nL
+// per beam element, and its matrices A, B), as a penalty eps on the conditions G = A^T u_s - B^T u_b: the
+// soil gets eps A A^T, the pile eps B B^T, the coupling -eps B A^T. `reduced`: the three force conditions and
+// the twist per node only (the two tilt conditions left out; docs/design.md, "The pile interface"). eps is
+// `stiff` times the soil's largest diagonal over eps A A^T's, so 1e6 and more is the exact limit.
+Connection ebip(const Mesh& m, const Soil& s, const std::vector<Point3>& pile, bool reduced, double stiff, int nP = 8, int nL = 10) {
+  std::vector<EbipBeam> beams;
+  for (std::size_t sg = 0; sg + 1 < pile.size(); ++sg) {
+    EbipBeam eb;
+    eb.tag = static_cast<std::int32_t>(sg);
+    eb.node_i = static_cast<std::int32_t>(sg);
+    eb.node_j = static_cast<std::int32_t>(sg + 1);
+    eb.xi = pile[sg];
+    eb.xj = pile[sg + 1];
+    eb.transf.vecxz[0] = 1.0;  // the pile is vertical
+    beams.push_back(eb);
+  }
+  std::vector<EbipBrick> bricks(m.bricks.size());
+  for (std::size_t b = 0; b < bricks.size(); ++b) {
+    bricks[b].tag = static_cast<std::int32_t>(b);
+    for (std::size_t a = 0; a < 8; ++a) {
+      bricks[b].nodes[a] = m.bricks[b][a];
+      bricks[b].x[a] = m.geo[b][a];
+    }
+  }
+  EbipOptions o;
+  o.radius = R;
+  o.nP = nP;
+  o.nL = nL;
+  const EmbeddedBeamInterface e = embedded_beam_interface(beams, bricks, o);
+  const Index ns = e.num_solid_dofs(), nb = e.num_beam_dofs(), nq = static_cast<Index>(6 * pile.size());
+  EXPECT_EQ(e.beam_nodes.size(), pile.size());
+  // The conditions kept: T (nb x nc), multipliers = T * kept values.
+  Eigen::MatrixXd T;
+  if (!reduced) {
+    T = Eigen::MatrixXd::Identity(nb, nb);
+  } else {
+    const Index nn = nb / 6;
+    T = Eigen::MatrixXd::Zero(nb, 4 * nn);
+    for (Index k = 0; k < nn; ++k) {
+      for (Index d = 0; d < 3; ++d) T(6 * k + d, 4 * k + d) = 1.0;
+      for (Index d = 0; d < 3; ++d) T(6 * k + 3 + d, 4 * k + 3) = e.R[0][d];  // the twist about the pile's axis
+    }
+  }
+  const Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>> A0(e.A.data(), ns, nb), B0(e.B.data(), nb, nb);
+  const Eigen::MatrixXd A = A0 * T, B = B0 * T;
+  // Soil rows -> the soil's free DOFs (held DOFs dropped); eps A A^T on the interface's own soil DOFs only.
+  std::vector<Index> col(static_cast<std::size_t>(ns), -1);
+  for (std::size_t i = 0; i < e.solid_nodes.size(); ++i)
+    for (std::size_t d = 0; d < 3; ++d) col[3 * i + d] = s.dof[3 * static_cast<std::size_t>(e.solid_nodes[i]) + d];
+  const Eigen::MatrixXd AAt = A * A.transpose();
+  double kmax = 0.0, amax = 0.0;
+  for (Index i = 0; i < s.n; ++i) kmax = std::max(kmax, s.K.coeff(i, i));
+  for (Index i = 0; i < ns; ++i)
+    if (col[static_cast<std::size_t>(i)] >= 0) amax = std::max(amax, AAt(i, i));
+  const double eps = stiff * kmax / amax;
+  std::vector<Triplet> kuu;
+  Eigen::MatrixXd Kqu = Eigen::MatrixXd::Zero(nq, s.n);
+  const Eigen::MatrixXd BAt = B * A.transpose();
+  for (Index i = 0; i < ns; ++i) {
+    const Index ci = col[static_cast<std::size_t>(i)];
+    if (ci < 0) continue;
+    Kqu.col(ci) += -eps * BAt.col(i);
+    for (Index j = 0; j < ns; ++j) {
+      const Index cj = col[static_cast<std::size_t>(j)];
+      if (cj >= 0 && AAt(i, j) != 0.0) kuu.emplace_back(ci, cj, eps * AAt(i, j));
+    }
+  }
+  Connection c;
+  c.S = schur(s, kuu, eps * B * B.transpose(), Kqu);
+  EXPECT_EQ(c.S.rows(), nq);
+  char name[96];
+  std::snprintf(name, sizeof name, "OpenSees EBIP%s, eps %.0e", reduced ? " reduced" : "", stiff);
+  c.name = name;
+  return c;
+}
+
 // FemoraX's measured spring: the table from the pile's patch (its bricks and one ring), cut to the
 // run-time band (band < 0: the whole table), in series with the coarse soil seen through the shadows.
 Connection spring(const Mesh& m, const std::vector<Point3>& pile, PileSoilElement element, int band, int n_around = 12, int n_along = 3) {
@@ -701,6 +779,18 @@ TEST(PileProfiles, DISABLED_TheConnectionsAlongThePile) {
           } else if (only && std::string(only) == "spring") {
             cons.push_back(spring(m, pile, element, femorax::kPileBand));
             cons.back().name += std::getenv("FEMORAX_PILE_PROFILE_GROWTH") ? std::string(", growth ") + std::getenv("FEMORAX_PILE_PROFILE_GROWTH") : "";
+          } else if (only && std::string(only) == "ebip") {
+            // OpenSees' EmbeddedBeamInterfaceP as ported, and without its tilt conditions; the exact limit
+            // shown by two penalties; the earlier least-squares mortar and the spring beside them.
+            for (const bool reduced : {false, true})
+              for (const double stiff : {1e6, 1e8}) cons.push_back(ebip(m, s, pile, reduced, stiff));
+            cons.push_back(mortar_opensees(m, s, pile, b0, 8, 10));
+            cons.back().name = "least-squares mortar";
+            try {
+              cons.push_back(spring(m, pile, element, -2));
+            } catch (const std::exception& e) {
+              std::printf("[profiles] h/D %.1f D/D %.1f: the spring refused: %s\n", hD, dD, e.what());
+            }
           } else if (only && std::string(only) == "mortar-opensees") {
             cons.push_back(mortar_opensees(m, s, pile, b0, 8, 10));
             cons.push_back(mortar_opensees(m, s, pile, b0, 16, 20));
