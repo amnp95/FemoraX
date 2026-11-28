@@ -1744,3 +1744,18 @@ no idea tested yet). No plan for the element is approved yet.
   farther out at 0-1 m), since the pile, joined to whole coarse bricks, holds the whole brick up in gravity. Next idea
   to test: the joint free (or not carrying vertical load) during the elastic gravity stage, set at the switch to
   plastic; and how the truth should handle gravity (a pile placed after gravity would need staged construction).
+- 2026-11-28, direction agreed with the user (end of the second gh-dev node):
+  * The user does not want gravity changed for the interface (the whole soil-structure system goes into gravity
+    together: a joint free in gravity would leave the structure unsupported) and rejected an initial geostatic stress
+    (K0) procedure.
+  * The first version of the pile interface becomes OpenSees' EmbeddedBeamInterfaceP (what Femora already writes):
+    ported in an exact form (FemoraX's constraint slots: no penalty, no time-step cost) and in the penalty form for
+    comparisons with OpenSees; verified on its own (rigid motion, uniform strain, balance, tangent), against OpenSees'
+    element by a driver, and against the truth (the report's cases), since the user is not sure OpenSees' element is
+    right. Its accuracy is reported plainly (on coarse clay 17-26 % low in the moment; in sand far off).
+  * FemoraX's measured spring is kept, hidden: not the default, reachable by a developer switch only, its fast tests
+    kept in the regular check, nothing deleted.
+  * Open, for the user: the model file. (1) recommended: schema 1.12's `/interfaces/piles` text changed to mean
+    OpenSees' formulation, the spring behind a switch outside the file; (2) an optional `formulation` attribute (1.13).
+  * Next session: hide the spring; read EmbeddedBeamInterfaceP's source and write down what it ties and with which
+    weights, before porting. Also recorded as a design item: a minimum adhesion for the joint, with slip and gap later.
