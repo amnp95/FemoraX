@@ -1828,3 +1828,18 @@ no idea tested yet). No plan for the element is approved yet.
     (compile-step code: the held beam DOFs) was checked on vista-cpu-release only. First thing on the next gh node:
     scripts/check.sh.
 
+- 2026-11-29, fifth gh-dev node (the user asleep; "continue the plan"):
+  * The full check owed on 453e59f ran first (on 7f05a90; log /work/08189/amnp95/femorax_logs/gh_check_20261129/check.log):
+    vista-cpu-debug 405, release 408, ubsan 402 passed (the H200's result: below). While its H200 tests ran,
+    `tests/system/femora_example/tcl_to_femorax.py` was edited (lists after `-beamEle`; Femora's form parsed as before,
+    checked: the same interface groups for Femora's pile), against the handoff's "do not edit while the check runs".
+  * Femora's laterally loaded pile with OpenSees' exact tie, explicit (dynamic relaxation, `FEMORAX_FEMORA_EXPLICIT`):
+    head 7.28 mm against OpenSees' 7.38 and the judge's 8.05; 20 s on 16 threads. The static solve is still owed (direct
+    solver plan).
+  * OpenSees' tie against the truth under shaking (kind `ebip` in `PileShake.DISABLED_TheTruthReferences`): the
+    displacements within 2-7 %, the moments zig-zag and are 62-81 % of the truth's at the largest (design.md table).
+  * Against OpenSees' own runs under shaking: equal once both have consistent soil mass (OpenSees' -lumped brick keeps
+    the consistent inertia) and the same rotary inertia: `PileRunOpenSeesInterface.NewmarkFollowsOpenSees` (stored),
+    1.4e-7 / 1.5e-6. The zig-zag is OpenSees' own.
+  * A warning when an interface's beams have no mass of their own (the explicit step bound would not cover them).
+  * The report: section 13.

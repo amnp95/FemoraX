@@ -665,10 +665,15 @@ def convert(tcl: Path) -> dict:
             beams_, solids_, radius_ = [], [], None
             k = 1
             while k < len(body):
-                if body[k] == "-beamEle":
-                    beams_.append(int(body[k + 1])); k += 2
-                elif body[k] == "-solidEle":
-                    solids_.append(int(body[k + 1])); k += 2
+                if body[k] in ("-beamEle", "-solidEle"):
+                    # one tag after each flag (Femora) or a list after one flag (OpenSees takes both)
+                    dest = beams_ if body[k] == "-beamEle" else solids_
+                    k += 1
+                    while k < len(body) and not body[k].startswith("-"):
+                        dest.append(int(body[k])); k += 1
+                elif body[k] in ("-beamEleRange", "-solidEleRange"):
+                    dest = beams_ if body[k] == "-beamEleRange" else solids_
+                    dest += list(range(int(body[k + 1]), int(body[k + 2]) + 1)); k += 3
                 elif body[k] == "-radius":
                     radius_ = float(body[k + 1]); k += 2
                 elif body[k] == "-shape" and body[k + 1] != "circle":

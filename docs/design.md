@@ -3933,6 +3933,50 @@ iterative solver with a diagonal preconditioner cannot handle at this size: the 
 with the user before, for pushovers) is needed for static stages with OpenSees' interface. Explicit stages are not
 affected (no solve). With the Chebyshev preconditioner of degree 8 the stage did not finish in 13 minutes on 64
 threads either. Not yet compared with OpenSees' run of the same Tcl (head 7.38 mm at penalty 1e12).
+Explicit instead (2026-11-29, `FEMORAX_FEMORA_EXPLICIT` in the same test: the static stage replaced by dynamic
+relaxation, the soil's masses lumped, the pile's beams given a density of 2.5 t/m3, alphaM 20 on every element and node,
+the load ramped over 1 s by its Linear series with CentralDifference at 1e-4 s (the stable step 1.17e-4 s: the soil's and
+the beams', not raised by the tie), then held for 2 s; 30,000 steps in 20 s on 16 threads; the head changes by 7.6e-6 of
+itself over the last 0.25 s): head 7.28 mm, the pile at the ground 3.51 mm, the largest moment 951 kN m, against OpenSees'
+run of Femora's Tcl at penalty 1e12, 7.38 mm, 3.54 mm and 1,021 kN m (within 1.4 % in the displacements; the moment 7 % below
+OpenSees', whose penalty tie and static Newton differ from the exact tie), and the judge's 8.05 mm, 3.89 mm and 940 kN m.
+So on Femora's own example (bricks of 0.4-0.8 D) OpenSees' tie in its exact form runs explicit and is within 10 % of the
+judge in the head and 1 % in the moment. A beam without a mass of its own is now warned about by the setup: through the
+tie its stiffness acts on the soil's masses, which the element bound of the stable step does not see.
+
+**OpenSees' tie against the truth under shaking (2026-11-29, `PileShake.DISABLED_TheTruthReferences` with the kind
+`ebip`: OpenSees' interface in FemoraX's exact form, Femora's 8 x 10 points; logs
+`/work/08189/amnp95/femorax_logs/ebip_truth_20261129/`).** The report's cases (the 3 m pile in the 7 m box and the 6 m
+pile in the 11 m box, 1 m bricks, the 0.5 s pulse, Newmark at 1e-3 s), over the finest solid pile, head / largest
+moment (the envelope errors along the pile, displacement / moment, over the truth's largest value):
+
+| case | FemoraX's spring (hidden) | OpenSees' tie, exact | the mortar tie | the rigid tie |
+|---|---|---|---|---|
+| 3 m pile, elastic clay | 0.931 / 0.973 (0.066 / 0.053) | 0.936 / 0.812 (0.060 / 0.643) | 0.935 / 0.702 | 0.971 / 3.022 |
+| 3 m pile, yielding clay | 0.978 / 0.998 (0.021 / 0.034) | 0.978 / 0.765 (0.021 / 0.611) | 0.977 / 0.655 | 1.017 / 2.885 |
+| 6 m pile, elastic clay | 0.998 / 0.990 (0.003 / 0.020) | 1.015 / 0.726 (0.018 / 0.455) | 1.018 / 0.633 | 1.032 / 1.430 |
+| 6 m pile, yielding clay | 0.969 / 1.029 (0.031 / 0.032) | 0.994 / 0.624 (0.033 / 0.516) | 0.997 / 0.562 | 1.015 / 0.965 |
+
+The displacements are as close as the spring's (within 2-7 %), but the moments zig-zag from element to element (two pile
+nodes in a brick): on the 6 m pile in elastic clay 6.0 / 0.5 / 7.7 / 4.1 / 8.2 kN m in the top five elements where the
+truth has 1.0 / 3.8 / 6.8 / 9.3 / 10.8, the largest moment often in the wrong element (the 3 m pile: in the head's and the
+tip's elements, where the truth's moment is smallest), and the largest value 62-81 % of the truth's. The static profile
+study said the same ("OpenSees' tie and the reduced tie in the profile study"). So on bricks larger than the pile with two
+pile nodes in a brick, OpenSees' interface gives the pile's displacement but not its bending moments.
+Against OpenSees' own runs under shaking (2026-11-29; `/work/08189/amnp95/femorax_logs/ebip_vs_opensees_20261128/shake/`):
+the 3 m pile's elastic case written for OpenSees by `make_tcl.py` (penalty 1e12, 1e14, 1e16) and the same Tcl converted
+for FemoraX (`tcl_to_femorax.py`, which now reads `-beamEle` / `-solidEle` lists after one flag and `-solidEleRange`, as
+OpenSees does; Femora writes one tag per flag) and run with OpenSees' tie in exact form (the converted model equals the
+shaking test's own within 3.8e-11). First 41 % apart, and as far apart without the pile: the script's `-lumped` bricks,
+whose inertia force in OpenSees is the consistent mass's (docs/deviations.md, "Newmark with lumped stdBrick"). With
+consistent mass in both: the pile's displacements within 1.9e-4 of the peak over 1,200 steps, its rotations within
+2.8e-3, and its moment envelope (OpenSees' zig-zag, 1.44 / 0.18 / 1.00 / 1.06 / 0.13 / 1.33 kN m) within 7.6e-5 at
+penalty 1e16 (1.8e-3 at 1e12). What is left is the beam's rotary inertia, which FemoraX's beam has and OpenSees'
+dispBeamColumn has not: on the small model of the static push, under a sudden head force (alphaM 5, Newmark, 0.1 s;
+`make_push.py 1e16 newmark`), it is 7.1e-3 of the head's peak, and with OpenSees given the same rotary inertia as nodal
+masses FemoraX agrees within 1.4e-7 (head) and 1.5e-6 (rotation): `PileRunOpenSeesInterface.NewmarkFollowsOpenSees`
+(stored, `tests/reference/data/interface/EBIP_newmark_opensees.txt`). So the port is OpenSees' interface in dynamics as
+in statics, zig-zag included.
 
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)

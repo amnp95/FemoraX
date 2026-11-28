@@ -526,6 +526,50 @@ TEST(PileFemora, DISABLED_OpenSeesInterfaceOnTheModel) {
   }
   for (auto& rec : m.recorders)
     if (auto* v = std::get_if<femorax::io::VtkhdfRecorder>(&rec.data)) v->file = out + "/femorax_ebip.vtkhdf";
+  // FEMORAX_FEMORA_EXPLICIT: the static stage replaced by dynamic relaxation (the static solve does not converge with
+  // the exact tie: docs/design.md): lumped soil masses, the pile given a density (its beams need a mass of their own
+  // for the explicit step's bound), mass damping alphaM (FEMORAX_FEMORA_ALPHA, default 20) on everything, the load
+  // ramped by its Linear series to t = 1 with CentralDifference (FEMORAX_FEMORA_DT, default 1e-4), then held
+  // (loadConst) for FEMORAX_FEMORA_HOLD seconds (default 2); the recorder every 0.25 s.
+  if (std::getenv("FEMORAX_FEMORA_EXPLICIT")) {
+    const double dt = std::getenv("FEMORAX_FEMORA_DT") ? std::atof(std::getenv("FEMORAX_FEMORA_DT")) : 1e-4;
+    const double hold = std::getenv("FEMORAX_FEMORA_HOLD") ? std::atof(std::getenv("FEMORAX_FEMORA_HOLD")) : 2.0;
+    const double alpha = std::getenv("FEMORAX_FEMORA_ALPHA") ? std::atof(std::getenv("FEMORAX_FEMORA_ALPHA")) : 20.0;
+    femorax::io::RayleighRegion reg;
+    reg.id = "relaxation";
+    reg.alphaM = alpha;
+    for (auto& g : m.elements) {
+      if (g.type == femorax::io::ElementType::StdBrick || g.type == femorax::io::ElementType::SSPbrick) g.lumped = true;
+      if (femorax::io::is_beam(g.type) && g.beam.density == 0.0 && g.beam.mass_per_length < 0.0) g.beam.density = 2500.0;
+      for (const auto t : g.tags) reg.elements.push_back(t);
+    }
+    reg.nodes = m.nodes.tags;
+    m.rayleigh.push_back(reg);
+    for (auto& rec : m.recorders)
+      if (auto* v = std::get_if<femorax::io::VtkhdfRecorder>(&rec.data)) v->dT = 0.25;
+    std::vector<femorax::io::ProcessStep> steps;
+    for (const auto& ps : m.process) {
+      const auto* st = std::get_if<femorax::io::AnalysisStep>(&ps.step);
+      if (!st || st->type != femorax::io::AnalysisType::Static) {
+        steps.push_back(ps);
+        continue;
+      }
+      femorax::io::AnalysisStep ramp = *st;
+      ramp.type = femorax::io::AnalysisType::Transient;
+      ramp.integrator = femorax::io::Integrator::CentralDifference;
+      ramp.algorithm = femorax::io::Algorithm::Linear;
+      ramp.dt = dt;
+      ramp.num_steps = static_cast<std::int32_t>(std::lround(1.0 / dt));
+      ramp.name = "ramp";
+      steps.push_back({ps.id + "r", "", ramp});
+      steps.push_back({ps.id + "c", "", femorax::io::LoadConstStep{}});
+      femorax::io::AnalysisStep keep = ramp;
+      keep.name = "hold";
+      keep.num_steps = static_cast<std::int32_t>(std::lround(hold / dt));
+      steps.push_back({ps.id + "h", "", keep});
+    }
+    m.process = steps;
+  }
   femorax::exec::RunOptions o;
   o.verbose = true;
   femorax::exec::run_model(m, o);

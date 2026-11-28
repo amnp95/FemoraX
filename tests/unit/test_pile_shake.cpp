@@ -29,6 +29,7 @@
 
 #include "compile/pile_interface.hpp"
 #include "compile/pile_patch.hpp"
+#include "compile/embedded_beam_interface.hpp"
 #include "compile/pile_setup.hpp"
 #include "compile/pile_table.hpp"
 #include "exec/explicit_analysis.hpp"
@@ -175,7 +176,7 @@ Model base_model(const std::vector<std::array<double, 3>>& x, const std::vector<
   return m;
 }
 
-enum class Kind { Method, Fine, RigidTie, MethodAlone, MortarTie, Solid, Hole };
+enum class Kind { Method, Fine, RigidTie, MethodAlone, MortarTie, Solid, Hole, OpenSeesTie };
 
 // The truth references (docs/design.md, "Embedded piles", the references with a round pile): the box
 // meshed to fit the pile's circle (a square core, rings to the circle, rings graded out to the box's
@@ -523,6 +524,18 @@ Model shaking_model(Kind kind, bool yielding) {
         femorax::compile::PileSetupOptions po;
         po.neighbours = false;
         femorax::compile::add_pile_springs(m, po);
+      }
+    } else if (kind == Kind::OpenSeesTie) {
+      // OpenSees' embedded beam interface in FemoraX's exact form (compile/embedded_beam_interface.hpp; Femora's
+      // 8 x 10 points per beam element), as OpenSees has it: the soil's mass inside the pile's volume kept.
+      femorax::io::PileInterface face;
+      face.radius = R;
+      face.elements = m.elements[1].tags;
+      m.pile_interfaces.push_back(face);
+      for (const auto& rep : femorax::compile::add_embedded_beam_interfaces(m)) {
+        std::printf("[pile shake] OpenSees' interface: %d points, %d beam nodes, %d soil nodes, the tie's condition %.2e\n", rep.points,
+                    rep.beam_nodes, rep.solid_nodes, rep.condition);
+        for (const auto& w : rep.warnings) std::printf("[pile shake] warning: %s\n", w.c_str());
       }
     } else if (kind == Kind::MortarTie) {
       // The mortar tie, for testing only: each pile node's six DOFs equal its shadow's, the weighted mean
@@ -1004,7 +1017,7 @@ TEST(PileShake, DISABLED_TheTruthReferences) {
   const fs::path dir = fs::temp_directory_path() / ("femorax_test_pile_truth_" + std::to_string(::getpid()));
   fs::create_directories(dir);
   const std::string cases = std::getenv("FEMORAX_TRUTH_CASES") ? std::getenv("FEMORAX_TRUTH_CASES") : "elastic yielding";
-  const std::string kinds = std::getenv("FEMORAX_TRUTH_KINDS") ? std::getenv("FEMORAX_TRUTH_KINDS") : "sA sB hA hB fine spring rigid mortar";
+  const std::string kinds = std::getenv("FEMORAX_TRUTH_KINDS") ? std::getenv("FEMORAX_TRUTH_KINDS") : "sA sB hA hB fine spring rigid mortar";  // and "ebip": OpenSees' interface, exact
   const auto wanted = [&](const std::string& k) { return (" " + kinds + " ").find(" " + k + " ") != std::string::npos; };
   const RingMeshSize A{4, 2, 12, 0.125}, B{6, 3, 18, 0.0625};
   sand = std::getenv("FEMORAX_TRUTH_SAND") != nullptr;  // PressureDependMultiYield sand, gravity first
@@ -1050,6 +1063,7 @@ TEST(PileShake, DISABLED_TheTruthReferences) {
     run("spring", Kind::Method, A);
     run("rigid", Kind::RigidTie, A);
     run("mortar", Kind::MortarTie, A);
+    run("ebip", Kind::OpenSeesTie, A);
     if (runs.empty()) continue;
     const Shake& ref = runs.front().h;  // the first run that finished (sB when only it and later ones run)
     const auto peak = [](const std::vector<double>& v) {

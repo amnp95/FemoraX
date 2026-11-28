@@ -589,6 +589,19 @@ std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model, int nP, in
                              std::to_string(widest) + " for a diameter of " + std::to_string(2.0 * pi.radius) +
                              ", and a brick touches up to " + std::to_string(most) +
                              " pile nodes (the pile may lock: too stiff, and its shear may zig-zag)");
+    // The explicit stable step is bounded element by element; a beam without a mass of its own has no bound, and
+    // through the tie its stiffness acts on the soil's masses, so the step check would not cover it.
+    {
+      bool massless = false;
+      for (const auto t : pi.elements) {
+        const auto& g = model.elements[element_at.at(t).first];
+        if (g.beam.density == 0.0 && !(g.beam.mass_per_length > 0.0)) massless = true;
+      }
+      if (massless)
+        rep.warnings.push_back(what + ": some of its beams have no mass of their own (density 0 and no mass per length); "
+                               "in explicit stages the stable step is then not bounded through OpenSees' tie: give the "
+                               "piles' beams their density");
+    }
     if (held_count > 0)
       rep.warnings.push_back(what + ": " + std::to_string(held_count) +
                              " beam DOFs of the interface are fixed in the model; they keep their fix and their own tie "

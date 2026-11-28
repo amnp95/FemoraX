@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <unistd.h>
@@ -1348,4 +1349,90 @@ TEST(PileRunOpenSeesInterface, NewmarkFollowsCentralDifference) {
                 yielding ? "yielding" : "elastic", diff / peak, 1e3 * peak);
     EXPECT_LT(diff / peak, 3e-2);
   }
+}
+
+// Implicit dynamics against OpenSees' own EmbeddedBeamInterfaceP on the same model (tests/reference/
+// embedded_beam_interface/make_push.py with `newmark`, stored at penalty 1e16): a sudden 100 kN head force, alphaM 5
+// on everything, Newmark at 1e-4 s, 0.1 s. The soil's mass is consistent: OpenSees' -lumped stdBrick keeps the
+// consistent mass in its inertia force (docs/deviations.md, "Newmark with lumped stdBrick"), and OpenSees' model has
+// FemoraX's rotary inertia of the beam as nodal masses (OpenSees' dispBeamColumn has none: without them the head differs
+// by 7.1e-3). Measured: head 1.4e-7, rotation 1.5e-6 of their peaks (the tie's conditioning and Newton's tolerance).
+TEST(PileRunOpenSeesInterface, NewmarkFollowsOpenSees) {
+  const fs::path dir = fs::temp_directory_path() / ("femorax_test_ebip_newmark_" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  const std::string file = (dir / "newmark.txt").string();
+  Model m = pile_model();
+  m.elements[0].lumped = false;
+  m.elements[1].beam.density = 2.5;
+  femorax::compile::add_embedded_beam_interfaces(m);
+  femorax::io::RayleighRegion reg;
+  reg.id = "all";
+  reg.alphaM = 5.0;
+  for (const auto& g : m.elements)
+    for (const auto t : g.tags) reg.elements.push_back(t);
+  m.rayleigh.push_back(reg);
+  m.simple_series.push_back({5, false, 1.0, {}});
+  femorax::io::PlainPattern pl;
+  pl.tag = 9;
+  pl.series = 5;
+  pl.node = {1000};
+  pl.dof = {1};
+  pl.value = {100.0};
+  m.plain_patterns.push_back(pl);
+  femorax::io::NodeRecorder nr;
+  nr.file = file;
+  nr.response = femorax::io::NodeResponse::Disp;
+  nr.time = true;
+  nr.precision = 17;
+  nr.nodes = {1000};
+  nr.dofs = {1, 2, 3, 4, 5, 6};
+  m.recorders.push_back({"d", nr, {}});
+  m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
+  m.process.push_back({"1", "", femorax::io::PatternStep{9}});
+  femorax::io::AnalysisStep st;
+  st.name = "shake";
+  st.type = femorax::io::AnalysisType::Transient;
+  st.numberer = "Plain";
+  st.system = "BandGeneral";
+  st.integrator = femorax::io::Integrator::Newmark;
+  st.gamma = 0.5;
+  st.beta = 0.25;
+  st.dt = 1.0e-4;
+  st.num_steps = 1000;
+  st.algorithm = femorax::io::Algorithm::Newton;
+  st.test_type = femorax::io::TestType::NormDispIncr;
+  st.test_tol = 1e-12;
+  st.test_max_iter = 40;
+  st.solver_max_iterations = 20000;
+  m.process.push_back({"2", "", st});
+  femorax::exec::RunOptions o;
+  o.verbose = false;
+  femorax::exec::run_model(m, o);
+  std::map<long, std::vector<double>> fx;  // by step
+  {
+    std::ifstream in(file);
+    for (std::string line; std::getline(in, line);) {
+      std::istringstream ss(line);
+      std::vector<double> r;
+      for (double v; ss >> v;) r.push_back(v);
+      if (r.size() == 7) fx[std::lround(r[0] / 1e-4)] = r;
+    }
+  }
+  const auto os = femorax::test::read_reference(femorax::test::reference_data_dir() / "interface" / "EBIP_newmark_opensees.txt");
+  ASSERT_EQ(os.header.at("opensees_commit"), femorax::test::opensees_pinned_commit);
+  ASSERT_GE(os.rows.size(), 100u);
+  double peak_u = 0.0, peak_r = 0.0, du = 0.0, dr = 0.0;
+  for (const auto& r : os.rows) {
+    const auto it = fx.find(std::lround(r[0] / 1e-4));
+    ASSERT_NE(it, fx.end()) << "time " << r[0];
+    peak_u = std::max(peak_u, std::abs(r[1]));
+    peak_r = std::max(peak_r, std::abs(r[5]));
+    du = std::max(du, std::abs(it->second[1] - r[1]));
+    dr = std::max(dr, std::abs(it->second[5] - r[5]));
+  }
+  std::printf("[ebip newmark] against OpenSees (penalty 1e16): head %.2e, rotation %.2e of the peaks (%.4e m, %.4e)\n", du / peak_u,
+              dr / peak_r, peak_u, peak_r);
+  EXPECT_LT(du, 1e-6 * peak_u);
+  EXPECT_LT(dr, 1e-5 * peak_r);
+  fs::remove_all(dir);
 }
