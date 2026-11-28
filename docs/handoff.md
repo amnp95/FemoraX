@@ -1797,4 +1797,8 @@ no idea tested yet). No plan for the element is approved yet.
     continue). Corrected on the way: the explicit step with the exact tie is not the soil's but limited by the pile's
     own beam elements (as in every model with pile beams); the penalty form adds its limit on top. Start of the next
     node: confirm the plan with the user in plain words, then build 1 (setup) and 2 (large mass blocks).
+  * Report updated (section 11, https://claude.ai/artifact/KfXnbui62CjDwvYpocCfqm; generator
+    /work/08189/amnp95/femorax_logs/pile_truth_20261127/report.py): the port, the OpenSees point-search bug, and the
+    static profiles of OpenSees' tie (zig-zag, locking). Those profiles are against the profile study's fine model, not
+    the truth (the pile made of bricks): marked so in the report; checking them against the truth is owed.
 
