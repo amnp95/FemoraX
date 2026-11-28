@@ -7,6 +7,10 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <chrono>
+#include <cstdlib>
+#include <sstream>
+#include <string>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -480,6 +484,61 @@ femorax::io::NDMaterial medium_dense_sand() {
   return {1, d, {}};
 }
 }  // namespace
+
+// The time of the setup's sand slab (the fine slab of softening_of in pile_setup.cpp: 3 x 3 bricks of
+// 1 m, one brick thick, the 0.6 m section at the centre) at the vertical stresses of the 3 m pile's nodes
+// in OpenSees' medium dense sand (unit weight 18.6 kN/m3; the top node at a quarter of its segment);
+// FEMORAX_SAND_SIGMAS: other stresses (kPa, comma separated). Prints each slab's time, its Newton
+// iterations, its failed attempts and how far the curve reached.
+TEST(PileSlice, DISABLED_TheSandSlabsOfTheSetupTimed) {
+  const double R = 0.3, D = 0.6, b = 1.0;
+  const auto sand = medium_dense_sand();
+  std::vector<double> sigmas{1.16, 9.32, 18.6, 27.9, 37.3, 46.6, 55.9};
+  if (const char* v = std::getenv("FEMORAX_SAND_SIGMAS")) {
+    sigmas.clear();
+    std::stringstream ss(v);
+    for (std::string t; std::getline(ss, t, ',');) sigmas.push_back(std::atof(t.c_str()));
+  }
+  std::vector<std::array<double, 3>> x;
+  for (int i = 0; i <= 3; ++i)
+    for (int j = 0; j <= 3; ++j)
+      for (int k = 0; k <= 1; ++k) x.push_back({b * i, b * j, b * k});
+  std::vector<BrickNodes> bricks;
+  const auto id = [](int i, int j, int k) { return static_cast<std::int32_t>((i * 4 + j) * 2 + k); };
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j)
+      bricks.push_back({id(i, j, 0), id(i + 1, j, 0), id(i + 1, j + 1, 0), id(i, j + 1, 0), id(i, j, 1), id(i + 1, j, 1), id(i + 1, j + 1, 1), id(i, j + 1, 1)});
+  std::vector<femorax::compile::Brick8> geo(bricks.size());
+  for (std::size_t e = 0; e < geo.size(); ++e)
+    for (std::size_t a = 0; a < 8; ++a) geo[e][a] = x[static_cast<std::size_t>(bricks[e][a])];
+  const std::vector<Point3> sp{{1.5 * b, 1.5 * b, b}, {1.5 * b, 1.5 * b, 0.0}};
+  auto pts = femorax::compile::pile_surface_points(sp, R, 12, 3);
+  femorax::compile::locate_surface_points(femorax::compile::BrickSearch(geo), pts);
+  std::vector<std::int32_t> patch(bricks.size());
+  for (std::size_t e = 0; e < patch.size(); ++e) patch[e] = static_cast<std::int32_t>(e);
+  const auto sheets = femorax::compile::brick_sheets(bricks);
+  femorax::compile::PatchCutOptions opt;
+  opt.h_near = 0.5 * R;
+  opt.h_along = b;
+  const auto r = femorax::compile::refine_patch(x, bricks, patch, sheets, femorax::compile::patch_cuts(x, bricks, patch, sheets, sp, R, pts, opt));
+  std::vector<std::int32_t> section;
+  for (const auto& t : femorax::compile::pile_tied_nodes(r.x, sp, R, 0.25 * femorax::compile::pile_small_brick(R, opt.h_near) + 1e-9 * R)) section.push_back(t.node);
+  std::vector<char> held(r.x.size());
+  for (std::size_t q = 0; q < r.x.size(); ++q)
+    held[q] = r.x[q][0] < 1e-9 || r.x[q][0] > 3.0 - 1e-9 || r.x[q][1] < 1e-9 || r.x[q][1] > 3.0 - 1e-9;
+  std::vector<double> steps{1e-7 * D};
+  for (int i = 1; i <= 24; ++i) steps.push_back(1e-6 * D + 0.067 * D * (i / 24.0) * (i / 24.0));
+  std::printf("[sand slab] %zu small bricks\n", r.bricks.size());
+  for (const double sigma_v : sigmas) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto fine = femorax::compile::pile_slab_push(r.x, r.bricks, sand, sigma_v, section, held, 2, {1.0, 0.0, 0.0}, b, steps);
+    const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("[sand slab] sigma_v %6.2f kPa: %6.1f s, %5d Newton iterations, %3d failed attempts, %2zu of %zu steps (to %.4f m), last force %.2f kN/m%s\n",
+                sigma_v, sec, fine.iterations, fine.failed_attempts, fine.y.size(), steps.size(), fine.y.empty() ? 0.0 : fine.y.back(),
+                fine.p.empty() ? 0.0 : fine.p.back(), fine.complete ? "" : " (stopped: a step failed)");
+    std::fflush(stdout);
+  }
+}
 
 TEST(PileSlice, DISABLED_ASandSliceAtTwoDepths) {
   const double R = 0.3, D = 0.6;

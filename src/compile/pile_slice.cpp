@@ -64,6 +64,9 @@ PileSlicePush slab_push(const std::vector<std::array<double, 3>>& x, const std::
   std::vector<double> u(3 * nn, 0.0), f(3 * nn);
   PileSlicePush out;
   std::vector<Eigen::Triplet<double>> kt;
+  // The pattern of the slab's matrix never changes: its ordering is computed once (the same factors).
+  Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt;
+  bool analyzed = false;
   // Newton from the current u (and the committed state) to the section's displacement lambda.
   if (axial_strain != 0.0) {  // the geostatic state: every node's displacement across the slab
     double x0 = 1e300;
@@ -71,6 +74,14 @@ PileSlicePush slab_push(const std::vector<std::array<double, 3>>& x, const std::
     for (std::size_t n = 0; n < nn; ++n) u[3 * n + static_cast<std::size_t>(axis)] = axial_strain * (x[n][static_cast<std::size_t>(axis)] - x0);
   }
   const auto solve_to = [&](double lambda) {
+    // A confined (sand) slice's push step: an iterate that moves a node by far more than the step itself is
+    // diverging, and evaluating the sand there is what costs (PressureDependMultiYield splits a strain into
+    // sub-steps of 1e-4 shear and 1e-5 volume, without a bound: thousands per call at a diverging iterate in
+    // shallow sand). Such an attempt fails at once and the step is cut, as when Newton runs out.
+    double step = 0.0;
+    if (!section.empty())
+      for (std::size_t k = 0; k < 3; ++k) step = std::max(step, std::abs(lambda * dir[k] - u[3 * static_cast<std::size_t>(section[0]) + k]));
+    const double diverging = axial_strain != 0.0 && step > 0.0 ? 10.0 * step : 0.0;
     for (const auto n : section)
       for (std::size_t k = 0; k < 3; ++k)
         if (static_cast<int>(k) != axis) u[3 * static_cast<std::size_t>(n) + k] = lambda * dir[k];
@@ -124,9 +135,15 @@ PileSlicePush slab_push(const std::vector<std::array<double, 3>>& x, const std::
       }
       Eigen::SparseMatrix<double> K(nf, nf);
       K.setFromTriplets(kt.begin(), kt.end());
-      Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt(K);
+      if (!analyzed) {
+        ldlt.analyzePattern(K);
+        analyzed = true;
+      }
+      ldlt.factorize(K);
+      ++out.iterations;
       if (ldlt.info() != Eigen::Success) break;
       const Eigen::VectorXd du = ldlt.solve(-r);
+      if (diverging > 0.0 && du.cwiseAbs().maxCoeff() > diverging) break;
       for (std::size_t g = 0; g < 3 * nn; ++g)
         if (eq[g] >= 0) u[g] += du(eq[g]);
     }
@@ -155,6 +172,7 @@ PileSlicePush slab_push(const std::vector<std::array<double, 3>>& x, const std::
         to = target;
       } else {
         u = u_reached;
+        ++out.failed_attempts;
         if (++cuts > 10) {
           failed = true;
           break;
