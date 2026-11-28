@@ -3615,6 +3615,26 @@ bricks: the 1 m soil mesh alone is 5 % stiff, which no connection changes, so th
 2 %. The earlier check that "without a pile the coarse and the fine mesh agree within 0.4 %" compared meshes
 with the same far field (the staircase mesh is refined only near the pile), so it could not show this.
 
+The 6 m pile (12 segments) at the centre of an 11 x 11 x 10 m box, the same pulse (log `long_elastic.log`,
+`long_yielding.log`; in yielding clay the coarser solid pile is the truth: the finer one would not finish on the
+node, and in elastic clay the coarser one's moment was 0.975 of the finer one's):
+
+| model | elastic clay | yielding clay |
+|---|---|---|
+| solid pile, coarser mesh | 0.999 / 0.975 (0.002 / 0.025) | the truth |
+| beam in a round hole, coarser / finer mesh | 0.999 / 0.995, 1.000 / 1.011 | 1.000 / 1.023 (coarser) |
+| the staircase fine model | 1.001 / 1.029 (0.006 / 0.030) | 0.986 / 1.038 (0.014 / 0.046) |
+| **the spring** | **0.998 / 0.990 (0.003 / 0.020)** | **0.969 / 1.029 (0.031 / 0.032)** |
+| the rigid tie | 1.032 / 1.430 (0.031 / 1.361) | 1.015 / 0.965 (0.033 / 0.928) |
+| the mortar tie | 1.018 / 0.633 (0.020 / 0.367) | 0.997 / 0.562 (0.034 / 0.438) |
+
+So for both piles the spring follows the round pile's displacement and moment profiles within about 3 % (the 3 m
+pile's elastic head aside: the coarse soil mesh's own 5 %). The staircase reference's error was largest for the
+short pile (10 % in the moment) and small for the long one (3 %). The Newmark table above ("The shaking
+references were biased") rests on the staircase reference: its 3 m cases in the 7 m box are superseded by these
+numbers; the others (groups, walls, distorted and smaller bricks, the 20 and 30 m piles) still compare with the
+staircase model and would need their own round-pile truth.
+
 The sand truth (the same models in OpenSees' medium dense sand, gravity first) could not run: after the elastic
 gravity stage the bonded, weightless pile holds the sand around it up, and when the sand turns plastic those
 stresses lie beyond its strength, so every step needs retries and substeps (53 Newton iterations a step, 0.025 s
