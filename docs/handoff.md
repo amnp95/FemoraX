@@ -1711,3 +1711,15 @@ no idea tested yet). No plan for the element is approved yet.
   `FEMORAX_TRUTH_KINDS="spring rigid mortar"` (and sB at dt 5e-6, about 8 times sA's 17 minutes), then the report
   page's sand section. Also proposed to the user, not started: the sliders' vertical stress from the weight of every
   layer above (today the node's own brick's unit weight times the depth).
+- 2026-11-28 (gh-dev node): (1) the report the user asked for, one truth (the pile made of bricks) against FemoraX's
+  spring and OpenSees' interface: https://claude.ai/artifact/KfXnbui62CjDwvYpocCfqm (generator
+  `/work/08189/amnp95/femorax_logs/pile_truth_20261127/report.py`); to be extended with every later test the same
+  way. (2) The H200 check: scripts/check.sh found that every pile setup filled the memory on the CUDA build (Eigen
+  3.4's sparse block iterator recurses forever under nvcc); fixed in 12d6e42; all pile tests pass on the H200.
+  (3) Sand baseline: the truth (explicit, the user's stages) head 0.515 mm, moment 0.685 kN m (profile in
+  `/work/08189/amnp95/femorax_logs/pile_sand_baseline_20261128/truth_sand.csv`); OpenSees' interface (Newmark, the
+  same stages, `make_sand_tcl.py`) head 0.654 mm, moment 2.62 kN m, zig-zag. FemoraX's spring with sand sliders did
+  not finish: its setup ran over 35 minutes (one slab push per pile node depth, in parallel; the shallow ones are
+  slow). Next: that run first (`FEMORAX_TRUTH_SAND=1 FEMORAX_TRUTH_EXPLICIT=1 FEMORAX_TRUTH_CASES=sand
+  FEMORAX_TRUTH_KINDS="spring mortar" FEMORAX_PILE_DT=1e-5`), timing the slab pushes; then the approved interface
+  update from the model's own stresses (docs/design.md, "The interface from the model's own stresses").
