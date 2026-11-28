@@ -1723,3 +1723,11 @@ no idea tested yet). No plan for the element is approved yet.
   slow). Next: that run first (`FEMORAX_TRUTH_SAND=1 FEMORAX_TRUTH_EXPLICIT=1 FEMORAX_TRUTH_CASES=sand
   FEMORAX_TRUTH_KINDS="spring mortar" FEMORAX_PILE_DT=1e-5`), timing the slab pushes; then the approved interface
   update from the model's own stresses (docs/design.md, "The interface from the model's own stresses").
+- 2026-11-28, second gh-dev node: the sand slab speed fixed (85fde9c: a diverging sand step gives up at once; the
+  setup's slabs 4-7 s each, the shallow ones over 50 min before). Sand case C against the truth (design.md, "Sand
+  against the truth, the baseline"): FemoraX's spring head 1.26 / moment 3.07 times the truth, without sliders 1.27 /
+  3.76 (option `sliders`, fdfc49e), OpenSees 1.27 / 3.82; the coarse sand mesh alone 1.03. In sand no joint on the
+  coarse mesh is right yet. Next: the approved two-stage update (the spring from the model's real stresses after
+  gravity), then case C again; the finer sand truth (sB, dt 5e-6). Report updated:
+  https://claude.ai/artifact/KfXnbui62CjDwvYpocCfqm. The curves of the sand slabs stop at 0.6-2.5 mm (Newton stalls
+  behind the bonded section): a gap behind the pile is the likely fix, a later decision.

@@ -3652,6 +3652,22 @@ then the pulse, all explicit (`FEMORAX_TRUTH_EXPLICIT`; dt 1e-5 s, the solid pil
 (5.5 %, a bending left from gravity): one second settles the sand. Not finished when the node ended: the finer solid
 pile (dt 5e-6 s) and the spring (sliders), rigid and mortar ties against it: the next node.
 
+**Sand against the truth, the baseline (2026-11-28, gh-dev; logs `/work/08189/amnp95/femorax_logs/pile_sand_baseline_20261128/`).**
+The setup's sand slabs first: in shallow sand the slab's Newton diverged, and PressureDependMultiYield splits a
+strain into sub-steps of 1e-4 shear and 1e-5 volume without a bound (as OpenSees), so a diverging iterate cost
+thousands of sub-steps a call (the 3 m pile's slabs at 1 and 9 kPa ran over 50 minutes); a sand slab's attempt now
+fails once an increment moves a node by more than 10 times the step (85fde9c): every depth in 4-7 s. The curves
+still stop after 4-7 of their 25 steps (0.6-2.5 mm of push), where Newton stalls (the bonded section pulls the sand
+behind it towards no confinement). Case C (the 3 m pile in the 7 m sand box, the stages of the explicit truth),
+head / largest moment over the coarser solid pile: FemoraX's spring 1.256 / 3.07, the same without sliders 1.270 /
+3.76 (`PileSetupOptions::sliders`), the OpenSees-type tie 1.189 / 2.43, OpenSees' own interface (Newmark, the same
+stages, `make_sand_tcl.py`) 1.270 / 3.82. Without a pile the coarse 1 m mesh's sand moves 1.030 of the round mesh's
+at the pile's place: not the mesh. Along the pile (mm, no pile / truth / spring): 0.575 / 0.515 / 0.646 at the
+head, 0.430 / 0.427 / 0.490 at 1.5 m, 0.329 / 0.347 / 0.359 at the tip: the real pile straightens the sand's motion,
+FemoraX's pile moves more than the free sand at every depth. So in sand no joint on the coarse mesh is right yet;
+the sliders help a little; the suspect is the elastic table measured from the estimated stresses, which the
+two-stage update below replaces. Its test: this case.
+
 **The interface from the model's own stresses (plan approved by the user, 2026-11-28).** Today a pile's spring is
 measured once, before the run, from estimated stresses (unit weight times depth, the sideways stress from the
 soil's elasticity). FemoraX runs staged models (elastic gravity, then updateMaterialStage, then the next phases),
