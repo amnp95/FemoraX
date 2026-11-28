@@ -1692,3 +1692,15 @@ no idea tested yet). No plan for the element is approved yet.
   Waiting for the user: the section tie on by default; sand out of its test switch. Open: why the mixed form is worse;
   the sand sliders' run; the H200 check of everything since 2026-11-26. Report:
   https://claude.ai/artifact/EYDHfHj4JV9p1aZHk8wp2r (shaking rechecked: https://claude.ai/artifact/WJxc8dDZmAbha2ufFBhWzc).
+- 2026-11-27, night 5 (gg node; the user asked why the agreed references, the pile modelled explicitly, were not
+  used): every shaking reference had been the staircase fine model. Built the agreed ones
+  (`PileShake.DISABLED_TheTruthReferences`, docs/design.md "The truth references with a round pile"): a mesh fitted
+  to the pile's circle, the pile as bricks and as a beam in a round hole, two mesh sizes each; they agree within 1 %
+  (head) and 3 % (moment profile). Against them: the staircase reference was 10 % high in the moment for the 3 m pile
+  (3 % for the 6 m pile), so the "short-pile moment shortfall" was the reference's; the spring is within 3 % in the
+  moment and along both profiles for both piles, elastic and yielding clay; the 3 m pile's elastic head is 7 % low, of
+  which about 5 % is the 1 m soil mesh itself (no pile: 0.953 of the round mesh's ground motion). Also: the sand slices
+  of the setup run in threads. Blocked: the sand truth (the bonded weightless pile holds the sand up after gravity:
+  retries and substeps at every step; without the pile none); needs the pile placed after gravity or a gap and slip,
+  for the user to decide. Report: https://claude.ai/artifact/57VxdmGQT1ZcEAbR5K8mc1. Still on the staircase reference:
+  groups, walls, distorted and small bricks, the 20 and 30 m piles (each needs its own round-pile truth).
