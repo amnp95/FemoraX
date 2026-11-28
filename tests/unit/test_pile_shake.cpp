@@ -307,7 +307,9 @@ Model shaking_model(Kind kind, bool yielding) {
     std::vector<char> is_pile(rm.bricks.size(), 0);
     for (std::size_t b = 0; b < rm.bricks.size(); ++b) {
       const double zc = 0.5 * (rm.x[static_cast<std::size_t>(rm.bricks[b][0])][2] + rm.x[static_cast<std::size_t>(rm.bricks[b][4])][2]);
-      is_pile[b] = rm.in_circle[b] && zc > tip;
+      // FEMORAX_TRUTH_NOPILE (an experiment): the pile's bricks soil too, so the virtual nodes read the
+      // soil's own motion at the pile's place (against the coarse meshes with a negligible pile).
+      is_pile[b] = rm.in_circle[b] && zc > tip && !std::getenv("FEMORAX_TRUTH_NOPILE");
     }
     m = base_model(rm.x, rm.bricks, &is_pile, yielding);
     m.elements.erase(m.elements.begin() + 1);  // no beam: the pile's nodes are virtual
@@ -323,7 +325,7 @@ Model shaking_model(Kind kind, bool yielding) {
       sp.tags.push_back(static_cast<std::int32_t>(b + 1));
       for (const auto nd : rm.bricks[b]) sp.connectivity.push_back(nd + 1);
     }
-    m.elements.push_back(sp);
+    if (!sp.tags.empty()) m.elements.push_back(sp);
     const double cx = pile[0][0], cy = pile[0][1];
     for (std::size_t a = 0; a < pile.size(); ++a) {
       int l = -1;
@@ -962,8 +964,13 @@ TEST(PileShake, DISABLED_SandAround6mPile) {
 TEST(PileShake, DISABLED_TheTruthReferences) {
   pile_dx = {0.0};
   distort = false;
-  brick = 1.0;
-  nx = ny = nz = 7;
+  brick = std::getenv("FEMORAX_TRUTH_BRICK") ? std::atof(std::getenv("FEMORAX_TRUTH_BRICK")) : 1.0;  // the coarse models' bricks
+  // FEMORAX_TRUTH_BOX, _DEPTH (m), _SEGS (the pile's 0.5 m segments): another box and pile (default 7, 7, 6).
+  const double box = std::getenv("FEMORAX_TRUTH_BOX") ? std::atof(std::getenv("FEMORAX_TRUTH_BOX")) : 7.0;
+  const double depth = std::getenv("FEMORAX_TRUTH_DEPTH") ? std::atof(std::getenv("FEMORAX_TRUTH_DEPTH")) : 7.0;
+  pile_segs = std::getenv("FEMORAX_TRUTH_SEGS") ? std::atoi(std::getenv("FEMORAX_TRUTH_SEGS")) : 6;
+  nx = ny = static_cast<int>(std::lround(box / brick));
+  nz = static_cast<int>(std::lround(depth / brick));
   pulse = 0.5;
   implicit = true;
   const double dt = std::getenv("FEMORAX_PILE_DT") ? std::atof(std::getenv("FEMORAX_PILE_DT")) : 1.0e-3;
@@ -1052,6 +1059,7 @@ TEST(PileShake, DISABLED_TheTruthReferences) {
     std::fflush(stdout);
   }
   implicit = sand = false;
+  pile_segs = 6;
 }
 
 TEST(PileShake, DISABLED_TheSpringWithNewmark) {
