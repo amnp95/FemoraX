@@ -145,11 +145,23 @@ std::vector<double> pile_fine_flexibility(const PatchRefinement& r, const std::v
   T.setFromTriplets(tt.begin(), tt.end());
   const Sparse K = (T.transpose() * Ks * T).pruned();
   const auto b = static_cast<Eigen::Index>(nb), f = static_cast<Eigen::Index>(3 * nf);
-  const Sparse Kff = K.block(b, b, f, f);
-  const Eigen::MatrixXd Kfb = Eigen::MatrixXd(K.block(b, 0, f, b));
+  // The blocks taken entry by entry: Eigen 3.4's iterator over a block of a sparse matrix recurses without
+  // end when nvcc compiles it (the CUDA build's setup filled the memory; found on the H200, 2026-11-28).
+  std::vector<Triplet> tff;
+  tff.reserve(static_cast<std::size_t>(K.nonZeros()));
+  Eigen::MatrixXd Kfb = Eigen::MatrixXd::Zero(f, b), Kbb = Eigen::MatrixXd::Zero(b, b);
+  for (Eigen::Index c = 0; c < K.outerSize(); ++c)
+    for (Sparse::InnerIterator it(K, c); it; ++it) {
+      const Eigen::Index i = it.row(), j = it.col();
+      if (i >= b && j >= b) tff.emplace_back(i - b, j - b, it.value());
+      else if (i >= b) Kfb(i - b, j) = it.value();
+      else if (j < b) Kbb(i, j) = it.value();
+    }
+  Sparse Kff(f, f);
+  Kff.setFromTriplets(tff.begin(), tff.end());
   Eigen::SimplicialLDLT<Sparse> ldlt(Kff);
   if (ldlt.info() != Eigen::Success) throw io::ModelError("pile interface: the fine patch problem of a pile could not be factorized");
-  Eigen::MatrixXd S = Eigen::MatrixXd(K.block(0, 0, b, b)) - Kfb.transpose() * ldlt.solve(Kfb);
+  Eigen::MatrixXd S = Kbb - Kfb.transpose() * ldlt.solve(Kfb);
   S = 0.5 * (S + S.transpose()).eval();
   // The pile nodes with soil on them (a tied node on one of their segments); the others keep zero rows.
   std::vector<char> active(pile_nodes.size(), 0);
