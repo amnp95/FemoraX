@@ -3977,6 +3977,14 @@ dispBeamColumn has not: on the small model of the static push, under a sudden he
 masses FemoraX agrees within 1.4e-7 (head) and 1.5e-6 (rotation): `PileRunOpenSeesInterface.NewmarkFollowsOpenSees`
 (stored, `tests/reference/data/interface/EBIP_newmark_opensees.txt`). So the port is OpenSees' interface in dynamics as
 in statics, zig-zag included.
+The exact tie in explicit stages (2026-11-29, the same truth cases with CentralDifference at 5e-5 s, 24,000 steps, 8
+threads; `explicit*.log` in the same folder): the stable step is 7.15e-5 s with OpenSees' tie as with the rigid tie and
+the spring (the pile's 0.5 m beams set it; the tie with its exact mass blocks does not lower it, as the element bound
+says when every beam has a mass of its own), and the runs agree with the Newmark runs within 0.1 % in the head and the
+largest moment (6 m pile, yielding clay: 9.701 / 34.48 against 9.705 mm / 34.51 kN m). The cost over the rigid tie:
+0.066 / 0.060 ms a step (3 m pile, elastic, 343 bricks), 0.144 / 0.128 (6 m pile, elastic, 1,210 bricks), 0.176 / 0.171
+and 0.689 / 0.660 (yielding clay): 3-13 % on these small models with one pile, where the pile's block (one thread) and
+the expand / contract of its 42-78 rows are a visible part of a cheap step.
 
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
