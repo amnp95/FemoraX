@@ -4,6 +4,8 @@
 
 #include "compile/embedded_beam_interface.hpp"
 
+#include <Eigen/Dense>
+
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -406,6 +408,20 @@ std::vector<double> embedded_beam_interface_stiffness(const EmbeddedBeamInterfac
       K[static_cast<std::size_t>(i) * n + j] = penalty * v;
     }
   return K;
+}
+
+EbipRows embedded_beam_interface_rows(const EmbeddedBeamInterface& ebi) {
+  const int ns = ebi.num_solid_dofs(), nb = ebi.num_beam_dofs();
+  if (nb == 0) throw std::invalid_argument("embedded beam interface: no points, no tie");
+  using RowMat = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+  const Eigen::Map<const RowMat> A(ebi.A.data(), ns, nb), B(ebi.B.data(), nb, nb);
+  const Eigen::PartialPivLU<Eigen::MatrixXd> lu(B.transpose());
+  EbipRows r;
+  r.condition = 1.0 / lu.rcond();
+  if (!std::isfinite(r.condition)) throw std::invalid_argument("embedded beam interface: the tie is singular");
+  const RowMat W = lu.solve(Eigen::MatrixXd(A.transpose()));
+  r.W.assign(W.data(), W.data() + W.size());
+  return r;
 }
 
 }  // namespace femorax::compile

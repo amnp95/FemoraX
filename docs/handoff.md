@@ -1788,3 +1788,9 @@ no idea tested yet). No plan for the element is approved yet.
     coarse bricks, not from the tilt conditions), and every exact tie locks on bricks larger than the pile (OpenSees'
     tie: head 0.14 of the fine model's on bricks of 4 D). Step (c) dropped pending the user's decision; step (b)
     (OpenSees' penalty form in the kernels) is for reproducing OpenSees.
+  * Decided with the user: OpenSees' tie in its exact form (no penalty: the user's basin models needed 1e-8 s steps at
+    penalty 1e8-1e10 in OpenSees), each pile's mass as an exact block. Step (b') done: the rows W = B^-T A^T stay
+    accurate on 20 and 30 m piles (a rigid motion within 1e-9 even at condition 3e6). Next: (c') the rows as
+    constraint slots and the mass blocks (extend the rigid-link block masses beyond 12 equations; plan the kernel
+    side first: dense rows per pile, one block solve per pile per explicit step).
+

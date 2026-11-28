@@ -3854,6 +3854,23 @@ softer pile (E ratio 100) and distorted bricks: the same picture. What it says:
   OpenSees' element (step (b)) remains the form that reproduces OpenSees; on coarse bricks it reproduces OpenSees'
   locking too.
 
+**Decided with the user (2026-11-28): OpenSees' tie in its exact form is the interface for now; a better interface
+later.** The penalty form is not built for runs: in the user's basin models with piles, OpenSees needed steps of about
+1e-8 s at penaltyParam 1e8-1e10 (so the user runs 1e6, a tie that is not exact). The exact form: the beam DOFs of the
+interface slaved to the soil, u_beam = W u_soil with W = B^-T A^T (`embedded_beam_interface_rows`), through the
+constraint slots; each pile's mass as an exact block T^T M T over the soil DOFs it couples (the block-mass machinery
+of rigid links, extended beyond 12 equations), so the explicit step is the soil's (a constraint with the exact mass
+does not raise the highest frequency). The penalty form stays in the tests (comparisons with OpenSees' matrices);
+OpenSees runs are compared at the user's 1e6 and at a high penalty. A warning names a pile on bricks larger than
+it or with more than one pile node per brick (OpenSees' tie locks there). Steps: (b') the rows (done, below); (c')
+the rows as constraint slots and the mass blocks, explicit and implicit, against host recurrences; (d') against
+OpenSees runs and the truth; (e') the schema text (asked), the reader, the converter, the warning.
+Step (b') done (2026-11-28): `TheExactRowsStayAccurateOnLongPiles`: piles of 20 and 30 m with elements of 1 to
+0.125 m in 2 m bricks (slightly distorted): B's condition 2.9e3 to 3.0e6, the largest weight 67 to 1,800; a rigid
+motion of the soil gives the pile that motion within 2.3e-11 to 1.0e-9, the tie holds within 7e-15 to 4e-13. The rows
+are dense along the pile: (6 beam nodes) x (3 soil nodes) weights (the 30 m pile of 1 m elements in one column of
+bricks: 186 x 192 weights, 0.3 MB; more where the pile crosses brick columns).
+
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
 **The problem.** An explicit stage steps every element at the smallest stable step of the

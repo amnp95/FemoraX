@@ -19,7 +19,8 @@ target_include_directories(femorax_compile PUBLIC "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(femorax_compile PUBLIC femorax::io femorax::physics)
 find_package(Threads REQUIRED)  # the pile interface's setup solves its patch problems in parallel
 target_link_libraries(femorax_compile PRIVATE Threads::Threads)
-# Eigen: only for the setup of the pile-soil interface (pile_table.cpp: small patch problems on the host,
+# Eigen: only for the setup of the pile-soil interface (pile_table.cpp: small patch problems on the host;
+# embedded_beam_interface.cpp: the exact tie's rows,
 # before the run; CLAUDE.md, "Conventions"). Private: no Eigen type in any header.
 find_package(Eigen3 3.4 REQUIRED NO_MODULE)
 target_link_libraries(femorax_compile PRIVATE Eigen3::Eigen)

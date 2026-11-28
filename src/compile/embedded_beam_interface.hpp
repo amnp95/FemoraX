@@ -76,6 +76,16 @@ EmbeddedBeamInterface embedded_beam_interface(const std::vector<EbipBeam>& beams
 // small models).
 std::vector<double> embedded_beam_interface_stiffness(const EmbeddedBeamInterface& ebi, double penalty);
 
+// The exact form of the tie (docs/design.md, "The pile interface"): G = 0 solved for the beam's DOFs,
+// u_beam = W u_soil with W = B^-T A^T, (6 beam_nodes) x (3 solid_nodes), row-major. Every beam DOF of the interface
+// is a weighted sum of every soil DOF along the pile (B^-T is dense). `condition`: B's condition number (1-norm
+// estimate of the LU factorization). Throws std::invalid_argument when B is singular (no points).
+struct EbipRows {
+  std::vector<double> W;
+  double condition = 0.0;
+};
+EbipRows embedded_beam_interface_rows(const EmbeddedBeamInterface& ebi);
+
 // OpenSees' invIsoMapping: natural coordinates of point p in a trilinear brick. Returns whether the Newton
 // search converged (residual below 1e-10 within 20 iterations); `inside` whether the coordinates are within
 // [-1, 1]. OpenSees treats a search that did not converge as inside.

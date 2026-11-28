@@ -270,3 +270,82 @@ TEST(EmbeddedBeamInterface, TheTiltConditionsMakeTheTieNearlySingular) {
   EXPECT_LT(c6[1], 10.0);
   EXPECT_LT(c24[1], 10.0);
 }
+
+// The exact form's rows u_beam = W u_soil on long, finely divided piles (the first check of the exact form,
+// docs/design.md, "The pile interface"): B is nearly singular (its condition grows as the pile is refined), so W
+// must still give a rigid motion of the soil to the pile exactly and satisfy the tie, to rounding.
+TEST(EmbeddedBeamInterface, TheExactRowsStayAccurateOnLongPiles) {
+  for (const double length : {20.0, 30.0})
+    for (const double seg : {1.0, 0.5, 0.25, 0.125}) {
+      const int elements = static_cast<int>(std::lround(length / seg));
+      std::vector<EbipBeam> beams;
+      for (int e = 0; e < elements; ++e) {
+        EbipBeam b;
+        b.tag = 100000 + e;
+        b.node_i = 100000 + e;
+        b.node_j = 100001 + e;
+        b.xi = {3.3, 3.4, -seg * e};
+        b.xj = {3.3, 3.4, -seg * (e + 1)};
+        b.transf.vecxz[0] = 1.0;
+        beams.push_back(b);
+      }
+      // A column of 2 m bricks around the pile, 6 m x 6 m in plan, to 2 m below its tip; nodes moved a little so
+      // the bricks are not parallelepipeds.
+      const double h = 2.0;
+      const int nx = 3, nz = static_cast<int>(std::lround(length / h)) + 1;
+      auto id = [&](int i, int j, int k) { return 1 + i + (nx + 1) * (j + (nx + 1) * k); };
+      std::vector<std::array<double, 3>> X(static_cast<std::size_t>((nx + 1) * (nx + 1) * (nz + 1)));
+      for (int k = 0; k <= nz; ++k)
+        for (int j = 0; j <= nx; ++j)
+          for (int i = 0; i <= nx; ++i) {
+            const bool interior = i > 0 && i < nx && j > 0 && j < nx && k > 0 && k < nz;
+            const double d = interior ? 0.02 : 0.0;
+            X[static_cast<std::size_t>(id(i, j, k) - 1)] = {h * i + d * std::sin(1.3 * k + j), h * j + d * std::cos(0.7 * k + i),
+                                                            -h * nz + h * k + d * std::sin(0.9 * i + 1.1 * j)};
+          }
+      std::vector<EbipBrick> bricks;
+      for (int k = 0; k < nz; ++k)
+        for (int j = 0; j < nx; ++j)
+          for (int i = 0; i < nx; ++i) {
+            EbipBrick b;
+            b.tag = static_cast<std::int32_t>(bricks.size() + 1);
+            b.nodes = {id(i, j, k), id(i + 1, j, k), id(i + 1, j + 1, k), id(i, j + 1, k),
+                       id(i, j, k + 1), id(i + 1, j, k + 1), id(i + 1, j + 1, k + 1), id(i, j + 1, k + 1)};
+            for (int a = 0; a < 8; ++a) b.x[static_cast<std::size_t>(a)] = X[static_cast<std::size_t>(b.nodes[static_cast<std::size_t>(a)] - 1)];
+            bricks.push_back(b);
+          }
+      const auto ebi = femorax::compile::embedded_beam_interface(beams, bricks, femora_options());
+      ASSERT_EQ(ebi.points_not_converged, 0);
+      const auto rows = femorax::compile::embedded_beam_interface_rows(ebi);
+      const int ns = ebi.num_solid_dofs(), nb = ebi.num_beam_dofs();
+      Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>> W(rows.W.data(), nb, ns);
+      Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>> A(ebi.A.data(), ns, nb),
+          B(ebi.B.data(), nb, nb);
+      // A rigid motion of the soil gives the pile that motion.
+      const Eigen::Vector3d t(0.3, -0.7, 0.2), w(0.011, -0.004, 0.007);
+      Eigen::VectorXd us(ns), ub(nb);
+      for (std::size_t i = 0; i < ebi.solid_nodes.size(); ++i) {
+        const auto& x = X[static_cast<std::size_t>(ebi.solid_nodes[i] - 1)];
+        us.segment<3>(3 * static_cast<Eigen::Index>(i)) = t + w.cross(Eigen::Vector3d(x[0], x[1], x[2]));
+      }
+      for (std::size_t i = 0; i < ebi.beam_nodes.size(); ++i) {
+        const double z = -seg * (ebi.beam_nodes[i] - 100000);
+        ub.segment<3>(6 * static_cast<Eigen::Index>(i)) = t + w.cross(Eigen::Vector3d(3.3, 3.4, z));
+        ub.segment<3>(6 * static_cast<Eigen::Index>(i) + 3) = w;
+      }
+      const double rigid = (W * us - ub).cwiseAbs().maxCoeff() / ub.cwiseAbs().maxCoeff();
+      // A smooth bending field of the soil: the tie holds, B^T (W u) = A^T u.
+      Eigen::VectorXd ug(ns);
+      for (std::size_t i = 0; i < ebi.solid_nodes.size(); ++i) {
+        const auto& x = X[static_cast<std::size_t>(ebi.solid_nodes[i] - 1)];
+        ug.segment<3>(3 * static_cast<Eigen::Index>(i)) =
+            Eigen::Vector3d(std::sin(0.3 * x[2]) + 0.1 * x[0], 0.5 * std::cos(0.2 * x[2]), 0.01 * x[0] * x[2]);
+      }
+      const Eigen::VectorXd g = A.transpose() * ug;
+      const double tie = (B.transpose() * (W * ug) - g).norm() / g.norm();
+      std::printf("[ exact rows ] pile %4.0f m, elements %5.3f m (%3d): B's condition %.1e, largest weight %.1e; rigid motion within %.1e, the tie within %.1e\n",
+                  length, seg, elements, rows.condition, W.cwiseAbs().maxCoeff(), rigid, tie);
+      EXPECT_LT(rigid, 1e-8);
+      EXPECT_LT(tie, 1e-10);
+    }
+}
