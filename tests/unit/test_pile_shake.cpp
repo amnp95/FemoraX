@@ -50,7 +50,8 @@ int pile_segs = 6;  // the pile's segments of 0.5 m
 double ff_x = 1.0, ff_y = 1.0;
 bool net_pile_density = false;  // the coarse models' pile with rho_pile - rho_soil (their bricks keep the soil where the pile stands)  // the soil node recorded as the far field (m)
 bool sand = false;  // the yielding soil is PressureDependMultiYield (medium dense sand, drained) with gravity first
-bool implicit = false;  // Newmark with Newton (OpenSees' path) instead of CentralDifference  // the interior nodes moved by up to 0.12 bricks (smooth fields)  // the piles' x offsets from the box's centre (a group: several)
+bool implicit = false;  // Newmark with Newton (OpenSees' path) instead of CentralDifference
+double settle_seconds = 0.0;  // sand, explicit: after the switch to plastic, this long with no shaking before the pulse  // the interior nodes moved by up to 0.12 bricks (smooth fields)  // the piles' x offsets from the box's centre (a group: several)
 constexpr double R = 0.3, Esoil = 30.0e3, nusoil = 0.3, rho_soil = 2.0, Ep = 30.0e6, rho_pile = 2.5, su = 30.0;
 constexpr std::int32_t kPileNode = 100000, kPileElem = 90000;
 
@@ -687,8 +688,15 @@ Shake head_history(Model m, bool yielding, double dt, int steps, const std::stri
     g.solver_max_iterations = 200000;
     g.numberer = "Plain";
     g.system = "BandGeneral";
-    std::vector<femorax::io::ProcessStep> all = {{"g0", "", g}, {"gs", "", femorax::io::UpdateMaterialStageStep{{1}, 1}},
-                                                  {"gt", "", femorax::io::SetTimeStep{0.0}}};  // the pulse starts at t = 0
+    std::vector<femorax::io::ProcessStep> all = {{"g0", "", g}, {"gs", "", femorax::io::UpdateMaterialStageStep{{1}, 1}}};
+    if (settle_seconds > 0.0) {
+      // The sand settles into its plastic state: explicit, no shaking, before the clock is set back to 0.
+      femorax::io::AnalysisStep se = st;
+      se.name = "settle";
+      se.num_steps = static_cast<std::int32_t>(std::lround(settle_seconds / dt));
+      all.push_back({"gse", "", se});
+    }
+    all.push_back({"gt", "", femorax::io::SetTimeStep{0.0}});  // the pulse starts at t = 0
     all.insert(all.end(), kept.begin(), kept.end());
     m.process = all;
   }
@@ -983,6 +991,12 @@ TEST(PileShake, DISABLED_TheTruthReferences) {
   const auto wanted = [&](const std::string& k) { return (" " + kinds + " ").find(" " + k + " ") != std::string::npos; };
   const RingMeshSize A{4, 2, 12, 0.125}, B{6, 3, 18, 0.0625};
   sand = std::getenv("FEMORAX_TRUTH_SAND") != nullptr;  // PressureDependMultiYield sand, gravity first
+  // FEMORAX_TRUTH_EXPLICIT (sand): gravity static and elastic, the switch to plastic, then CentralDifference:
+  // FEMORAX_TRUTH_SETTLE seconds with no shaking (default 1), the clock set to 0, the pulse.
+  if (std::getenv("FEMORAX_TRUTH_EXPLICIT")) {
+    implicit = false;
+    settle_seconds = std::getenv("FEMORAX_TRUTH_SETTLE") ? std::atof(std::getenv("FEMORAX_TRUTH_SETTLE")) : 1.0;
+  }
   for (const bool yielding : {false, true}) {
     if (sand && !yielding) continue;
     const std::string what = sand ? "sand" : yielding ? "yielding" : "elastic";
@@ -1059,6 +1073,7 @@ TEST(PileShake, DISABLED_TheTruthReferences) {
     std::fflush(stdout);
   }
   implicit = sand = false;
+  settle_seconds = 0.0;
   pile_segs = 6;
 }
 

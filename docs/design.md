@@ -3643,6 +3643,15 @@ retries (`sand_probe.log`, `sand_probe_nopile.log`). The staircase sand referenc
 correct sand reference needs the pile placed after gravity (staged construction) or a gap and slip at the pile:
 both new features, for the user to decide.
 
+**The sand truth, explicit (the user's procedure, 2026-11-27):** gravity static and elastic (Newton, 2 iterations),
+the switch to plastic, one second of CentralDifference with no shaking for the sand to settle, the clock set to 0,
+then the pulse, all explicit (`FEMORAX_TRUTH_EXPLICIT`; dt 1e-5 s, the solid pile's stable step 1.25e-5 s;
+`sand_e1.log`, `sand_e3.log`). The coarser solid pile in sand runs through without retries (settling 556 s, shaking
+425 s on 48 threads): head 0.515 mm, largest moment 0.685 kN m. Without the pulse the head moves at most
+0.0002 mm in the 1.2 s after the settling second (0.04 % of the shaken run) and the largest moment is 0.038 kN m
+(5.5 %, a bending left from gravity): one second settles the sand. Not finished when the node ended: the finer solid
+pile (dt 5e-6 s) and the spring (sliders), rigid and mortar ties against it: the next node.
+
 **Known weak spots (from the tests, updated 2026-11-27 with the Newmark references):** heavy yielding near
 the soil's limit load (the slices' limit load is about 14 % high: 5-13 % stiff in the head at the largest
 loads, more in a soft layer); a short pile on bricks a third of its length under shaking (9-12 % low in the

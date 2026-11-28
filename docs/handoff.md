@@ -1704,3 +1704,10 @@ no idea tested yet). No plan for the element is approved yet.
   retries and substeps at every step; without the pile none); needs the pile placed after gravity or a gap and slip,
   for the user to decide. Report: https://claude.ai/artifact/57VxdmGQT1ZcEAbR5K8mc1. Still on the staircase reference:
   groups, walls, distorted and small bricks, the 20 and 30 m piles (each needs its own round-pile truth).
+- 2026-11-27, night 5, last: the sand truth runs explicit (the user's procedure: elastic gravity by Newton, the switch
+  to plastic, one second explicit without shaking, then the pulse explicit). The coarser solid pile in sand: head
+  0.515 mm, moment 0.685 kN m, no retries; one settling second is enough (head 0.0002 mm without the pulse). Next
+  node: `FEMORAX_TRUTH_SAND=1 FEMORAX_TRUTH_EXPLICIT=1 FEMORAX_TRUTH_CASES=sand FEMORAX_PILE_DT=1e-5` with
+  `FEMORAX_TRUTH_KINDS="spring rigid mortar"` (and sB at dt 5e-6, about 8 times sA's 17 minutes), then the report
+  page's sand section. Also proposed to the user, not started: the sliders' vertical stress from the weight of every
+  layer above (today the node's own brick's unit weight times the depth).
