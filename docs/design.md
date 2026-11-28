@@ -3931,7 +3931,8 @@ DOFs are fixed: they keep their fix and their own conditions are dropped (`embed
 (residual 71 of 1e4) on its 6,756 equations. The exact tie's rows square the tie's condition in T^T K T, which an
 iterative solver with a diagonal preconditioner cannot handle at this size: the small-model direct solver (planned
 with the user before, for pushovers) is needed for static stages with OpenSees' interface. Explicit stages are not
-affected (no solve). Not yet compared with OpenSees' run of the same Tcl (head 7.38 mm at penalty 1e12).
+affected (no solve). With the Chebyshev preconditioner of degree 8 the stage did not finish in 13 minutes on 64
+threads either. Not yet compared with OpenSees' run of the same Tcl (head 7.38 mm at penalty 1e12).
 
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)

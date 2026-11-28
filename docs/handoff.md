@@ -1821,4 +1821,7 @@ no idea tested yet). No plan for the element is approved yet.
     tie's condition 7.9e6, squared in T^T K T). Static stages with OpenSees' interface need the small-model direct
     solver (to plan with the user); explicit stages are not affected. Next: that plan; OpenSees' run of the same Tcl
     (7.38 mm) as the comparison once it runs; the report.
+  * The same static stage with FEMORAX_PRECONDITIONER=chebyshev:8 did not finish in 13 minutes on 64 threads (log
+    /work/08189/amnp95/femorax_logs/femora_lateral_pile/ebip/chebyshev.log): a stronger polynomial preconditioner does not
+    rescue it either, so the direct solver is the way. Report updated (section 12).
 
