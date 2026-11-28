@@ -1737,3 +1737,10 @@ no idea tested yet). No plan for the element is approved yet.
   stiffest coarse tie lets the pile move more than the free sand. Next session first: print the sand pile's table
   (floored motions, fine against coarse flexibility); if the coarse sand is softer than the fine, the joint needs to
   stiffen too: a design question for the user before the update is built.
+- 2026-11-28, last: the sand pile's spring table (`report_flexibilities`, FEMORAX_PILE_REPORT): fine / coarse
+  sideways flexibility at the 7 pile nodes 3.9-7.4 in sand, 3.7-7.3 in elastic clay, nothing floored: in the setup the
+  coarse sand is stiffer than the fine, as in clay, so the spring softens the right way. The sand difference must come
+  from the run: the coarse bricks around the pile end up much less confined near the surface (p' 5.3 kPa against 8.2
+  farther out at 0-1 m), since the pile, joined to whole coarse bricks, holds the whole brick up in gravity. Next idea
+  to test: the joint free (or not carrying vertical load) during the elastic gravity stage, set at the switch to
+  plastic; and how the truth should handle gravity (a pile placed after gravity would need staged construction).

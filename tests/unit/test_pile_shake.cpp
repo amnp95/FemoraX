@@ -449,7 +449,7 @@ Model shaking_model(Kind kind, bool yielding) {
       face.elements = m.elements[1].tags;
       m.pile_interfaces.push_back(face);
       if (std::getenv("FEMORAX_PILE_BAND") || std::getenv("FEMORAX_PILE_RINGS") || std::getenv("FEMORAX_PILE_HAT_SHADOWS") ||
-          std::getenv("FEMORAX_PILE_KEEP_SOIL_MASS") || std::getenv("FEMORAX_PILE_SECTION_TIE") || (sand && yielding)) {  // experiments: the setup here, with this band or rings
+          std::getenv("FEMORAX_PILE_KEEP_SOIL_MASS") || std::getenv("FEMORAX_PILE_SECTION_TIE") || std::getenv("FEMORAX_PILE_REPORT") || (sand && yielding)) {  // experiments: the setup here, with this band or rings
         femorax::compile::PileSetupOptions po;
         if (const char* band = std::getenv("FEMORAX_PILE_BAND")) po.band = std::atoi(band);
         if (const char* rings = std::getenv("FEMORAX_PILE_RINGS")) po.rings = std::atoi(rings);
@@ -457,8 +457,14 @@ Model shaking_model(Kind kind, bool yielding) {
         if (std::getenv("FEMORAX_PILE_KEEP_SOIL_MASS")) po.remove_soil_mass = false;
         po.pressure_dependent_elastic = sand && yielding;
         po.sliders = std::getenv("FEMORAX_PILE_NO_SLIDERS") == nullptr;  // an experiment: the elastic spring alone
+        po.report_flexibilities = std::getenv("FEMORAX_PILE_REPORT") != nullptr;  // an experiment: print the setup's notes
         po.section_tie_when_resolved = std::getenv("FEMORAX_PILE_SECTION_TIE") != nullptr;  // an experiment
-        femorax::compile::add_pile_springs(m, po);
+        const auto piles = femorax::compile::add_pile_springs(m, po);
+        if (std::getenv("FEMORAX_PILE_REPORT"))
+          for (const auto& pl : piles) {
+            for (const auto& w : pl.warnings) std::printf("[pile setup] warning: %s\n", w.c_str());
+            for (const auto& nt : pl.notes) std::printf("[pile setup] %s\n", nt.c_str());
+          }
       }
       // An experiment (FEMORAX_PILE_INCLUSION = "hs" or "dilute"): the bricks the pile passes through
       // stiffened as a soil with a rigid fibre of their pile fraction f, by (1 + f) / (1 - f) (Hashin-Shtrikman's

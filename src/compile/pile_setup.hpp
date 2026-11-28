@@ -84,6 +84,8 @@ struct PileSetupOptions {
   // Sliders on the springs of yielding soils (true); false: the elastic spring alone (a test option, to
   // tell the sliders' share of a result from the elastic table's).
   bool sliders = true;
+  // Notes the fine and coarse soils' sideways flexibilities at each pile node (a test option).
+  bool report_flexibilities = false;
   // A pile whose bricks are narrower than its diameter (the mesh resolves the pile, as in Femora's
   // examples) gets its cross-sections tied to the soil nodes inside its circle (each follows the section
   // as an Euler-Bernoulli beam's, within R + a quarter of a brick; the bricks inside the pile left out)

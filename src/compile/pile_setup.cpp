@@ -802,6 +802,16 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
       if (table.floored > 0)
         pile.warnings.push_back(name + ": in " + std::to_string(table.floored) + " of its motions the soil bricks around it are as soft as the fine "
                                 "soil or nearly; their spring is raised to a floor (seen on distorted bricks, where the pile stays within 3 %)");
+      if (options.report_flexibilities) {  // a test option: fine / coarse sideways flexibility (global x) at each node
+        std::string line = name + ": fine / coarse sideways flexibility at each node from the head:";
+        const std::size_t nd6 = 6 * n;
+        for (std::size_t a = 0; a < n; ++a) {
+          const std::size_t i = 6 * a;
+          const double fc = coarse_t[i * nd6 + i];
+          line += " " + (fc > 0.0 ? std::to_string(fine_t[i * nd6 + i] / fc).substr(0, 5) : std::string("-"));
+        }
+        pile.notes.push_back(line);
+      }
       const double D = 2.0 * face.radius;
       // The bricks the pile stands in, across it: the method is for bricks larger than the pile.
       double across = 1e300;
