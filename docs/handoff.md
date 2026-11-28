@@ -1824,4 +1824,7 @@ no idea tested yet). No plan for the element is approved yet.
   * The same static stage with FEMORAX_PRECONDITIONER=chebyshev:8 did not finish in 13 minutes on 64 threads (log
     /work/08189/amnp95/femorax_logs/femora_lateral_pile/ebip/chebyshev.log): a stronger polynomial preconditioner does not
     rescue it either, so the direct solver is the way. Report updated (section 12).
+  * End of node: the last full check (all four presets, the H200 included) passed on the code of bad36f9; 453e59f
+    (compile-step code: the held beam DOFs) was checked on vista-cpu-release only. First thing on the next gh node:
+    scripts/check.sh.
 
