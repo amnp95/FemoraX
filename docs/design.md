@@ -3652,6 +3652,27 @@ then the pulse, all explicit (`FEMORAX_TRUTH_EXPLICIT`; dt 1e-5 s, the solid pil
 (5.5 %, a bending left from gravity): one second settles the sand. Not finished when the node ended: the finer solid
 pile (dt 5e-6 s) and the spring (sliders), rigid and mortar ties against it: the next node.
 
+**The interface from the model's own stresses (plan approved by the user, 2026-11-28).** Today a pile's spring is
+measured once, before the run, from estimated stresses (unit weight times depth, the sideways stress from the
+soil's elasticity). FemoraX runs staged models (elastic gravity, then updateMaterialStage, then the next phases),
+so the interface follows the same workflow:
+1. *Elastic gravity:* the spring measured from the estimate, as today (no rigid tie: switching a constraint in
+   the middle of a run would change the DOF numbering, which is fixed in the compile step).
+2. *At the update to plastic* (the updateMaterialStage step that names the soil around a pile): the soil
+   bricks' stresses are copied to the host (the stress output the recorders use), the elastic table is
+   measured again with each brick's stiffness at its own stress, the sliders' slabs are confined to the actual
+   vertical and sideways stresses at each node's depth (not an estimate with an assumed ratio), and the spring's
+   parameters on the device are replaced, keeping the force it carried at that moment (a reference gap and
+   force in its state), so the pile does not jump.
+3. *The next phases* (plastic gravity or settling, then shaking) with the updated spring.
+It gains the real stress state: layers of different weight, the pile's own effect in gravity, sloping ground,
+loads from structures, and the same starting stresses as the truth models. For soils whose stiffness and
+strength do not depend on the stress (the clay tested so far) it changes nothing. No schema change: the
+existing step triggers it. Steps: (1) the stresses to the host and the table from them; (2) slabs confined to a
+given stress tensor; (3) the spring's parameters replaced on the device with the force kept; (4) tests: the sand
+against the truth (against the baseline with the estimate), a layered sand, a case where the estimate is
+clearly wrong. The baseline (the estimate) is measured first.
+
 **Known weak spots (from the tests, updated 2026-11-27 with the Newmark references):** heavy yielding near
 the soil's limit load (the slices' limit load is about 14 % high: 5-13 % stiff in the head at the largest
 loads, more in a soft layer); a short pile on bricks a third of its length under shaking (9-12 % low in the
