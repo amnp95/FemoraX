@@ -120,45 +120,46 @@ void cd_solve(const Vec& f, const Vec& m, const Vec& mg, const Vec& cm, const CV
 // --- Mass blocks of exact constraints (rigid links, diaphragms; docs/design.md, "Exact
 // constraints u = T q"): the equations coupled by T^T M T are solved per block with the
 // inverse of the block's M (ExplicitDifference) or of c3 M + c2 C (CentralDifference),
-// computed on the host once per stage; the diagonal kernels skip these equations.
-constexpr int kMaxBlock = 12;
-
+// computed on the host once per stage; the diagonal kernels skip these equations. A block of any size (the
+// compile step limits it): one thread per block, its work vectors in R and U (one slot per block equation).
 struct MassBlocks {
   int count = 0;
   IVec start, eq;
   Kokkos::View<std::int64_t*, Space> offset;
   Vec M, inv;
+  Vec R, U;       // [block equations]: each block's right-hand side and solution
   CVec in_block;  // [neq]: 1 for the equations of a block
 };
 
 // The inverse of a symmetric positive definite matrix A (nb x nb, row major) by Cholesky;
 // false when A is not positive definite.
 bool invert_spd(int nb, const double* A, double* inv) {
-  double L[kMaxBlock][kMaxBlock] = {};
+  const auto n = static_cast<std::size_t>(nb);
+  std::vector<double> Lv(n * n, 0.0), y(n), x(n);
+  auto L = [&](int i, int j) -> double& { return Lv[static_cast<std::size_t>(i) * n + static_cast<std::size_t>(j)]; };
   for (int j = 0; j < nb; ++j) {
     double d = A[j * nb + j];
-    for (int k = 0; k < j; ++k) d -= L[j][k] * L[j][k];
+    for (int k = 0; k < j; ++k) d -= L(j, k) * L(j, k);
     if (!(d > 0.0)) return false;
-    L[j][j] = std::sqrt(d);
+    L(j, j) = std::sqrt(d);
     for (int i = j + 1; i < nb; ++i) {
-      double x = A[i * nb + j];
-      for (int k = 0; k < j; ++k) x -= L[i][k] * L[j][k];
-      L[i][j] = x / L[j][j];
+      double v = A[i * nb + j];
+      for (int k = 0; k < j; ++k) v -= L(i, k) * L(j, k);
+      L(i, j) = v / L(j, j);
     }
   }
   for (int col = 0; col < nb; ++col) {  // solve L L^T x = e_col
-    double y[kMaxBlock], x[kMaxBlock];
     for (int i = 0; i < nb; ++i) {
       double r = i == col ? 1.0 : 0.0;
-      for (int k = 0; k < i; ++k) r -= L[i][k] * y[k];
-      y[i] = r / L[i][i];
+      for (int k = 0; k < i; ++k) r -= L(i, k) * y[static_cast<std::size_t>(k)];
+      y[static_cast<std::size_t>(i)] = r / L(i, i);
     }
     for (int i = nb - 1; i >= 0; --i) {
-      double r = y[i];
-      for (int k = i + 1; k < nb; ++k) r -= L[k][i] * x[k];
-      x[i] = r / L[i][i];
+      double r = y[static_cast<std::size_t>(i)];
+      for (int k = i + 1; k < nb; ++k) r -= L(k, i) * x[static_cast<std::size_t>(k)];
+      x[static_cast<std::size_t>(i)] = r / L(i, i);
     }
-    for (int i = 0; i < nb; ++i) inv[i * nb + col] = x[i];
+    for (int i = 0; i < nb; ++i) inv[i * nb + col] = x[static_cast<std::size_t>(i)];
   }
   return true;
 }
@@ -173,6 +174,8 @@ MassBlocks upload_mass_blocks(const compile::Compiled& c) {
   b.offset = upload("block_offset", mb.offset);
   b.M = upload("block_M", mb.M);
   b.inv = Vec("block_inverse", mb.M.size());
+  b.R = Vec("block_R", mb.eq.size());
+  b.U = Vec("block_U", mb.eq.size());
   std::vector<std::int8_t> in(static_cast<std::size_t>(c.dofs.num_equations), 0);
   for (const auto q : mb.eq) in[static_cast<std::size_t>(q)] = 1;
   b.in_block = upload("in_block", in);
@@ -186,12 +189,12 @@ void prepare_mass_blocks(const compile::Compiled& c, MassBlocks& b, double c3, d
   std::vector<double> inv(mb.M.size());
   for (std::size_t k = 0; k < mb.count(); ++k) {
     const int nb = mb.start[k + 1] - mb.start[k];
-    double A[kMaxBlock * kMaxBlock];
+    std::vector<double> A(static_cast<std::size_t>(nb) * static_cast<std::size_t>(nb));
     for (int i = 0; i < nb * nb; ++i) {
       const auto o = static_cast<std::size_t>(mb.offset[k] + i);
       A[i] = c3 == 0.0 ? mb.M[o] : c3 * mb.M[o] + c2 * mb.C[o];
     }
-    if (!invert_spd(nb, A, inv.data() + mb.offset[k])) {
+    if (!invert_spd(nb, A.data(), inv.data() + mb.offset[k])) {
       const auto q = mb.eq[static_cast<std::size_t>(mb.start[k])];
       std::string node = "?";
       for (std::int32_t i = 0; i < c.dofs.num_nodes() && node == "?"; ++i)
@@ -214,20 +217,19 @@ void ed_block(const MassBlocks& b, const Vec& f, const CVec& eq_dof, const Vec& 
   const double halfT = dt * 0.125;
   const auto st = b.start, eq = b.eq;
   const auto off = b.offset;
-  const auto M = b.M, inv = b.inv;
+  const auto M = b.M, inv = b.inv, R = b.R;
   Kokkos::parallel_for(
       "ed_block", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count), KOKKOS_LAMBDA(const Index k) {
         const int s0 = st(k), nb = st(k + 1) - s0;
         const auto o = off(k);
-        double R[kMaxBlock];
         for (int i = 0; i < nb; ++i) {
           double r = -f(eq(s0 + i));
           for (int j = 0; j < nb; ++j) r += ground_load(M(o + i * nb + j), eq_dof(eq(s0 + j)), g_accel, g_dof, npat);
-          R[i] = r;
+          R(s0 + i) = r;
         }
         for (int i = 0; i < nb; ++i) {
           double a_new = 0.0;
-          for (int j = 0; j < nb; ++j) a_new += inv(o + i * nb + j) * R[j];
+          for (int j = 0; j < nb; ++j) a_new += inv(o + i * nb + j) * R(s0 + j);
           const int q = eq(s0 + i);
           v_rec(q) = vh(q) + (3.0 * a_new + a(q)) * halfT;
           a(q) = a_new;
@@ -241,12 +243,11 @@ void cd_block(const MassBlocks& b, const Vec& f, const CVec& eq_dof, const Vec& 
   if (b.count == 0) return;
   const auto st = b.start, eq = b.eq;
   const auto off = b.offset;
-  const auto M = b.M, inv = b.inv;
+  const auto M = b.M, inv = b.inv, R = b.R, U = b.U;
   Kokkos::parallel_for(
       "cd_block", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count), KOKKOS_LAMBDA(const Index k) {
         const int s0 = st(k), nb = st(k + 1) - s0;
         const auto o = off(k);
-        double R[kMaxBlock], U[kMaxBlock];
         for (int i = 0; i < nb; ++i) {
           double r = -f(eq(s0 + i));
           for (int j = 0; j < nb; ++j) {
@@ -255,22 +256,22 @@ void cd_block(const MassBlocks& b, const Vec& f, const CVec& eq_dof, const Vec& 
             const double mij = M(o + i * nb + j);
             r += -mij * ag + ground_load(mij, eq_dof(qj), g_accel, g_dof, npat);
           }
-          R[i] = r;
+          R(s0 + i) = r;
         }
         for (int i = 0; i < nb; ++i) {
           double x = 0.0;
-          for (int j = 0; j < nb; ++j) x += inv(o + i * nb + j) * R[j];
-          U[i] = x;
+          for (int j = 0; j < nb; ++j) x += inv(o + i * nb + j) * R(s0 + j);
+          U(s0 + i) = x;
         }
         for (int i = 0; i < nb; ++i) {
           const int q = eq(s0 + i);
-          double Udot = U[i] * 3.0;
+          double Udot = U(s0 + i) * 3.0;
           Udot += u(q) * -4.0;
           Udot += um(q);
           Udot *= c2;
           const double Udotdot = (Udot - v_rec(q)) / dt;
           um(q) = u(q);
-          u(q) = U[i];
+          u(q) = U(s0 + i);
           v_rec(q) = Udot;
           a(q) = Udotdot;
         }

@@ -3897,6 +3897,31 @@ to about 3 MB per pile.
 Tests: the rows through the kernels (a rigid motion of the soil moves the piles rigidly, no force); explicit and
 implicit runs against a host recurrence with the same T; the step against the element bound; then OpenSees runs
 (at the user's 1e6 and at a high penalty) and the truth.
+Steps 1 and 2 of (c') done (2026-11-28, Vista gh; the user asked to build both and check at the end):
+`compile::add_embedded_beam_interfaces(model, nP = 8, nL = 10)` (`compile/embedded_beam_interface.hpp`: OpenSees'
+points and W for each io::PileInterface, an exact io::WeightedDof for each of the 6 DOFs of every beam node of the
+interface; the interfaces consumed; a report per interface with the tie's condition and a warning when bricks are
+wider than 1.5 pile diameters or a brick touches more than 3 pile nodes); `io::WeightedDof::exact` (the rows'
+explicit mass: the exact block, not the lumping the spring's massless shadows use); the mass blocks without the
+12-equation limit (`kMaxBlock` 3000 in the compile step; the explicit block kernels keep their right-hand sides
+and solutions in work vectors, one slot per block equation, instead of fixed local arrays; the host's Cholesky on
+the heap). Not yet: `run_model` sets up an interface itself (it still refuses one: the schema text is the user's
+decision), a team of threads for large blocks (one thread per block today), the stable step's check against the
+exact block, OpenSees runs and the truth. Tests (`PileRunOpenSeesInterface`, the 0.6 m pile of 6 elements in the
+3 x 3 x 5 grid of 1 m bricks; 480 points, the tie's condition 4.7e4): a static push through `run_model` against a
+dense host solve of (K + W^T Kb W) u = W^T f within 1.7e-7 of the head's displacement (both form W^T Kb W from
+weights near 1e2 with heavy cancellation, in different orders: about cond(B)^2 eps, not rounding); an explicit run
+(CentralDifference, the pile's 2.5 t/m3 as one exact block of 48 soil equations, alphaM 40, 1.2 s) settles at the
+static run's answer within 3.0e-7.
+Against OpenSees' own runs (`tests/reference/embedded_beam_interface/make_push.py`: the same model in OpenSees
+955ceb0, `generateInterfacePoints -gPenalty -nP 8 -nL 10` as Femora writes it, the static push; stored in
+`tests/reference/data/interface/EBIP_push_opensees.txt`): OpenSees' head displacement over FemoraX's exact form is
+1.590 at penalty 1e6 (the user's value), 1.108 at 1e8, 1.0094 at 1e10, 1.0001 at 1e12, 1 + 1.03e-6 at 1e14 and
+1 + 1.03e-8 at 1e16: OpenSees converges onto the exact form as 1 / penalty, so the port is OpenSees' tie in its
+limit, verified in a whole run (the rotation likewise, within 3.9e-8 at 1e16). At the user's 1e6 the tie is far from
+exact (59 % more head displacement on this model). Implicit dynamics (`NewmarkFollowsCentralDifference`: a sudden
+100 kN head force, alphaM 5, 0.1 s; Newmark at 1e-4 s against CentralDifference at 2e-5 s): 4.1e-3 of the peak in
+elastic clay and 3.8e-3 in yielding clay (PressureIndependMultiYield), the schemes' time discretization.
 
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)

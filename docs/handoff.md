@@ -1805,4 +1805,15 @@ no idea tested yet). No plan for the element is approved yet.
     /work/08189/amnp95/femorax_logs/gh_check_end_20261128/check.log). It finished in time: exit 0
     (vista-cpu-debug 402, vista-cpu-release 405, vista-cpu-ubsan 399, vista-cuda-hopper90 400 tests, all passed). The commits since the last complete full check (5744526) are
     compile-step code, tests and docs only (d7b6c09, 23c6657, ca6ea30), each with its CPU-preset check.
+- 2026-11-28, fourth gh-dev node (the user asleep; asked to build steps 1 and 2 and check only at the end):
+  * Steps 1 and 2 of the exact OpenSees interface (design.md, "Steps 1 and 2 of (c') done"): the setup
+    `add_embedded_beam_interfaces` (exact rows W on the interface's beam DOFs), `io::WeightedDof::exact`, mass blocks
+    beyond 12 equations (work vectors in the block kernels). Static push and explicit run through the solver agree
+    with a dense host solve and with each other within 1.7e-7 and 3.0e-7 (the tie's conditioning, not rounding).
+  * Not yet: `run_model` does not set an interface up (still refused until the user decides the schema wording:
+    change 1.12's meaning, or a `formulation` attribute); a team of threads for large blocks; implicit dynamics and
+    the stable step tested; OpenSees runs (at the user's 1e6 and a high penalty) and the truth; Femora's lateral pile.
+  * Against OpenSees' own runs of the same model (make_push.py, stored): OpenSees converges onto FemoraX's exact form
+    as 1 / penalty (1.0001 at 1e12, 1 + 1e-8 at 1e16); at the user's 1e6 its head moves 1.59 times as much. Newmark
+    against CentralDifference with the exact tie: 4e-3 of the peak, elastic and yielding clay.
 

@@ -244,6 +244,9 @@ struct WeightedDof {
     double weight = 0.0;
   };
   std::vector<Term> terms;
+  // Exact rows take the exact T^T M T mass block in explicit stages (the beam DOFs of OpenSees' embedded beam
+  // interface, which carry the pile's mass); the others are lumped (the spring's massless shadows).
+  bool exact = false;
 };
 
 // A pile-soil interface (docs/design.md, "Embedded piles"): the beam elements of its piles (each

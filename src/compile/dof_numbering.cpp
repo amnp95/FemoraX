@@ -428,8 +428,8 @@ DofNumbering number_dofs(const io::Model& model, const std::vector<std::int32_t>
         embedded_in_hex8(host, xe, out.dof_offset[c], coords(en.node), en.rot, lin, what);
       }
     }
-    // Weighted sums given directly (the shadows of the pile-soil interface). Not exact rows for the
-    // explicit mass: their nodes carry none.
+    // Weighted sums given directly: the spring's shadows (massless: lumped rows) and the beam DOFs of OpenSees'
+    // embedded beam interface (exact rows: the pile's mass as an exact block).
     for (const auto& w : model.weighted_dofs) {
       const std::string what = "weighted DOF " + std::to_string(w.dof + 1) + " of node " + std::to_string(w.node);
       const auto has_dof = [&](std::int32_t tag, int dof) {
@@ -440,7 +440,7 @@ DofNumbering number_dofs(const io::Model& model, const std::vector<std::int32_t>
       LinearConstraint c;
       c.dof = out.dof_offset[node_of(w.node, what)] + w.dof;
       c.source = what;
-      c.exact = false;
+      c.exact = w.exact;
       for (const auto& t : w.terms) {
         has_dof(t.node, t.dof);
         c.terms.emplace_back(out.dof_offset[node_of(t.node, what)] + t.dof, t.weight);

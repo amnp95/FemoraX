@@ -1,0 +1,10 @@
+# femorax-reference 1
+# opensees_commit 955ceb0a55f7b5764856ea82fc9a9cc7f07a1eea
+# component EmbeddedBeamInterfaceP (generateInterfacePoints -gPenalty -shape circle -nP 8 -nL 10 -radius 0.3), a static head push of 10 kN (tests/reference/embedded_beam_interface/make_push.py)
+# columns penalty ux_head ry_head
+1e6 9.6407349163e-05 5.7091891530e-05
+1e8 6.7198337110e-05 4.0464014843e-05
+1e10 6.1211045869e-05 3.0330737894e-05
+1e12 6.0648924701e-05 2.9303637883e-05
+1e14 6.0642770703e-05 2.9292396154e-05
+1e16 6.0642709105e-05 2.9292283630e-05

@@ -366,12 +366,16 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
     std::sort(coupled.begin(), coupled.end());
     coupled.erase(std::unique(coupled.begin(), coupled.end()), coupled.end());
     for (const auto q : coupled) members_of[find(q)].push_back(q);
-    constexpr std::size_t kMaxBlock = 12;
+    // A block of n equations costs n^2 doubles (and its inverse as many) and n^2 operations per explicit step, on
+    // one thread: rigid links and diaphragms couple a few equations, a pile of OpenSees' embedded beam interface
+    // the few hundred soil equations it follows.
+    constexpr std::size_t kMaxBlock = 3000;
     auto& mb = c.mass_blocks;
     std::vector<std::int32_t> block_of(static_cast<std::size_t>(neq), -1), pos(static_cast<std::size_t>(neq), -1);
     for (const auto& [root, list] : members_of) {
       if (list.size() > kMaxBlock)
-        throw io::UnsupportedComponent("unsupported component: rigid links or diaphragms couple " +
+        throw io::UnsupportedComponent("unsupported component: exact constraints (rigid links, diaphragms, an embedded "
+                                       "beam interface) couple " +
                                        std::to_string(list.size()) + " equations into one mass block (at most " +
                                        std::to_string(kMaxBlock) + " so far)");
       const auto b = static_cast<std::int32_t>(mb.count());

@@ -19,6 +19,9 @@
 #include <cstdint>
 #include <vector>
 
+#include <string>
+
+#include "io/model.hpp"
 #include "physics/transformations/crd_transf_3d.hpp"
 
 namespace femorax::compile {
@@ -85,6 +88,21 @@ struct EbipRows {
   double condition = 0.0;
 };
 EbipRows embedded_beam_interface_rows(const EmbeddedBeamInterface& ebi);
+
+// The setup of a model's pile interfaces in OpenSees' formulation, exact form (docs/design.md, "The pile
+// interface", step c'): for each io::PileInterface, OpenSees' points on its beam elements (nP x nL per element,
+// Femora's 8 x 10 by default) in its bricks (the interface's, else every stdBrick and SSPbrick of the model, by
+// tag), A, B and W, and an exact io::WeightedDof for each of the 6 DOFs of every beam node of the interface: the
+// beam's motion is the soil's through OpenSees' tie, the pile's mass an exact block with the soil it follows. The
+// interfaces are consumed (cleared). Throws io::UnsupportedComponent for a pile in no brick or a beam element of
+// another type, io::ModelError for an element that does not exist.
+struct EbipSetup {
+  std::string name;
+  int points = 0, beam_nodes = 0, solid_nodes = 0, searches_not_converged = 0;
+  double condition = 0.0;
+  std::vector<std::string> warnings;
+};
+std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model, int nP = 8, int nL = 10);
 
 // OpenSees' invIsoMapping: natural coordinates of point p in a trilinear brick. Returns whether the Newton
 // search converged (residual below 1e-10 within 20 iterations); `inside` whether the coordinates are within

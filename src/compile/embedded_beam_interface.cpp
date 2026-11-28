@@ -6,6 +6,10 @@
 
 #include <Eigen/Dense>
 
+#include <unordered_map>
+
+#include "io/h5.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -422,6 +426,134 @@ EbipRows embedded_beam_interface_rows(const EmbeddedBeamInterface& ebi) {
   const RowMat W = lu.solve(Eigen::MatrixXd(A.transpose()));
   r.W.assign(W.data(), W.data() + W.size());
   return r;
+}
+
+std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model, int nP, int nL) {
+  std::vector<EbipSetup> out;
+  if (model.pile_interfaces.empty()) return out;
+  std::unordered_map<std::int32_t, std::size_t> node_at;
+  for (std::size_t i = 0; i < model.nodes.tags.size(); ++i) node_at[model.nodes.tags[i]] = i;
+  const auto coords = [&](std::int32_t tag) {
+    const auto it = node_at.find(tag);
+    if (it == node_at.end()) throw io::ModelError("embedded beam interface: node " + std::to_string(tag) + " does not exist");
+    return std::array<double, 3>{model.nodes.coords[3 * it->second], model.nodes.coords[3 * it->second + 1],
+                                 model.nodes.coords[3 * it->second + 2]};
+  };
+  std::unordered_map<std::int32_t, std::pair<std::size_t, std::size_t>> element_at;  // tag -> (group, index)
+  for (std::size_t g = 0; g < model.elements.size(); ++g)
+    for (std::size_t e = 0; e < model.elements[g].tags.size(); ++e) element_at[model.elements[g].tags[e]] = {g, e};
+  const auto is_brick = [](io::ElementType t) { return t == io::ElementType::StdBrick || t == io::ElementType::SSPbrick; };
+  const auto brick_of = [&](std::int32_t tag, const std::string& what) {
+    const auto it = element_at.find(tag);
+    if (it == element_at.end()) throw io::ModelError(what + ": element " + std::to_string(tag) + " does not exist");
+    const auto& g = model.elements[it->second.first];
+    if (!is_brick(g.type)) throw io::ModelError(what + ": element " + std::to_string(tag) + " is not a brick");
+    EbipBrick b;
+    b.tag = tag;
+    for (std::size_t a = 0; a < 8; ++a) {
+      b.nodes[a] = g.connectivity[8 * it->second.second + a];
+      b.x[a] = coords(b.nodes[a]);
+    }
+    return b;
+  };
+  for (std::size_t k = 0; k < model.pile_interfaces.size(); ++k) {
+    const auto& pi = model.pile_interfaces[k];
+    const std::string what = "pile interface " + (pi.name.empty() ? std::to_string(k) : pi.name);
+    std::vector<EbipBeam> beams;
+    for (const auto t : pi.elements) {
+      const auto it = element_at.find(t);
+      if (it == element_at.end()) throw io::ModelError(what + ": element " + std::to_string(t) + " does not exist");
+      const auto& g = model.elements[it->second.first];
+      if (!io::is_beam(g.type))
+        throw io::UnsupportedComponent("unsupported component: " + what + ": element " + std::to_string(t) +
+                                       " is not a dispBeamColumn or forceBeamColumn element");
+      EbipBeam b;
+      b.tag = t;
+      b.node_i = g.connectivity[2 * it->second.second];
+      b.node_j = g.connectivity[2 * it->second.second + 1];
+      b.xi = coords(b.node_i);
+      b.xj = coords(b.node_j);
+      for (int d = 0; d < 3; ++d) {
+        b.transf.vecxz[d] = g.beam.vecxz[static_cast<std::size_t>(d)];
+        b.transf.nodeIOffset[d] = g.beam.offset_i[static_cast<std::size_t>(d)];
+        b.transf.nodeJOffset[d] = g.beam.offset_j[static_cast<std::size_t>(d)];
+      }
+      beams.push_back(b);
+    }
+    // The bricks in the command's order (OpenSees: the first that holds a point takes it); every brick by tag
+    // when the interface names none.
+    std::vector<EbipBrick> bricks;
+    if (!pi.bricks.empty()) {
+      for (const auto t : pi.bricks) bricks.push_back(brick_of(t, what));
+    } else {
+      std::vector<std::int32_t> tags;
+      for (const auto& g : model.elements)
+        if (is_brick(g.type)) tags.insert(tags.end(), g.tags.begin(), g.tags.end());
+      std::sort(tags.begin(), tags.end());
+      for (const auto t : tags) bricks.push_back(brick_of(t, what));
+    }
+    EbipOptions opt;
+    opt.radius = pi.radius;
+    opt.nP = nP;
+    opt.nL = nL;
+    const EmbeddedBeamInterface ebi = embedded_beam_interface(beams, bricks, opt);
+    if (ebi.points.empty())
+      throw io::UnsupportedComponent("unsupported component: " + what + ": no point of its piles lies in a brick");
+    const EbipRows rows = embedded_beam_interface_rows(ebi);
+    const int ns = ebi.num_solid_dofs(), nb = ebi.num_beam_dofs();
+    for (int r = 0; r < nb; ++r) {
+      io::WeightedDof w;
+      w.node = ebi.beam_nodes[static_cast<std::size_t>(r / 6)];
+      w.dof = r % 6;
+      w.exact = true;
+      for (int c = 0; c < ns; ++c) {
+        const double v = rows.W[static_cast<std::size_t>(r) * static_cast<std::size_t>(ns) + static_cast<std::size_t>(c)];
+        if (v != 0.0) w.terms.push_back({ebi.solid_nodes[static_cast<std::size_t>(c / 3)], c % 3, v});
+      }
+      model.weighted_dofs.push_back(std::move(w));
+    }
+    EbipSetup rep;
+    rep.name = pi.name;
+    rep.points = static_cast<int>(ebi.points.size());
+    rep.beam_nodes = static_cast<int>(ebi.beam_nodes.size());
+    rep.solid_nodes = static_cast<int>(ebi.solid_nodes.size());
+    rep.searches_not_converged = ebi.points_not_converged;
+    rep.condition = rows.condition;
+    // OpenSees' tie locks a pile in bricks wider than it, and zig-zags with two pile nodes or more in a brick
+    // (docs/design.md, "OpenSees' tie and the reduced tie in the profile study").
+    std::map<int, std::set<std::int32_t>> nodes_in_brick;
+    for (const auto& q : ebi.points) {
+      const auto& b = beams[static_cast<std::size_t>(q.beam)];
+      nodes_in_brick[q.brick].insert(b.node_i);
+      nodes_in_brick[q.brick].insert(b.node_j);
+    }
+    double widest = 0.0;
+    std::size_t most = 0;
+    for (const auto& [bi, nodes] : nodes_in_brick) {
+      const auto& x = bricks[static_cast<std::size_t>(bi)].x;
+      double lo[3] = {x[0][0], x[0][1], x[0][2]}, hi[3] = {x[0][0], x[0][1], x[0][2]};
+      for (const auto& p : x)
+        for (int d = 0; d < 3; ++d) {
+          lo[d] = std::min(lo[d], p[static_cast<std::size_t>(d)]);
+          hi[d] = std::max(hi[d], p[static_cast<std::size_t>(d)]);
+        }
+      widest = std::max(widest, std::cbrt((hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2])));
+      most = std::max(most, nodes.size());
+    }
+    if (widest > 2.0 * pi.radius * 1.5 || most > 3)
+      rep.warnings.push_back(what + ": OpenSees' embedded beam interface is accurate only with bricks about the pile's "
+                             "diameter and at most one pile node inside a brick; here bricks up to " +
+                             std::to_string(widest) + " for a diameter of " + std::to_string(2.0 * pi.radius) +
+                             ", and a brick touches up to " + std::to_string(most) +
+                             " pile nodes (the pile may lock: too stiff, and its shear may zig-zag)");
+    if (ebi.points_not_converged > 0)
+      rep.warnings.push_back(what + ": " + std::to_string(ebi.points_not_converged) +
+                             " point searches did not converge in a brick and were left out of it (OpenSees would keep "
+                             "them there; docs/deviations.md)");
+    out.push_back(std::move(rep));
+  }
+  model.pile_interfaces.clear();
+  return out;
 }
 
 }  // namespace femorax::compile

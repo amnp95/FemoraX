@@ -21,12 +21,16 @@
 #include <vector>
 
 #include "compile/batches.hpp"
+#include "compile/embedded_beam_interface.hpp"
 #include "compile/pile_interface.hpp"
 #include "compile/pile_setup.hpp"
 #include "compile/pile_table.hpp"
 #include "exec/explicit_analysis.hpp"
 #include "exec/runtime.hpp"
 #include "physics/elements/pile_spring_element.hpp"
+#include "reference_data.hpp"
+#include "physics/elements/std_brick.hpp"
+#include "physics/materials/elastic_isotropic.hpp"
 
 namespace {
 
@@ -1040,4 +1044,308 @@ TEST(PileRun, TheSoilMassInThePilesVolumeIsTakenOff) {
   const auto& stage = std::get<femorax::io::UpdateMaterialStageStep>(m.process.back().step);
   EXPECT_EQ(stage.materials.size(), groups);  // the original and every copy
   EXPECT_EQ(m.elements.back().type, femorax::io::ElementType::PileSpring);  // the springs stay last
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// OpenSees' embedded beam interface in its exact form (docs/design.md, "The pile interface", step c'): the
+// interface's beam DOFs as exact rows W over the soil (compile/embedded_beam_interface.hpp), through the solver.
+namespace {
+// The pile model with its interface set up in OpenSees' formulation, a head force H in a Plain pattern and a
+// recorder of the head's six DOFs; one stage: a static push or an explicit run (CentralDifference, alphaM 40).
+Model ebip_model(bool explicit_stage, double H, const std::string& file, double solver_tolerance = -1.0) {
+  Model m = pile_model();
+  m.elements[1].beam.density = 2.5;
+  const auto rep = femorax::compile::add_embedded_beam_interfaces(m);
+  EXPECT_EQ(rep.size(), 1u);
+  if (!rep.empty())
+    std::printf("[ebip run] setup: %d points, %d beam nodes, %d soil nodes, the tie's condition %.1e, %zu warnings\n", rep[0].points,
+                rep[0].beam_nodes, rep[0].solid_nodes, rep[0].condition, rep[0].warnings.size());
+  EXPECT_TRUE(m.pile_interfaces.empty());
+  if (explicit_stage) {
+    femorax::io::RayleighRegion reg;
+    reg.id = "all";
+    reg.alphaM = 40.0;
+    for (const auto& g : m.elements)
+      for (const auto t : g.tags) reg.elements.push_back(t);
+    m.rayleigh.push_back(reg);
+  }
+  m.simple_series.push_back({5, explicit_stage ? false : true, 1.0, {}});
+  femorax::io::PlainPattern pl;
+  pl.tag = 9;
+  pl.series = 5;
+  pl.node = {1000};
+  pl.dof = {1};
+  pl.value = {H};
+  m.plain_patterns.push_back(pl);
+  femorax::io::NodeRecorder nr;
+  nr.file = file;
+  nr.response = femorax::io::NodeResponse::Disp;
+  nr.time = true;
+  nr.precision = 17;
+  nr.nodes = {1000};
+  nr.dofs = {1, 2, 3, 4, 5, 6};
+  m.recorders.push_back({"d", nr, {}});
+  m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
+  m.process.push_back({"1", "", femorax::io::PatternStep{9}});
+  femorax::io::AnalysisStep st;
+  st.name = explicit_stage ? "shake" : "push";
+  st.numberer = "Plain";
+  st.system = "BandGeneral";
+  if (explicit_stage) {
+    st.type = femorax::io::AnalysisType::Transient;
+    st.integrator = femorax::io::Integrator::CentralDifference;
+    st.dt = 2.0e-5;
+    st.num_steps = 60000;
+  } else {
+    st.type = femorax::io::AnalysisType::Static;
+    st.num_steps = 1;
+    st.integrator = femorax::io::Integrator::LoadControl;
+    st.load_increment = 1.0;
+    st.algorithm = femorax::io::Algorithm::Newton;
+    st.test_type = femorax::io::TestType::NormDispIncr;
+    st.test_tol = 1e-14;
+    st.test_max_iter = 10;
+    st.solver_max_iterations = 20000;
+    if (solver_tolerance > 0.0) st.solver_tolerance = solver_tolerance;
+  }
+  m.process.push_back({"2", "", st});
+  return m;
+}
+std::vector<double> last_row_of(const std::string& file) {
+  std::ifstream in(file);
+  std::vector<double> row;
+  for (std::string line; std::getline(in, line);) {
+    std::istringstream ss(line);
+    std::vector<double> r;
+    for (double v; ss >> v;) r.push_back(v);
+    if (!r.empty()) row = r;
+  }
+  return row;
+}
+}  // namespace
+
+// A static push on the pile's head through run_model against the host: the soil's flexibility seen through the
+// exact rows, F = W K_soil^-1 W^T (pile_coarse_flexibility with the rows as its "shadows"), and the pile's own
+// stiffness Kb: q = (I + F Kb)^-1 F f.
+TEST(PileRunOpenSeesInterface, AStaticPushGivesTheHostsAnswer) {
+  const double H = 10.0;
+  const fs::path dir = fs::temp_directory_path() / ("femorax_test_ebip_run_" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  const std::string file = (dir / "static.txt").string();
+  const char* tol = std::getenv("FEMORAX_EBIP_SOLVER_TOL");
+  Model m = ebip_model(false, H, file, tol ? std::atof(tol) : -1.0);
+  const Model plain = pile_model();
+  const std::size_t nn = 7;
+  std::vector<Point3> pile;
+  for (std::size_t a = 0; a < nn; ++a) pile.push_back({1.45, 1.55, 5.0 - 3.0 * static_cast<double>(a) / 6.0});
+  // The soil's stiffness on its free DOFs (the elements' own physics), the rows W (beam DOFs x soil DOFs) from the
+  // model's exact weighted DOFs, and the eliminated system (K + W^T Kb W) u = W^T f, q = W u: dense, 60 equations.
+  std::vector<Eigen::Index> col(3 * plain.nodes.tags.size(), -1);
+  Eigen::Index ns = 0;
+  {
+    std::vector<char> held(plain.nodes.tags.size(), 0);
+    for (const auto t : plain.fix.node) held[static_cast<std::size_t>(t - 1)] = 1;
+    for (std::size_t i = 0; i < plain.nodes.tags.size(); ++i)
+      if (plain.nodes.ndf[i] == 3 && !held[i])
+        for (std::size_t d = 0; d < 3; ++d) col[3 * i + d] = ns++;
+  }
+  Eigen::MatrixXd Ks = Eigen::MatrixXd::Zero(ns, ns);
+  const auto& soil = plain.elements[0];
+  for (std::size_t e = 0; e < soil.tags.size(); ++e) {
+    femorax::StdBrick<femorax::ElasticIsotropic>::Params p{};
+    p.mat.E = Esoil;
+    p.mat.v = nusoil;
+    p.mat.rho = 0.0;
+    double xe[8][3], u[24] = {}, v[24] = {}, fe[24], Ke[24][24];
+    std::size_t nd[8];
+    for (std::size_t a = 0; a < 8; ++a) {
+      nd[a] = static_cast<std::size_t>(soil.connectivity[8 * e + a] - 1);
+      for (std::size_t k = 0; k < 3; ++k) xe[a][k] = plain.nodes.coords[3 * nd[a] + k];
+    }
+    femorax::StdBrick<femorax::ElasticIsotropic>::compute<true>(p, femorax::Rayleigh{}, xe, u, v, {}, {}, fe, Ke);
+    for (int i = 0; i < 24; ++i) {
+      const auto gi = col[3 * nd[i / 3] + static_cast<std::size_t>(i % 3)];
+      if (gi < 0) continue;
+      for (int j = 0; j < 24; ++j) {
+        const auto gj = col[3 * nd[j / 3] + static_cast<std::size_t>(j % 3)];
+        if (gj >= 0) Ks(gi, gj) += Ke[i][j];
+      }
+    }
+  }
+  const auto n = static_cast<Eigen::Index>(6 * nn);
+  Eigen::MatrixXd W = Eigen::MatrixXd::Zero(n, ns);
+  ASSERT_EQ(m.weighted_dofs.size(), 6 * nn);
+  for (const auto& w : m.weighted_dofs) {
+    EXPECT_TRUE(w.exact);
+    for (const auto& t : w.terms) {
+      const auto c = col[3 * static_cast<std::size_t>(t.node - 1) + static_cast<std::size_t>(t.dof)];
+      if (c >= 0) W(6 * (w.node - 1000) + w.dof, c) += t.weight;
+    }
+  }
+  const Eigen::MatrixXd Kb = beam_stiffness(pile);
+  Eigen::VectorXd f = Eigen::VectorXd::Zero(n);
+  f(0) = H;
+  const Eigen::VectorXd us = (Ks + W.transpose() * Kb * W).ldlt().solve(W.transpose() * f);
+  const Eigen::VectorXd host = W * us;
+
+  femorax::exec::RunOptions o;
+  o.verbose = std::getenv("FEMORAX_EBIP_VERBOSE") != nullptr;
+  femorax::exec::run_model(m, o);
+  const auto row = last_row_of(file);
+  ASSERT_EQ(row.size(), 7u);
+  std::printf("[ebip run] static head: run %.6e, host %.6e (%.2e); rotation run %.6e, host %.6e\n", row[1], host(0),
+              std::abs(row[1] - host(0)) / std::abs(host(0)), row[5], host(4));
+  // The run and the host form W^T Kb W from weights of up to about 1e2 with heavy cancellation, in different orders,
+  // so they agree to about cond(B)^2 x eps (OpenSees' tie: cond(B) about 5e4 here; docs/design.md, "The pile
+  // interface"), not to rounding: measured 1.7e-7.
+  EXPECT_NEAR(row[1], host(0), 1e-6 * std::abs(host(0)));
+  EXPECT_NEAR(row[5], host(4), 1e-6 * std::abs(host(4)) + 1e-14);
+
+  // Against OpenSees' own EmbeddedBeamInterfaceP on the same model (tests/reference/embedded_beam_interface/
+  // make_push.py, stored): its penalty converges onto the exact tie as 1 / penalty, so FemoraX's exact form is its
+  // limit; at 1e16 within 1e-8. At the user's 1e6 OpenSees' head moves 1.59 times as much.
+  const auto os = femorax::test::read_reference(femorax::test::reference_data_dir() / "interface" / "EBIP_push_opensees.txt");
+  ASSERT_EQ(os.header.at("opensees_commit"), femorax::test::opensees_pinned_commit);
+  for (const auto& r : os.rows)
+    std::printf("[ebip run] OpenSees at penalty %.0e: head %.10e (%.3e from FemoraX's exact form), rotation %.10e\n", r[0], r[1],
+                (r[1] - row[1]) / row[1], r[2]);
+  const auto& stiffest = os.rows.back();
+  EXPECT_EQ(stiffest[0], 1e16);
+  EXPECT_NEAR(row[1], stiffest[1], 1e-7 * std::abs(stiffest[1]));
+  EXPECT_NEAR(row[5], stiffest[2], 1e-7 * std::abs(stiffest[2]));
+  for (std::size_t i = 1; i < os.rows.size(); ++i)  // each step 100 times stiffer: closer to the exact tie
+    EXPECT_LT(std::abs(os.rows[i][1] - row[1]), std::abs(os.rows[i - 1][1] - row[1]));
+}
+
+// An explicit run with the pile's mass as an exact block over the soil it follows (CentralDifference, strong
+// mass damping, a constant head force) settles at the static run's answer.
+TEST(PileRunOpenSeesInterface, AnExplicitRunSettlesAtTheStaticAnswer) {
+  const double H = 10.0;
+  const fs::path dir = fs::temp_directory_path() / ("femorax_test_ebip_run_" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  const std::string fs_ = (dir / "static.txt").string(), fe_ = (dir / "explicit.txt").string();
+  femorax::exec::RunOptions o;
+  o.verbose = false;
+  femorax::exec::run_model(ebip_model(false, H, fs_), o);
+  const Model me = ebip_model(true, H, fe_);
+  {
+    femorax::compile::CompileOptions co;
+    const auto c = femorax::compile::compile_model(me, co);
+    ASSERT_EQ(c.mass_blocks.count(), 1u);  // the pile's mass with the soil it follows: one block
+    std::printf("[ebip run] the pile's mass block: %d equations\n", c.mass_blocks.start[1] - c.mass_blocks.start[0]);
+  }
+  femorax::exec::run_model(me, o);
+  const auto rs = last_row_of(fs_), re = last_row_of(fe_);
+  ASSERT_EQ(rs.size(), 7u);
+  ASSERT_EQ(re.size(), 7u);
+  std::printf("[ebip run] explicit after %.2f s: head %.6e against the static %.6e (%.2e); rotation %.6e against %.6e\n", re[0], re[1], rs[1],
+              std::abs(re[1] - rs[1]) / std::abs(rs[1]), re[5], rs[5]);
+  EXPECT_NEAR(re[1], rs[1], 1e-6 * std::abs(rs[1]));
+  EXPECT_NEAR(re[5], rs[5], 1e-6 * std::abs(rs[5]) + 1e-14);
+}
+
+// Implicit dynamics with the exact tie: a sudden 100 kN head force, alphaM 5, 0.1 s; Newmark with Newton at 1e-4 s
+// (the tie's T^T K T and T^T M T through the slots) against CentralDifference at 2e-5 s (the pile's mass as an
+// exact block); elastic clay and yielding clay (OpenSees' tie in any soil). The two differ by their time
+// discretization only.
+TEST(PileRunOpenSeesInterface, NewmarkFollowsCentralDifference) {
+  const double G = Esoil / (2.0 * (1.0 + nusoil)), K = Esoil / (3.0 * (1.0 - 2.0 * nusoil));
+  for (const bool yielding : {false, true}) {
+    auto setup = [&](bool explicit_stage, const std::string& file) {
+      Model m = pile_model();
+      m.elements[1].beam.density = 2.5;
+      if (yielding) {
+        femorax::io::PressureIndependMultiYieldData d;
+        d.rho = 2.0;
+        d.refShearModul = G;
+        d.refBulkModul = K;
+        d.cohesi = 30.0;
+        d.peakShearStra = 0.1;
+        d.noYieldSurf = 20;
+        m.materials[0].data = d;
+      }
+      femorax::compile::add_embedded_beam_interfaces(m);
+      femorax::io::RayleighRegion reg;
+      reg.id = "all";
+      reg.alphaM = 5.0;
+      for (const auto& g : m.elements)
+        for (const auto t : g.tags) reg.elements.push_back(t);
+      m.rayleigh.push_back(reg);
+      m.simple_series.push_back({5, false, 1.0, {}});
+      femorax::io::PlainPattern pl;
+      pl.tag = 9;
+      pl.series = 5;
+      pl.node = {1000};
+      pl.dof = {1};
+      pl.value = {100.0};
+      m.plain_patterns.push_back(pl);
+      femorax::io::NodeRecorder nr;
+      nr.file = file;
+      nr.response = femorax::io::NodeResponse::Disp;
+      nr.time = true;
+      nr.precision = 17;
+      nr.nodes = {1000};
+      nr.dofs = {1, 2, 3, 4, 5, 6};
+      m.recorders.push_back({"d", nr, {}});
+      m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
+      if (yielding) m.process.push_back({"s", "", femorax::io::UpdateMaterialStageStep{{1}, 1}});
+      m.process.push_back({"1", "", femorax::io::PatternStep{9}});
+      femorax::io::AnalysisStep st;
+      st.name = "shake";
+      st.type = femorax::io::AnalysisType::Transient;
+      st.numberer = "Plain";
+      st.system = "BandGeneral";
+      if (explicit_stage) {
+        st.integrator = femorax::io::Integrator::CentralDifference;
+        st.dt = 2.0e-5;
+        st.num_steps = 5000;
+      } else {
+        st.integrator = femorax::io::Integrator::Newmark;
+        st.gamma = 0.5;
+        st.beta = 0.25;
+        st.dt = 1.0e-4;
+        st.num_steps = 1000;
+        st.algorithm = femorax::io::Algorithm::Newton;
+        st.test_type = femorax::io::TestType::NormDispIncr;
+        st.test_tol = 1e-12;
+        st.test_max_iter = 40;
+        st.solver_max_iterations = 20000;
+      }
+      m.process.push_back({"2", "", st});
+      return m;
+    };
+    const fs::path dir = fs::temp_directory_path() / ("femorax_test_ebip_run_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    const auto rows_of = [](const std::string& file) {
+      std::ifstream in(file);
+      std::vector<std::vector<double>> rows;
+      for (std::string line; std::getline(in, line);) {
+        std::istringstream ss(line);
+        std::vector<double> r;
+        for (double v; ss >> v;) r.push_back(v);
+        if (!r.empty()) rows.push_back(r);
+      }
+      return rows;
+    };
+    femorax::exec::RunOptions o;
+    o.verbose = false;
+    const std::string fi = (dir / "newmark.txt").string(), fx = (dir / "central.txt").string();
+    femorax::exec::run_model(setup(false, fi), o);
+    femorax::exec::run_model(setup(true, fx), o);
+    const auto ri = rows_of(fi), rx = rows_of(fx);
+    ASSERT_EQ(ri.size(), 1000u);
+    ASSERT_EQ(rx.size(), 5000u);
+    double peak = 0.0, diff = 0.0;
+    for (std::size_t k = 0; k < ri.size(); ++k) {
+      const auto& a = ri[k];
+      const auto& b = rx[5 * k + 4];
+      ASSERT_NEAR(a[0], b[0], 1e-9);
+      peak = std::max(peak, std::abs(a[1]));
+      diff = std::max(diff, std::abs(a[1] - b[1]));
+    }
+    std::printf("[ebip run] %s clay: Newmark against CentralDifference over 0.1 s: %.2e of the peak head displacement %.4f mm\n",
+                yielding ? "yielding" : "elastic", diff / peak, 1e3 * peak);
+    EXPECT_LT(diff / peak, 3e-2);
+  }
 }
