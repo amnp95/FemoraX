@@ -726,3 +726,28 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
 - Test: `UniaxialReference.HardeningIsOpenSeesWithOneTrialPerCommitAndIgnoresDiscardedTrials`
   (data: `tests/reference/data/uniaxial/HardeningSingle_*`, one trial per commit, and `Hardening_*`,
   with discarded trials).
+
+### EmbeddedBeamInterfaceP — a point whose search does not converge is not in the brick (2026-11-28)
+- OpenSees: `SRC/element/UWelements/Tcl_generateInterfacePoints.cpp` (`invIsoMapping` and the point loop of
+  `TclCommand_GenerateInterfacePoints`), `SRC/element/UWelements/EmbeddedBeamInterfaceP.cpp`
+  (`updateShapeFuncs`), commit 955ceb0: the point search sets `inBounds = true` before its Newton iteration
+  and leaves it so when the iteration does not converge in 20 steps; the generator does not look at the
+  return value, so the point is taken as inside the brick it was testing, with natural coordinates outside
+  [-1, 1]. `updateShapeFuncs` then prints "Error in shape function." and returns without computing, and the
+  element uses the shape functions of the previous point for this one (the return value is ignored too).
+- Difference: FemoraX takes a search that does not converge as "not in this brick" and goes on to the next
+  brick of the list; every search that converges is OpenSees' own (the same Newton, the same 1e-10 tolerance
+  and bounds).
+- Why: OpenSees is wrong here: the point is tied to a brick that does not hold it, through the shape
+  functions of another point. It happens when the bricks are not parallelepipeds (a parallelepiped's map is
+  affine, and Newton converges in one step): the generator tries every listed brick in turn, and for a brick
+  far from the point the trilinear map's Newton iteration need not converge.
+- Effect on results: none for bricks that are parallelepipeds and for every point whose searches all
+  converge. Measured with OpenSees' search reproduced in numpy
+  (`/work/08189/amnp95/femorax_logs/ebip_reading_20261128/point_search.py`; a straight pile 3.6 m long in a
+  3 x 3 x 4 grid of 1 m bricks whose interior nodes are moved at random by up to d): d = 2 cm, no point;
+  5 cm, 25 of 400 points in a brick that does not hold them; 8 cm, 140; 15 cm, 220. OpenSees' own run of the
+  15 cm case prints the error for the same 220 points. The size of the effect on a pile's response is not
+  measured.
+- Test: `EmbeddedBeamInterface.TheTangentAndForceAreOpenSees` (the 2 cm case, where OpenSees is right: the
+  tangent within 7.1e-17 of OpenSees'); the deviation itself is visible in `ebip_inv_iso_mapping`'s return value.

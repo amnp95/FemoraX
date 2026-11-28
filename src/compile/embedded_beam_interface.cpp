@@ -1,0 +1,411 @@
+// OpenSees 955ceb0: SRC/element/UWelements/Tcl_generateInterfacePoints.cpp (TclCommand_GenerateInterfacePoints,
+// invIsoMapping) and SRC/element/UWelements/EmbeddedBeamInterfaceP.cpp (updateShapeFuncs, ComputeBphiAndBu,
+// ComputeHf, setDomain). Names kept close to the originals.
+
+#include "compile/embedded_beam_interface.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <string>
+
+namespace femorax::compile {
+
+namespace {
+
+constexpr double kPi = 3.141592653589793;  // the generator's PI and the element's m_Pi
+
+using M3 = std::array<std::array<double, 3>, 3>;
+
+// A x = b for a 3 x 3 matrix, Gaussian elimination with partial pivoting (OpenSees' Matrix::Solve: LAPACK dgesv).
+bool solve3(M3 A, std::array<double, 3> b, std::array<double, 3>& x) {
+  for (int c = 0; c < 3; ++c) {
+    int p = c;
+    for (int r = c + 1; r < 3; ++r)
+      if (std::fabs(A[r][c]) > std::fabs(A[p][c])) p = r;
+    if (A[p][c] == 0.0) return false;
+    std::swap(A[p], A[c]);
+    std::swap(b[p], b[c]);
+    for (int r = c + 1; r < 3; ++r) {
+      const double m = A[r][c] / A[c][c];
+      for (int k = c; k < 3; ++k) A[r][k] -= m * A[c][k];
+      b[r] -= m * b[c];
+    }
+  }
+  for (int r = 2; r >= 0; --r) {
+    double s = b[r];
+    for (int k = r + 1; k < 3; ++k) s -= A[r][k] * x[k];
+    x[r] = s / A[r][r];
+  }
+  return true;
+}
+
+// The beam's shape functions at rho (updateShapeFuncs; the brick's are in setDomain below).
+struct BeamShapes {
+  double Hb1, Hb2, Hb3, Hb4, Nb1, Nb2, dH1, dH2, dH3, dH4;
+};
+
+BeamShapes beam_shapes(double rho, double L) {
+  const double rho2 = rho * rho;
+  const double rho3 = rho * rho2;
+  BeamShapes s{};
+  s.Hb1 = 0.125 * (4.0 - 6.0 * rho + 2.0 * rho3);
+  s.Hb3 = 0.125 * (4.0 + 6.0 * rho - 2.0 * rho3);
+  s.Hb2 = 0.125 * L * (1.0 - rho - rho2 + rho3);
+  s.Hb4 = 0.125 * L * (-1.0 - rho + rho2 + rho3);
+  s.Nb1 = 0.5 * (1 - rho);
+  s.Nb2 = 0.5 * (1 + rho);
+  s.dH1 = 1.5 * (-1.0 + rho2);
+  s.dH3 = 1.5 * (1.0 - rho2);
+  s.dH2 = 0.25 * L * (-1.0 - 2.0 * rho + 3.0 * rho2);
+  s.dH4 = 0.25 * L * (-1.0 + 2.0 * rho + 3.0 * rho2);
+  return s;
+}
+
+// mQa / mQb / mQc: columns are the local axes (mQa(i, 0) = initXAxis(i), ...).
+using Q3 = M3;
+using M3x12 = std::array<std::array<double, 12>, 3>;
+
+M3 mul(const M3& a, const M3& b) {
+  M3 c{};
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j)
+      for (int k = 0; k < 3; ++k) c[i][j] += a[i][k] * b[k][j];
+  return c;
+}
+
+M3 transpose(const M3& a) {
+  M3 t{};
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) t[j][i] = a[i][j];
+  return t;
+}
+
+// ComputeBphiAndBu: the section rotation (Bphi) and the centreline displacement (Bu) from the beam element's 12
+// DOFs. Qa = Qb = Qc (zero initial twist, as setDomain sets).
+void compute_bphi_and_bu(const BeamShapes& s, const Q3& mQa, double L, M3x12& Bphi, M3x12& Bu) {
+  const Q3& mQb = mQa;
+  const Q3& mQc = mQa;
+  Bphi = {};
+  Bu = {};
+  M3 dummy1{}, dummy2{}, dummy3{};
+
+  // dummy1 = N1 Qc (E1 dyadic E1) + dH2 Qc P1; dummy3 = dummy1 Qa^T
+  for (int r = 0; r < 3; ++r) {
+    dummy1[r][0] = s.Nb1 * mQc[r][0];
+    dummy1[r][1] = s.dH2 * mQc[r][1] / L;
+    dummy1[r][2] = s.dH2 * mQc[r][2] / L;
+  }
+  dummy2 = transpose(mQa);
+  dummy3 = mul(dummy1, dummy2);
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) Bphi[i][3 + j] = dummy3[i][j];
+  // dummy1 += H1 Qc P1 (in place of dH2)
+  for (int r = 0; r < 3; ++r) {
+    dummy1[r][1] = s.Hb1 * mQc[r][1];
+    dummy1[r][2] = s.Hb1 * mQc[r][2];
+  }
+  dummy3 = mul(dummy1, dummy2);
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) Bu[i][j] = dummy3[i][j];
+
+  // dummy1 = Qc E^R P1
+  dummy1 = {};
+  for (int r = 0; r < 3; ++r) {
+    dummy1[r][1] = mQc[r][2];
+    dummy1[r][2] = -mQc[r][1];
+  }
+  dummy3 = mul(dummy1, dummy2);
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      Bphi[i][j] = s.dH1 / L * dummy3[i][j];
+      Bu[i][3 + j] = -s.Hb2 * dummy3[i][j];
+    }
+  dummy2 = transpose(mQb);
+  dummy3 = mul(dummy1, dummy2);
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      Bphi[i][6 + j] = s.dH3 / L * dummy3[i][j];
+      Bu[i][9 + j] = -s.Hb4 * dummy3[i][j];
+    }
+
+  // dummy1 = N2 Qc (E1 dyadic E1) + dH4 Qc P1
+  dummy1 = {};
+  for (int r = 0; r < 3; ++r) {
+    dummy1[r][0] = s.Nb2 * mQc[r][0];
+    dummy1[r][1] = s.dH4 * mQc[r][1] / L;
+    dummy1[r][2] = s.dH4 * mQc[r][2] / L;
+  }
+  dummy3 = mul(dummy1, dummy2);
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) Bphi[i][9 + j] = dummy3[i][j];
+  for (int r = 0; r < 3; ++r) {
+    dummy1[r][1] = s.Hb3 * mQc[r][1];
+    dummy1[r][2] = s.Hb3 * mQc[r][2];
+  }
+  dummy3 = mul(dummy1, dummy2);
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) Bu[i][6 + j] = dummy3[i][j];
+}
+
+// ComputeHf: the surface traction of the 12 multipliers (nodal forces and moments) at angle theta.
+void compute_hf(const BeamShapes& s, const Q3& mQa, double radius, double theta, M3x12& Hf) {
+  const Q3& mQb = mQa;
+  const Q3& mQc = mQa;
+  M3x12 H{};
+  const double oneOver2PiR = 0.5 / kPi / radius;
+  const double oneOver2PiR2 = oneOver2PiR / radius;
+  for (int ii = 0; ii < 3; ++ii) {
+    for (int jj = 0; jj < 3; ++jj) {
+      H[ii][jj] = oneOver2PiR * s.Nb1 * mQa[jj][ii];
+      H[ii][jj + 6] = oneOver2PiR * s.Nb2 * mQb[jj][ii];
+    }
+    H[0][ii + 3] = 2.0 * oneOver2PiR2 * s.Nb1 * (mQa[ii][1] * std::sin(theta) - mQa[ii][2] * std::cos(theta));
+    H[1][ii + 3] = -oneOver2PiR2 * mQa[ii][0] * s.Nb1 * std::sin(theta);
+    H[2][ii + 3] = oneOver2PiR2 * mQa[ii][0] * s.Nb1 * std::cos(theta);
+    H[0][ii + 9] = 2.0 * oneOver2PiR2 * s.Nb2 * (mQb[ii][1] * std::sin(theta) - mQb[ii][2] * std::cos(theta));
+    H[1][ii + 9] = -oneOver2PiR2 * mQb[ii][0] * s.Nb2 * std::sin(theta);
+    H[2][ii + 9] = oneOver2PiR2 * mQb[ii][0] * s.Nb2 * std::cos(theta);
+  }
+  // Hf = mQc * Hf
+  Hf = {};
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 12; ++j)
+      for (int k = 0; k < 3; ++k) Hf[i][j] += mQc[i][k] * H[k][j];
+}
+
+M3 skew(const std::array<double, 3>& th) {
+  return {{{0.0, -th[2], th[1]}, {th[2], 0.0, -th[0]}, {-th[1], th[0], 0.0}}};
+}
+
+CrdTransf3dGeometry beam_geometry(const EbipBeam& b) {
+  CrdTransf3dGeometry g;
+  if (crd_transf_3d_geometry(b.transf, b.xi.data(), b.xj.data(), g) != 0)
+    throw std::invalid_argument("embedded beam interface: the transformation of beam element " +
+                                std::to_string(b.tag) + " cannot be formed");
+  return g;
+}
+
+}  // namespace
+
+bool ebip_inv_iso_mapping(const std::array<std::array<double, 3>, 8>& X, const std::array<double, 3>& P,
+                          double& xi, double& eta, double& zeta, bool& inside) {
+  // The trilinear map's coefficients (x1 .. x8 are OpenSees' 1-based nodes).
+  auto coeffs = [&](int d, double& a, double& a_xi, double& a_eta, double& a_zeta, double& a_xe, double& a_xz,
+                    double& a_ez, double& a_xez) {
+    const double x1 = X[0][d], x2 = X[1][d], x3 = X[2][d], x4 = X[3][d];
+    const double x5 = X[4][d], x6 = X[5][d], x7 = X[6][d], x8 = X[7][d];
+    a = x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 - 8 * P[d];
+    a_xi = -x1 + x2 + x3 - x4 - x5 + x6 + x7 - x8;
+    a_eta = -x1 - x2 + x3 + x4 - x5 - x6 + x7 + x8;
+    a_zeta = -x1 - x2 - x3 - x4 + x5 + x6 + x7 + x8;
+    a_xe = x1 - x2 + x3 - x4 + x5 - x6 + x7 - x8;
+    a_xz = x1 - x2 - x3 + x4 - x5 + x6 + x7 - x8;
+    a_ez = x1 + x2 - x3 - x4 - x5 - x6 + x7 + x8;
+    a_xez = -x1 + x2 - x3 + x4 + x5 - x6 + x7 - x8;
+  };
+  double c[3][8];
+  for (int d = 0; d < 3; ++d) coeffs(d, c[d][0], c[d][1], c[d][2], c[d][3], c[d][4], c[d][5], c[d][6], c[d][7]);
+
+  M3 R{};
+  for (int d = 0; d < 3; ++d) {
+    R[d][0] = c[d][1];
+    R[d][1] = c[d][2];
+    R[d][2] = c[d][3];
+  }
+  std::array<double, 3> A{};
+  inside = true;
+  if (!solve3(R, {-c[0][0], -c[1][0], -c[2][0]}, A)) return false;
+  xi = A[0];
+  eta = A[1];
+  zeta = A[2];
+  for (int ii = 1; ii <= 20; ++ii) {
+    std::array<double, 3> res{};
+    for (int d = 0; d < 3; ++d)
+      res[d] = c[d][0] + c[d][1] * xi + c[d][2] * eta + c[d][3] * zeta + c[d][4] * xi * eta + c[d][5] * xi * zeta +
+               c[d][6] * eta * zeta + c[d][7] * xi * eta * zeta;
+    if (std::sqrt(res[0] * res[0] + res[1] * res[1] + res[2] * res[2]) < 1.0e-10) {
+      if ((xi < -1) || (xi > 1) || (eta < -1) || (eta > 1) || (zeta < -1) || (zeta > 1)) inside = false;
+      return true;
+    }
+    for (int d = 0; d < 3; ++d) {
+      R[d][0] = c[d][1] + c[d][4] * eta + c[d][5] * zeta + c[d][7] * eta * zeta;
+      R[d][1] = c[d][2] + c[d][4] * xi + c[d][6] * zeta + c[d][7] * xi * zeta;
+      R[d][2] = c[d][3] + c[d][5] * xi + c[d][6] * eta + c[d][7] * xi * eta;
+    }
+    if (!solve3(R, res, A)) return false;
+    xi -= A[0];
+    eta -= A[1];
+    zeta -= A[2];
+  }
+  return false;  // not converged in 20 steps (OpenSees: inBounds stays true)
+}
+
+EmbeddedBeamInterface embedded_beam_interface(const std::vector<EbipBeam>& beams,
+                                              const std::vector<EbipBrick>& bricks, const EbipOptions& opt) {
+  if (!(opt.radius > 0.0)) throw std::invalid_argument("embedded beam interface: the radius must be positive");
+  if (opt.nP < 1 || opt.nL < 1) throw std::invalid_argument("embedded beam interface: nP and nL must be at least 1");
+  EmbeddedBeamInterface ebi;
+  ebi.radius = opt.radius;
+  const int nP = opt.nP, nL = opt.nL;
+
+  // TclCommand_GenerateInterfacePoints: for each beam, nL x nP points; each to the first brick that holds it.
+  for (std::size_t bc = 0; bc < beams.size(); ++bc) {
+    const EbipBeam& b = beams[bc];
+    const CrdTransf3dGeometry g = beam_geometry(b);
+    const double* loc_x = g.R[0];
+    const double* loc_y = g.R[1];
+    const double* loc_z = g.R[2];
+    const double L1x = b.xi[0], L1y = b.xi[1], L1z = b.xi[2];
+    const double L = std::sqrt(std::pow(b.xj[0] - L1x, 2.0) + std::pow(b.xj[1] - L1y, 2.0) + std::pow(b.xj[2] - L1z, 2.0));
+    const double area = 2.0 * kPi * opt.radius * L / nP / nL;
+    for (int jj = 0; jj < nP * nL; ++jj) {
+      const int ii = jj / nP, kk = jj % nP;
+      const double t = (0.5 + static_cast<double>(kk)) / nP * 2.0 * kPi;
+      const double cX = (1.0 + 2.0 * ii) / (2.0 * nL) * L;
+      const double cY = opt.radius * std::cos(t);
+      const double cZ = opt.radius * std::sin(t);
+      const std::array<double, 3> p = {cX * loc_x[0] + cY * loc_y[0] + cZ * loc_z[0] + L1x,
+                                       cX * loc_x[1] + cY * loc_y[1] + cZ * loc_z[1] + L1y,
+                                       cX * loc_x[2] + cY * loc_y[2] + cZ * loc_z[2] + L1z};
+      for (std::size_t s = 0; s < bricks.size(); ++s) {
+        double xi = 0, eta = 0, zeta = 0;
+        bool inside = false;
+        const bool converged = ebip_inv_iso_mapping(bricks[s].x, p, xi, eta, zeta, inside);
+        if (!converged) {
+          ++ebi.points_not_converged;  // OpenSees would keep this point here (the deviation)
+          continue;
+        }
+        if (!inside) continue;
+        EbipPoint q;
+        q.beam = static_cast<int>(bc);
+        q.brick = static_cast<int>(s);
+        q.xi = xi;
+        q.eta = eta;
+        q.zeta = zeta;
+        q.rho = 2.0 * (1.0 + 2.0 * ii) / (2.0 * nL) - 1.0;
+        q.theta = t;
+        q.area = area;
+        q.length = L;
+        ebi.points.push_back(q);
+        break;
+      }
+    }
+  }
+  if (ebi.points.empty()) return ebi;
+
+  // The element's nodes (std::set order) and its maps.
+  std::set<std::int32_t> uniqueSolid, uniqueBeam;
+  for (const auto& q : ebi.points) {
+    for (const auto n : bricks[static_cast<std::size_t>(q.brick)].nodes) uniqueSolid.insert(n);
+    uniqueBeam.insert(beams[static_cast<std::size_t>(q.beam)].node_i);
+    uniqueBeam.insert(beams[static_cast<std::size_t>(q.beam)].node_j);
+  }
+  ebi.solid_nodes.assign(uniqueSolid.begin(), uniqueSolid.end());
+  ebi.beam_nodes.assign(uniqueBeam.begin(), uniqueBeam.end());
+  std::map<std::int32_t, int> m_solidNodeMap, m_beamNodeMap;
+  for (std::size_t i = 0; i < ebi.solid_nodes.size(); ++i) m_solidNodeMap[ebi.solid_nodes[i]] = static_cast<int>(i);
+  for (std::size_t i = 0; i < ebi.beam_nodes.size(); ++i) m_beamNodeMap[ebi.beam_nodes[i]] = static_cast<int>(i);
+
+  // setDomain: mQa from the first point's beam element, for every point.
+  const CrdTransf3dGeometry g0 = beam_geometry(beams[static_cast<std::size_t>(ebi.points[0].beam)]);
+  Q3 mQa{};
+  for (int i = 0; i < 3; ++i)
+    for (int k = 0; k < 3; ++k) {
+      mQa[i][k] = g0.R[k][i];
+      ebi.R[k][i] = g0.R[k][i];
+    }
+  std::array<double, 3> c2{}, c3{};
+  for (int jj = 0; jj < 3; ++jj) {
+    c2[jj] = mQa[jj][1];
+    c3[jj] = mQa[jj][2];
+  }
+  const M3 S2 = skew(c2), S3 = skew(c3);
+
+  const int ns = ebi.num_solid_dofs(), nb = ebi.num_beam_dofs();
+  ebi.A.assign(static_cast<std::size_t>(ns) * nb, 0.0);
+  ebi.B.assign(static_cast<std::size_t>(nb) * nb, 0.0);
+  auto A = [&](int r, int c) -> double& { return ebi.A[static_cast<std::size_t>(r) * nb + c]; };
+  auto B = [&](int r, int c) -> double& { return ebi.B[static_cast<std::size_t>(r) * nb + c]; };
+
+  for (const auto& q : ebi.points) {
+    // updateShapeFuncs
+    const double xi = q.xi, eta = q.eta, zeta = q.zeta;
+    double m_Ns[8];
+    m_Ns[0] = 0.125 * (1 - xi) * (1 - eta) * (1 - zeta);
+    m_Ns[1] = 0.125 * (1 + xi) * (1 - eta) * (1 - zeta);
+    m_Ns[2] = 0.125 * (1 + xi) * (1 + eta) * (1 - zeta);
+    m_Ns[3] = 0.125 * (1 - xi) * (1 + eta) * (1 - zeta);
+    m_Ns[4] = 0.125 * (1 - xi) * (1 - eta) * (1 + zeta);
+    m_Ns[5] = 0.125 * (1 + xi) * (1 - eta) * (1 + zeta);
+    m_Ns[6] = 0.125 * (1 + xi) * (1 + eta) * (1 + zeta);
+    m_Ns[7] = 0.125 * (1 - xi) * (1 + eta) * (1 + zeta);
+    const BeamShapes s = beam_shapes(q.rho, q.length);
+    M3x12 mHf, mBphi, mBu;
+    compute_hf(s, mQa, ebi.radius, q.theta, mHf);
+    compute_bphi_and_bu(s, mQa, q.length, mBphi, mBu);
+
+    // Hb = Bu - R (cos(theta) skew(c2) + sin(theta) skew(c3)) Bphi
+    M3 Sk{};
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j)
+        Sk[i][j] = ebi.radius * (std::cos(q.theta) * S2[i][j] + std::sin(q.theta) * S3[i][j]);
+    M3x12 Hb{};
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 12; ++j) {
+        double v = 0.0;
+        for (int k = 0; k < 3; ++k) v += Sk[i][k] * mBphi[k][j];
+        Hb[i][j] = mBu[i][j] - v;
+      }
+
+    const EbipBeam& beam = beams[static_cast<std::size_t>(q.beam)];
+    const int beamNodeInA1 = m_beamNodeMap[beam.node_i];
+    const int beamNodeInA2 = m_beamNodeMap[beam.node_j];
+    const EbipBrick& brick = bricks[static_cast<std::size_t>(q.brick)];
+    for (int jj = 0; jj < 8; ++jj) {
+      const int solidNodeInA = m_solidNodeMap[brick.nodes[static_cast<std::size_t>(jj)]];
+      const double curNs = m_Ns[jj];
+      for (int kk = 0; kk < 6; ++kk)
+        for (int r = 0; r < 3; ++r) {
+          A(3 * solidNodeInA + r, 6 * beamNodeInA1 + kk) += curNs * mHf[r][kk] * q.area;
+          A(3 * solidNodeInA + r, 6 * beamNodeInA2 + kk) += curNs * mHf[r][kk + 6] * q.area;
+        }
+    }
+    // temp = Hb^T Hf area
+    double temp[12][12];
+    for (int i = 0; i < 12; ++i)
+      for (int j = 0; j < 12; ++j) {
+        double v = 0.0;
+        for (int k = 0; k < 3; ++k) v += Hb[k][i] * mHf[k][j];
+        temp[i][j] = v * q.area;
+      }
+    for (int jj = 0; jj < 6; ++jj)
+      for (int kk = 0; kk < 6; ++kk) {
+        B(6 * beamNodeInA1 + jj, 6 * beamNodeInA1 + kk) += temp[jj][kk];
+        B(6 * beamNodeInA1 + jj, 6 * beamNodeInA2 + kk) += temp[jj][kk + 6];
+        B(6 * beamNodeInA2 + jj, 6 * beamNodeInA1 + kk) += temp[jj + 6][kk];
+        B(6 * beamNodeInA2 + jj, 6 * beamNodeInA2 + kk) += temp[jj + 6][kk + 6];
+      }
+  }
+  return ebi;
+}
+
+std::vector<double> embedded_beam_interface_stiffness(const EmbeddedBeamInterface& ebi, double penalty) {
+  const int ns = ebi.num_solid_dofs(), nb = ebi.num_beam_dofs(), n = ns + nb;
+  std::vector<double> K(static_cast<std::size_t>(n) * n, 0.0);
+  auto A = [&](int r, int c) { return ebi.A[static_cast<std::size_t>(r) * nb + c]; };
+  auto B = [&](int r, int c) { return ebi.B[static_cast<std::size_t>(r) * nb + c]; };
+  // [A; -B] [A; -B]^T
+  auto row = [&](int i, int k) { return i < ns ? A(i, k) : -B(i - ns, k); };
+  for (int i = 0; i < n; ++i)
+    for (int j = 0; j < n; ++j) {
+      double v = 0.0;
+      for (int k = 0; k < nb; ++k) v += row(i, k) * row(j, k);
+      K[static_cast<std::size_t>(i) * n + j] = penalty * v;
+    }
+  return K;
+}
+
+}  // namespace femorax::compile

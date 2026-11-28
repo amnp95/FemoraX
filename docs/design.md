@@ -3709,6 +3709,120 @@ soft at a buried head); pressure-dependent and degrading soils, friction, gaps: 
 shaking, in groups, near walls, on distorted bricks and on bricks smaller than the pile the spring's
 moments are within 0.9-1.07 of the fine model's where the rigid tie is 1.2-3.7 times too high.
 
+**The spring hidden (2026-11-28, agreed with the user).** In sand the spring is far off the truth (head 1.26,
+moment 3.07), so it is not the first version of the interface. `/interfaces/piles` now means OpenSees'
+EmbeddedBeamInterfaceP (below), which is not ported yet: `check_supported` and `run_model` refuse an interface
+as unsupported. The spring runs only as a developer option (`io::Capabilities::pile_spring`,
+`exec::RunOptions::pile_spring`; the app sets both from `FEMORAX_PILE_SPRING=1`). Nothing is deleted, and the pile
+tests turn the option on, so the spring's tests stay in the regular check.
+
+## The pile interface: OpenSees' EmbeddedBeamInterfaceP (agreed with the user, 2026-11-28)
+
+The first version of the pile-soil interface. It is what Femora writes for OpenSees
+(`generateInterfacePoints ... -gPenalty -shape circle -nP 8 -nL 10 -penaltyParam 1e12`), and it runs in every
+soil. The user is not sure OpenSees' implementation is right, so it is checked on its own, against OpenSees and
+against the truth before it counts as done. The plan for the port comes after this reading, for approval.
+
+**What OpenSees does, read in the source (955ceb0: `SRC/element/UWelements/EmbeddedBeamInterfaceP.cpp`,
+`Tcl_generateInterfacePoints.cpp`).**
+- *Points.* For each beam element of length L the generator places nL x nP points on the pile's surface: nL at the
+  midpoints of equal lengths along the element (rho = (2i + 1) / nL - 1) and nP at the midpoints of equal angles
+  around it (theta = (j + 1/2) 2 pi / nP), from the element's local axes (the transformation named in the command).
+  Each point has the area 2 pi R L / (nL nP): a midpoint rule over the cylinder. Each point goes to the first brick
+  of the list that contains it (natural coordinates by Newton from the deformed coordinates, residual 1e-10
+  absolute, inside if every coordinate is within [-1, 1]). A point in no brick is dropped (the free length above
+  the ground). All points of one command form one element, for every pile in the command.
+- *The pile's surface motion.* At a point, u_b = u_c(x) + phi(x) x r(theta), with r = R (cos theta e2 + sin theta
+  e3) and the section rigid; u_c and phi from the beam element's two nodes: cubic Hermite for the lateral
+  displacement and the bending rotations (phi_y, phi_z the slopes of the cubic), linear for the axial
+  displacement and the twist (`ComputeBphiAndBu`, matrix Hb, 3 x 12). The soil's motion is u_s = sum N_k u_k, the
+  brick's trilinear shape functions.
+- *The multipliers.* lambda: 6 values per beam node (the nodes of the elements with points), a nodal force and
+  moment in global axes. Their traction on the surface (`ComputeHf`, matrix Hf, 3 x 12): each node's force spread
+  evenly around the circumference, f / (2 pi R), times the linear hat N_a along the element; each bending moment as
+  an axial traction linear across the section, m (sin theta, -cos theta) . (m_y, m_z) / (pi R^2); the twist as an
+  even tangential traction, T / (2 pi R^2). So a node's lambda is the traction that is statically equivalent to a
+  nodal force and moment, interpolated linearly along the element.
+- *The tie.* G = sum over points of Hf^T (u_s - u_b) area = A^T u_soil - B^T u_beam, with A = sum N_k Hf area
+  (soil DOFs x lambda) and B = sum Hb^T Hf area (beam DOFs x lambda). For each beam node and each of its 6 values,
+  G is the work of that value's traction on the gap. So the tie asks, node by node, that the hat-weighted
+  circumferential mean of the gap be zero (3 forces), that the gap's axial first moment across the section be zero
+  (2 bending moments: the soil's section tilt equals the beam's rotation) and that the mean tangential gap be zero
+  (twist). It is a mortar tie: 6 conditions per beam node, as many as the beam's own DOFs.
+- *The penalty.* lambda = eps G, eps = 1e12 by default; forces f_soil = A lambda, f_beam = -B lambda; stiffness
+  eps [A A^T, -A B^T; -B A^T, B B^T]: constant, symmetric, linear. `getInitialStiff` is the same matrix. No mass,
+  no damping, no state. EmbeddedBeamInterfaceL (`-gLagrange`) enforces G = 0 with the multipliers as unknowns.
+
+**First judgement, from the reading (to be confirmed by tests, not yet run):**
+- Consistent: a rigid motion of soil and pile together gives G = 0 (the trilinear and the Hermite fields reproduce
+  it), and the forces balance in force and moment (the hat functions sum to one and Hb reproduces rigid motion).
+- In the exact limit the pile has no freedom of its own: the conditions equal the beam's DOFs, so the beam's motion
+  is the projection of the soil's (B^T u_beam = A^T u_soil). Its rotations come from the soil's section tilt, which
+  in coarse bricks includes the soil's shear strain, and its translations from the soil's mean: the zig-zag and the
+  low moments seen in the profile study ("The connections along the pile") with two pile nodes or more in a brick.
+  A property of the formulation, not a coding error.
+- **The tie is nearly singular, worse as the pile is refined** (checked numerically by an independent numpy
+  re-implementation of the matrices as read, `/work/08189/amnp95/femorax_logs/ebip_reading_20261128/ebip_check.py`:
+  a 6 m vertical pile, R 0.3 m, nP 8, nL 10; a rigid motion gives G = 0 to 1.6e-16 and the forces balance to
+  2.2e-15, as the reading says). B's condition number is 9e1, 1.4e4, 5.5e4, 2.7e5 and 1.4e6 for elements of 2, 1,
+  0.5, 0.25 and 0.125 m. The near-null motions are the bending rotations with the translations held: in each
+  element the section tilt of a constant nodal rotation is (3 rho^2 - 1) / 2 (the Legendre P2), which every linear
+  hat integrates to zero, and its lateral bubble's force work cancels between the two elements of an interior
+  node. So the two tilt conditions per node nearly repeat what the force conditions already say (the mortar's
+  inf-sup condition fails). With the penalty the beam's own bending stiffness fixes those motions, but the
+  multipliers there (the interaction forces) are badly determined: the likely source of the zig-zag shear of the
+  profile study. In an exact form that slaves every beam DOF the inverse of B multiplies the soil's motion by up to
+  1e2 along the whole pile (12 elements), without decay. Without the two tilt conditions (the three force
+  conditions and the twist per node, `reduced_check.py` beside it) the condition number is 4.0 for 6 to 48
+  elements: the tilts alone make the tie ill-posed. In exact form (the beam's translations and twist slaved, 4 per
+  node; the bending rotations left to the beam's stiffness) the square block's condition is 3.9-4.0 and its inverse
+  falls about 4 times per node along the pile (`reduced_slave_check.py`), so the rows could be cut to a few nodes.
+  How close such a reduced tie comes to the truth is not known (not run).
+- eps = 1e12 makes the tie exact in practice (by a rough estimate, eps A A^T is some 1e7 times a soil brick's
+  stiffness in the test models; to be measured), at the price of a stiff system (the explicit step) and of units that differ between the force and the
+  moment conditions (eps multiplies displacement x length in the first, displacement in the second).
+- Coding points: (i) the element takes the local axes of the first point's beam element for every point: right
+  for straight piles with one transformation, wrong for inclined piles in one command with vertical ones, or for
+  curved ones; (ii) the soil's displacement when the element is made is subtracted, the beam's is not (commented
+  out): an initial force if the beam has moved before (not with Femora's whole-system gravity, where both start at
+  zero); (iii) a point whose Newton search does not converge in 20 iterations is kept as inside with whatever
+  coordinates it reached; then `updateShapeFuncs` refuses them and the shape functions of the previous point are
+  used silently (rare: Newton converges for points near a brick); (iv) the midpoint rule integrates the products
+  of the cubic, the linear and the trilinear functions approximately (to second order in 1 / nL).
+
+**Consequences for the port, to settle in the plan:**
+- *Exact form.* Slaving the beam's DOFs of the nodes with multipliers, u_E = B_EE^-T (A^T u_soil - B_FE^T u_F)
+  (F: beam DOFs without multipliers, such as a free length), makes each such beam DOF a weighted sum of every soil
+  DOF along the pile (B_EE^-T is dense along the pile), and B_EE is nearly singular (above): as OpenSees states it,
+  the exact form is ill-posed. An exact form would need fewer conditions (for example without the two tilt
+  conditions, leaving the bending rotations to the beam's stiffness), a deliberate difference to decide with the
+  user. The rows are long (an
+  estimate: a pile of 40 nodes in 30 bricks, about 240 rows of about 600 weights).
+- *Explicit masses.* The slaved beam rows have weights of both signs, so the dominant lumping of explicit stages
+  ("Exact constraints") would give the pile several times its mass on the soil's nodes (the bias found in the
+  explicit fine references); implicit stages are exact (T^T M T). The exact form in explicit stages needs a mass
+  treatment of its own (for example the pile's mass blocks, as rigid bodies have), or the penalty form there.
+- *Penalty form.* OpenSees' own, for the comparisons with OpenSees (a reference driver of EmbeddedBeamInterfaceP),
+  and possibly the production form with eps chosen from the soil's stiffness instead of 1e12 (a near-exact tie
+  whose explicit step is measured).
+
+**The port, approved by the user (2026-11-28):** (1) OpenSees' element as it is, with a reference driver against
+OpenSees' own generator and element; (2) for production, an exact tie without the two tilt conditions (the three
+force conditions and the twist per node; the bending rotations left to the beam's stiffness), a deliberate
+difference recorded with the evidence above; both against the truth on the report's cases. Steps (one commit
+each): (a) the host part: OpenSees' points and the matrices A and B, the driver; (b) the penalty form through the
+kernels (explicit and implicit), against host recurrences and OpenSees runs; (c) the reduced exact tie as
+constraint rows (the slaved block's inverse cut along the pile), with its explicit masses; (d) both against the
+truth; (e) the schema text (asked), the reader, the converter.
+Step (a) done (2026-11-28): `compile/embedded_beam_interface.hpp` (OpenSees' generator and setDomain; the point
+search as OpenSees', except that a search that does not converge is not in the brick: docs/deviations.md),
+reference driver `embedded_beam_interface` (OpenSees' own `generateInterfacePoints` called in its global domain,
+data in `tests/reference/data/interface/`). Tests (`test_embedded_beam_interface`): OpenSees' tangent bit for bit
+for a vertical pile standing out of the soil and for two piles in one command (416 and 640 points), within
+7.1e-17 for a skew pile in distorted bricks (399 points), the force within 3.8e-16; a rigid motion gives no gap
+(1e-14) and the forces balance; B's condition 1.4e4 with 6 elements and 2.7e5 with 24, without the tilts 3.9 and
+4.0.
+
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
 **The problem.** An explicit stage steps every element at the smallest stable step of the

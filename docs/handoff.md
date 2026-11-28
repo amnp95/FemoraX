@@ -1759,3 +1759,27 @@ no idea tested yet). No plan for the element is approved yet.
     OpenSees' formulation, the spring behind a switch outside the file; (2) an optional `formulation` attribute (1.13).
   * Next session: hide the spring; read EmbeddedBeamInterfaceP's source and write down what it ties and with which
     weights, before porting. Also recorded as a design item: a minimum adhesion for the joint, with slip and gap later.
+- 2026-11-28, third gh-dev node:
+  * The spring hidden: `/interfaces/piles` is refused as unsupported (`check_supported`, `run_model`) until OpenSees'
+    EmbeddedBeamInterfaceP is ported; FemoraX's spring runs with `Capabilities::pile_spring` /
+    `RunOptions::pile_spring` (the app: `FEMORAX_PILE_SPRING=1`). The pile tests turn it on; the two valid interface
+    fixtures now expect the refusal, and `ReaderFixtures.PileInterfacesRunOnlyWithTheHiddenSpring` reads them with
+    the option. The schema text is unchanged until the user picks option 1 or 2 (both keep this default).
+  * OpenSees' EmbeddedBeamInterfaceP read (design.md, "The pile interface: OpenSees' EmbeddedBeamInterfaceP"): a
+    mortar tie with 6 conditions per beam node (the hat-weighted mean gap, the section tilt, the twist), penalty
+    1e12; four coding points (the first beam's axes for all points, the beam's initial displacement not
+    subtracted, a non-converged point search kept, the midpoint rule). Found by a numpy re-implementation
+    (`/work/08189/amnp95/femorax_logs/ebip_reading_20261128/ebip_check.py`): the tie is nearly singular, worse as the
+    pile is refined (B's condition 1.4e4 at 1 m elements, 1.4e6 at 0.125 m): the two tilt conditions per node nearly
+    repeat the force conditions, so the exact form as OpenSees states it is ill-posed and the penalty form's
+    interaction forces are badly determined (the zig-zag); without the tilts the condition is 4.0 at every
+    refinement (`reduced_check.py`). Next: the port's plan for the user (exact form
+    with slaved beam DOFs, whose rows are dense along the pile and whose explicit masses need care; the penalty form
+    for comparisons), then a reference driver of OpenSees' element.
+  * The user approved the port (docs/design.md, "The port"): OpenSees' element as it is, then the exact tie without
+    the tilt conditions for production. Step (a) done: `compile/embedded_beam_interface.hpp` and the reference
+    driver `embedded_beam_interface` (OpenSees' tangent bit for bit). Found on the way: OpenSees' point search keeps
+    points whose Newton search did not converge, in bricks that do not hold them (25 of 400 points with 5 cm of
+    distortion in 1 m bricks; docs/deviations.md). Next: step (b), the penalty form through the kernels (propose
+    the kernel layout first: A and B are sparse per interface; the force is eps [A g; -B g], g = A^T u_s - B^T u_b).
+    The reference build needs the `python3/3.11.8` module to reconfigure (scripts/vista_opensees.sh loads it).

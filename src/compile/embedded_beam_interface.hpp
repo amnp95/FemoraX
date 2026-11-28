@@ -1,0 +1,85 @@
+#pragma once
+
+// OpenSees' embedded beam interface (EmbeddedBeamInterfaceP), host part: the points that
+// `generateInterfacePoints -gPenalty -shape circle -nP nP -nL nL -crdTransf t -radius R` places on the piles'
+// surfaces and the interface's two matrices, A (soil DOFs x multipliers) and B (beam DOFs x multipliers), as
+// EmbeddedBeamInterfaceP::setDomain forms them. The tie is G = A^T u_soil - B^T u_beam = 0 (docs/design.md,
+// "The pile interface: OpenSees' EmbeddedBeamInterfaceP").
+//
+// Ported from OpenSees 955ceb0: SRC/element/UWelements/Tcl_generateInterfacePoints.cpp (the points,
+// invIsoMapping) and EmbeddedBeamInterfaceP.cpp (updateShapeFuncs, ComputeBphiAndBu, ComputeHf, setDomain);
+// names kept close to the originals. One deliberate difference: a point whose search for natural coordinates
+// does not converge in a brick is not in that brick (OpenSees keeps it as inside, with coordinates outside the
+// brick, and then uses the previous point's shape functions; docs/deviations.md). Every point search that
+// converges is OpenSees' own, with its tolerance.
+//
+// Host code (compile step): no Kokkos.
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+#include "physics/transformations/crd_transf_3d.hpp"
+
+namespace femorax::compile {
+
+// A beam element of a pile: its two 6-DOF nodes and its transformation (the one named by -crdTransf).
+struct EbipBeam {
+  std::int32_t tag = 0;
+  std::int32_t node_i = 0, node_j = 0;
+  std::array<double, 3> xi{}, xj{};
+  CrdTransf3dParams transf{};
+};
+
+// A solid element (an 8-node brick, OpenSees' node order) the points may lie in.
+struct EbipBrick {
+  std::int32_t tag = 0;
+  std::array<std::int32_t, 8> nodes{};
+  std::array<std::array<double, 3>, 8> x{};
+};
+
+struct EbipOptions {
+  double radius = 1.0;
+  int nP = 20, nL = 20;  // OpenSees' defaults; Femora writes 8 and 10
+};
+
+// One point on a pile's surface (contactPt_* in the generator).
+struct EbipPoint {
+  int beam = 0;   // index into the beams
+  int brick = 0;  // index into the bricks
+  double xi = 0, eta = 0, zeta = 0;  // in the brick
+  double rho = 0, theta = 0;         // along (-1 .. 1) and around the beam element
+  double area = 0, length = 0;
+};
+
+struct EmbeddedBeamInterface {
+  double radius = 0.0;
+  std::vector<EbipPoint> points;
+  int points_not_converged = 0;  // point searches that did not converge in a brick (OpenSees keeps them)
+  // The element's nodes: the solid nodes of the points' bricks, then the beam nodes of the points' beams, each
+  // sorted by tag (OpenSees' std::set order); DOFs 3 per solid node, then 6 per beam node.
+  std::vector<std::int32_t> solid_nodes, beam_nodes;
+  double R[3][3] = {};  // mQa: the local axes (rows) of the first point's beam element, used for every point
+  // A: (3 solid_nodes) x (6 beam_nodes), B: (6 beam_nodes) x (6 beam_nodes); row-major.
+  std::vector<double> A, B;
+  int num_solid_dofs() const { return 3 * static_cast<int>(solid_nodes.size()); }
+  int num_beam_dofs() const { return 6 * static_cast<int>(beam_nodes.size()); }
+};
+
+// The generator and setDomain. The beams and bricks in the order the command lists them (a point goes to the
+// first brick that holds it). Throws std::invalid_argument for a zero radius, nP or nL below 1, or a beam whose
+// transformation cannot be formed.
+EmbeddedBeamInterface embedded_beam_interface(const std::vector<EbipBeam>& beams,
+                                              const std::vector<EbipBrick>& bricks, const EbipOptions& options);
+
+// OpenSees' penalty stiffness eps [A A^T, -A B^T; -B A^T, B B^T] in the element's DOF order (dense; tests and
+// small models).
+std::vector<double> embedded_beam_interface_stiffness(const EmbeddedBeamInterface& ebi, double penalty);
+
+// OpenSees' invIsoMapping: natural coordinates of point p in a trilinear brick. Returns whether the Newton
+// search converged (residual below 1e-10 within 20 iterations); `inside` whether the coordinates are within
+// [-1, 1]. OpenSees treats a search that did not converge as inside.
+bool ebip_inv_iso_mapping(const std::array<std::array<double, 3>, 8>& x, const std::array<double, 3>& p,
+                          double& xi, double& eta, double& zeta, bool& inside);
+
+}  // namespace femorax::compile
