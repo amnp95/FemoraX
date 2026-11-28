@@ -1793,4 +1793,8 @@ no idea tested yet). No plan for the element is approved yet.
     accurate on 20 and 30 m piles (a rigid motion within 1e-9 even at condition 3e6). Next: (c') the rows as
     constraint slots and the mass blocks (extend the rigid-link block masses beyond 12 equations; plan the kernel
     side first: dense rows per pile, one block solve per pile per explicit step).
+  * Step (c') planned in docs/design.md ("Step (c'), the plan"), not yet approved in detail (the user said to
+    continue). Corrected on the way: the explicit step with the exact tie is not the soil's but limited by the pile's
+    own beam elements (as in every model with pile beams); the penalty form adds its limit on top. Start of the next
+    node: confirm the plan with the user in plain words, then build 1 (setup) and 2 (large mass blocks).
 

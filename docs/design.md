@@ -3871,6 +3871,34 @@ motion of the soil gives the pile that motion within 2.3e-11 to 1.0e-9, the tie 
 are dense along the pile: (6 beam nodes) x (3 soil nodes) weights (the 30 m pile of 1 m elements in one column of
 bricks: 186 x 192 weights, 0.3 MB; more where the pile crosses brick columns).
 
+**Step (c'), the plan (for the user's approval, 2026-11-28).** What exists: constraint rows of any length
+(`io::WeightedDof`, the slots, expand / contract around every force evaluation, the operator, its diagonal and the
+ground-motion term; "Exact constraints"), and exact mass blocks for rows marked exact (`Compiled::mass_blocks`, the
+block's T^T M T and alphaM M, inverted once per stage on the host; `ed_block` / `cd_block` in the explicit update), so
+far limited to 12 equations per block and solved by one thread per block. The changes:
+1. *Setup* (compile step, host): `add_embedded_beam_interfaces(model)` turns each interface into OpenSees' points,
+   A, B and W (steps a, b'), and gives every beam DOF of the interface's nodes a row W over the soil's DOFs (fixed
+   soil DOFs drop out), marked exact; a beam node of the interface that is fixed, tied by equalDOF or in another
+   interface is refused with a message. The pile's beam elements stay as they are (their DOFs are now slots).
+2. *Mass blocks beyond 12 equations:* each pile's soil equations form one block (its beam mass T^T M_b T on them, the
+   soil's own masses on the diagonal); the host inverts it once per stage (Cholesky; a few hundred equations per
+   pile: about 0.03 s per pile). The limit becomes a memory check (n^2 doubles per block: 600 equations 2.9 MB).
+   The explicit update solves a large block with a team of threads (the product with the stored inverse, rows split
+   over the lanes, sums in a fixed order: deterministic); small blocks keep one thread.
+3. *The stable step:* unchanged. A constraint with its exact mass does not raise the highest frequency, so the
+   element bound stays an upper bound; the step is limited by the pile's own beam elements, as in every model with
+   pile beams (measured before: a pile's elements 17.6 times below the soil's step; the penalty form adds its own
+   limit on top, 1e-8 s in the user's OpenSees runs).
+4. *Implicit stages:* already exact (T^T M T and T^T K T through the slots); a test only.
+Cost per explicit step (estimates, to be measured by a benchmark): per pile two or three products with W (about
+0.1 million operations for 200 x 200 weights) and one with the block's inverse (0.04-0.4 million); 100 piles about
+40 million, against about 10,000 million for a million soil bricks: well under 1 %. Memory: the block inverses, up
+to about 3 MB per pile.
+Tests: the rows through the kernels (a rigid motion of the soil moves the piles rigidly, no force); explicit and
+implicit runs against a host recurrence with the same T; the step against the element bound; then OpenSees runs
+(at the user's 1e6 and at a high penalty) and the truth.
+
+
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
 **The problem.** An explicit stage steps every element at the smallest stable step of the
