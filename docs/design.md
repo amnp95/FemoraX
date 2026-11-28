@@ -3486,7 +3486,7 @@ pile's volume, taken off since 2026-11-27, still helps the short pile's moment: 
 0.885 in the 7 m box, but the shortfall below is not inertial); (ii) on bricks smaller than the pile the
 spring is within 2.4 % in every envelope, so the setup's warning for bricks narrower than the pile rests on
 the biased reference (to be decided with the user).
-**Open: the short pile's moment on bricks a third of its length.** A 3 m pile (L / D = 5) on 1 m
+**Open: the short pile's moment on bricks a third of its length** (resolved 2026-11-27 by the truth references below: the staircase reference was 10 % high in the moment; against a round pile the spring is within 3 %). A 3 m pile (L / D = 5) on 1 m
 bricks gets 9-12 % less moment than the fine model in elastic clay (2-8 % in yielding clay), the same
 shape along the pile. It is static, not inertial (a 4 s pulse: 0.880), and no setup option moves it (a band
 of 8 nodes 0.887, two rings 0.884, hat shadows 0.769); on 0.5 m bricks it is gone (0.979). The head-load
@@ -3583,10 +3583,50 @@ suspect). To keep in mind: in
 explicit stages the tied nodes' masses are lumped with the dominant lumping, which gives the pile extra
 inertia (the bias of the explicit fine references above); exact in implicit stages.
 
+**The truth references with a round pile (2026-11-27, asked by the user; `PileShake.DISABLED_TheTruthReferences`,
+logs `/work/08189/amnp95/femorax_logs/pile_truth_20261127/`).** Every shaking reference above was the staircase
+fine model (the pile tied to the small nodes of a refined grid inside its circle, a staircase of about a quarter
+small brick, with the tie rule that was 8 % stiff against the static solid pile). The references agreed with the
+user beforehand are now built: the box meshed to fit the pile's circle (a square core, rings to the circle, graded
+rings out to the box; 16 and 24 elements around, layers of 0.125 and 0.0625 m along the pile), used two ways:
+the pile made of bricks (its modulus and density scaled so the meshed polygon has the round section's EI and mass;
+its sections read by virtual 6-DOF nodes, the area-weighted mean and least-squares rotation of each section), and
+the beam in a round hole (the soil outside the circle only, the beam's cross-sections carrying the nodes on the
+circle and the soil on the tip's plane). The 3 m pile at the centre of the 7 m box, the 0.5 s pulse, Newmark at
+1e-3 s; ratios over the finer solid pile, head / largest moment (in brackets the envelopes along the pile,
+displacement / moment, over the truth's largest value):
+
+| model | elastic clay | yielding clay |
+|---|---|---|
+| solid pile, coarser mesh | 0.992 / 0.997 (0.007 / 0.039) | 0.998 / 0.973 (0.002 / 0.027) |
+| beam in a round hole, coarser / finer mesh | 0.992 / 1.011, 1.000 / 0.995 | 0.998 / 0.991, 1.001 / 0.999 |
+| the staircase fine model (the old reference) | 0.964 / 1.100 (0.034 / 0.100) | 0.991 / 1.086 (0.008 / 0.086) |
+| **the spring** | **0.931 / 0.973 (0.066 / 0.053)** | **0.978 / 0.998 (0.021 / 0.034)** |
+| the rigid tie | 0.971 / 3.022 | 1.017 / 2.885 |
+| the mortar tie (OpenSees' kind) | 0.935 / 0.702 | 0.977 / 0.655 |
+
+So the truth is converged (two kinds of reference, two sizes: within 1 % in the head and 3 % along the moment
+profile), the staircase reference was 9-10 % high in the moment, and the "short pile's moment shortfall" (above,
+0.885 of the staircase) was mostly the reference's: against the truth the spring's moment is within 3 %. The
+elastic head is 7 % low; most of it is the coarse soil mesh itself: without a pile (the solid pile's bricks soil,
+against the coarse models with a pile of 1e-4 times the stiffness and mass, tied by the mortar tie) the soil at
+the pile's place moves 0.658 mm in the round mesh, 0.651 (0.989) on 0.5 m bricks and 0.627 (0.953) on the 1 m
+bricks: the 1 m soil mesh alone is 5 % stiff, which no connection changes, so the spring's own part is about
+2 %. The earlier check that "without a pile the coarse and the fine mesh agree within 0.4 %" compared meshes
+with the same far field (the staircase mesh is refined only near the pile), so it could not show this.
+
+The sand truth (the same models in OpenSees' medium dense sand, gravity first) could not run: after the elastic
+gravity stage the bonded, weightless pile holds the sand around it up, and when the sand turns plastic those
+stresses lie beyond its strength, so every step needs retries and substeps (53 Newton iterations a step, 0.025 s
+of the 1.2 s in 30 minutes with 64 threads); without the pile the same sand runs in 10 iterations a step and no
+retries (`sand_probe.log`, `sand_probe_nopile.log`). The staircase sand reference above had the same cause. A
+correct sand reference needs the pile placed after gravity (staged construction) or a gap and slip at the pile:
+both new features, for the user to decide.
+
 **Known weak spots (from the tests, updated 2026-11-27 with the Newmark references):** heavy yielding near
 the soil's limit load (the slices' limit load is about 14 % high: 5-13 % stiff in the head at the largest
 loads, more in a soft layer); a short pile on bricks a third of its length under shaking (9-12 % low in the
-moment, above; on bricks a sixth of its length within 2 %); the pile's ends in yielding soil (6 % stiff at a head at the ground, 14 %
+moment against the staircase reference, within 3 % against the round-pile truth: the reference's error); the pile's ends in yielding soil (6 % stiff at a head at the ground, 14 %
 soft at a buried head); pressure-dependent and degrading soils, friction, gaps: refused or later. Under
 shaking, in groups, near walls, on distorted bricks and on bricks smaller than the pile the spring's
 moments are within 0.9-1.07 of the fine model's where the rigid tie is 1.2-3.7 times too high.
