@@ -1731,3 +1731,9 @@ no idea tested yet). No plan for the element is approved yet.
   gravity), then case C again; the finer sand truth (sB, dt 5e-6). Report updated:
   https://claude.ai/artifact/KfXnbui62CjDwvYpocCfqm. The curves of the sand slabs stop at 0.6-2.5 mm (Newton stalls
   behind the bonded section): a gap behind the pile is the likely fix, a later decision.
+- 2026-11-28, later: the sand stress check (design.md, "The sand stresses after gravity"): the bonded pile leaves the
+  sand next to it less confined (p' 24-32 kPa against 28-35 without the pile at 1-3 m), so extra confinement does not
+  explain the truth's restraint, and the two-stage update would make the spring softer, not stiffer. Even the
+  stiffest coarse tie lets the pile move more than the free sand. Next session first: print the sand pile's table
+  (floored motions, fine against coarse flexibility); if the coarse sand is softer than the fine, the joint needs to
+  stiffen too: a design question for the user before the update is built.

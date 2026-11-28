@@ -3668,6 +3668,18 @@ FemoraX's pile moves more than the free sand at every depth. So in sand no joint
 the sliders help a little; the suspect is the elastic table measured from the estimated stresses, which the
 two-stage update below replaces. Its test: this case.
 
+The sand stresses after gravity and the settling second (2026-11-28, `FEMORAX_TRUTH_STRESS`;
+`/work/08189/amnp95/femorax_logs/pile_sand_stress_20261128/`, `compare.py`): next to the pile (0.30-0.45 m from its
+axis) the truth's p' is 8.3 / 24.3 / 31.5 kPa at 0-1 / 1-2 / 2-3 m against 8.4 / 27.8 / 34.8 without the pile (the
+vertical stress 32.6 against 45.7 at 2-3 m): the bonded pile does hang the sand up, but that leaves the sand next to
+it less confined, not more. So the truth's restraint of the pile is not extra confinement, and the real stresses
+near the pile are below the estimate: measured from them the spring would be softer still. And even the stiffest
+coarse connection (the OpenSees-type tie: 0.612 mm) lets the pile move more than the free sand (0.592), where the
+truth's pile moves less (0.515): a spring in series can only add flexibility, so in sand the coarse bricks next to the
+pile seem to be too soft, not too stiff. To check first: the sand pile's table (how many motions the setup floors,
+fine against coarse flexibility at the head). If the coarse sand is softer than the fine, the joint must be able to
+stiffen as well (a new design question, for the user); the two-stage update alone would not be enough.
+
 **The interface from the model's own stresses (plan approved by the user, 2026-11-28).** Today a pile's spring is
 measured once, before the run, from estimated stresses (unit weight times depth, the sideways stress from the
 soil's elasticity). FemoraX runs staged models (elastic gravity, then updateMaterialStage, then the next phases),

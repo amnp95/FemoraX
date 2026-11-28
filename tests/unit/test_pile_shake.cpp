@@ -614,6 +614,15 @@ Shake head_history(Model m, bool yielding, double dt, int steps, const std::stri
     }
   }
   m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
+  // FEMORAX_TRUTH_STRESS (an experiment): every element's stress (VTKHDF stress3D6) from the first step of the
+  // shaking stage on, to compare the soil's stresses after gravity and settling between models.
+  if (const char* sf = std::getenv("FEMORAX_TRUTH_STRESS")) {
+    femorax::io::VtkhdfRecorder vr;
+    vr.file = sf;
+    vr.responses = {"stress3D6"};
+    m.recorders.push_back({"vs", vr, {}});
+    m.process.push_back({"0v", "", femorax::io::RecorderStep{"vs"}});
+  }
   // FEMORAX_PILE_LINE (an experiment): the ground surface's x displacement along y = 5 (a grid line
   // of every model, 0.5 m from the pile's axis), each node's peak written to <dir>/<file>.line.csv.
   std::vector<double> line_x;
