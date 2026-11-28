@@ -1852,10 +1852,9 @@ no idea tested yet). No plan for the element is approved yet.
   * Explicit with the exact tie (design.md): the stable step is the pile beams' (7.15e-5 s, as with the rigid tie and
     the spring); explicit equals Newmark within 0.1 %; the tie costs 3-13 % a step on the one-pile truth models.
   * End of node: the full check on bc16b0d (log /work/08189/amnp95/femorax_logs/gh_check_end_20261129/check.log):
-    vista-cpu-debug 406, release 409, ubsan 403 passed (the new NewmarkFollowsOpenSees included); on the H200 every test
-    that ran passed (39 disabled studies are not run), the last two (PileRunOpenSeesInterface.NewmarkFollowsCentralDifference and NewmarkFollowsOpenSees) were
-    still running after 49 and 32 minutes on the shared GPU with 26 minutes of the node left: one implicit step of these
-    small models is many tiny launches (CG with the exact tie: about 100-900 iterations a step). If they did not finish,
-    run the H200 suite again first on the next gh node; consider marking these two GPU-slow (they test host logic).
+    exit 0: vista-cpu-debug 406, release 409, ubsan 403, vista-cuda-hopper90 404 tests, all passed (the new
+    NewmarkFollowsOpenSees included). On the shared H200 the two PileRunOpenSeesInterface Newmark tests took 2,606 s and
+    3,623 s (one implicit step of these small models is many tiny launches: CG with the exact tie, about 100-900
+    iterations a step); they test host logic, so consider marking them GPU-slow or shortening them on GPUs.
   * Next: the user's decisions (the direct solver plan, the schema wording for OpenSees' interface, a better interface
     later); with approval, the direct solver's step 1 (the probed matrix) and Femora's pile static against OpenSees.
