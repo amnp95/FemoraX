@@ -1867,5 +1867,6 @@ no idea tested yet). No plan for the element is approved yet.
     converter's note; the support table.
   * On the branch `ebip-default`, NOT on master: the change touches `src/exec`, so it owes `scripts/check.sh` (every
     preset and the H200, about an hour), which did not fit. Checked: the whole vista-cpu-release suite in a separate
-    build tree (result in the commit message). First thing on the next gh node: check out the branch, run
-    `scripts/check.sh`, then fast-forward master to it.
+    build tree: 410 tests passed; on the H200 (incremental vista-cuda-hopper90 build) the reader, EmbeddedBeamInterface
+    and PileRunOpenSeesInterface tests except the two slow Newmark ones: 20 passed. First thing on the next gh node:
+    check out the branch, run `scripts/check.sh`, then fast-forward master to it.
