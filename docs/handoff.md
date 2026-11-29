@@ -1912,3 +1912,11 @@ no idea tested yet). No plan for the element is approved yet.
   * The tie's GPU cost, found and fixed (design.md, "Many piles", the paragraph from "That profile mixed"): a warp a row
     for long constraint rows and large mass blocks on GPUs, and the recorders' slots filled only when a recorder is due.
     H200: OpenSees' tie with 100 piles 0.815 -> 0.391 ms a step (3.16 -> 1.51 times the soil alone). CPUs unchanged.
+  * The full check passed on 677e36c (vista-cpu-debug 408, release 411, ubsan 405, vista-cuda-hopper90 406; log
+    /work/08189/amnp95/femorax_logs/gh_check_lanes_20261130/); master fast-forwarded. The H200's two Newmark tests of
+    OpenSees' tie take about an hour each (small, ill-conditioned systems: launch-bound CG on the GPU).
+  * Asked by the user: an honest review of the code. Given in the session (ratings and evidence): the layering and the
+    verification strong; run_model (514 lines) and add_pile_springs (741 lines) too long; LTS (shelved) inside the main
+    loop; 40 disabled study tests with 57 environment switches in the unit tests; design.md (4,700 lines) a log rather
+    than a design document; implicit stages without multigrid or a direct solver. Proposed, not decided: an outside
+    review, refactors with no behaviour change, design.md split into a design and a research log, the hidden spring's fate.
