@@ -1877,4 +1877,9 @@ no idea tested yet). No plan for the element is approved yet.
     "Many piles". Explicit cost on 32 Grace threads: OpenSees' tie 1.79 times the soil alone, the rigid tie 1.07.
     Timing models: /work/08189/amnp95/femorax_logs/ebip_timing_20261130/ (gen.py, soil and ebip model files; the rigid
     conversion through tcl_to_femorax.py is too slow for 2,100 pile nodes, use the in-memory test).
+  * The full check of `ebip-default` passed (debug 407, release 410, ubsan 404, H200 405); master fast-forwarded to it and to
+    the setup fix (5551769, compile-step code checked on vista-cpu-release).
+  * The mass blocks as teams of threads (H200: 19.05 -> 0.771 ms a step with 100 piles of OpenSees' tie; CPU unchanged):
+    on the branch `block-teams`, NOT on master. Checked: the whole vista-cpu-release suite (411) and on the H200 the 19
+    mass-block, constraint, braced-frame and interface tests. Owed: `scripts/check.sh` on the branch, then fast-forward.
 

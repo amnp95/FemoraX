@@ -4002,8 +4002,12 @@ in explicit stages on 32 Grace threads (`PileRunOpenSeesInterface.DISABLED_Timin
 of the column under its own weight): the soil alone 1.24 ms a step, with the 100 piles tied rigidly (embedded nodes)
 1.33 ms, with OpenSees' exact tie 2.22 ms (1.79 times the soil). The tie's own cost is the 100 mass blocks of about 250
 soil equations each, solved one thread per block (two dense products of about 63,000 terms a step per pile), and the
-expand and contract of 12,600 rows of about 250 weights. A team of threads per block (the planned step 2 of (c')) is
-the next candidate; the H200's numbers decide it.
+expand and contract of 12,600 rows of about 250 weights. On the H200 the same model took 19.05 ms a step against
+0.178 ms for the soil alone (107 times): one GPU thread per block of 250 equations. The blocks' kernels now run a team of
+threads per block (`ed_block`, `cd_block`: the threads split the block's rows, each row's sum over the columns in order on
+one thread, so the bits do not change; one thread a team on CPU backends): 0.771 ms a step on the H200 (25 times faster;
+4.3 times the soil alone), the CPU unchanged (2.23 ms on 32 threads). The H200's rigid tie and the rest of the gap (the
+expand / contract of the long rows, the row sums on one thread) are for later.
 
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)

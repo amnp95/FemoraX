@@ -211,6 +211,12 @@ void prepare_mass_blocks(const compile::Compiled& c, MassBlocks& b, double c3, d
   Kokkos::deep_copy(b.inv, h);
 }
 
+// The blocks' kernels: a team of threads per block, its threads splitting the block's rows; each row's sum runs
+// over the block's columns in order on one thread, so the bits do not depend on the team's size (one thread a team on
+// CPU backends, as one thread a block before). A pile with OpenSees' exact tie makes a block of a few hundred
+// equations (docs/design.md, "The pile interface").
+using BlockTeam = Kokkos::TeamPolicy<Space>::member_type;
+
 // ExplicitDifference on the blocks: a(n+1) = M^-1 (-f + loads), as ed_correct per equation.
 void ed_block(const MassBlocks& b, const Vec& f, const CVec& eq_dof, const Vec& g_accel, const IVec& g_dof, int npat,
               const Vec& vh, const Vec& a, const Vec& v_rec, double dt) {
@@ -220,25 +226,28 @@ void ed_block(const MassBlocks& b, const Vec& f, const CVec& eq_dof, const Vec& 
   const auto off = b.offset;
   const auto M = b.M, inv = b.inv, R = b.R;
   Kokkos::parallel_for(
-      "ed_block", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count), KOKKOS_LAMBDA(const Index k) {
+      "ed_block", Kokkos::TeamPolicy<Space>(b.count, Kokkos::AUTO), KOKKOS_LAMBDA(const BlockTeam& team) {
+        const int k = team.league_rank();
         const int s0 = st(k), nb = st(k + 1) - s0;
         const auto o = off(k);
-        for (int i = 0; i < nb; ++i) {
+        Kokkos::parallel_for(Kokkos::TeamThreadRange(team, nb), [&](const int i) {
           double r = -f(eq(s0 + i));
           for (int j = 0; j < nb; ++j) r += ground_load(M(o + i * nb + j), eq_dof(eq(s0 + j)), g_accel, g_dof, npat);
           R(s0 + i) = r;
-        }
-        for (int i = 0; i < nb; ++i) {
+        });
+        team.team_barrier();
+        Kokkos::parallel_for(Kokkos::TeamThreadRange(team, nb), [&](const int i) {
           double a_new = 0.0;
           for (int j = 0; j < nb; ++j) a_new += inv(o + i * nb + j) * R(s0 + j);
           const int q = eq(s0 + i);
           v_rec(q) = vh(q) + (3.0 * a_new + a(q)) * halfT;
           a(q) = a_new;
-        }
+        });
       });
 }
 
-// CentralDifference on the blocks: U = (c3 M + c2 C)^-1 R, then cd_solve's updates.
+// CentralDifference on the blocks: U = (c3 M + c2 C)^-1 R, then cd_solve's updates (each row its own equation only,
+// so after the barrier a row may update its equation while others still read R).
 void cd_block(const MassBlocks& b, const Vec& f, const CVec& eq_dof, const Vec& g_accel, const IVec& g_dof, int npat,
               const Vec& u, const Vec& um, const Vec& v_rec, const Vec& a, double c2, double c3, double dt) {
   if (b.count == 0) return;
@@ -246,10 +255,11 @@ void cd_block(const MassBlocks& b, const Vec& f, const CVec& eq_dof, const Vec& 
   const auto off = b.offset;
   const auto M = b.M, inv = b.inv, R = b.R, U = b.U;
   Kokkos::parallel_for(
-      "cd_block", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count), KOKKOS_LAMBDA(const Index k) {
+      "cd_block", Kokkos::TeamPolicy<Space>(b.count, Kokkos::AUTO), KOKKOS_LAMBDA(const BlockTeam& team) {
+        const int k = team.league_rank();
         const int s0 = st(k), nb = st(k + 1) - s0;
         const auto o = off(k);
-        for (int i = 0; i < nb; ++i) {
+        Kokkos::parallel_for(Kokkos::TeamThreadRange(team, nb), [&](const int i) {
           double r = -f(eq(s0 + i));
           for (int j = 0; j < nb; ++j) {
             const int qj = eq(s0 + j);
@@ -258,24 +268,23 @@ void cd_block(const MassBlocks& b, const Vec& f, const CVec& eq_dof, const Vec& 
             r += -mij * ag + ground_load(mij, eq_dof(qj), g_accel, g_dof, npat);
           }
           R(s0 + i) = r;
-        }
-        for (int i = 0; i < nb; ++i) {
+        });
+        team.team_barrier();
+        Kokkos::parallel_for(Kokkos::TeamThreadRange(team, nb), [&](const int i) {
           double x = 0.0;
           for (int j = 0; j < nb; ++j) x += inv(o + i * nb + j) * R(s0 + j);
           U(s0 + i) = x;
-        }
-        for (int i = 0; i < nb; ++i) {
           const int q = eq(s0 + i);
-          double Udot = U(s0 + i) * 3.0;
+          double Udot = x * 3.0;
           Udot += u(q) * -4.0;
           Udot += um(q);
           Udot *= c2;
           const double Udotdot = (Udot - v_rec(q)) / dt;
           um(q) = u(q);
-          u(q) = U(s0 + i);
+          u(q) = x;
           v_rec(q) = Udot;
           a(q) = Udotdot;
-        }
+        });
       });
 }
 
