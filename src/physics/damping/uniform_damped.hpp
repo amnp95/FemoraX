@@ -19,9 +19,17 @@
 // there (gravity) are untouched. sig_act follows the material stress in static steps and
 // before the activation time, and stays fixed from then on.
 //
+// Per-group ratios (docs/design.md, "Per-group ratios": Femora's `-volume` / `-shear`; for 3D
+// materials): with Params::split the deviatoric stress is filtered with fl and eta (the shear
+// group) and the mean stress with flv and etav (the volume group), each with its own stiffness
+// multiplier and correction, and the tangent is (a_s P_dev + a_v P_vol) D (a the group's
+// multiplier less its correction), the exact derivative; its symmetric part is returned, the same
+// for an isotropic D (elastic soil), so the declared tangent symmetry holds. Without split (every
+// region without a group keyword) the update is the one ratio's, bit for bit as before.
+//
 // State per point: the wrapped material's Mat::NSTATE values, then the filter state of its
 // NSTRAIN stresses, NSTRAIN * (NF + 2) values (uniform_damping_update's layout), then sig_act
-// (NSTRAIN values).
+// (NSTRAIN values), then the filter state of the mean stress (NF + 2 values; used with split).
 //
 // The wrapped material's own parameters stay in Params::mat, so the material stage
 // (updateMaterialStage) reaches a wrapped multi-yield material there (exec::InternalForce).
@@ -43,7 +51,8 @@ struct UniformDamped {
   static constexpr MaterialKind KIND = Mat::KIND;
   static constexpr int NSTRAIN = Mat::NSTRAIN;
   static constexpr int NDAMP = NSTRAIN * (NF + 2);
-  static constexpr int NSTATE = Mat::NSTATE + NDAMP + NSTRAIN;
+  static constexpr int NDAMPV = NF + 2;  // the mean stress's filters (split)
+  static constexpr int NSTATE = Mat::NSTATE + NDAMP + NSTRAIN + NDAMPV;
   static constexpr TangentSymmetry TANGENT = Mat::TANGENT;
   // The tangent depends on the step size (the stiffness multiplier).
   static constexpr bool CONSTANT_TANGENT = false;
@@ -57,6 +66,10 @@ struct UniformDamped {
     double eta = 0.0;          // the loss factor, uniform_damping_eta(ratio)
     double ta = 0.0;           // activation time
     double td = 1e20;          // deactivation time
+    // Per-group ratios: the shear group in fl / eta, the volume group in flv / etav (flv.nFilter <= NF).
+    bool split = false;
+    UniformDampingFilters flv;
+    double etav = 0.0;
   };
 
   // The wrapped material's part of a point's state, and the filters' part.
@@ -71,6 +84,10 @@ struct UniformDamped {
   template <class T>
   FEMORAX_HD static Strided<T> activation_part(Strided<T> s) {
     return {s.base + static_cast<std::ptrdiff_t>(Mat::NSTATE + NDAMP) * s.stride, s.stride};
+  }
+  template <class T>
+  FEMORAX_HD static Strided<T> volume_part(Strided<T> s) {
+    return {s.base + static_cast<std::ptrdiff_t>(Mat::NSTATE + NDAMP + NSTRAIN) * s.stride, s.stride};
   }
 
   FEMORAX_HD static UniformDampingStep step_of(const StepContext& step, const Params& p) {
@@ -89,6 +106,9 @@ struct UniformDamped {
                                 Strided<double> trial, const double* eps, double* sig, double (*D)[NSTRAIN]) {
     Mat::update(p.mat, material_part(committed), material_part(trial), eps, sig, D);
     const UniformDampingStep s = step_of(step, p);
+    if constexpr (NSTRAIN == 6) {
+      if (p.split) return update_split(p, s, committed, trial, sig, D);
+    }
     double qd[NSTRAIN];
     uniform_damping_update<NSTRAIN>(p.fl, p.eta, s, damping_part(committed), damping_part(trial), sig, qd);
     double km = uniform_damping_stiffness_multiplier(p.fl, p.eta, s);
@@ -106,6 +126,44 @@ struct UniformDamped {
       for (int c = 0; c < NSTRAIN; ++c) D[a][c] *= km;
     }
   }
+  // The per-group update (3D: OpenSees' order 11 22 33 12 23 31): the deviatoric stress through
+  // the shear group's filters, the mean stress through the volume group's.
+  FEMORAX_HD static void update_split(const Params& p, const UniformDampingStep& s, Strided<const double> committed,
+                                      Strided<double> trial, double* sig, double (*D)[NSTRAIN]) {
+    const double pm = (sig[0] + sig[1] + sig[2]) / 3.0;
+    double dev[6];
+    for (int a = 0; a < 6; ++a) dev[a] = a < 3 ? sig[a] - pm : sig[a];
+    double qdd[6], qdv[1];
+    uniform_damping_update<6>(p.fl, p.eta, s, damping_part(committed), damping_part(trial), dev, qdd);
+    uniform_damping_update<1>(p.flv, p.etav, s, volume_part(committed), volume_part(trial), &pm, qdv);
+    const bool acting = s.dynamic && s.dT > 0.0 && s.t > s.ta && s.t < s.td;
+    const bool tracking = !s.dynamic || !(s.t > s.ta);
+    const double kcs = acting ? p.fl.kcorr : 0.0, kcv = acting ? p.flv.kcorr : 0.0;
+    const double as = uniform_damping_stiffness_multiplier(p.fl, p.eta, s) - kcs;
+    const double av = uniform_damping_stiffness_multiplier(p.flv, p.etav, s) - kcv;
+    const Strided<const double> actC = activation_part(committed);
+    const Strided<double> actT = activation_part(trial);
+    double sig_act[6];
+    for (int a = 0; a < 6; ++a) {
+      sig_act[a] = tracking ? sig[a] : actC[a];
+      actT[a] = sig_act[a];
+    }
+    const double pm_act = (sig_act[0] + sig_act[1] + sig_act[2]) / 3.0;
+    for (int a = 0; a < 6; ++a) {
+      const double dev_act = a < 3 ? sig_act[a] - pm_act : sig_act[a];
+      sig[a] += qdd[a] - kcs * (dev[a] - dev_act);
+      if (a < 3) sig[a] += qdv[0] - kcv * (pm - pm_act);
+    }
+    // (a_s P_dev + a_v P_vol) D, then its symmetric part
+    double Dn[6][6];
+    for (int c = 0; c < 6; ++c) {
+      const double vol = (D[0][c] + D[1][c] + D[2][c]) / 3.0;
+      for (int a = 0; a < 6; ++a) Dn[a][c] = a < 3 ? as * (D[a][c] - vol) + av * vol : as * D[a][c];
+    }
+    for (int a = 0; a < 6; ++a)
+      for (int c = 0; c < 6; ++c) D[a][c] = 0.5 * (Dn[a][c] + Dn[c][a]);
+  }
+
   // Without a step (the material concept's form): a static update.
   FEMORAX_HD static void update(const Params& p, Strided<const double> committed, Strided<double> trial,
                                 const double* eps, double* sig, double (*D)[NSTRAIN]) {
@@ -119,6 +177,8 @@ struct UniformDamped {
     for (int k = 0; k < NDAMP; ++k) d[k] = 0.0;
     const Strided<double> act = activation_part(s);
     for (int k = 0; k < NSTRAIN; ++k) act[k] = 0.0;
+    const Strided<double> vol = volume_part(s);
+    for (int k = 0; k < NDAMPV; ++k) vol[k] = 0.0;
   }
 
   FEMORAX_HD static void initial_tangent(const Params& p, double (*D)[NSTRAIN]) { Mat::initial_tangent(p.mat, D); }
@@ -133,6 +193,11 @@ struct UniformDamped {
   FEMORAX_HD static double stability_multiplier(const Params& p) {
     double km = 1.0 - p.fl.kcorr;
     for (int i = 0; i < p.fl.nFilter; ++i) km += 2.0 * p.eta * p.fl.alpha[i];
+    if (p.split) {  // the larger of the two groups' (a bound for any tangent)
+      double kv = 1.0 - p.flv.kcorr;
+      for (int i = 0; i < p.flv.nFilter; ++i) kv += 2.0 * p.etav * p.flv.alpha[i];
+      if (kv > km) km = kv;
+    }
     return km;
   }
   FEMORAX_HD static void stability_tangent(const Params& p, Strided<const double> committed, double (*D)[NSTRAIN]) {

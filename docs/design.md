@@ -767,6 +767,18 @@ came up: SW4's layered media damp P waves at half the S-wave ratio (`xi_p = xi_s
 cannot give; with `ratio` = `xi_s` and `-volume` set so that P waves get `xi_p`, the box reproduces SW4's
 medium (the SW4 comparison of 2026-11-30, docs/handoff.md: horizontal motion needs `xi_s`, vertical
 motion moves 3-15 % closer to SW4 in most bands with the lower damping).
+Step 1 done (2026-11-30, the physics): `UniformDamped<Mat, NF>` with `Params::split` filters the
+deviatoric stress with the shear group's fit (`fl`, `eta`) and the mean stress with the volume group's
+(`flv`, `etav`), each with its own multiplier and stiffness correction; the tangent (a_s P_dev + a_v P_vol) D,
+its symmetric part returned (exact for an isotropic tangent); the stable step's multiplier the larger of
+the two; the mean stress's filter state after the activation stress (NF + 2 more doubles per point and
+buffer). Without `split` the update is today's, bit for bit. Tests (`UniformDampedGroups`): equal group
+ratios give the one-ratio wrapper within 1.8e-15; a deviatoric path sees only the shear ratio and a
+volumetric path only the volume ratio (to rounding); SW4's layer 1 (`xi_s` 2.96 %, `xi_p` 1.48 %, the volume
+ratio 0.606 % from Vp / Vs): a harmonic P-wave strain is damped at 1.44-1.50 % and a shear strain at
+2.89-2.93 % over 0.5-5 Hz, one ratio damps the P wave at 2.9 %. Next: the region's `ratio_volume` /
+`ratio_shear` in memory and the registry (the second fit), schema 1.13 (the exact text asked first), the
+reader and the converter (`-volume`, `-shear`), then the SW4 runs again.
 
 ### Steps (one commit each, after approval)
 

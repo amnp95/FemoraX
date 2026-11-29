@@ -33,6 +33,8 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <algorithm>
+#include <tuple>
 #include <cmath>
 #include <complex>
 #include <cstring>
@@ -561,7 +563,7 @@ TEST(UniformDampedMaterial, TheCorrectionActsOnlyOnTheChangeSinceActivation) {
     for (int c = 0; c < 6; ++c) EXPECT_NEAR(D[a][c], D_m[a][c] * (km - fl.kcorr), 1e-9 * std::fabs(D_m[a][c]));
   }
   // the activation stress stayed the gravity stress
-  for (int a = 0; a < 6; ++a) EXPECT_EQ(T[NS - 6 + a], sig_g[a]) << a;
+  for (int a = 0; a < 6; ++a) EXPECT_EQ(T[NS - DampedEI::NDAMPV - 6 + a], sig_g[a]) << a;
 }
 
 TEST(UniformDampedMaterial, ADampedStdBrickModeDecaysLikeTheSingleModeSpring) {
@@ -1173,3 +1175,185 @@ TEST(UniformDamping, FemoraxFitIsRefusedWhenItsStiffnessWouldBeNegative) {
 }  // namespace
 
 
+
+// ---------------------------------------------------------------------------------------
+// Per-group ratios (docs/design.md, "Per-group ratios": Femora's -volume / -shear): the mean
+// stress filtered with the volume group's fit, the deviatoric stress with the shear group's.
+namespace {
+
+UniformDampingFilters femorax_fit(double zeta) {
+  UniformDampingFilters fl;
+  EXPECT_TRUE(uniform_damping_fit_femorax(zeta, 0.1, 10.0, 0.05, fl));
+  return fl;
+}
+
+// A material point driven along eps(t) with dynamic steps of dt, committed after every step; the
+// stresses and tangents of every step.
+struct PointRun {
+  std::vector<std::array<double, 6>> sig;
+  std::vector<std::array<double, 36>> D;
+};
+template <class Eps>
+PointRun run_point(const DampedEI::Params& p, Eps eps_of, int steps, double dt) {
+  constexpr int NS = DampedEI::NSTATE;
+  std::vector<double> C(NS, 0.0), T(NS, 0.0);
+  PointRun r;
+  for (int n = 1; n <= steps; ++n) {
+    double eps[6], sig[6], D[6][6];
+    eps_of(n * dt, eps);
+    StepContext st;
+    st.t = n * dt;
+    st.dT = dt;
+    st.dynamic = 1;
+    DampedEI::update(st, p, {C.data(), 1}, {T.data(), 1}, eps, sig, D);
+    std::array<double, 6> s6;
+    std::array<double, 36> d36;
+    for (int a = 0; a < 6; ++a) {
+      s6[a] = sig[a];
+      for (int c = 0; c < 6; ++c) d36[a * 6 + c] = D[a][c];
+    }
+    r.sig.push_back(s6);
+    r.D.push_back(d36);
+    std::swap(C, T);
+  }
+  return r;
+}
+
+DampedEI::Params point_params(double E, double nu, const UniformDampingFilters& fs, double zs, bool split,
+                              const UniformDampingFilters& fv = {}, double zv = 0.0) {
+  DampedEI::Params p{};
+  p.mat.E = E;
+  p.mat.v = nu;
+  p.mat.rho = 2.0;
+  p.fl = fs;
+  p.eta = uniform_damping_eta(zs);
+  p.split = split;
+  p.flv = fv;
+  p.etav = uniform_damping_eta(zv);
+  return p;
+}
+
+// The loss tangent of the response sig(t) to eps(t) = A sin(w t): the last `cycles` periods fitted to
+// a sin + b cos + c by least squares, tan(delta) = b / a.
+double loss_tangent(const std::vector<double>& t, const std::vector<double>& y, double w, double t0) {
+  double S[3][3] = {}, R[3] = {};
+  for (std::size_t k = 0; k < t.size(); ++k) {
+    if (t[k] < t0) continue;
+    const double f[3] = {std::sin(w * t[k]), std::cos(w * t[k]), 1.0};
+    for (int i = 0; i < 3; ++i) {
+      R[i] += f[i] * y[k];
+      for (int j = 0; j < 3; ++j) S[i][j] += f[i] * f[j];
+    }
+  }
+  // 3 x 3 solve (Cramer)
+  auto det = [](double M[3][3]) {
+    return M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) +
+           M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+  };
+  const double d = det(S);
+  double x[3];
+  for (int c = 0; c < 3; ++c) {
+    double M[3][3];
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) M[i][j] = j == c ? R[i] : S[i][j];
+    x[c] = det(M) / d;
+  }
+  return x[1] / x[0];
+}
+
+}  // namespace
+
+TEST(UniformDampedGroups, EqualGroupRatiosGiveTheUnsplitDamping) {
+  const auto fl = femorax_fit(0.05);
+  const auto p1 = point_params(2.0e5, 0.3, fl, 0.05, false);
+  const auto p2 = point_params(2.0e5, 0.3, fl, 0.05, true, fl, 0.05);
+  const auto eps_of = [](double t, double* e) {
+    for (int a = 0; a < 6; ++a) e[a] = 1e-4 * std::sin(2.0 * kPi * (0.7 + 0.9 * a) * t + a);
+  };
+  const auto r1 = run_point(p1, eps_of, 600, 2e-3), r2 = run_point(p2, eps_of, 600, 2e-3);
+  double smax = 0.0, ds = 0.0, dD = 0.0, Dmax = 0.0;
+  for (std::size_t n = 0; n < r1.sig.size(); ++n) {
+    for (int a = 0; a < 6; ++a) {
+      smax = std::max(smax, std::abs(r1.sig[n][a]));
+      ds = std::max(ds, std::abs(r1.sig[n][a] - r2.sig[n][a]));
+    }
+    for (int k = 0; k < 36; ++k) {
+      Dmax = std::max(Dmax, std::abs(r1.D[n][k]));
+      dD = std::max(dD, std::abs(r1.D[n][k] - r2.D[n][k]));
+    }
+  }
+  std::printf("[groups] equal ratios: stress within %.2e of its peak, tangent within %.2e\n", ds / smax, dD / Dmax);
+  EXPECT_LT(ds, 1e-12 * smax);
+  EXPECT_LT(dD, 1e-12 * Dmax);
+}
+
+TEST(UniformDampedGroups, EachGroupActsOnItsOwnPartOfTheStress) {
+  const auto fs = femorax_fit(0.05), fv = femorax_fit(0.01);
+  const auto split = point_params(2.0e5, 0.3, fs, 0.05, true, fv, 0.01);
+  const auto shear_only = point_params(2.0e5, 0.3, fs, 0.05, false);
+  const auto volume_only = point_params(2.0e5, 0.3, fv, 0.01, false);
+  // a deviatoric path (no volume change) sees only the shear group's damping, a volumetric one only the volume group's
+  const auto dev = [](double t, double* e) {
+    const double s = 1e-4 * std::sin(2.0 * kPi * 2.0 * t);
+    e[0] = s; e[1] = -s; e[2] = 0.0; e[3] = 0.5 * s; e[4] = 0.3 * s; e[5] = -0.2 * s;
+  };
+  const auto vol = [](double t, double* e) {
+    const double s = 1e-4 * std::sin(2.0 * kPi * 2.0 * t);
+    e[0] = e[1] = e[2] = s; e[3] = e[4] = e[5] = 0.0;
+  };
+  for (const auto& [name, path, ref] : {std::tuple{"deviatoric", 0, &shear_only}, std::tuple{"volumetric", 1, &volume_only}}) {
+    const auto ra = path == 0 ? run_point(split, dev, 800, 1e-3) : run_point(split, vol, 800, 1e-3);
+    const auto rb = path == 0 ? run_point(*ref, dev, 800, 1e-3) : run_point(*ref, vol, 800, 1e-3);
+    double smax = 0.0, ds = 0.0;
+    for (std::size_t n = 0; n < ra.sig.size(); ++n)
+      for (int a = 0; a < 6; ++a) {
+        smax = std::max(smax, std::abs(rb.sig[n][a]));
+        ds = std::max(ds, std::abs(ra.sig[n][a] - rb.sig[n][a]));
+      }
+    std::printf("[groups] %s path: split within %.2e of the one-ratio material at that group's ratio\n", name, ds / smax);
+    EXPECT_LT(ds, 1e-12 * smax) << name;
+  }
+}
+
+// SW4's layer 1 (Hayward records; docs/handoff.md 2026-11-30): xi_s 2.96 %, xi_p 1.48 %. With the shear group at
+// xi_s and the volume group at the ratio that gives P waves xi_p, a harmonic P-wave strain (uniaxial, the constrained
+// modulus M = K + 4 G / 3) is damped at xi_p and a shear strain at xi_s; one ratio damps both at xi_s.
+TEST(UniformDampedGroups, SW4sLayerOneGetsItsPAndSWaveDamping) {
+  const double rho = 2.1421, vp = 669.1, vs = 353.1, xs = 0.0296, xp = 0.0148;
+  const double G = rho * vs * vs, M = rho * vp * vp, K = M - 4.0 * G / 3.0;
+  const double xv = (M * xp - 4.0 / 3.0 * G * xs) / K;  // the volume group's ratio
+  const double E = 9.0 * K * G / (3.0 * K + G), nu = (3.0 * K - 2.0 * G) / (2.0 * (3.0 * K + G));
+  const auto fs = femorax_fit(xs), fv = femorax_fit(xv);
+  const auto split = point_params(E, nu, fs, xs, true, fv, xv);
+  const auto one = point_params(E, nu, fs, xs, false);
+  std::printf("[groups] layer 1: xi_s %.4f, xi_p %.4f -> volume ratio %.5f\n", xs, xp, xv);
+  for (const double f : {0.5, 2.0, 5.0}) {
+    const double w = 2.0 * kPi * f, T = 1.0 / f, dt = T / 400.0;
+    const int steps = static_cast<int>(40.0 * T / dt);
+    const auto pwave = [&](double t, double* e) {
+      for (int a = 0; a < 6; ++a) e[a] = 0.0;
+      e[0] = 1e-4 * std::sin(w * t);
+    };
+    const auto swave = [&](double t, double* e) {
+      for (int a = 0; a < 6; ++a) e[a] = 0.0;
+      e[3] = 1e-4 * std::sin(w * t);
+    };
+    auto zeta = [&](const DampedEI::Params& p, auto path, int comp) {
+      const auto r = run_point(p, path, steps, dt);
+      std::vector<double> t, y;
+      for (std::size_t n = 0; n < r.sig.size(); ++n) {
+        t.push_back((n + 1) * dt);
+        y.push_back(r.sig[n][comp]);
+      }
+      return 0.5 * loss_tangent(t, y, w, 20.0 * T);
+    };
+    const double zp = zeta(split, pwave, 0), zs_ = zeta(split, swave, 3), zp1 = zeta(one, pwave, 0);
+    std::printf("[groups] %.1f Hz: P %.4f (target %.4f), S %.4f (target %.4f); one ratio: P %.4f\n", f, zp, xp, zs_, xs, zp1);
+    EXPECT_NEAR(zp, xp, 0.07 * xp) << f;
+    EXPECT_NEAR(zs_, xs, 0.07 * xs) << f;
+    EXPECT_NEAR(zp1, xs, 0.07 * xs) << f;  // one ratio: P waves at the shear ratio, twice SW4's
+  }
+  // the stable step takes the larger group's multiplier
+  EXPECT_DOUBLE_EQ(DampedEI::stability_multiplier(split), std::max(DampedEI::stability_multiplier(one),
+                   DampedEI::stability_multiplier(point_params(E, nu, fv, xv, false))));
+}
