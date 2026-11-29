@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.12
+# FemoraX model file, schema version 1.13
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13 approved 2026-11-30**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -68,6 +68,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.10 | VTKHDF responses `force3D` and `localForce3D`: the members' end forces, 12 values per element (section 3.10) |
 | 1.11 | element loads on beams: optional `element_loads/<index>` groups in a `Plain` pattern (`beamUniform`, `beamPoint`; section 3.9) |
 | 1.12 | pile-soil interfaces: optional `/interfaces/piles/<index>` groups (`radius`, `elements`, optional `bricks`, `name`; section 3.6.1): OpenSees' EmbeddedBeamInterfaceP in exact form (until 2026-11-29: FemoraX's measured spring) |
+| 1.13 | per-group Uniform damping ratios: optional `ratio_volume`, `ratio_shear` in `/damping/uniform` (section 3.7.1) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -484,6 +485,8 @@ region and damping tags may be kept as `femora_tag` / `femora_name` metadata.
 | attr `activate_time`, `deactivate_time` | float64, optional | the damping acts for `activate_time` < t < `deactivate_time` (defaults 0 and 1e20, as OpenSees); `activate_time` < `deactivate_time` |
 | attr `factor_series` | int32, optional | `-fact`: a time series whose value scales the damping; must exist. FemoraX refuses it as unsupported until implemented |
 | attr `fit` | string, optional | `"femorax"` (default) or `"opensees"`: how the filter weights are fitted (docs/design.md, docs/deviations.md) |
+| attr `ratio_volume` | float64, optional (1.13) | Femora's `-volume`: the damping ratio of the mean stress of solid elements (>= 0); without it, `ratio` |
+| attr `ratio_shear` | float64, optional (1.13) | Femora's `-shear`: the damping ratio of the deviatoric stress of solid elements (>= 0); without it, `ratio` |
 | `elements` | `[M]` int32 | element tags in the region |
 
 With `fit = "femorax"` the measured damping ratio is `ratio` within 5 % over the band and the
@@ -493,6 +496,15 @@ several Uniform regions takes the last one in file order, as in OpenSees (the re
 an element may be in a Rayleigh region and a Uniform region at once, and gets both. Every
 element type FemoraX supports is damped, SSPbrick included (OpenSees leaves SSPbrick
 undamped: docs/deviations.md).
+
+**Per-group ratios** (1.13; FemoraX only: Femora's OpenSees export leaves `-volume` and `-shear`
+out with a warning, OpenSees having one ratio): with either attribute, a solid element filters its
+mean stress at `ratio_volume` and its deviatoric stress at `ratio_shear`, each with its own fit;
+`ratio` keeps the band's other uses and any group not given. A ratio of 0 leaves that group
+undamped. For a medium given as S- and P-wave damping (`xi_s`, `xi_p`, as SW4's),
+`ratio_shear = xi_s` and `ratio_volume = (M xi_p - 4/3 G xi_s) / K` with G = rho Vs^2,
+M = rho Vp^2, K = M - 4G/3. A region that gives group ratios to beams or braces is unsupported
+(exit 3) until their groups (`-axial`, `-bending`, `-torsion`) are built.
 
 ### 3.8 `/time_series/<tag>` *(optional)*
 

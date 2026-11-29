@@ -41,6 +41,7 @@ several partitions are kept once (their coordinates must agree). Recognised:
   fix node flags...
   region tag -ele ... -rayleigh alphaM betaK betaKinit betaKcomm    (inside eval "...")
   damping Uniform tag ratio freq1 freq2 [-activateTime Ta] [-deactivateTime Td] [-fact ts]
+                    [-volume r] [-shear r]                         (FemoraX's group ratios, schema 1.13)
   region tag -ele ... -damp dampingTag                               (inside eval "...")
   timeSeries Path tag -filePath f -fileTime f -factor x | -values {..} -time {..} | -dt dt
   timeSeries Constant|Linear tag [-factor f]; pattern Plain tag ts [-fact f] { load ...; eleLoad
@@ -540,7 +541,7 @@ def convert(tcl: Path) -> dict:
             if tok[1] != "Uniform" or len(tok) < 6:
                 raise Unsupported(s)
             o = dict(zip(tok[6::2], tok[7::2]))
-            if set(o) - {"-activateTime", "-deactivateTime", "-fact"}:
+            if set(o) - {"-activateTime", "-deactivateTime", "-fact", "-volume", "-shear"}:
                 raise Unsupported(s)
             d = dict(ratio=float(tok[3]), freq1=float(tok[4]), freq2=float(tok[5]))
             if "-activateTime" in o:
@@ -549,6 +550,10 @@ def convert(tcl: Path) -> dict:
                 d["deactivate_time"] = float(o["-deactivateTime"])
             if "-fact" in o:
                 d["factor_series"] = int(o["-fact"])
+            if "-volume" in o:
+                d["ratio_volume"] = float(o["-volume"])
+            if "-shear" in o:
+                d["ratio_shear"] = float(o["-shear"])
             if uniform_defs.setdefault(int(tok[2]), d) != d:
                 raise Unsupported(f"damping {tok[2]} appears with different values")
         elif head == "eval" and "region" in s and "-damp " in s:

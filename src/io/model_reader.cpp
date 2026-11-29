@@ -196,6 +196,14 @@ void require_1_12(const Model& m, const std::string& what) {
   }
 }
 
+// An item schema 1.13 added (per-group Uniform damping ratios).
+void require_1_13(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 13)) {
+    invalid(what + " was added in schema 1.13, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
 // An item schema 1.10 added (the VTKHDF member responses force3D and localForce3D).
 void require_1_10(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 10)) {
@@ -1140,7 +1148,15 @@ void read_damping(Group& root, Model& m) {
       if (auto v = g.opt_attr_double("deactivate_time")) reg.deactivate_time = *v;
       reg.factor_series = g.opt_attr_int("factor_series");
       if (auto v = g.opt_attr_string("fit")) reg.fit = *v;
+      reg.ratio_volume = g.opt_attr_double("ratio_volume");
+      reg.ratio_shear = g.opt_attr_double("ratio_shear");
       const std::string where = g.path();
+      for (const auto& [name, v] : {std::pair{"ratio_volume", reg.ratio_volume}, std::pair{"ratio_shear", reg.ratio_shear}}) {
+        if (!v) continue;
+        require_1_13(m, where + ": attribute '" + name + "' (per-group Uniform damping ratios)");
+        require_finite(*v, where + " attributes");
+        if (!(*v >= 0.0)) invalid(where + ": attribute '" + name + "' must not be negative");
+      }
       for (double v : {reg.ratio, reg.freq1, reg.freq2, reg.activate_time, reg.deactivate_time}) {
         require_finite(v, where + " attributes");
       }

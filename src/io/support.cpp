@@ -74,6 +74,11 @@ void check_supported(const Model& m, const Capabilities& caps) {
     for (const auto& r : m.uniform)
       for (const auto e : r.elements) {
         const NDMaterial& mat = *material_of_element.at(e);
+        if ((r.ratio_volume || r.ratio_shear) && is_section(mat)) {
+          unsupported("Uniform damping (/damping/uniform/" + r.id + ") with per-group ratios (ratio_volume / "
+                      "ratio_shear) on a beam or brace (element " + std::to_string(e) + "): the groups of beams "
+                      "(axial, bending, torsion) are not built yet");
+        }
         // Beams and braces: the damped sections are the Elastic and the Fiber section
         // (compile/registry.hpp; docs/design.md, "Uniform damping on beams and braces").
         if (std::holds_alternative<AggregatorSectionData>(mat.data) ||

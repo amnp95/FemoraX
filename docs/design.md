@@ -788,6 +788,11 @@ ratio. Test (`UniformDampedGroups.TheRegionsGroupRatiosReachTheKernels`, stdBric
 through the real force kernels): equal group ratios give the one-ratio column within 4.6e-17 of the force,
 a 1 % volume ratio changes it by 2 %, every kernel variant gives the same bits. Next: step 3 (schema 1.13,
 the exact text asked first).
+Step 3 done (2026-11-30, schema 1.13 approved by the user with the text as proposed): `ratio_volume`,
+`ratio_shear` in `/damping/uniform` (`schema/v0/README.md` 3.7.1), the reader (1.13; 1.0 to 1.12 still
+read; each >= 0 and finite), `check_supported` (group ratios on beams and braces), five fixtures, the
+writer's version, the converter (`damping Uniform ... -volume r -shear r`). Next: step 4, the two SW4
+records again with `ratio` = `xi_s` and `-volume` from `xi_p` per layer.
 
 ### Steps (one commit each, after approval)
 
