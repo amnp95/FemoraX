@@ -755,6 +755,19 @@ dataset `elements` (int32 tags). An element in both a Rayleigh
 and a Uniform region gets both (as OpenSees allows). Later, optional: per-group ratios
 (`ratio_axial`, ... ) as more attributes.
 
+**Per-group ratios (decided with the user, 2026-11-30; to be planned and built).** Femora's command
+gains optional group keywords, FemoraX-only (compatibility level 3: OpenSees' export leaves them out
+with a warning, OpenSees having one ratio): `damping Uniform tag ratio f1 f2 [-<group> ratio_group ...]`,
+the group names those of the damping quantities above: `-volume` and `-shear` for solid elements (the
+mean and the deviatoric stress), `-axial`, `-bending` and `-torsion` for beams, `-membrane`, `-bending`
+and `-transverse_shear` for shells. `ratio` applies to every group not named, so without a keyword the
+command means what it means in OpenSees. In the model file: optional attributes `ratio_<group>`
+(`ratio_volume`, ...) beside `ratio` (a minor schema version; the exact text asked first). The reason it
+came up: SW4's layered media damp P waves at half the S-wave ratio (`xi_p = xi_s / 2`), which one ratio
+cannot give; with `ratio` = `xi_s` and `-volume` set so that P waves get `xi_p`, the box reproduces SW4's
+medium (the SW4 comparison of 2026-11-30, docs/handoff.md: horizontal motion needs `xi_s`, vertical
+motion moves 3-15 % closer to SW4 in most bands with the lower damping).
+
 ### Steps (one commit each, after approval)
 
 1. The filter fit and the single-mode tests (host, physics only). Done (2026-11-11):
