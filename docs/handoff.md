@@ -1982,3 +1982,14 @@ no idea tested yet). No plan for the element is approved yet.
     The user does not want the xi_s-only comparison. Open: the site numbering (the folders Site 2 = 1 km and Site 3 = 18 km
     against the slide's Site 2 = 18 km, Site 3 = 1 km); the full check of the branch `uniform-groups` and its H200 run,
     then master moves to it.
+  * Same node, later: **Femora's basin, elastic and plastic, three sites** (4 m mesh; the user did not want a refined basin:
+    hanging nodes tied by embedded nodes were refused, and splitting bricks with their faces kept adds no resolution; a
+    conforming refinement with transition templates in a box around the basin is the option if needed later). The six runs:
+    5.5-5.8 min elastic, 6.6-6.9 min plastic (elastic gravity 2.9-9.4 s, plastic gravity 4.9-29 s: PIMY's plastic gravity
+    takes 3 Newton iterations a step with GMRES). At P0 (basin centre, surface) the elastic basin multiplies the peaks by
+    2.0-4.0 over the model without the basin; the plastic basin keeps the horizontal at 0.6-1.06 and the vertical 1.5-1.8.
+    The 4 m bricks resolve the basin (Vs 150 m/s) only to about 5 Hz. Report: the same artifact (GferXRSZeUEvotaSn13MnS),
+    the user asked for surface acceleration only, basin against the original; files
+    `/work/08189/amnp95/femorax_logs/sw4_sites_20261130/basin/`.
+    The full check of the branch head was stopped by hand to free the node for these runs (no failure: debug 448/452,
+    release 453/455, UBSan 448/452): still owed, with the H200, before master moves to `uniform-groups`.
