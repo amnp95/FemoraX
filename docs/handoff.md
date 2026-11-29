@@ -1920,3 +1920,17 @@ no idea tested yet). No plan for the element is approved yet.
     loop; 40 disabled study tests with 57 environment switches in the unit tests; design.md (4,700 lines) a log rather
     than a design document; implicit stages without multigrid or a direct solver. Proposed, not decided: an outside
     review, refactors with no behaviour change, design.md split into a design and a research log, the hidden spring's fate.
+- Node of 2026-11-30 (Lonestar6 development, c304-006, 128 cores): **FemoraX's free field against SW4, Sites 2 and 3**
+  (asked by the user; references for milestone 4 are SW4, not OpenSees). Femora's `basin.py` with `material="no_basin"`
+  (SW4's six layers, no basin), Uniform damping per layer at the example's ratios over 0.1-10 Hz in the soil and the DRM
+  layer, the example's Rayleigh absorber, the one-frame DRM files of `DRMmotions.zip` (Site 1 has none: not run),
+  ExplicitDifference at 2e-4 s (stable 2.18e-4), VTKHDF every 0.02 s and node recorders at SW4's two stations (x = y = 0,
+  surface and 20 m). Against SW4 (both sites, both stations, x / y / z): acceleration correlation 0.992-0.999, peaks within
+  about 3 %, velocity 0.986-0.9997, displacement 0.9986-1.0000 against SW4's own displacement at the nearest DRM station
+  (60 m out; SW4's station acceleration integrated twice does not reproduce SW4's own displacement), Fourier ratios
+  0.84-1.10 over 0.5-6 Hz; SW4's station samples read on the DRM file's time base (first sample at t = dt: with t = 0 the
+  correlations fall to 0.95-0.98). One node, 128 threads: shaking 348 s (Site 2) and 366 s (Site 3), 2.54 and 2.67 ms a
+  step, whole runs 372 and 384 s, 2-3.7 GB. Everything in /work/08189/amnp95/femorax_logs/sw4_sites_20261130/ (scripts,
+  model files, logs, station records, plots, metrics.json, the report's source); report:
+  https://claude.ai/artifact/GferXRSZeUEvotaSn13MnS (the user wants to continue this artifact). Next: Site 1 when its
+  one-frame file exists; the basin itself against FemoraX's own convergence (box, absorber, mesh).
