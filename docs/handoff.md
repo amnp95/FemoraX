@@ -2005,3 +2005,19 @@ no idea tested yet). No plan for the element is approved yet.
     no basin, Site 1), then one setting at a time, and a converged reference (Newton with a tight tolerance; explicit at
     1e-4 against 2e-4). The site numbering is settled: the website's Site 2 is 1 km (20 km along the fault), Site 3 18 km,
     as the folders say.
+  * Node 2026-11-29 afternoon (Lonestar6 c303-006), **the source of the difference from Femora's published OpenSees basin
+    ratios** (Site 1, P0, first 10 s; `/scratch/08189/amnp95/femorax_runs/sw4_sites_ls6/orig/`, `ratios.py`, `lowpass.py`,
+    `orig_report.py`; the models from a plain copy of Femora's `basin.py`, `basin_orig.py`). FemoraX with the published
+    settings (implicit Newmark 0.01 s, factor-once Modified Newton, EnergyIncr 1e-4 / 8, consistent mass, Rayleigh layers)
+    reproduces the published table: elastic 2.00 / 2.06 / 2.31 exactly, plastic 1.03 / 1.77 / 1.60 (1.59). One change at a
+    time (plastic): full Newton 1.03 / 1.77 / 1.60 (not the factor-once tangent); dt 0.0025 0.95 / 1.58 / 1.52 (the step
+    somewhat); **lumped mass 1.01 / 0.85 / 1.48** (the explicit runs' answer: 0.92 / 0.84 / 1.47 with the published damping,
+    0.85 / 0.82 / 1.50 with SW4's, the same at half the step). So the cause is the mass matrix: on 4 m bricks the soft basin
+    (Vs 150) has 7.5 elements per S wavelength at 5 Hz, below the usual 10-20, and the yielding makes fast motion where
+    consistent (too stiff) and lumped (too soft) mass differ; low-passed at 3 Hz the two come closer (Y 0.95 / 0.79).
+    Neither is converged on 4 m. The judge: a uniform 2 m mesh (conforming; `basin_2m.py`, the 4 m staircase kept, a 32 m
+    absorber of 16 rows) driven by SW4's free field interpolated trilinearly onto a 2 m DRM layer (`make_drm_2m.py`;
+    `/scratch/08189/amnp95/drm_inputs/one_frame_2m/Site1_2m_interpolated.h5drm`, 20,042 stations), explicit at 5e-5 s, the
+    first 7 s; its ratio uses the 4 m no-basin run (the layers are resolved there). Its result: see the next entry or the
+    artifact (GferXRSZeUEvotaSn13MnS, section "Why the plastic basin differs"). Not yet: a 2 m no-basin run (checks the
+    interpolated DRM by its leak and the denominator), a 2 m consistent-mass run, a 1 m mesh.
