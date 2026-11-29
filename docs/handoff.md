@@ -1965,3 +1965,8 @@ no idea tested yet). No plan for the element is approved yet.
     `export_site.py`, `run_sites.sh`, `compare.py`, `plot_accel.py`, `sw4_report.py`), every layer with `ratio` = `xi_s`
     and `-volume` = (M xi_p - 4/3 G xi_s) / K (SW4's table in `femorax_data/drm_one_frame/README.txt`; layer 1:
     0.606 %), and the artifact (GferXRSZeUEvotaSn13MnS) updated with the vertical motion's change.
+  * Same node, last minutes: **the Site 1 record arrived** (README beside the DRM files, "Site 1"): unpacked to
+    `/scratch/08189/amnp95/drm_inputs/one_frame/Site1_DRMinput/`. Its stations are not the 4 m grid of the other two
+    (1,808 of 6,250 off it: a refined bottom near the centre, irregular points, a level at -12.5 m), so it was made for
+    another mesh; asked the user which mesh before building the Site 1 model. Which SW4 point the comparison motion is
+    (depth) is to be asked too.
