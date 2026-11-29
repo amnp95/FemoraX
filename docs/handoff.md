@@ -1971,3 +1971,14 @@ no idea tested yet). No plan for the element is approved yet.
     another mesh. Deleted at the user's request (the zip and the unpacked copy); the user is uploading a new one,
     `/home1/08189/amnp95/ex3_uniformGrid4m.zip`: check that its stations are the 4 m grid, unpack it beside the others,
     ask which SW4 point (depth) its comparison motion is.
+  * Node 2026-11-29 (Lonestar6, c307-006): **Site 1** arrived (`ex3_uniformGrid4m.zip`, the user: "that one is site 1"),
+    filed as `/scratch/08189/amnp95/drm_inputs/one_frame/Site1_DRMinput_1km/` (the same layout and 4,906 stations as the
+    others; its acceleration agrees with its displacement as Site 2's does; a near-fault record, 0.46 m peak displacement).
+    **Per-group damping step 4:** the three sites with SW4's xi_s and xi_p (`-volume`), FemoraX against SW4 at P0 and P1:
+    correlation 0.994-0.999, peaks 0.975-1.023; the motion outside the DRM layer 1.1 % (Site 1), 1.3 %, 1.4 % of the peak
+    inside (no sign of an error in Site 1's file). The runs: 6.7-7.2 min each (elastic gravity 6.5-7.2 s, plastic gravity
+    7.6-8.6 s: the implicit stages now print their wall time, 4b44cc6). The report (mesh figures, run times by stage, the
+    leak check) updated: artifact GferXRSZeUEvotaSn13MnS; files `/work/08189/amnp95/femorax_logs/sw4_sites_20261130/qpqs/`.
+    The user does not want the xi_s-only comparison. Open: the site numbering (the folders Site 2 = 1 km and Site 3 = 18 km
+    against the slide's Site 2 = 18 km, Site 3 = 1 km); the full check of the branch `uniform-groups` and its H200 run,
+    then master moves to it.

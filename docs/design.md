@@ -793,6 +793,12 @@ Step 3 done (2026-11-30, schema 1.13 approved by the user with the text as propo
 read; each >= 0 and finite), `check_supported` (group ratios on beams and braces), five fixtures, the
 writer's version, the converter (`damping Uniform ... -volume r -shear r`). Next: step 4, the two SW4
 records again with `ratio` = `xi_s` and `-volume` from `xi_p` per layer.
+Step 4 done (2026-11-30, Lonestar6, CPU): the three SW4 records (Site 1 arrived that day, the same 4,906 stations)
+with SW4's medium, every layer `damping Uniform tag xi_s 0.1 10 -volume r` (r 0.42-0.61 %): at P0 and P1 every
+component's acceleration within correlation 0.994-0.999 and peaks within 0.975-1.023 of SW4's; the spectra within 1-3.5 %
+on average over 0.5-10 Hz except the vertical at 20 m (10-15 %, above 7 Hz). The volume group's filters cost the explicit
+step 5-15 % (2.77-2.94 ms against 2.54-2.67 ms with one ratio). Report: artifact GferXRSZeUEvotaSn13MnS; files
+`/work/08189/amnp95/femorax_logs/sw4_sites_20261130/qpqs/`.
 
 ### Steps (one commit each, after approval)
 
