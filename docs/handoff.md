@@ -1934,3 +1934,20 @@ no idea tested yet). No plan for the element is approved yet.
   model files, logs, station records, plots, metrics.json, the report's source); report:
   https://claude.ai/artifact/GferXRSZeUEvotaSn13MnS (the user wants to continue this artifact). Next: Site 1 when its
   one-frame file exists; the basin itself against FemoraX's own convergence (box, absorber, mesh).
+  * Same node, later: **the report** changed at the user's request to accelerations only (SW4's station files hold
+    acceleration only; the plots 3 x 1), and the records named by distance (1 km, 18 km): SW4's slide numbers the 1 km
+    site Site 1 and the 18 km site Site 2, the archive's folders Site 2 and Site 3; the third record (about 1 km from
+    the fault, 20 km along it) is not in the archive. SW4's layers from the user (README beside the DRM files): `xi_s`
+    equals Femora's `basin.py` ratios, `xi_p = xi_s / 2`. A run with every layer at `xi_p` (1 km record): horizontal
+    motion overshoots SW4 by 2-7 % (needs `xi_s`), vertical moves 3-15 % closer in most bands (needs the lower P damping).
+  * **Per-group Uniform damping** (the agreed form, recorded in design.md "Per-group ratios" and in memory: Femora's
+    `damping Uniform tag ratio f1 f2 [-volume r] [-shear r]`, `-axial` / `-bending` / `-torsion` for beams, ...; model
+    file `ratio_<group>`). Step 1 (physics) on the branch `uniform-groups` (4539f79): the wrapper splits mean and
+    deviatoric stress; tests `UniformDampedGroups` (SW4's layer 1: P 1.44-1.50 % for 1.48 %, S 2.89-2.93 % for 2.96 %).
+    Checked: ls6-cpu-release, 49 damping / purity / memory / DRM / beam / LTS tests. The full scripts/check.sh started
+    on this node (log /work/08189/amnp95/femorax_logs/ls6_check_groups_20261130/); if it did not finish, it is owed,
+    and the H200 run too (a physics header the kernels include), before master moves to the branch.
+    Next steps: (2) `ratio_volume` / `ratio_shear` in `io::UniformDampingRegion` and the registry adapter (the volume
+    fit, the larger of the two fits' filter counts in the NF bucket); (3) schema 1.13 (show the exact text first), the
+    reader, fixtures, the converter (`-volume`, `-shear` on `damping Uniform`); (4) the SW4 runs again with `ratio` =
+    `xi_s` and `-volume` = (M xi_p - 4/3 G xi_s) / K per layer (layer 1: 0.606 %), the report updated.
