@@ -4022,6 +4022,26 @@ the gather 86 us. Three layout changes were measured and dropped, each slower: t
 (SELL-32: neighbouring threads read neighbouring terms; expand 58.3 us, contract 33.5 us), the blocks stored column by
 column (275 us), and each block row's sum split over a warp of vector lanes (510 us). The kernels with one thread a row,
 walking its own row through the cache, stay.
+That profile mixed the three runs of the test (soil alone, rigid tie, OpenSees' tie); split by run (2026-11-30, Vista gh,
+`/work/08189/amnp95/femorax_logs/ebip_gpu_lanes_h200_20261130/`, `split.py`) OpenSees' tie's step on the H200 was 771 us
+of kernels: four expands of 64 us (256 us), the blocks and small kernels 203 us, the soil's force 157 us, the gather
+87 us, the contract 55 us. What was wrong was the work in flight, not the layout: 100 teams (one a block) and about 400
+warps for the expand. Two changes, each measured:
+- *A warp a row, every row in flight* (`InternalForce::row_lanes`, `MassBlocks::lanes`): on GPUs, for rows of 32 weights
+  or more on average, the expand and the contract run a team of 256 threads over 8 rows, a row's sum split over the
+  warp's lanes (lane l the terms l, l + 32, ...) and combined by Kokkos' vector reduction (a fixed order: the same bits
+  run after run, not the bits of one thread a row); the blocks run as two launches over every block's rows, the
+  right-hand sides then the products with the inverses and the updates. CPU backends and short rows (embedded nodes,
+  rigid links, small blocks) keep the kernels with one thread a row and their bits. H200, per step: expand 256 -> 63 us,
+  blocks 203 -> 83 us, contract 55 -> 20 us; the step 0.815 -> 0.471 ms.
+- *The recorders' slots only when a recorder is due* (`Recorders::due`): after every step a model with constraints
+  filled the constrained nodes' displacement, velocity and acceleration for the recorders (three expands), recorded or
+  not. Now only when a recorder records at that step (and at an explicit stage's last step); the same recorded values.
+  H200: 4 -> 1 expand a step, the step 0.471 -> 0.391 ms.
+Together: OpenSees' tie with 100 piles 0.815 -> 0.391 ms a step on the H200 (3.16 -> 1.51 times the soil alone, 0.258 ms;
+300 steps, kernel times from nsys). The rigid tie's kernels did not change (its wall time in these short runs varies
+between 0.33 and 0.53 ms with the same kernels: host noise of 300-step stages). On the A100 (Lonestar6, before the
+change): the soil 0.446 ms, OpenSees' tie 1.71 ms a step, the expands 494 us of it.
 
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)

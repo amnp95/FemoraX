@@ -199,6 +199,7 @@ class InternalForce {
   void expand_slots(const Vec& x) const;
   void expand_slots(const Vec& x, const Vec& y) const;  // both in one launch
   void contract_slots(const Vec& y, bool squared = false) const;
+  static int row_lanes(const std::vector<std::int64_t>& start);  // vector lanes for rows of these starts
   void copy_equations(const Vec& dst, const Vec& src) const;  // the first num_equations values
   // dst (num_slots long) = src's equations, then its slots expanded: a velocity or an
   // acceleration with the constrained nodes' values, for the recorders.
@@ -233,6 +234,10 @@ class InternalForce {
   Kokkos::View<std::int64_t*, Space> con_start_, eq_start_;
   Kokkos::View<std::int32_t*, Space> con_eq_, eq_slot_, eq_target_;
   Vec con_w_, eq_w_;
+  // Vector lanes per row for the expand and the contract: 1 (one thread a row, the plain loop) on CPU
+  // backends and for short rows; simd_width() on GPUs when the rows are long (OpenSees' exact pile tie:
+  // rows of a few hundred weights), so a warp sums a row and many rows are in flight.
+  int con_lanes_ = 1, eq_lanes_ = 1;
   Vec ux_, xx_, yy_;  // the implicit operator's work vectors with the slots
   void require_no_constraints(const char* what) const;
   bool has_cache_ = false, has_coloring_ = true;

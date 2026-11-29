@@ -373,10 +373,12 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     // converged displacement), then record.
     force.commit_state();
     motions.commit_drm();
-    if (force.has_constraints()) {  // the constrained nodes' values (their slots)
-      force.expand_slots(force.u);
-      force.expanded_copy(is_static ? s.v_committed : v, s.v_out);
-      force.expanded_copy(a, s.a_out);
+    if (force.has_constraints()) {  // the constrained nodes' values (their slots), when a recorder is due
+      if (recorders.due(time)) {
+        force.expand_slots(force.u);
+        force.expanded_copy(is_static ? s.v_committed : v, s.v_out);
+        force.expanded_copy(a, s.a_out);
+      }
       recorders.record(time, force.u, s.v_out, s.a_out);
     } else {
       recorders.record(time, u, is_static ? s.v_committed : v, a);

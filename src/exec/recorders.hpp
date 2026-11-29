@@ -77,6 +77,9 @@ class Recorders {
   bool activate(const std::string& name);
   // After a committed step at `time`: record every active recorder that is due.
   void record(double time, const Vec& disp, const Vec& vel, const Vec& accel);
+  // Whether record(time, ...) would record anything (the same test, nothing changed): the time loops
+  // fill the constrained nodes' values for the recorders only then.
+  bool due(double time) const;
   // Write everything still pending and close the files. Rethrows a writer error.
   void finish();
 

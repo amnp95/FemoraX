@@ -130,6 +130,11 @@ struct MassBlocks {
   Vec M, inv;
   Vec R, U;       // [block equations]: each block's right-hand side and solution
   CVec in_block;  // [neq]: 1 for the equations of a block
+  // On GPUs, for large blocks (OpenSees' exact pile tie: a few hundred equations a block): a warp a row and the
+  // rows of every block in flight (lanes = simd_width(); row_block: each block equation's block). 1 on CPU
+  // backends and for small blocks (rigid links, diaphragms): a team a block, one thread a row.
+  int lanes = 1;
+  IVec row_block;
 };
 
 // The inverse of a symmetric positive definite matrix A (nb x nb, row major) by Cholesky;
@@ -180,6 +185,13 @@ MassBlocks upload_mass_blocks(const compile::Compiled& c) {
   std::vector<std::int8_t> in(static_cast<std::size_t>(c.dofs.num_equations), 0);
   for (const auto q : mb.eq) in[static_cast<std::size_t>(q)] = 1;
   b.in_block = upload("in_block", in);
+  if (simd_width() > 1 && static_cast<double>(mb.eq.size()) >= 32.0 * static_cast<double>(b.count)) {
+    b.lanes = simd_width();
+    std::vector<int> rb(mb.eq.size());
+    for (std::size_t k = 0; k < mb.count(); ++k)
+      for (int r = mb.start[k]; r < mb.start[k + 1]; ++r) rb[static_cast<std::size_t>(r)] = static_cast<int>(k);
+    b.row_block = upload("block_row_block", rb);
+  }
   return b;
 }
 
@@ -217,10 +229,120 @@ void prepare_mass_blocks(const compile::Compiled& c, MassBlocks& b, double c3, d
 // equations (docs/design.md, "The pile interface").
 using BlockTeam = Kokkos::TeamPolicy<Space>::member_type;
 
+// The blocks' kernels with a warp a row (MassBlocks::lanes > 1, GPUs and large blocks): two launches, the
+// right-hand sides of every block's rows, then the products with the inverses and the updates; each row's sum
+// split over the lanes (lane l the columns l, l + V, ...), combined by Kokkos' vector reduction in a fixed order.
+int block_rows_per_team(int lanes) { return std::max(1, 256 / lanes); }
+
+void ed_block_lanes(const MassBlocks& b, const Vec& f, const CVec& eq_dof, const Vec& g_accel, const IVec& g_dof,
+                    int npat, const Vec& vh, const Vec& a, const Vec& v_rec, double dt) {
+  const double halfT = dt * 0.125;
+  const auto st = b.start, eq = b.eq, rb = b.row_block;
+  const auto off = b.offset;
+  const auto M = b.M, inv = b.inv, R = b.R;
+  const int V = b.lanes, T = block_rows_per_team(V);
+  const int nrow = static_cast<int>(eq.extent(0));
+  const int league = (nrow + T - 1) / T;
+  Kokkos::parallel_for(
+      "ed_block_rhs", Kokkos::TeamPolicy<Space>(league, T, V), KOKKOS_LAMBDA(const BlockTeam& team) {
+        Kokkos::parallel_for(Kokkos::TeamThreadRange(team, T), [&](const int r) {
+          const int row = team.league_rank() * T + r;
+          if (row >= nrow) return;
+          const int k = rb(row);
+          const int s0 = st(k), nb = st(k + 1) - s0, i = row - s0;
+          const auto o = off(k);
+          double sum = 0.0;
+          Kokkos::parallel_reduce(
+              Kokkos::ThreadVectorRange(team, nb),
+              [&](const int j, double& s) { s += ground_load(M(o + i * nb + j), eq_dof(eq(s0 + j)), g_accel, g_dof, npat); },
+              sum);
+          Kokkos::single(Kokkos::PerThread(team), [&]() { R(row) = -f(eq(row)) + sum; });
+        });
+      });
+  Kokkos::parallel_for(
+      "ed_block_solve", Kokkos::TeamPolicy<Space>(league, T, V), KOKKOS_LAMBDA(const BlockTeam& team) {
+        Kokkos::parallel_for(Kokkos::TeamThreadRange(team, T), [&](const int r) {
+          const int row = team.league_rank() * T + r;
+          if (row >= nrow) return;
+          const int k = rb(row);
+          const int s0 = st(k), nb = st(k + 1) - s0, i = row - s0;
+          const auto o = off(k);
+          double a_new = 0.0;
+          Kokkos::parallel_reduce(
+              Kokkos::ThreadVectorRange(team, nb), [&](const int j, double& s) { s += inv(o + i * nb + j) * R(s0 + j); },
+              a_new);
+          Kokkos::single(Kokkos::PerThread(team), [&]() {
+            const int q = eq(row);
+            v_rec(q) = vh(q) + (3.0 * a_new + a(q)) * halfT;
+            a(q) = a_new;
+          });
+        });
+      });
+}
+
+void cd_block_lanes(const MassBlocks& b, const Vec& f, const CVec& eq_dof, const Vec& g_accel, const IVec& g_dof,
+                    int npat, const Vec& u, const Vec& um, const Vec& v_rec, const Vec& a, double c2, double c3,
+                    double dt) {
+  const auto st = b.start, eq = b.eq, rb = b.row_block;
+  const auto off = b.offset;
+  const auto M = b.M, inv = b.inv, R = b.R, U = b.U;
+  const int V = b.lanes, T = block_rows_per_team(V);
+  const int nrow = static_cast<int>(eq.extent(0));
+  const int league = (nrow + T - 1) / T;
+  Kokkos::parallel_for(
+      "cd_block_rhs", Kokkos::TeamPolicy<Space>(league, T, V), KOKKOS_LAMBDA(const BlockTeam& team) {
+        Kokkos::parallel_for(Kokkos::TeamThreadRange(team, T), [&](const int r) {
+          const int row = team.league_rank() * T + r;
+          if (row >= nrow) return;
+          const int k = rb(row);
+          const int s0 = st(k), nb = st(k + 1) - s0, i = row - s0;
+          const auto o = off(k);
+          double sum = 0.0;
+          Kokkos::parallel_reduce(
+              Kokkos::ThreadVectorRange(team, nb),
+              [&](const int j, double& s) {
+                const int qj = eq(s0 + j);
+                const double ag = u(qj) * (-2.0 * c3) + um(qj) * c3;
+                const double mij = M(o + i * nb + j);
+                s += -mij * ag + ground_load(mij, eq_dof(qj), g_accel, g_dof, npat);
+              },
+              sum);
+          Kokkos::single(Kokkos::PerThread(team), [&]() { R(row) = -f(eq(row)) + sum; });
+        });
+      });
+  Kokkos::parallel_for(
+      "cd_block_solve", Kokkos::TeamPolicy<Space>(league, T, V), KOKKOS_LAMBDA(const BlockTeam& team) {
+        Kokkos::parallel_for(Kokkos::TeamThreadRange(team, T), [&](const int r) {
+          const int row = team.league_rank() * T + r;
+          if (row >= nrow) return;
+          const int k = rb(row);
+          const int s0 = st(k), nb = st(k + 1) - s0, i = row - s0;
+          const auto o = off(k);
+          double x = 0.0;
+          Kokkos::parallel_reduce(
+              Kokkos::ThreadVectorRange(team, nb), [&](const int j, double& s) { s += inv(o + i * nb + j) * R(s0 + j); }, x);
+          Kokkos::single(Kokkos::PerThread(team), [&]() {
+            U(row) = x;
+            const int q = eq(row);
+            double Udot = x * 3.0;
+            Udot += u(q) * -4.0;
+            Udot += um(q);
+            Udot *= c2;
+            const double Udotdot = (Udot - v_rec(q)) / dt;
+            um(q) = u(q);
+            u(q) = x;
+            v_rec(q) = Udot;
+            a(q) = Udotdot;
+          });
+        });
+      });
+}
+
 // ExplicitDifference on the blocks: a(n+1) = M^-1 (-f + loads), as ed_correct per equation.
 void ed_block(const MassBlocks& b, const Vec& f, const CVec& eq_dof, const Vec& g_accel, const IVec& g_dof, int npat,
               const Vec& vh, const Vec& a, const Vec& v_rec, double dt) {
   if (b.count == 0) return;
+  if (b.lanes > 1) return ed_block_lanes(b, f, eq_dof, g_accel, g_dof, npat, vh, a, v_rec, dt);
   const double halfT = dt * 0.125;
   const auto st = b.start, eq = b.eq;
   const auto off = b.offset;
@@ -251,6 +373,7 @@ void ed_block(const MassBlocks& b, const Vec& f, const CVec& eq_dof, const Vec& 
 void cd_block(const MassBlocks& b, const Vec& f, const CVec& eq_dof, const Vec& g_accel, const IVec& g_dof, int npat,
               const Vec& u, const Vec& um, const Vec& v_rec, const Vec& a, double c2, double c3, double dt) {
   if (b.count == 0) return;
+  if (b.lanes > 1) return cd_block_lanes(b, f, eq_dof, g_accel, g_dof, npat, u, um, v_rec, a, c2, c3, dt);
   const auto st = b.start, eq = b.eq;
   const auto off = b.offset;
   const auto M = b.M, inv = b.inv, R = b.R, U = b.U;
@@ -962,7 +1085,9 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
         ++k;
         force.commit_state();  // Domain::commit: the materials' trial state becomes committed
         motions.commit_drm();
-        if (force.has_constraints()) {  // the constrained nodes' values (their slots)
+        // The constrained nodes' values (their slots) for the recorders: only when one is due (three expands a
+        // step otherwise, the largest cost of OpenSees' exact pile tie on GPUs), and at the stage's last step.
+        if (force.has_constraints() && (recorders.due(time) || !more())) {
           force.expand_slots(u);
           force.expanded_copy(v_rec, v_out);
           force.expanded_copy(a, a_out);

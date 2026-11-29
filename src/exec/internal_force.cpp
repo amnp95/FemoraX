@@ -208,6 +208,8 @@ InternalForce::InternalForce(const compile::Compiled& c, GeometryCache cache)
     eq_start_ = upload("eq_con_start", es);
     eq_slot_ = upload("eq_con_slot", eslot);
     eq_w_ = upload("eq_con_weight", ew);
+    con_lanes_ = row_lanes(cs);
+    eq_lanes_ = row_lanes(es);
   }
   // The nodal masses' shares, for the stable step of elements that take them (beams).
   if (!c.nodal_mass_share.empty()) {
@@ -294,12 +296,46 @@ ForceSettings InternalForce::resolve(const ForceSettings& s) const {
   return r;
 }
 
+namespace {
+using RowTeam = Kokkos::TeamPolicy<Space>::member_type;
+// Rows a team: 256 threads a team on GPUs.
+int rows_per_team(int lanes) { return std::max(1, 256 / lanes); }
+}  // namespace
+
+// The lanes for rows of the given starts: a warp a row on GPUs when the rows are long on average (32 weights
+// or more), else one thread a row (the same kernel and bits as before for short rows: embedded nodes, rigid
+// links, the spring's shadows).
+int InternalForce::row_lanes(const std::vector<std::int64_t>& start) {
+  const int w = simd_width();
+  if (w <= 1 || start.size() < 2) return 1;
+  const double mean = static_cast<double>(start.back() - start.front()) / static_cast<double>(start.size() - 1);
+  return mean >= 32.0 ? w : 1;
+}
+
 void InternalForce::expand_slots(const Vec& x) const {
   if (nslots_ <= neq_) return;
   const auto cs = con_start_;
   const auto ce = con_eq_;
   const auto cw = con_w_;
   const Index n = neq_;
+  if (con_lanes_ > 1) {
+    const int V = con_lanes_, R = rows_per_team(V);
+    const Index rows = nslots_ - neq_;
+    Kokkos::parallel_for(
+        "constraint_expand_lanes", Kokkos::TeamPolicy<Space>((rows + R - 1) / R, R, V), KOKKOS_LAMBDA(const RowTeam& team) {
+          Kokkos::parallel_for(Kokkos::TeamThreadRange(team, R), [&](const int r) {
+            const Index k = team.league_rank() * R + r;
+            if (k >= rows) return;
+            const auto t0 = cs(k);
+            double sum = 0.0;
+            Kokkos::parallel_reduce(
+                Kokkos::ThreadVectorRange(team, static_cast<int>(cs(k + 1) - t0)),
+                [&](const int t, double& s) { s += cw(t0 + t) * x(ce(t0 + t)); }, sum);
+            Kokkos::single(Kokkos::PerThread(team), [&]() { x(n + k) = sum; });
+          });
+        });
+    return;
+  }
   Kokkos::parallel_for(
       "constraint_expand", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, nslots_ - neq_),
       KOKKOS_LAMBDA(const Index k) {
@@ -317,6 +353,29 @@ void InternalForce::expand_slots(const Vec& x, const Vec& y) const {
   const auto ce = con_eq_;
   const auto cw = con_w_;
   const Index n = neq_;
+  if (con_lanes_ > 1) {
+    const int V = con_lanes_, R = rows_per_team(V);
+    const Index rows = nslots_ - neq_;
+    Kokkos::parallel_for(
+        "constraint_expand2_lanes", Kokkos::TeamPolicy<Space>((rows + R - 1) / R, R, V), KOKKOS_LAMBDA(const RowTeam& team) {
+          Kokkos::parallel_for(Kokkos::TeamThreadRange(team, R), [&](const int r) {
+            const Index k = team.league_rank() * R + r;
+            if (k >= rows) return;
+            const auto t0 = cs(k);
+            const int len = static_cast<int>(cs(k + 1) - t0);
+            double sx = 0.0, sy = 0.0;
+            Kokkos::parallel_reduce(
+                Kokkos::ThreadVectorRange(team, len), [&](const int t, double& s) { s += cw(t0 + t) * x(ce(t0 + t)); }, sx);
+            Kokkos::parallel_reduce(
+                Kokkos::ThreadVectorRange(team, len), [&](const int t, double& s) { s += cw(t0 + t) * y(ce(t0 + t)); }, sy);
+            Kokkos::single(Kokkos::PerThread(team), [&]() {
+              x(n + k) = sx;
+              y(n + k) = sy;
+            });
+          });
+        });
+    return;
+  }
   Kokkos::parallel_for(
       "constraint_expand2", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, nslots_ - neq_),
       KOKKOS_LAMBDA(const Index k) {
@@ -336,6 +395,28 @@ void InternalForce::contract_slots(const Vec& y, bool squared) const {
   const auto sl = eq_slot_;
   const auto ew = eq_w_;
   const auto tg = eq_target_;
+  if (eq_lanes_ > 1) {
+    const int V = eq_lanes_, R = rows_per_team(V);
+    const Index rows = static_cast<Index>(tg.extent(0));
+    Kokkos::parallel_for(
+        "constraint_contract_lanes", Kokkos::TeamPolicy<Space>((rows + R - 1) / R, R, V), KOKKOS_LAMBDA(const RowTeam& team) {
+          Kokkos::parallel_for(Kokkos::TeamThreadRange(team, R), [&](const int r) {
+            const Index i = team.league_rank() * R + r;
+            if (i >= rows) return;
+            const auto t0 = es(i);
+            double sum = 0.0;
+            Kokkos::parallel_reduce(
+                Kokkos::ThreadVectorRange(team, static_cast<int>(es(i + 1) - t0)),
+                [&](const int t, double& s) {
+                  const double w = ew(t0 + t);
+                  s += (squared ? w * w : w) * y(sl(t0 + t));
+                },
+                sum);
+            Kokkos::single(Kokkos::PerThread(team), [&]() { y(tg(i)) += sum; });
+          });
+        });
+    return;
+  }
   Kokkos::parallel_for(
       "constraint_contract", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(tg.extent(0))),
       KOKKOS_LAMBDA(const Index i) {

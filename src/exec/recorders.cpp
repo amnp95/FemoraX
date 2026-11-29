@@ -202,6 +202,12 @@ bool Recorders::activate(const std::string& name) {
   return false;
 }
 
+bool Recorders::due(double time) const {
+  for (const auto& r : recorders_)
+    if (r.active && (r.dT == 0.0 || time - r.next >= -r.dT * r.rtol)) return true;
+  return false;
+}
+
 void Recorders::record(double time, const Vec& disp, const Vec& vel, const Vec& accel) {
   std::vector<std::pair<int, double>> due;
   std::vector<Job> meshes;

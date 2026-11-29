@@ -1902,3 +1902,13 @@ no idea tested yet). No plan for the element is approved yet.
     (for example 256 threads a block, one row a thread, as now, but with more blocks' rows in flight: a league over row
     groups instead of blocks); the expand and contract fused with the gather; and first a kernel-level look (ncu) at why
     the row-per-thread kernels are memory bound (the x gathers over the pile's ~250 soil equations should hit cache).
+- Node of 2026-11-29 (Lonestar6 gpu-a100-small, v330-004; the connection dropped and a second Claude process resumed the
+  same session: the first was stopped by its PID, so only one edits the tree):
+  * A preset for Lonestar6's A100 nodes, `ls6-cuda-ampere80` (CUDA 12.8 loaded by scripts/ls6_env.sh when a GPU is seen;
+    scripts/check.sh adds it there). It built master cleanly; its test suite has not run yet (owed on the next A100 node).
+  * The A100 profile of OpenSees' tie (100 piles): the soil 0.446 ms, the tie 1.71 ms a step, the four expands 494 us.
+    The node ended before the warp-per-row build finished there.
+- Node of 2026-11-30 (Vista gh, c642-071):
+  * The tie's GPU cost, found and fixed (design.md, "Many piles", the paragraph from "That profile mixed"): a warp a row
+    for long constraint rows and large mass blocks on GPUs, and the recorders' slots filled only when a recorder is due.
+    H200: OpenSees' tie with 100 piles 0.815 -> 0.391 ms a step (3.16 -> 1.51 times the soil alone). CPUs unchanged.
