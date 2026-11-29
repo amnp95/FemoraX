@@ -1883,3 +1883,22 @@ no idea tested yet). No plan for the element is approved yet.
     on the branch `block-teams`, NOT on master. Checked: the whole vista-cpu-release suite (411) and on the H200 the 19
     mass-block, constraint, braced-frame and interface tests. Owed: `scripts/check.sh` on the branch, then fast-forward.
 
+- Node of 2026-12-01 (Vista gh, c642-031):
+  * The owed full check of `block-teams` passed on db119cb (debug 408, release 411, ubsan 405, H200 406; log
+    /work/08189/amnp95/femorax_logs/gh_check_block_teams_20261201/); master fast-forwarded to it.
+  * OpenSees' tie against the truth on 0.5 m bricks (design.md, after "OpenSees' tie against the truth under shaking"):
+    head 1.03, moment 1.33-1.34 of the truth's (on 1 m bricks 0.62-0.81): mesh dependent both ways. Its Newmark stage
+    needs 5,019 CG iterations a step there (explicit runs are cheap).
+  * Optimizing OpenSees' tie on the H200 (approved by the user, 2026-12-01). Profile of the 100-pile timing model
+    (nsys, 300 steps; /work/08189/amnp95/femorax_logs/ebip_gpu_rows_20261201/, `before_kern.csv`, `unit_before` = the
+    binary of db119cb): per step the mass blocks' kernel 194 us (more than the soil's force kernel, 156 us), the expand
+    of u and v 34.5 us, the contract 29.6 us, the gather 86 us. Tried and REVERTED (slower, not committed): the
+    constraint rows in sliced storage (SELL-32; expand 34.5 -> 58.3 us, contract 29.6 -> 33.5) and the blocks stored
+    column by column (194 -> 275 us): the row-per-thread layout gains from each thread walking its own row in cache.
+    Also tried and REVERTED: each block row's sum split over a warp of vector lanes (TeamPolicy(count, AUTO, 32)):
+    194 -> 510 us (the automatic team size leaves few rows in flight over 100 blocks). So nothing of this is committed;
+    master is db119cb. The vista-cuda-hopper90 build tree holds the last experiment: it rebuilds from master's sources
+    at the next build. Next ideas, to measure one at a time: the block rows over a whole team with an explicit team size
+    (for example 256 threads a block, one row a thread, as now, but with more blocks' rows in flight: a league over row
+    groups instead of blocks); the expand and contract fused with the gather; and first a kernel-level look (ncu) at why
+    the row-per-thread kernels are memory bound (the x gathers over the pile's ~250 soil equations should hit cache).

@@ -3962,6 +3962,14 @@ truth has 1.0 / 3.8 / 6.8 / 9.3 / 10.8, the largest moment often in the wrong el
 tip's elements, where the truth's moment is smallest), and the largest value 62-81 % of the truth's. The static profile
 study said the same ("OpenSees' tie and the reduced tie in the profile study"). So on bricks larger than the pile with two
 pile nodes in a brick, OpenSees' interface gives the pile's displacement but not its bending moments.
+On bricks of 0.5 m (0.83 D, one pile node per brick; the 3 m pile in the 7 m box; 2026-12-01, logs `small2*` in the same
+folder; elastic with Newmark, yielding with CentralDifference at 5e-5 s), head / largest moment over the truth (the envelope
+errors, displacement / moment): OpenSees' tie 1.030 / 1.329 (0.028 / 0.329) elastic and 1.027 / 1.339 (0.026 / 0.339)
+yielding; the mortar tie 1.030 / 1.318 and 0.965 / 1.205; the rigid tie 1.045 / 1.486 and 0.942 / 1.228; FemoraX's spring
+0.990 / 0.947 and 0.994 / 0.957. So OpenSees' tie gives 0.62-0.81 of the truth's moment on 1 m bricks and 1.33-1.34 on
+0.5 m bricks: mesh dependent in both directions, as in OpenSees' own runs (its moment 1.43 -> 2.28 kN m between the two
+meshes). And on 0.5 m bricks its implicit stage is slow: 5,019 CG iterations a Newmark step (the other ties 52-58), the
+tie's rows squaring its condition in T^T K T as in the static stages; explicit, it costs as much as the other ties.
 Against OpenSees' own runs under shaking (2026-11-29; `/work/08189/amnp95/femorax_logs/ebip_vs_opensees_20261128/shake/`):
 the 3 m pile's elastic case written for OpenSees by `make_tcl.py` (penalty 1e12, 1e14, 1e16) and the same Tcl converted
 for FemoraX (`tcl_to_femorax.py`, which now reads `-beamEle` / `-solidEle` lists after one flag and `-solidEleRange`, as
@@ -4008,6 +4016,12 @@ threads per block (`ed_block`, `cd_block`: the threads split the block's rows, e
 one thread, so the bits do not change; one thread a team on CPU backends): 0.771 ms a step on the H200 (25 times faster;
 4.3 times the soil alone), the CPU unchanged (2.23 ms on 32 threads). The H200's rigid tie and the rest of the gap (the
 expand / contract of the long rows, the row sums on one thread) are for later.
+A profile of that model on the H200 (2026-12-01, nsys, 300 steps; `/work/08189/amnp95/femorax_logs/ebip_gpu_rows_20261201/`):
+per step the blocks' kernel 194 us (the soil's force kernel 156 us), the expand of u and v 34.5 us, the contract 29.6 us,
+the gather 86 us. Three layout changes were measured and dropped, each slower: the constraint rows in sliced storage
+(SELL-32: neighbouring threads read neighbouring terms; expand 58.3 us, contract 33.5 us), the blocks stored column by
+column (275 us), and each block row's sum split over a warp of vector lanes (510 us). The kernels with one thread a row,
+walking its own row through the cache, stay.
 
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
