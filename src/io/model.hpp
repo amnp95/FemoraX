@@ -289,6 +289,9 @@ struct UniformDampingRegion {
   double activate_time = 0.0, deactivate_time = 1e20;
   std::optional<std::int32_t> factor_series;  // -fact: a time-series tag (not supported yet)
   std::string fit = "femorax";  // or "opensees"
+  // Per-group ratios (docs/design.md, "Per-group ratios": Femora's -volume / -shear): the mean and
+  // the deviatoric stress of solid elements damped at their own ratios; a group not given takes `ratio`.
+  std::optional<double> ratio_volume, ratio_shear;
   std::vector<std::int32_t> elements;
   Metadata meta;
 };

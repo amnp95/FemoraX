@@ -381,6 +381,14 @@ struct ForceBeam3dEntry {
 // fit. Another material or bucket is one more line in Materials below. The multi-yield
 // materials are wrapped in their 20-surface bucket only so far (each entry is one more
 // instantiation of every kernel); a damped one with more surfaces is an unsupported pair.
+// A region's fits: one for every group, or (per-group ratios, solid elements) the shear group's and the
+// volume group's; filters() is the larger count, which picks the region's filter bucket.
+struct UniformDampingFits {
+  bool split = false;
+  double ratio_shear = 0.0, ratio_volume = 0.0;
+  UniformDampingFilters shear, volume;
+  int filters() const { return shear.nFilter > volume.nFilter ? shear.nFilter : volume.nFilter; }
+};
 template <class BaseEntry, int NF>
 struct UniformDampedEntry {
   // A soil material is wrapped as a material (its stresses are filtered), a section as a section
@@ -392,13 +400,24 @@ struct UniformDampedEntry {
   static constexpr const char* name = BaseEntry::name;
   static bool matches(const io::NDMaterial& m) { return BaseEntry::matches(m); }
   static typename Material::Params params(const io::NDMaterial& m, const io::UniformDampingRegion& r,
-                                          const UniformDampingFilters& fl) {
+                                          const UniformDampingFits& fits) {
     typename Material::Params p{};
     p.mat = BaseEntry::params(m);
-    p.fl = fl;
-    p.eta = uniform_damping_eta(r.ratio);
+    p.fl = fits.shear;
+    p.eta = uniform_damping_eta(fits.ratio_shear);
     p.ta = r.activate_time;
     p.td = r.deactivate_time;
+    if constexpr (requires { p.split; }) {
+      if (fits.split) {
+        p.split = true;
+        p.flv = fits.volume;
+        p.etav = uniform_damping_eta(fits.ratio_volume);
+      }
+    } else if (fits.split) {
+      throw io::UnsupportedComponent("unsupported component: Uniform damping region \"" + r.id +
+                                     "\" gives per-group ratios (ratio_volume / ratio_shear) to an element with a section "
+                                     "(beams, braces): their groups (axial, bending, torsion) are not built yet");
+    }
     return p;
   }
 };
@@ -561,22 +580,39 @@ inline int pair_index(const io::ElementGroup& g, const io::NDMaterial& m, int fi
   return found;
 }
 
-// The filters of a Uniform damping region: FemoraX's fit (the default) or OpenSees'.
-inline UniformDampingFilters uniform_damping_filters(const io::UniformDampingRegion& r) {
+// The filters of a Uniform damping region at a ratio (the region's own by default): FemoraX's fit
+// (the default) or OpenSees'. A ratio of 0 has no filters (no damping in that group).
+inline UniformDampingFilters uniform_damping_filters(const io::UniformDampingRegion& r, double ratio) {
   UniformDampingFilters fl;
+  if (ratio == 0.0) return fl;
   const bool ok = r.fit == "opensees" ? uniform_damping_fit(r.freq1, r.freq2, 0.05, fl)
-                                      : uniform_damping_fit_femorax(r.ratio, r.freq1, r.freq2, 0.05, fl);
+                                      : uniform_damping_fit_femorax(ratio, r.freq1, r.freq2, 0.05, fl);
   if (!ok) {
     throw io::ModelError("Uniform damping region \"" + r.id + "\": no filter fit within " +
                          std::to_string(kUniformDampingMaxFilters) + " filters for the band " + std::to_string(r.freq1) +
                          "-" + std::to_string(r.freq2) + " Hz" +
                          (r.fit == "opensees" ? std::string()
-                                              : " at the ratio " + std::to_string(r.ratio) +
+                                              : " at the ratio " + std::to_string(ratio) +
                                                     " with fit = \"femorax\" (no weights give the ratio over the band "
                                                     "with a positive stiffness; lower the ratio, narrow the band, or use "
                                                     "fit = \"opensees\")"));
   }
   return fl;
+}
+inline UniformDampingFilters uniform_damping_filters(const io::UniformDampingRegion& r) {
+  return uniform_damping_filters(r, r.ratio);
+}
+
+inline UniformDampingFits uniform_damping_fits(const io::UniformDampingRegion& r) {
+  UniformDampingFits f;
+  f.split = r.ratio_volume.has_value() || r.ratio_shear.has_value();
+  f.ratio_shear = r.ratio_shear.value_or(r.ratio);
+  f.shear = uniform_damping_filters(r, f.ratio_shear);
+  if (f.split) {
+    f.ratio_volume = r.ratio_volume.value_or(r.ratio);
+    f.volume = uniform_damping_filters(r, f.ratio_volume);
+  }
+  return f;
 }
 
 // Typed element parameters stored as bytes in a parameter set (Params are trivially

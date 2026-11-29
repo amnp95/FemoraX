@@ -779,6 +779,15 @@ ratio 0.606 % from Vp / Vs): a harmonic P-wave strain is damped at 1.44-1.50 % a
 2.89-2.93 % over 0.5-5 Hz, one ratio damps the P wave at 2.9 %. Next: the region's `ratio_volume` /
 `ratio_shear` in memory and the registry (the second fit), schema 1.13 (the exact text asked first), the
 reader and the converter (`-volume`, `-shear`), then the SW4 runs again.
+Step 2 done (2026-11-30, in memory and the registry): `io::UniformDampingRegion::ratio_volume`,
+`ratio_shear` (optional; a group not given takes `ratio`); `registry::uniform_damping_fits` (the shear
+group's fit and, with group ratios, the volume group's; a ratio of 0 has no filters), the filter bucket
+chosen by the larger fit, the entry filling the wrapper's `split`, `flv`, `etav`; group ratios on a section
+(beams, braces) refused as unsupported until their groups are built; the run summary names each group's
+ratio. Test (`UniformDampedGroups.TheRegionsGroupRatiosReachTheKernels`, stdBrick and SSPbrick columns
+through the real force kernels): equal group ratios give the one-ratio column within 4.6e-17 of the force,
+a 1 % volume ratio changes it by 2 %, every kernel variant gives the same bits. Next: step 3 (schema 1.13,
+the exact text asked first).
 
 ### Steps (one commit each, after approval)
 

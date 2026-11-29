@@ -94,8 +94,8 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
   std::unordered_map<std::int32_t, std::int32_t> uniform_of;
   for (std::size_t r = 0; r < m.uniform.size(); ++r)
     for (const auto e : m.uniform[r].elements) uniform_of[e] = static_cast<std::int32_t>(r);
-  std::vector<UniformDampingFilters> uniform_filters;
-  for (const auto& r : m.uniform) uniform_filters.push_back(registry::uniform_damping_filters(r));
+  std::vector<registry::UniformDampingFits> uniform_filters;
+  for (const auto& r : m.uniform) uniform_filters.push_back(registry::uniform_damping_fits(r));
   // Element loads (schema 1.11): each loaded element's uniform load (its pattern's loads summed)
   // and point load with the pattern's load-factor slot (io::check_supported keeps to one pattern
   // and one point load per element and to kLoadSlots patterns).
@@ -147,7 +147,7 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
     const auto& mat = m.materials[material_of(g)];
     const std::int32_t ur = uniform_region(g.tags[where[ge].second]);
     const int pair =
-        registry::pair_index(g, mat, ur < 0 ? 0 : uniform_filters[static_cast<std::size_t>(ur)].nFilter);
+        registry::pair_index(g, mat, ur < 0 ? 0 : uniform_filters[static_cast<std::size_t>(ur)].filters());
     if (pair < 0) {
       throw io::UnsupportedComponent(std::string("unsupported component: element type \"") +
                                      io::to_string(g.type) + "\" with material " +

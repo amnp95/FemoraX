@@ -762,6 +762,11 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
                   femorax_fit ? " (stiffness kept at the band's geometric mean)" : " (no stiffness correction)",
                   femorax_fit ? "fit = \"opensees\" reproduces OpenSees"
                               : "fit = \"femorax\" (the default) gives the target across the band");
+      if (r.ratio_volume || r.ratio_shear)  // per-group ratios (docs/design.md, "Per-group ratios")
+        std::printf("femorax: Uniform damping %s: per-group ratios, shear (deviatoric stress) %.4g %%, volume (mean "
+                    "stress) %.4g %%%s\n",
+                    r.id.c_str(), 100.0 * r.ratio_shear.value_or(r.ratio), 100.0 * r.ratio_volume.value_or(r.ratio),
+                    r.ratio_shear ? " (the line above is the region's own ratio)" : " (the line above is the shear group)");
     }
   }
 

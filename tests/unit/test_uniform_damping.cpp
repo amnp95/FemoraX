@@ -34,6 +34,7 @@
 
 #include <array>
 #include <algorithm>
+#include <optional>
 #include <tuple>
 #include <cmath>
 #include <complex>
@@ -1356,4 +1357,54 @@ TEST(UniformDampedGroups, SW4sLayerOneGetsItsPAndSWaveDamping) {
   // the stable step takes the larger group's multiplier
   EXPECT_DOUBLE_EQ(DampedEI::stability_multiplier(split), std::max(DampedEI::stability_multiplier(one),
                    DampedEI::stability_multiplier(point_params(E, nu, fv, xv, false))));
+}
+
+// The region's group ratios through the compile step and the real force kernels: equal group ratios give the
+// one-ratio column (to rounding), a smaller volume ratio changes the damping force, and every kernel variant
+// gives the same bits.
+TEST(UniformDampedGroups, TheRegionsGroupRatiosReachTheKernels) {
+  for (const auto type : {io::ElementType::StdBrick, io::ElementType::SSPbrick}) {
+    SCOPED_TRACE(io::to_string(type));
+    auto with = [&](std::optional<double> rv, std::optional<double> rs) {
+      auto m = damped_column(true, type);
+      m.uniform[0].ratio_volume = rv;
+      m.uniform[0].ratio_shear = rs;
+      return compile::compile_model(m, compile::CompileOptions{});
+    };
+    const auto c1 = with(std::nullopt, std::nullopt), c2 = with(0.05, 0.05), c3 = with(0.01, std::nullopt);
+    exec::InternalForce k1(c1, exec::GeometryCache::On), k2(c2, exec::GeometryCache::On), k3(c3, exec::GeometryCache::On);
+    std::vector<double> u(static_cast<std::size_t>(k1.num_equations())), u2(u.size());
+    for (std::size_t q = 0; q < u.size(); ++q) {
+      u[q] = 1e-3 * std::sin(0.7 + 1.3 * static_cast<double>(q));
+      u2[q] = 1.2 * u[q] + 1e-4 * std::cos(0.3 * static_cast<double>(q));
+    }
+    const auto def = exec::default_force_settings();
+    const StepContext step{0.001, 0.001, 1};
+    std::vector<double> f[3];
+    exec::InternalForce* ks[3] = {&k1, &k2, &k3};
+    for (int i = 0; i < 3; ++i) {
+      force_at(*ks[i], u, StepContext{}, def);  // a static step: the filters take the stresses
+      ks[i]->commit_state();
+      f[i] = force_at(*ks[i], u2, step, def);
+    }
+    double scale = 0, d12 = 0, d13 = 0;
+    for (std::size_t q = 0; q < f[0].size(); ++q) {
+      scale = std::max(scale, std::fabs(f[0][q]));
+      d12 = std::max(d12, std::fabs(f[0][q] - f[1][q]));
+      d13 = std::max(d13, std::fabs(f[0][q] - f[2][q]));
+    }
+    std::printf("[groups] %s: equal group ratios within %.2e of the force, volume ratio 1 %% changes it by %.2e\n",
+                io::to_string(type), d12 / scale, d13 / scale);
+    EXPECT_LT(d12, 1e-12 * scale);
+    EXPECT_GT(d13, 1e-6 * scale);
+    // every tunable kernel variant of the split column: the same bits
+    k3.commit_state();
+    const auto variants = exec::tunable_variants(k3);
+    const auto first = force_at(k3, u, step, variants[0]);
+    for (const auto& s : variants) {
+      SCOPED_TRACE(exec::to_string(s));
+      const auto g = force_at(k3, u, step, s);
+      EXPECT_EQ(std::memcmp(g.data(), first.data(), g.size() * sizeof(double)), 0);
+    }
+  }
 }
