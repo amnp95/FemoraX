@@ -1993,3 +1993,15 @@ no idea tested yet). No plan for the element is approved yet.
     `/work/08189/amnp95/femorax_logs/sw4_sites_20261130/basin/`.
     The full check of the branch head was stopped by hand to free the node for these runs (no failure: debug 448/452,
     release 453/455, UBSan 448/452): still owed, with the H200, before master moves to `uniform-groups`.
+  * Same node, end: **the basin against Femora's published OpenSees results** (`../Femora/website/docs/examples/basin.md`,
+    peak ratio basin / no basin at the centre). Elastic: close (Site 1 1.99 / 2.16 / 2.68 against 2.00 / 2.06 / 2.31; Site 2's
+    elastic Y peak 28.1 against 27.6 m/s^2). Plastic: far apart (FemoraX X 0.57-0.87, Y 0.84-1.06; OpenSees X 1.03-1.13,
+    Y 1.47-1.77). Not the sampling (FemoraX's ratios read every 0.02 s as Femora's postprocessor does: within 0.03). The
+    published runs differ in three settings: Rayleigh damping (3 and 15 Hz) in the six soil layers (ours: Uniform with xi_s,
+    xi_p), consistent mass (ours lumped), implicit Newmark at 0.01 s with factor-once Modified Newton (the initial tangent),
+    EnergyIncr 1e-4 and at most 8 iterations (ours explicit at 2e-4). The suspect for the plastic difference: the factor-once
+    initial tangent with a loose energy test in a yielding soil (steps accepted before the soil has yielded fully). Planned
+    for the next node: FemoraX with the published settings exactly (implicit, consistent mass, Rayleigh layers; plastic and
+    no basin, Site 1), then one setting at a time, and a converged reference (Newton with a tight tolerance; explicit at
+    1e-4 against 2e-4). The site numbering is settled: the website's Site 2 is 1 km (20 km along the fault), Site 3 18 km,
+    as the folders say.
