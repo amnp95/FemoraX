@@ -1958,8 +1958,9 @@ no idea tested yet). No plan for the element is approved yet.
     `check_supported`, five fixtures, writer, the converter's `-volume` / `-shear`): tested in a separate release tree
     (`build/ls6-step2`, 49 reader / fixture / conversion / damping / purity tests). **Owed before master moves to the
     branch:** one full scripts/check.sh on the branch's head and the H200 run (`vista-cuda-hopper90`: the wrapper is a
-    physics header the kernels include). Not yet tested: a converted Tcl file with `-volume` end to end (the converter
-    change is three lines; step 4's SW4 runs will exercise it).
+    physics header the kernels include). Checked by hand: the 1 km site's Tcl with `-volume 0.006 -shear 0.0296`
+    on every `damping Uniform` converts to a 1.13 file with both attributes and `femorax check` accepts it (46,080
+    elements); not run yet.
     Step 4: the 1 km and 18 km records again (`/work/08189/amnp95/femorax_logs/sw4_sites_20261130/`, scripts
     `export_site.py`, `run_sites.sh`, `compare.py`, `plot_accel.py`, `sw4_report.py`), every layer with `ratio` = `xi_s`
     and `-volume` = (M xi_p - 4/3 G xi_s) / K (SW4's table in `femorax_data/drm_one_frame/README.txt`; layer 1:
