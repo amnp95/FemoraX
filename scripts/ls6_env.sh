@@ -17,6 +17,12 @@ for m in gcc/13.2.0 cmake python/3.12.11 hdf5/1.14.6 eigen/3.4.0 ninja; do
 done
 # TACC's usage tracking (XALT) preloads a library into every program through LD_PRELOAD, which
 # the sanitizer builds refuse.
+# gpu-a100 nodes: CUDA for the ls6-cuda-ampere80 preset (12.8: its nvcc takes GCC 13.2; the
+# nodes' driver 570 supports it).
+if command -v nvidia-smi > /dev/null && nvidia-smi -L > /dev/null 2>&1; then
+  module load cuda/12.8 > /dev/null 2>&1
+  module is-loaded cuda/12.8 || echo "ls6_env.sh: module cuda/12.8 did not load" >&2
+fi
 module unload xalt > /dev/null 2>&1
 unset LD_PRELOAD
 export HDF5_ROOT=$TACC_HDF5_DIR

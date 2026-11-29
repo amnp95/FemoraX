@@ -169,8 +169,9 @@ ctest --preset cpu-debug
   `ls6-cpu-release`, `ls6-cpu-ubsan` (generic x86-64, as Stampede3's); `scripts/check.sh` picks
   them there. The OpenSees reference build: `scripts/ls6_opensees.sh` (GCC, MKL, the system's Tcl
   8.6; `build/reference-ls6`, launcher `OpenSees.sh`), which the presets' FEMORAX_OPENSEES points
-  at. CPU nodes only so far: no GPU preset (its gpu queues have A100 and H100 cards), so a kernel
-  change checked there still owes its GPU check. Two traps: a pipe after `module load` runs it in
+  at. On its `gpu-a100` nodes (A100 40 GB) `scripts/check.sh` adds `ls6-cuda-ampere80` (CUDA 12.8,
+  loaded by `ls6_env.sh` when a GPU is present; added 2026-11-29, its test suite not yet run there); a kernel change
+  checked only on its CPU nodes still owes its GPU check. Two traps: a pipe after `module load` runs it in
   a subshell and loses it; Stampede3's `.venv` resolves there (the same module Python) but has no
   packages, so the tests take the preset's interpreter when `.venv` cannot import numpy and h5py.
 - Intel GPUs (Stampede3 `pvc` nodes, Data Center GPU Max 1550): `source
