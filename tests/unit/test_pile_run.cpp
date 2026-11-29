@@ -8,6 +8,8 @@
 
 #include <Eigen/Dense>
 
+#include <tuple>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -27,6 +29,7 @@
 #include "compile/pile_setup.hpp"
 #include "compile/pile_table.hpp"
 #include "exec/explicit_analysis.hpp"
+#include "../common/synthetic_models.hpp"
 #include "exec/runtime.hpp"
 #include "physics/elements/pile_spring_element.hpp"
 #include "reference_data.hpp"
@@ -1253,6 +1256,136 @@ TEST(PileRunOpenSeesInterface, RunModelSetsUpTheInterface) {
     }
   }
   fs::remove_all(dir);
+}
+
+// Each pile of an interface is tied on its own (B couples only the beam DOFs of one connected chain): two piles in
+// one interface get, row for row and bit for bit, the weights each gets in an interface of its own; the brick
+// search's bins give OpenSees' points (the stored OpenSees tangents of EmbeddedBeamInterface.* pass through it too).
+TEST(PileRunOpenSeesInterface, EachPileOfAnInterfaceIsTiedOnItsOwn) {
+  const auto add_second = [](Model& m, bool own_interface) {
+    for (int a = 0; a <= 6; ++a) {
+      m.nodes.tags.push_back(2000 + a);
+      m.nodes.ndf.push_back(6);
+      m.nodes.coords.insert(m.nodes.coords.end(), {1.45, 2.4, 5.0 - 0.5 * a});
+    }
+    auto& beam = m.elements[1];
+    femorax::io::PileInterface second;
+    second.radius = m.pile_interfaces[0].radius;
+    for (int s = 0; s < 6; ++s) {
+      beam.tags.push_back(600 + s);
+      beam.connectivity.insert(beam.connectivity.end(), {2000 + s, 2001 + s});
+      (own_interface ? second : m.pile_interfaces[0]).elements.push_back(600 + s);
+    }
+    if (own_interface) m.pile_interfaces.push_back(second);
+  };
+  const auto rows_of = [](Model m) {
+    const auto rep = femorax::compile::add_embedded_beam_interfaces(m);
+    std::map<std::pair<std::int32_t, int>, std::vector<std::tuple<std::int32_t, int, double>>> rows;
+    for (const auto& w : m.weighted_dofs) {
+      auto& r = rows[{w.node, w.dof}];
+      for (const auto& t : w.terms) r.emplace_back(t.node, t.dof, t.weight);
+      std::sort(r.begin(), r.end());
+    }
+    int piles = 0;
+    for (const auto& x : rep) piles += x.piles;
+    return std::make_pair(rows, piles);
+  };
+  Model together = pile_model(), apart = pile_model();
+  add_second(together, false);
+  add_second(apart, true);
+  const auto [rt, pt] = rows_of(together);
+  const auto [ra, pa] = rows_of(apart);
+  EXPECT_EQ(pt, 2);
+  EXPECT_EQ(pa, 2);
+  ASSERT_EQ(rt.size(), 2u * 7u * 6u);
+  ASSERT_EQ(rt.size(), ra.size());
+  for (const auto& [key, terms] : rt) {
+    const auto it = ra.find(key);
+    ASSERT_NE(it, ra.end());
+    ASSERT_EQ(terms.size(), it->second.size()) << key.first << " " << key.second;
+    for (std::size_t i = 0; i < terms.size(); ++i) EXPECT_EQ(terms[i], it->second[i]) << key.first << " " << key.second;
+  }
+}
+
+// What OpenSees' exact tie costs in explicit stages with many piles (docs/design.md, "The pile interface", step
+// (c')): the benchmark's column (explicit_force_pile_springs: n^3 bricks, a 0.6 m pile every 4 bricks, 21 nodes,
+// elastic) from rest under its own weight, CentralDifference at 5e-5 s (the piles' beams set the step), against the
+// soil alone and the same piles tied rigidly (each pile node embedded in its brick with its rotations). The time
+// loop's seconds per step; FEMORAX_TIMING_SIDE (default 40), FEMORAX_TIMING_STEPS (default 2000).
+TEST(PileRunOpenSeesInterface, DISABLED_TimingWithManyPiles) {
+  const int n = std::getenv("FEMORAX_TIMING_SIDE") ? std::atoi(std::getenv("FEMORAX_TIMING_SIDE")) : 40;
+  const int steps = std::getenv("FEMORAX_TIMING_STEPS") ? std::atoi(std::getenv("FEMORAX_TIMING_STEPS")) : 2000;
+  const auto build = [&](int kind) {  // 0 soil, 1 rigid tie, 2 OpenSees' tie
+    femorax::testing::ColumnSpec s;
+    s.nx = s.ny = s.nz = n;
+    s.damping = false;
+    Model m = femorax::testing::soil_column(s);
+    if (kind > 0) {
+      const double R = 0.3, A = M_PI * R * R, I = M_PI * R * R * R * R / 4.0, Ep = 3.0e7;
+      m.materials.push_back({900, femorax::io::ElasticSection3dData{Ep, A, I, I, Ep / 2.4, 2.0 * I}, {}});
+      femorax::io::ElementGroup pile;
+      pile.id = "piles";
+      pile.type = femorax::io::ElementType::DispBeamColumn;
+      pile.material = 900;
+      pile.beam.vecxz = {1.0, 0.0, 0.0};
+      pile.beam.points = 3;
+      pile.beam.density = 2.5;
+      femorax::io::PileInterface face;
+      face.radius = R;
+      const int segments = std::min(n / 2, 60);
+      std::int32_t next_node = 10000000, next_elem = 10000000;
+      std::vector<std::pair<std::int32_t, std::array<double, 3>>> pile_nodes;
+      for (int i = 2; i < n; i += 4)
+        for (int j = 2; j < n; j += 4)
+          for (int k = 0; k <= segments; ++k) {
+            const std::int32_t t = next_node++;
+            const std::array<double, 3> x{(i + 0.5) * s.dx, (j + 0.5) * s.dy, -k * s.dz};
+            m.nodes.tags.push_back(t);
+            m.nodes.ndf.push_back(6);
+            m.nodes.coords.insert(m.nodes.coords.end(), x.begin(), x.end());
+            pile_nodes.push_back({t, x});
+            if (k > 0) {
+              pile.tags.push_back(next_elem);
+              face.elements.push_back(next_elem++);
+              pile.connectivity.insert(pile.connectivity.end(), {t - 1, t});
+            }
+          }
+      m.elements.push_back(pile);
+      if (kind == 2) {
+        m.pile_interfaces.push_back(face);
+      } else {
+        // the rigid tie: each pile node embedded (with its rotations) in the brick below and around it
+        for (const auto& [t, x] : pile_nodes) {
+          const int bi = static_cast<int>(std::floor(x[0] / s.dx)), bj = static_cast<int>(std::floor(x[1] / s.dy));
+          int bk = static_cast<int>(std::floor((x[2] + n * s.dz) / s.dz));
+          bk = std::min(bk, n - 1);
+          m.embedded_nodes.push_back({t, 1 + bi + n * (bj + n * bk), true});
+        }
+      }
+    }
+    femorax::io::AnalysisStep st;
+    st.name = "shake";
+    st.type = femorax::io::AnalysisType::Transient;
+    st.integrator = femorax::io::Integrator::CentralDifference;
+    st.dt = 5e-5;
+    st.num_steps = steps;
+    st.numberer = "Plain";
+    st.system = "BandGeneral";
+    m.process.push_back({"0", "", st});
+    return m;
+  };
+  femorax::exec::RunOptions o;
+  o.verbose = true;
+  double base = 0.0;
+  for (const int kind : {0, 1, 2}) {
+    const auto rep = femorax::exec::run_model(build(kind), o);
+    ASSERT_FALSE(rep.stages.empty());
+    const double ms = 1e3 * rep.stages.back().seconds / static_cast<double>(rep.stages.back().steps);
+    if (kind == 0) base = ms;
+    std::printf("[ebip timing] %d^3 bricks, %s: %.3f ms a step (%.2f of the soil alone), %lld equations, stable step %.3e\n", n,
+                kind == 0 ? "soil alone" : kind == 1 ? "100 piles, rigid tie" : "100 piles, OpenSees' tie",
+                ms, ms / base, static_cast<long long>(rep.equations), rep.stages.back().critical_dt);
+  }
 }
 
 // An explicit run with the pile's mass as an exact block over the soil it follows (CentralDifference, strong

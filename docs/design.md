@@ -3992,6 +3992,18 @@ model and prints each interface's report and warnings; FemoraX's spring only wit
 model that still has its interface runs as the model set up by hand, bit for bit, static and explicit; the spring
 option gives another answer); the two interface fixtures are valid now. Not decided: the direct solver for static
 stages (the user: not now); a better interface for bricks larger than the pile (later).
+**Many piles (2026-11-30).** The setup took every pile of an interface as one tie, as one OpenSees command makes one
+element, so the exact form's rows were dense across the interface's piles, and each surface point tried every brick
+in turn: with 100 piles in a 40^3 column (Femora puts an interface's piles in one interface) the setup used 10 GB and
+did not finish in 10 minutes. Now each pile (a connected chain of the interface's beams) is tied on its own, and the
+point search tries only the bricks whose bounding box holds the point (bins, in the list's order: the same brick takes
+the point): 1.3 s for the 100 piles (160,000 points, 2,100 beam nodes; docs/deviations.md for the local axes). The cost
+in explicit stages on 32 Grace threads (`PileRunOpenSeesInterface.DISABLED_TimingWithManyPiles`, 1,000 steps of 5e-5 s
+of the column under its own weight): the soil alone 1.24 ms a step, with the 100 piles tied rigidly (embedded nodes)
+1.33 ms, with OpenSees' exact tie 2.22 ms (1.79 times the soil). The tie's own cost is the 100 mass blocks of about 250
+soil equations each, solved one thread per block (two dense products of about 63,000 terms a step per pile), and the
+expand and contract of 12,600 rows of about 250 weights. A team of threads per block (the planned step 2 of (c')) is
+the next candidate; the H200's numbers decide it.
 
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)

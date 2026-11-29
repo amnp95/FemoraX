@@ -1870,3 +1870,11 @@ no idea tested yet). No plan for the element is approved yet.
     build tree: 410 tests passed; on the H200 (incremental vista-cuda-hopper90 build) the reader, EmbeddedBeamInterface
     and PileRunOpenSeesInterface tests except the two slow Newmark ones: 20 passed. First thing on the next gh node:
     check out the branch, run `scripts/check.sh`, then fast-forward master to it.
+- 2026-11-30, gh-dev (2 hours; the user: "use the full 2 hours to progress the plan"):
+  * The full check of the branch `ebip-default` ran first (log /work/08189/amnp95/femorax_logs/gh_check_20261130/).
+  * Found by timing 100 piles: the setup tied an interface's piles together (dense rows, 10 GB, no end) and searched
+    every brick for every point. Fixed (each pile on its own, binned search; 1.3 s); docs/deviations.md, design.md
+    "Many piles". Explicit cost on 32 Grace threads: OpenSees' tie 1.79 times the soil alone, the rigid tie 1.07.
+    Timing models: /work/08189/amnp95/femorax_logs/ebip_timing_20261130/ (gen.py, soil and ebip model files; the rigid
+    conversion through tcl_to_femorax.py is too slow for 2,100 pile nodes, use the in-memory test).
+

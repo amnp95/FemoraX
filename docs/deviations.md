@@ -766,3 +766,19 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
 - Test: `PileFemora.DISABLED_OpenSeesInterfaceOnTheModel` (Femora's laterally loaded pile: three tip DOFs held; the
   setup's warning names them).
 
+### EmbeddedBeamInterfaceP — each pile of a command is tied on its own, with its own local axes (2026-11-30)
+- OpenSees: `SRC/element/UWelements/EmbeddedBeamInterfaceP.cpp` (setDomain) and `Tcl_generateInterfacePoints.cpp`,
+  commit 955ceb0: one command makes one element for all its piles, and the element takes the local axes of its first
+  point's beam element for every point (`mQa`).
+- Difference: FemoraX sets up each connected chain of an interface's beam elements (each pile) on its own, with the
+  local axes of that pile's first point's beam element.
+- Why: the tie couples only the beam DOFs of one chain, so the piles' ties are independent; solved together, the exact
+  form's rows became dense across all the piles of an interface (100 piles: a dense system of 12,600 beam DOFs, 10 GB and
+  no end after 10 minutes; tied pile by pile, 1.3 s). With one axis system for all, a pile whose axes differ from the
+  first one's (an inclined pile beside vertical ones) would have its surface points' tractions in the wrong frame.
+- Effect on results: none for piles parallel to the first one with the same transformation (the usual case: the same
+  axes); for piles of other directions FemoraX uses each pile's own frame, where OpenSees' tractions are rotated.
+- Test: `PileRunOpenSeesInterface.EachPileOfAnInterfaceIsTiedOnItsOwn` (two piles in one interface get, bit for bit,
+  the rows each gets alone); the stored OpenSees tangents (`EmbeddedBeamInterface.*`, two piles in one command)
+  compare the generator itself, which is unchanged.
+

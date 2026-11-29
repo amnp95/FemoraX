@@ -103,8 +103,9 @@ EbipRows embedded_beam_interface_rows(const EmbeddedBeamInterface& ebi, const st
 // another type, io::ModelError for an element that does not exist.
 struct EbipSetup {
   std::string name;
-  int points = 0, beam_nodes = 0, solid_nodes = 0, searches_not_converged = 0;
-  double condition = 0.0;
+  int piles = 0;  // connected chains of the interface's beams, each tied on its own
+  int points = 0, beam_nodes = 0, solid_nodes = 0, searches_not_converged = 0;  // summed over the piles
+  double condition = 0.0;  // the largest of the piles' B condition numbers
   std::vector<std::string> warnings;
 };
 std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model, int nP = 8, int nL = 10);

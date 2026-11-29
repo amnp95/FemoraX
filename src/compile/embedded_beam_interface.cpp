@@ -258,6 +258,52 @@ EmbeddedBeamInterface embedded_beam_interface(const std::vector<EbipBeam>& beams
   const int nP = opt.nP, nL = opt.nL;
 
   // TclCommand_GenerateInterfacePoints: for each beam, nL x nP points; each to the first brick that holds it.
+  // OpenSees tries every brick in the command's order; here only the bricks whose bounding box (grown by a margin
+  // above the search's residual of 1e-10) holds the point, in the same order: a point a brick holds lies in the
+  // convex hull of its nodes, so the same brick takes it (and the search is no longer quadratic in the model).
+  const std::size_t nbrick = bricks.size();
+  std::vector<std::array<double, 6>> box(nbrick);  // lo x y z, hi x y z
+  double glo[3] = {1e300, 1e300, 1e300}, ghi[3] = {-1e300, -1e300, -1e300};
+  for (std::size_t s = 0; s < nbrick; ++s) {
+    auto& bx = box[s];
+    for (int d = 0; d < 3; ++d) {
+      bx[d] = 1e300;
+      bx[3 + d] = -1e300;
+    }
+    for (const auto& x : bricks[s].x)
+      for (int d = 0; d < 3; ++d) {
+        bx[d] = std::min(bx[d], x[static_cast<std::size_t>(d)]);
+        bx[3 + d] = std::max(bx[3 + d], x[static_cast<std::size_t>(d)]);
+      }
+    const double margin = 1e-8 * std::max({bx[3] - bx[0], bx[4] - bx[1], bx[5] - bx[2]}) + 1e-9;
+    for (int d = 0; d < 3; ++d) {
+      bx[d] -= margin;
+      bx[3 + d] += margin;
+      glo[d] = std::min(glo[d], bx[d]);
+      ghi[d] = std::max(ghi[d], bx[3 + d]);
+    }
+  }
+  // Bins: about one brick a bin.
+  int nbin[3] = {1, 1, 1};
+  if (nbrick > 0) {
+    const double ext[3] = {ghi[0] - glo[0], ghi[1] - glo[1], ghi[2] - glo[2]};
+    const double vol = std::max(ext[0], 1e-300) * std::max(ext[1], 1e-300) * std::max(ext[2], 1e-300);
+    const double h = std::cbrt(vol / static_cast<double>(nbrick));
+    for (int d = 0; d < 3; ++d) nbin[d] = std::clamp(static_cast<int>(std::ceil(ext[d] / std::max(h, 1e-300))), 1, 512);
+  }
+  const auto bin_of = [&](int d, double x) {
+    const double ext = ghi[d] - glo[d];
+    const int i = ext > 0.0 ? static_cast<int>((x - glo[d]) / ext * nbin[d]) : 0;
+    return std::clamp(i, 0, nbin[d] - 1);
+  };
+  std::vector<std::vector<int>> bins(static_cast<std::size_t>(nbin[0]) * nbin[1] * nbin[2]);
+  for (std::size_t s = 0; s < nbrick; ++s) {
+    const auto& bx = box[s];
+    for (int i = bin_of(0, bx[0]); i <= bin_of(0, bx[3]); ++i)
+      for (int j = bin_of(1, bx[1]); j <= bin_of(1, bx[4]); ++j)
+        for (int k = bin_of(2, bx[2]); k <= bin_of(2, bx[5]); ++k)
+          bins[(static_cast<std::size_t>(k) * nbin[1] + j) * nbin[0] + i].push_back(static_cast<int>(s));  // ascending s
+  }
   for (std::size_t bc = 0; bc < beams.size(); ++bc) {
     const EbipBeam& b = beams[bc];
     const CrdTransf3dGeometry g = beam_geometry(b);
@@ -276,7 +322,11 @@ EmbeddedBeamInterface embedded_beam_interface(const std::vector<EbipBeam>& beams
       const std::array<double, 3> p = {cX * loc_x[0] + cY * loc_y[0] + cZ * loc_z[0] + L1x,
                                        cX * loc_x[1] + cY * loc_y[1] + cZ * loc_z[1] + L1y,
                                        cX * loc_x[2] + cY * loc_y[2] + cZ * loc_z[2] + L1z};
-      for (std::size_t s = 0; s < bricks.size(); ++s) {
+      const auto& cand = bins[(static_cast<std::size_t>(bin_of(2, p[2])) * nbin[1] + bin_of(1, p[1])) * nbin[0] + bin_of(0, p[0])];
+      for (const int si : cand) {
+        const auto s = static_cast<std::size_t>(si);
+        const auto& bx = box[s];
+        if (p[0] < bx[0] || p[0] > bx[3] || p[1] < bx[1] || p[1] > bx[4] || p[2] < bx[2] || p[2] > bx[5]) continue;
         double xi = 0, eta = 0, zeta = 0;
         bool inside = false;
         const bool converged = ebip_inv_iso_mapping(bricks[s].x, p, xi, eta, zeta, inside);
@@ -523,65 +573,94 @@ std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model, int nP, in
     opt.radius = pi.radius;
     opt.nP = nP;
     opt.nL = nL;
-    const EmbeddedBeamInterface ebi = embedded_beam_interface(beams, bricks, opt);
-    if (ebi.points.empty())
-      throw io::UnsupportedComponent("unsupported component: " + what + ": no point of its piles lies in a brick");
-    const int ns = ebi.num_solid_dofs(), nb = ebi.num_beam_dofs();
-    // Beam DOFs fixed in the model keep their fix (their own conditions dropped).
-    std::vector<char> held(static_cast<std::size_t>(nb), 0);
-    int held_count = 0;
+    // Each pile (a connected chain of the interface's beams) is tied on its own: B couples only the beam DOFs of one
+    // chain, so the tie of the whole interface is the piles' ties side by side, and solving it at once (as one
+    // OpenSees element does) would make W dense across piles (docs/deviations.md: each pile's local axes are its own).
+    std::vector<int> parent(beams.size());
+    for (std::size_t b = 0; b < beams.size(); ++b) parent[b] = static_cast<int>(b);
+    const auto root = [&](int x) {
+      while (parent[static_cast<std::size_t>(x)] != x) x = parent[static_cast<std::size_t>(x)] = parent[static_cast<std::size_t>(parent[static_cast<std::size_t>(x)])];
+      return x;
+    };
     {
-      std::unordered_map<std::int32_t, int> beam_index;
-      for (std::size_t i = 0; i < ebi.beam_nodes.size(); ++i) beam_index[ebi.beam_nodes[i]] = static_cast<int>(i);
-      for (std::size_t r = 0; r < model.fix.node.size(); ++r) {
-        const auto it = beam_index.find(model.fix.node[r]);
-        const int d = model.fix.dof[r] - 1;
-        if (it != beam_index.end() && d >= 0 && d < 6 && !held[static_cast<std::size_t>(6 * it->second + d)]) {
-          held[static_cast<std::size_t>(6 * it->second + d)] = 1;
-          ++held_count;
+      std::unordered_map<std::int32_t, int> first_beam_at;
+      for (std::size_t b = 0; b < beams.size(); ++b)
+        for (const auto n : {beams[b].node_i, beams[b].node_j}) {
+          const auto [it, fresh] = first_beam_at.emplace(n, static_cast<int>(b));
+          if (!fresh) parent[static_cast<std::size_t>(root(static_cast<int>(b)))] = root(it->second);
         }
-      }
     }
-    const EbipRows rows = held_count > 0 ? embedded_beam_interface_rows(ebi, held) : embedded_beam_interface_rows(ebi);
-    for (int r = 0; r < nb; ++r) {
-      if (held[static_cast<std::size_t>(r)]) continue;
-      io::WeightedDof w;
-      w.node = ebi.beam_nodes[static_cast<std::size_t>(r / 6)];
-      w.dof = r % 6;
-      w.exact = true;
-      for (int c = 0; c < ns; ++c) {
-        const double v = rows.W[static_cast<std::size_t>(r) * static_cast<std::size_t>(ns) + static_cast<std::size_t>(c)];
-        if (v != 0.0) w.terms.push_back({ebi.solid_nodes[static_cast<std::size_t>(c / 3)], c % 3, v});
-      }
-      model.weighted_dofs.push_back(std::move(w));
+    std::map<int, std::vector<EbipBeam>> chains;  // by the chain's first beam in the command's order
+    {
+      std::unordered_map<int, int> first_of;
+      for (std::size_t b = 0; b < beams.size(); ++b) first_of.emplace(root(static_cast<int>(b)), static_cast<int>(b));
+      for (std::size_t b = 0; b < beams.size(); ++b) chains[first_of.at(root(static_cast<int>(b)))].push_back(beams[b]);
     }
     EbipSetup rep;
     rep.name = pi.name;
-    rep.points = static_cast<int>(ebi.points.size());
-    rep.beam_nodes = static_cast<int>(ebi.beam_nodes.size());
-    rep.solid_nodes = static_cast<int>(ebi.solid_nodes.size());
-    rep.searches_not_converged = ebi.points_not_converged;
-    rep.condition = rows.condition;
-    // OpenSees' tie locks a pile in bricks wider than it, and zig-zags with two pile nodes or more in a brick
-    // (docs/design.md, "OpenSees' tie and the reduced tie in the profile study").
-    std::map<int, std::set<std::int32_t>> nodes_in_brick;
-    for (const auto& q : ebi.points) {
-      const auto& b = beams[static_cast<std::size_t>(q.beam)];
-      nodes_in_brick[q.brick].insert(b.node_i);
-      nodes_in_brick[q.brick].insert(b.node_j);
-    }
+    int held_count = 0;
     double widest = 0.0;
     std::size_t most = 0;
-    for (const auto& [bi, nodes] : nodes_in_brick) {
-      const auto& x = bricks[static_cast<std::size_t>(bi)].x;
-      double lo[3] = {x[0][0], x[0][1], x[0][2]}, hi[3] = {x[0][0], x[0][1], x[0][2]};
-      for (const auto& p : x)
-        for (int d = 0; d < 3; ++d) {
-          lo[d] = std::min(lo[d], p[static_cast<std::size_t>(d)]);
-          hi[d] = std::max(hi[d], p[static_cast<std::size_t>(d)]);
+    for (const auto& [first, chain] : chains) {
+      const EmbeddedBeamInterface ebi = embedded_beam_interface(chain, bricks, opt);
+      if (ebi.points.empty())
+        throw io::UnsupportedComponent("unsupported component: " + what + ": the pile of element " + std::to_string(chain.front().tag) +
+                                       " has no point in a brick");
+      const int ns = ebi.num_solid_dofs(), nb = ebi.num_beam_dofs();
+      // Beam DOFs fixed in the model keep their fix (their own conditions dropped).
+      std::vector<char> held(static_cast<std::size_t>(nb), 0);
+      int held_here = 0;
+      {
+        std::unordered_map<std::int32_t, int> beam_index;
+        for (std::size_t i = 0; i < ebi.beam_nodes.size(); ++i) beam_index[ebi.beam_nodes[i]] = static_cast<int>(i);
+        for (std::size_t r = 0; r < model.fix.node.size(); ++r) {
+          const auto it = beam_index.find(model.fix.node[r]);
+          const int d = model.fix.dof[r] - 1;
+          if (it != beam_index.end() && d >= 0 && d < 6 && !held[static_cast<std::size_t>(6 * it->second + d)]) {
+            held[static_cast<std::size_t>(6 * it->second + d)] = 1;
+            ++held_here;
+          }
         }
-      widest = std::max(widest, std::cbrt((hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2])));
-      most = std::max(most, nodes.size());
+      }
+      held_count += held_here;
+      const EbipRows rows = held_here > 0 ? embedded_beam_interface_rows(ebi, held) : embedded_beam_interface_rows(ebi);
+      for (int r = 0; r < nb; ++r) {
+        if (held[static_cast<std::size_t>(r)]) continue;
+        io::WeightedDof w;
+        w.node = ebi.beam_nodes[static_cast<std::size_t>(r / 6)];
+        w.dof = r % 6;
+        w.exact = true;
+        for (int c = 0; c < ns; ++c) {
+          const double v = rows.W[static_cast<std::size_t>(r) * static_cast<std::size_t>(ns) + static_cast<std::size_t>(c)];
+          if (v != 0.0) w.terms.push_back({ebi.solid_nodes[static_cast<std::size_t>(c / 3)], c % 3, v});
+        }
+        model.weighted_dofs.push_back(std::move(w));
+      }
+      rep.points += static_cast<int>(ebi.points.size());
+      rep.beam_nodes += static_cast<int>(ebi.beam_nodes.size());
+      rep.solid_nodes += static_cast<int>(ebi.solid_nodes.size());
+      rep.searches_not_converged += ebi.points_not_converged;
+      rep.condition = std::max(rep.condition, rows.condition);
+      ++rep.piles;
+      // OpenSees' tie locks a pile in bricks wider than it, and zig-zags with two pile nodes or more in a brick
+      // (docs/design.md, "OpenSees' tie and the reduced tie in the profile study").
+      std::map<int, std::set<std::int32_t>> nodes_in_brick;
+      for (const auto& q : ebi.points) {
+        const auto& b = chain[static_cast<std::size_t>(q.beam)];
+        nodes_in_brick[q.brick].insert(b.node_i);
+        nodes_in_brick[q.brick].insert(b.node_j);
+      }
+      for (const auto& [bi, nodes] : nodes_in_brick) {
+        const auto& x = bricks[static_cast<std::size_t>(bi)].x;
+        double lo[3] = {x[0][0], x[0][1], x[0][2]}, hi[3] = {x[0][0], x[0][1], x[0][2]};
+        for (const auto& pt : x)
+          for (int d = 0; d < 3; ++d) {
+            lo[d] = std::min(lo[d], pt[static_cast<std::size_t>(d)]);
+            hi[d] = std::max(hi[d], pt[static_cast<std::size_t>(d)]);
+          }
+        widest = std::max(widest, std::cbrt((hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2])));
+        most = std::max(most, nodes.size());
+      }
     }
     if (widest > 2.0 * pi.radius * 1.5 || most > 3)
       rep.warnings.push_back(what + ": OpenSees' embedded beam interface is accurate only with bricks about the pile's "
@@ -606,8 +685,8 @@ std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model, int nP, in
       rep.warnings.push_back(what + ": " + std::to_string(held_count) +
                              " beam DOFs of the interface are fixed in the model; they keep their fix and their own tie "
                              "conditions are dropped (OpenSees keeps them as penalties; docs/deviations.md)");
-    if (ebi.points_not_converged > 0)
-      rep.warnings.push_back(what + ": " + std::to_string(ebi.points_not_converged) +
+    if (rep.searches_not_converged > 0)
+      rep.warnings.push_back(what + ": " + std::to_string(rep.searches_not_converged) +
                              " point searches did not converge in a brick and were left out of it (OpenSees would keep "
                              "them there; docs/deviations.md)");
     out.push_back(std::move(rep));
