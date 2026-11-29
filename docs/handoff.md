@@ -1896,8 +1896,8 @@ no idea tested yet). No plan for the element is approved yet.
     constraint rows in sliced storage (SELL-32; expand 34.5 -> 58.3 us, contract 29.6 -> 33.5) and the blocks stored
     column by column (194 -> 275 us): the row-per-thread layout gains from each thread walking its own row in cache.
     Also tried and REVERTED: each block row's sum split over a warp of vector lanes (TeamPolicy(count, AUTO, 32)):
-    194 -> 510 us (the automatic team size leaves few rows in flight over 100 blocks). So nothing of this is committed;
-    master is db119cb. The vista-cuda-hopper90 build tree holds the last experiment: it rebuilds from master's sources
+    194 -> 510 us (the automatic team size leaves few rows in flight over 100 blocks). So no kernel change is committed;
+    master is db119cb plus this docs commit. The vista-cuda-hopper90 build tree holds the last experiment: it rebuilds from master's sources
     at the next build. Next ideas, to measure one at a time: the block rows over a whole team with an explicit team size
     (for example 256 threads a block, one row a thread, as now, but with more blocks' rows in flight: a league over row
     groups instead of blocks); the expand and contract fused with the gather; and first a kernel-level look (ncu) at why
