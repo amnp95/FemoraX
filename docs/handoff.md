@@ -1951,3 +1951,16 @@ no idea tested yet). No plan for the element is approved yet.
     fit, the larger of the two fits' filter counts in the NF bucket); (3) schema 1.13 (show the exact text first), the
     reader, fixtures, the converter (`-volume`, `-shear` on `damping Uniform`); (4) the SW4 runs again with `ratio` =
     `xi_s` and `-volume` = (M xi_p - 4/3 G xi_s) / K per layer (layer 1: 0.606 %), the report updated.
+  * Same node, end: **per-group Uniform damping, steps 1-3 on the branch `uniform-groups`** (master unchanged at
+    b8932cf). 4539f79 step 1 (the wrapper's split): the full scripts/check.sh passed on Lonestar6 (debug 411, release
+    414, UBSan 411). 68eedec step 2 (the region's `ratio_volume` / `ratio_shear`, `registry::uniform_damping_fits`, the
+    bucket by the larger fit, beams refused) and 7a1e62b step 3 (schema 1.13, approved with the text as proposed: reader,
+    `check_supported`, five fixtures, writer, the converter's `-volume` / `-shear`): tested in a separate release tree
+    (`build/ls6-step2`, 49 reader / fixture / conversion / damping / purity tests). **Owed before master moves to the
+    branch:** one full scripts/check.sh on the branch's head and the H200 run (`vista-cuda-hopper90`: the wrapper is a
+    physics header the kernels include). Not yet tested: a converted Tcl file with `-volume` end to end (the converter
+    change is three lines; step 4's SW4 runs will exercise it).
+    Step 4: the 1 km and 18 km records again (`/work/08189/amnp95/femorax_logs/sw4_sites_20261130/`, scripts
+    `export_site.py`, `run_sites.sh`, `compare.py`, `plot_accel.py`, `sw4_report.py`), every layer with `ratio` = `xi_s`
+    and `-volume` = (M xi_p - 4/3 G xi_s) / K (SW4's table in `femorax_data/drm_one_frame/README.txt`; layer 1:
+    0.606 %), and the artifact (GferXRSZeUEvotaSn13MnS) updated with the vertical motion's change.
