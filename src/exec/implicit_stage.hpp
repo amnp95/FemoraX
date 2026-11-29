@@ -66,6 +66,7 @@ struct ImplicitStageReport {
   // also counts substeps. retries: attempts repeated at the same size; substepped: steps
   // split into substeps (at any level); failed_attempts: attempts that did not converge.
   std::int64_t commits = 0, retries = 0, substepped = 0, failed_attempts = 0;
+  double seconds = 0.0;  // the stage's wall time
 };
 
 class ImplicitStage {

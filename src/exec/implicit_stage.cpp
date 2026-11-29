@@ -1,6 +1,7 @@
 #include "exec/implicit_stage.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -119,6 +120,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
                                        Recorders& recorders, bool verbose) {
   Impl& s = *impl_;
   ImplicitStageReport rep;
+  const auto t_start = std::chrono::steady_clock::now();
   const bool is_static = an.type == io::AnalysisType::Static;
   InternalForce& force = s.force;
   const Vec& u = s.u;
@@ -423,18 +425,19 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
   }
   if (!is_static) Kokkos::deep_copy(s.v_committed, v);
   Kokkos::fence();
+  rep.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
   if (verbose && rep.steps > 0) {
     char recovery[160] = "";
     if (rep.retries > 0 || rep.substepped > 0)
       std::snprintf(recovery, sizeof(recovery), "; recovery: %lld retries, %lld steps split into substeps",
                     static_cast<long long>(rep.retries), static_cast<long long>(rep.substepped));
-    std::printf("femorax: stage %s: %s, %s, %lld steps, %.2f Newton and %.1f %s+%s iterations per step%s%s\n",
+    std::printf("femorax: stage %s: %s, %s, %lld steps, %.2f Newton and %.1f %s+%s iterations per step%s%s, %.3f s\n",
                 an.name.c_str(), io::to_string(an.integrator),
                 linear ? "Linear" : modified ? "ModifiedNewton" : "Newton",
                 static_cast<long long>(rep.steps), static_cast<double>(rep.newton_iterations) / rep.commits,
                 static_cast<double>(rep.krylov_iterations) / std::max<std::int64_t>(1, rep.newton_iterations),
                 rep.solver.c_str(), rep.preconditioner.c_str(), rep.fell_back ? " (CG fell back to GMRES)" : "",
-                recovery);
+                recovery, rep.seconds);
   }
   return rep;
 }
