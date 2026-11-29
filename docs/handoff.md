@@ -1968,5 +1968,6 @@ no idea tested yet). No plan for the element is approved yet.
   * Same node, last minutes: **the Site 1 record arrived** (README beside the DRM files, "Site 1"): unpacked to
     `/scratch/08189/amnp95/drm_inputs/one_frame/Site1_DRMinput/`. Its stations are not the 4 m grid of the other two
     (1,808 of 6,250 off it: a refined bottom near the centre, irregular points, a level at -12.5 m), so it was made for
-    another mesh; asked the user which mesh before building the Site 1 model. Which SW4 point the comparison motion is
-    (depth) is to be asked too.
+    another mesh. Deleted at the user's request (the zip and the unpacked copy); the user is uploading a new one,
+    `/home1/08189/amnp95/ex3_uniformGrid4m.zip`: check that its stations are the 4 m grid, unpack it beside the others,
+    ask which SW4 point (depth) its comparison motion is.
