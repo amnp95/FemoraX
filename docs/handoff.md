@@ -2101,3 +2101,9 @@ no idea tested yet). No plan for the element is approved yet.
     `run_pile_connect.log`). First look (relative roof displacement, not yet Femora's BuildingResults): piles 58 / 125 mm,
     mat 17 / 32 mm (x / y) at Site 2 5 storeys. Next: the geostatic stage as a plan with the schema text (the user's
     idea); the pile runs' post-processing; a test of hold / connect (none yet: only the affected tests ran).
+    All 12 SSI models ran on the H200 (2026-11-30, 35 s of shaking each, separate building / pile / whole-model
+    recorders): the six mat models in `/scratch/08189/amnp95/femorax_runs/sw4_ssi_vista/runs/site*_mat/results/`
+    (gravity by GMRES, about 8-9 min each, 1.10-1.11 ms a step), the six pile models with the connection prototype
+    (`connect_full/` for Site 2 5 storeys, `connect_runs/site*_pile/` for the others; gravity by relaxation at 1e-4,
+    about 40 s; 443-459 s each, 1.15-1.17 ms a step; the stable step 1.09e-4 s against 2.12e-4 s with the mat). Next:
+    the building results (Femora's BuildingResults: drift, floor accelerations, base shear) and report part 3.
