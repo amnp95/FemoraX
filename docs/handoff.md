@@ -2143,3 +2143,16 @@ no idea tested yet). No plan for the element is approved yet.
     table, OpenSees' piled buildings respond only 1.1-1.25 times the mat's (median, plastic basin).
     Uncommitted in the tree: schema 1.14 (the reader, fixtures, README, the converter's `--relaxation`), not built or
     tested yet; 1.15 (the interface's `n_peri`, `n_long`, approved) not started.
+    **The source of the building difference (2026-11-30, gh; `/scratch/08189/amnp95/hercules_site0/fixed_base/`,
+    `fixed_base_building.py`, `compare_fixed.py` in the hercules_site0 log folder):** the Hercules buildings on a fixed
+    base, shaken in x and y by the structural base acceleration OpenSees recorded in the no-basin SSI case (Femora's
+    export; OpenSees on Vista, FemoraX on the CPU: 72 s and 45 s): OpenSees and FemoraX identical (roof 66.6 / 66.8 mm,
+    correlation 1.000, drifts 0.437 / 0.235 % both, base shear within 0.3 %; 10 storeys the same). OpenSees' fixed-base
+    eigen: 0.485 s and 1.532 s, on the user's targets (0.482 and 1.523 s): the brace scaling is right. FemoraX's SSI
+    (exact ties) behaves nearly as the fixed base (2.04-2.08 Hz, 0.68 Hz; correlation with the fixed base 0.73-0.97);
+    OpenSees' SSI rings at 1.56 Hz and 0.56 Hz (correlation 0.12-0.47 with its own fixed base) with the same base motion.
+    So the source is OpenSees' penalty connections at 1e6 (`ASDEmbeddedNodeElement -K 1e6 -KP 1e6` at the column and
+    brace bases, and the mat-soil node interface), which make the building's base soft. To find which: an OpenSees SSI run
+    with a higher penalty on each (the user's side). The converter now takes several UniformExcitation patterns and Path
+    series (needed for x and y shaking; uncommitted, in the tree with schema 1.14's reader, fixtures, README and
+    `--relaxation`, none of it built or tested yet).
