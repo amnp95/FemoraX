@@ -2063,3 +2063,6 @@ no idea tested yet). No plan for the element is approved yet.
     The H200 check of 97865dc ended: 410 of 411 passed; `system.femora_example_vs_stored_opensees` timed out (900 s) while
     the braced frame (2,551 s) shared the GPU. To do first on the next gh node: that test alone on the H200, then
     `git fetch . uniform-groups:master` (the user pushes master).
+    Done 2026-11-30 (gh c642-002): `system.femora_example_vs_stored_opensees` alone on the H200 passed (21.6 s; the
+    timeout was the GPU shared with the braced frame), so the full check of 97865dc is complete; master fast-forwarded
+    to uniform-groups.
