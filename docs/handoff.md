@@ -2122,3 +2122,24 @@ no idea tested yet). No plan for the element is approved yet.
     4 m beside it (181 mm to the surface there): the block touches no soil (the user's model: on the piles only, no
     contact at its sides or base), so it sways on the nine piles in the soft basin, near the building's 1.8 Hz. To decide
     with the user: OpenSees' runs of the same pile models as the check; whether the cap's sides should bear on the soil.
+  * 2026-11-30 (gh), **Hercules Site 0 against OpenSees** (the user's package, read in place:
+    `/work2/08189/amnp95/stampede3/hercules_site0_transfer/`: 80 OpenSees cases, 10 realizations x no basin / plastic x
+    5 / 10 storeys x mat / pile, each with its own `model.tcl.gz`, BuildingResults CSVs, `building.structure.h5`; the 10
+    DRM files). The DRM files' coordinates are north-east-down and their motions east-north-down: OpenSees turns the
+    coordinates only and negates z, FemoraX turns the motions too, so FemoraX gets a copy with the x and y motion rows
+    swapped (`/work/08189/amnp95/femorax_logs/hercules_site0/drm_for_femorax.py`; checked: FemoraX's T m' equals
+    OpenSees' (m_x, m_y, -m_z)). Runs in `/scratch/08189/amnp95/hercules_site0/runs/` (converted with `--separate-recorders
+    --uniform-fit opensees --uniform-skip-truss`; schema version patched to 1.13 for the GPU binary of this node);
+    comparison `compare_case.py` (Femora's BuildingResults on FemoraX's file with OpenSees' metadata, against OpenSees'
+    CSVs). Realization 1, no basin, 5 storeys, mat (Newmark 0.01 s, consistent mass, 11 min on the H200): the base
+    displacement within 0.1 % (correlation 1.000) and the base acceleration within 2 % (0.98-0.995): the earthquake and
+    the soil are OpenSees'. The building is not: OpenSees' roof rings at 1.56 Hz, FemoraX's at 2.04-2.08 Hz (Femora's
+    fixed-base value 2.06 Hz); drift ratios 0.35-1.16, correlations 0.1-0.4. Not the damping (OpenSees' fit and
+    undamped braces changed little). Suspects: OpenSees' penalty ties (ASDEmbeddedNodeElement -K 1e6 -KP 1e6 at the
+    column bases, about the first-storey braces' axial stiffness; the mat-soil node interface K 1e6), which FemoraX
+    ties exactly; a rough estimate gives less than the observed drop, so to be confirmed by OpenSees with larger
+    penalties (the user's side, OpenSeesMP on Stampede3). The pile case (exact tie, implicit Newmark) runs about
+    7 hours at 0.01 s steps (GMRES on the exact tie): stopped; explicit or a better solver needed. In the same summary
+    table, OpenSees' piled buildings respond only 1.1-1.25 times the mat's (median, plastic basin).
+    Uncommitted in the tree: schema 1.14 (the reader, fixtures, README, the converter's `--relaxation`), not built or
+    tested yet; 1.15 (the interface's `n_peri`, `n_long`, approved) not started.
