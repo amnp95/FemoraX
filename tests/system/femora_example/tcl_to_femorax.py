@@ -334,7 +334,7 @@ def uniaxial_material(tok: list[str]) -> dict:
     raise Unsupported(" ".join(tok))
 
 
-def convert(tcl: Path) -> dict:
+def convert(tcl: Path, separate_recorders: bool = False) -> dict:
     lines, fiber_sections = take_fiber_sections(logical_lines(tcl.read_text()))
     composite_sections = {}
     uniaxial: dict[int, dict] = {}
@@ -367,6 +367,8 @@ def convert(tcl: Path) -> dict:
     plain_patterns: dict[int, dict] = {}                 # tag -> series, factor, rows (schema 1.8)
     global_rayleigh: list[list[float]] = []              # `rayleigh aM bK bK0 bKc`: every element
     recorder = None
+    vtk_recorders: list[dict] = []        # with separate_recorders: each VTKHDF recorder on its own
+    region_elements: dict[int, list[int]] = {}  # every region's elements, by tag
     process: list[tuple[str, dict, dict]] = []
     node_recorders: dict[str, tuple] = {}
     skip_depth = 0
@@ -560,15 +562,19 @@ def convert(tcl: Path) -> dict:
             m = re.search(r"region (\d+) -ele ([\d ]+) -damp (\d+)\"", s)
             if not m:
                 raise Unsupported(s)
+            region_elements[int(m.group(1))] = [int(x) for x in m.group(2).split()]
             uniform_regions.append(([int(x) for x in m.group(2).split()], int(m.group(3))))
         elif head == "eval" and "region" in s and "-rayleigh" not in s:
-            # A region of elements without damping (Femora's recorder regions): nothing to convert.
-            if not re.search(r"region (\d+) -ele ([\d ]+)\"", s):
+            # A region of elements without damping (Femora's recorder regions): kept for the recorders.
+            m = re.search(r"region (\d+) -ele ([\d ]+)\"", s)
+            if not m:
                 raise Unsupported(s)
+            region_elements[int(m.group(1))] = [int(x) for x in m.group(2).split()]
         elif head == "eval" and "region" in s:
             m = re.search(r"region (\d+) -ele ([\d ]+) -rayleigh ([^\"]+)\"", s)
             if not m:
                 raise Unsupported(s)
+            region_elements[int(m.group(1))] = [int(x) for x in m.group(2).split()]
             regions.append(([int(x) for x in m.group(2).split()], [float(x) for x in m.group(3).split()]))
         elif head == "rayleigh" and len(tok) == 5:
             # The global command: every element (and, through them, every nodal mass) from here on.
@@ -714,6 +720,25 @@ def convert(tcl: Path) -> dict:
         elif head == "recorder":
             if tok[1] != "vtkhdf":
                 raise Unsupported(s)
+            if separate_recorders:
+                # Each VTKHDF recorder on its own (schema 0.1's element list for -region): its file named after
+                # Femora's without the partition's $pid, in results/.
+                region = None
+                if "-region" in tok:
+                    k = tok.index("-region")
+                    region = int(tok[k + 1])
+                    tok = tok[:k] + tok[k + 2:]
+                if region is not None and region not in region_elements:
+                    raise Unsupported(s + "  (its region is not defined before it)")
+                dT = float(tok[4]) if tok[3] == "-dT" else None
+                resp = " ".join(tok[5:] if tok[3] == "-dT" else tok[3:])
+                base = Path(tok[2].replace("$pid", "")).name
+                name = f"vtkhdf{len(vtk_recorders)}"
+                vtk_recorders.append(dict(name=name, file=f"results/{base}", dT=dT, responses=resp,
+                                          elements=region_elements[region] if region is not None else None))
+                process.append(("recorder", {"name": name}, {}))
+                i += 1  # the loop advances at its end, which this branch skips
+                continue
             if "-region" in tok:
                 # Femora's building recorders name a region of every element: the whole mesh here
                 # (the file then also holds the nodes no element touches, the floor-mass nodes).
@@ -755,7 +780,7 @@ def convert(tcl: Path) -> dict:
     return dict(materials=materials, nodes=[(t, *x) for t, x in nodes.items()], node_ndf=node_ndf, sections=sections, fiber_sections=fiber_sections, composite_sections=composite_sections, uniaxial=uniaxial,
                 transfs=transfs, beams=beams, trusses=trusses, masses=masses, elements=elements, ties=ties,
                 rigid_links=rigid_links, diaphragms=diaphragms, embedded=embedded,
-                fixes=fixes, node_fixes=node_fixes, regions=regions, global_rayleigh=global_rayleigh, simple_series=simple_series, plain_patterns=plain_patterns, uniform_defs=uniform_defs, uniform_regions=uniform_regions, series=series, pattern=pattern, drm=drm, recorder=recorder,
+                fixes=fixes, node_fixes=node_fixes, regions=regions, global_rayleigh=global_rayleigh, simple_series=simple_series, plain_patterns=plain_patterns, uniform_defs=uniform_defs, uniform_regions=uniform_regions, series=series, pattern=pattern, drm=drm, recorder=recorder, vtk_recorders=vtk_recorders,
                 node_recorders=node_recorders, process=process, pile_faces=pile_faces)
 
 
@@ -1018,6 +1043,16 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
             a = {"stage": w.i32(a["stage"])}
             d = {"materials": w.i32(d["materials"])}
         steps[f"{i:06d}"] = w.node(attrs={"kind": kind, **a}, data=d)
+    # A recorder region's element tags that do not exist are dropped, as OpenSees ignores them (Femora's building
+    # region names five more than the frame has).
+    existing_tags = {e[0] for e in m["elements"]} | {b[0] for b in m["beams"]} | {t[0] for t in m["trusses"]}
+    for r in m.get("vtk_recorders", []):
+        if r["elements"]:
+            missing = [e for e in r["elements"] if e not in existing_tags]
+            if missing:
+                print(f"tcl_to_femorax: recorder {r['file']}: {len(missing)} element tags that do not exist are dropped "
+                      f"({missing[:5]})", file=sys.stderr)
+                r["elements"] = [e for e in r["elements"] if e in existing_tags]
     tree = w.node(attrs=w.root_attrs("femora_nonlinear_layered_soil_column",
                                      "femorax tests/system/femora_example/tcl_to_femorax.py"), groups={
         "nodes": w.node(data={"tags": w.i32([n[0] for n in nodes]), "coords": w.f64([list(n[1:]) for n in nodes]),
@@ -1040,7 +1075,13 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
             for k, (els, ray) in enumerate(m["regions"])}), **uniform_group(m)}),
         "time_series": w.node(groups=series_groups),
         "patterns": w.node(groups=patterns),
-        "recorders": w.node(groups={**({"vtkhdf": w.node(attrs={"type": "VTKHDF", "file": femorax_vtkhdf,
+        "recorders": w.node(groups={**{r["name"]: w.node(attrs={"type": "VTKHDF", "file": r["file"],
+                                                               **({"dT": w.f64(recorder_dt if recorder_dt is not None else r["dT"])}
+                                                                  if (recorder_dt if recorder_dt is not None else r["dT"]) is not None else {}),
+                                                               "responses": r["responses"]},
+                                                        data={"elements": w.i32(r["elements"])} if r["elements"] else {})
+                                       for r in m.get("vtk_recorders", [])},
+                                    **({"vtkhdf": w.node(attrs={"type": "VTKHDF", "file": femorax_vtkhdf,
                                                                **({"dT": w.f64(rdt)} if rdt is not None else {}),
                                                                "responses": responses})}
                                        if m["recorder"] is not None else {}),
@@ -1069,6 +1110,9 @@ def main() -> int:
     ap.add_argument("--recorder-dt", type=float, default=None, metavar="DT")
     ap.add_argument("--recorder", default="femorax.vtkhdf", metavar="FILE")
     ap.add_argument("--responses", default=None)
+    ap.add_argument("--separate-recorders", action="store_true",
+                    help="keep each VTKHDF recorder as its own file (results/<Femora's name>), a -region recorder "
+                         "recording that region's elements; default: one whole-model file with every response")
     ap.add_argument("--uniform-fit", default=None, choices=("femorax", "opensees"),
                     help="the fit of every Uniform damping region (FemoraX's default: femorax)")
     ap.add_argument("--uniform-skip-truss", action="store_true",
@@ -1081,7 +1125,7 @@ def main() -> int:
                     help="every analysis step's Krylov iteration limit (schema 0.3's solver_max_iterations)")
     o = ap.parse_args()
     try:
-        model = convert(o.tcl)
+        model = convert(o.tcl, separate_recorders=o.separate_recorders)
         if o.solver_max_iterations:
             for kind, a, _d in model["process"]:
                 if kind == "analysis":
