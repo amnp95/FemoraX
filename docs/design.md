@@ -4677,6 +4677,24 @@ pile case the concrete block is tied only to the piles (not to the soil it sits 
 the block (about 48 MN) and the building (about 18 MN), while their capacity in the basin's soil once it is plastic
 (cohesion 8 kPa) is about 1.5 MN (shaft about 136 m^2 x 9 kPa, tips about 0.3 MN): the foundation plunges. Elastic soil
 has no strength limit, which is why the elastic stage converged. To settle with the user (the model, not the solver).
+**Why, and the piles connected after gravity (prototype, 2026-11-30, the user's go-ahead "just do to see if it
+works").** The first explanation above (the piles' capacity) was wrong. The piles are tied and the block hangs on them (the
+cap tie embeds both pile nodes inside the block, at -3 and -4 m: 74 MN in the nine piles below the block, the block and the
+building 66 MN). But the soil column compresses under its own weight (27 / 23 / 16 mm at -4 / -24 / -48 m), and a steel
+pile tied exactly to it shortens with it: 27 MN at a corner pile's tip, 221 MN at the nine tips; the plastic soil cannot hold
+that drag. Real piles go into soil that settled long ago. The prototype: the interface's rows are switchable
+(`io::WeightedDof::switchable`, `DofNumbering::con_switch`); `InternalForce::hold_switchable_rows` zeroes their weights (the
+piles held where they are, their reactions dropped) and `connect_switchable_rows(u)` restores them with an offset c = -W u,
+so u_beam = W u + c starts where the piles are and follows the soil's motion from then on (displacements only; velocities,
+the operator's directions and the mass blocks unchanged). `RunOptions::pile_connect_after` (the app's
+`FEMORAX_PILE_CONNECT_AFTER`): held from the start until that stage ends. On the Site 2 5-storey pile model, an elastic
+static stage inserted after the connection: the nine tips 94 MN (221 before), the corner pile's tip 7.4 MN (27);
+relaxation at 1e-4: held gravity 0.8 s, the connection 18 s, the plastic stage 21 s; from 1e-4 to 6e-5 the settlements change
+by at most 0.008 mm (a balance; below about 5e-5, 1 kN at the worst node against a reference of 18,890 kN, relaxation stops
+improving). The whole leftover (a new measurement in the summary: sum |r| over the whole applied load) 41-69 kN of 5.8e7 kN.
+The full model with 35 s of shaking ran (444 s; the explicit stage 1.15 ms a step, the stable step 1.09e-4 s). The user's
+proposal, to be planned with the schema text: a general geostatic stage (every soil-structure tie held during it,
+connected stress-free at its end).
 
 ## Precision and hardware
 

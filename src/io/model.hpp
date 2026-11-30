@@ -247,6 +247,9 @@ struct WeightedDof {
   // Exact rows take the exact T^T M T mass block in explicit stages (the beam DOFs of OpenSees' embedded beam
   // interface, which carry the pile's mass); the others are lumped (the spring's massless shadows).
   bool exact = false;
+  // A row that a run can hold at zero (its forces dropped) and connect later from the state of that moment
+  // (prototype: the piles installed into soil that has settled under its own weight; RunOptions::pile_connect_after).
+  bool switchable = false;
 };
 
 // A pile-soil interface (docs/design.md, "Embedded piles"): the beam elements of its piles (each

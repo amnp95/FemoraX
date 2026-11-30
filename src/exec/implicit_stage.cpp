@@ -109,6 +109,15 @@ double max_abs(const Vec& x) {
   return out;
 }
 
+// sum |x_q| (the whole unbalanced load, a measurement; not deterministic across thread counts).
+double sum_abs(const Vec& x) {
+  double out = 0.0;
+  Kokkos::parallel_reduce(
+      "relax_sum_abs", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(x.extent(0))),
+      KOKKOS_LAMBDA(const Index q, double& acc) { acc += x(q) < 0.0 ? -x(q) : x(q); }, out);
+  return out;
+}
+
 }  // namespace
 
 struct ImplicitStage::Impl {
@@ -127,6 +136,7 @@ struct ImplicitStage::Impl {
   // relaxation stage starts unloaded, so it is the largest applied force (the elements' weights and the loads).
   Vec relax_m, relax_v, relax_d;
   double relax_reference = 0.0;
+  double relax_reference_sum = 0.0;  // sum |unbalanced| at a load step's start, the largest so far (measurement)
 
   Impl(InternalForce& f, const compile::Compiled& cc, Vec u_, Vec v_, Vec a_, const ForceSettings& s)
       : force(f), c(cc), u(u_.data(), static_cast<std::size_t>(f.num_equations())),  // the equations only:
@@ -337,6 +347,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
   };
   std::int64_t relax_steps = 0;
   double relax_ratio = 0.0;
+  double relax_ratio_sum = 0.0;  // the whole unbalanced load over the whole applied load (measurement)
 
   // LoadControl state (one integrator per stage, as Femora writes one per analysis).
   double dlambda = an.load_increment;
@@ -415,16 +426,22 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
           }
           if (pk == 0) s.relax_reference = std::max(s.relax_reference, rmax);
           relax_ratio = s.relax_reference > 0.0 ? rmax / s.relax_reference : 0.0;
+          if (pk == 0 || relax_ratio <= an.relaxation_tolerance || pk >= an.relaxation_max_steps) {
+            const double rsum = sum_abs(s.b);
+            if (pk == 0) s.relax_reference_sum = std::max(s.relax_reference_sum, rsum);
+            relax_ratio_sum = s.relax_reference_sum > 0.0 ? rsum / s.relax_reference_sum : 0.0;
+          }
           if (relax_ratio <= an.relaxation_tolerance) {
             relax_steps += pk;
             break;
           }
           if (pk >= an.relaxation_max_steps) {
-            char msg[240];
+            char msg[400];
             std::snprintf(msg, sizeof(msg),
                           "dynamic relaxation did not converge in %lld pseudo steps (unbalanced force ratio %.3g, "
-                          "tolerance %.3g)",
-                          static_cast<long long>(pk), relax_ratio, an.relaxation_tolerance);
+                          "tolerance %.3g; the whole unbalanced load %.3g of the whole applied load, %.4g against %.4g)",
+                          static_cast<long long>(pk), relax_ratio, an.relaxation_tolerance, relax_ratio_sum,
+                          relax_ratio_sum * s.relax_reference_sum, s.relax_reference_sum);
             failure = msg;
             relax_steps += pk;
             ok = false;
@@ -510,7 +527,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     motions.commit_drm();
     if (force.has_constraints()) {  // the constrained nodes' values (their slots), when a recorder is due
       if (recorders.due(time)) {
-        force.expand_slots(force.u);
+        force.expand_displacement(force.u);
         force.expanded_copy(is_static ? s.v_committed : v, s.v_out);
         force.expanded_copy(a, s.a_out);
       }
@@ -561,11 +578,13 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
   rep.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
   if (verbose && rep.steps > 0 && relax) {
     std::printf("femorax: stage %s: LoadControl, dynamic relaxation, %lld steps, %.0f pseudo steps per step (density "
-                "scaling, lambda_max %.4g; local damping %.2f; unbalanced force ratio %.2g at the end, tolerance %.2g), "
-                "%.3f s\n",
+                "scaling, lambda_max %.4g; local damping %.2f; unbalanced force ratio %.2g at the end, tolerance %.2g; the "
+                "whole unbalanced load %.2g of the whole applied load, %.4g against %.4g; the largest at a node %.4g "
+                "against %.4g), %.3f s\n",
                 an.name.c_str(), static_cast<long long>(rep.steps),
                 static_cast<double>(relax_steps) / static_cast<double>(rep.steps), relax_lambda, an.relaxation_damping,
-                relax_ratio, an.relaxation_tolerance, rep.seconds);
+                relax_ratio, an.relaxation_tolerance, relax_ratio_sum, relax_ratio_sum * s.relax_reference_sum,
+                s.relax_reference_sum, relax_ratio * s.relax_reference, s.relax_reference, rep.seconds);
   } else if (verbose && rep.steps > 0) {
     char recovery[160] = "";
     if (rep.retries > 0 || rep.substepped > 0)

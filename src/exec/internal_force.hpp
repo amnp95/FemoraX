@@ -208,6 +208,20 @@ class InternalForce {
     expand_slots(dst);
   }
   bool has_constraints() const { return nslots_ > neq_; }
+  // Switchable rows (prototype; io::WeightedDof::switchable, OpenSees' pile interface): held at zero with their
+  // forces dropped (the piles held while the soil settles under its own weight), then connected from the state of
+  // that moment: u_slot = W u + c with c = -W u at the connection, so the piles start where they are and follow the
+  // soil's motion from then on. Only displacements carry the offset c (velocities and operator directions do not).
+  bool has_switchable_rows() const { return switch_rows_ > 0; }
+  std::int32_t switchable_rows() const { return switch_rows_; }
+  void hold_switchable_rows();
+  void connect_switchable_rows(const Vec& u_eq);
+  void add_slot_offset(const Vec& x) const;  // public: nvcc refuses device lambdas in private members
+  // expand_slots(u) plus the switchable rows' offset: for displacements (recorders).
+  void expand_displacement(const Vec& x) const {
+    expand_slots(x);
+    add_slot_offset(x);
+  }
 
   // Smallest stable explicit step over the elements of the chosen batches (docs/design.md,
   // "Stable time step"): all of them, or only those whose stable step can change during a
@@ -234,6 +248,9 @@ class InternalForce {
   Kokkos::View<std::int64_t*, Space> con_start_, eq_start_;
   Kokkos::View<std::int32_t*, Space> con_eq_, eq_slot_, eq_target_;
   Vec con_w_, eq_w_;
+  std::int32_t switch_rows_ = 0;
+  Vec con_w_full_, eq_w_full_, con_w_held_, eq_w_held_, slot_switch_, slot_offset_;
+  bool slot_offset_on_ = false;
   // Vector lanes per row for the expand and the contract: 1 (one thread a row, the plain loop) on CPU
   // backends and for short rows; simd_width() on GPUs when the rows are long (OpenSees' exact pile tie:
   // rows of a few hundred weights), so a warp sums a row and many rows are in flight.

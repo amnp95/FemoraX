@@ -2093,3 +2093,11 @@ no idea tested yet). No plan for the element is approved yet.
     The user asked whether option 1 (the tie from a reference state) changes the time step (no: the same rows plus a
     constant offset) and whether it is correct (physically yes: wished-in-place piles in soil already settled under its
     own weight; but it is staged gravity, which the user ruled out on 2026-11-28, and would need a schema addition).
+  * 2026-11-30 (gh), **the piles connected after gravity (prototype, uncommitted to the schema)**: the load-path question
+    resolved (the block hangs on two pile nodes, -3 and -4 m); `FEMORAX_PILE_CONNECT_AFTER=<stage>` holds the pile
+    interface's rows until that stage ends and connects them from that state (docs/design.md, the pile building's gravity).
+    The Site 2 5-storey pile model runs through gravity (40 s) and 35 s of shaking (`/scratch/.../sw4_ssi_vista/
+    connect_full/`); the other five pile models were started with it (`connect_runs/`, `run_pile_connect.sh`; log
+    `run_pile_connect.log`). First look (relative roof displacement, not yet Femora's BuildingResults): piles 58 / 125 mm,
+    mat 17 / 32 mm (x / y) at Site 2 5 storeys. Next: the geostatic stage as a plan with the schema text (the user's
+    idea); the pile runs' post-processing; a test of hold / connect (none yet: only the affected tests ran).

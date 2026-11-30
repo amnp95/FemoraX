@@ -210,6 +210,26 @@ InternalForce::InternalForce(const compile::Compiled& c, GeometryCache cache)
     eq_w_ = upload("eq_con_weight", ew);
     con_lanes_ = row_lanes(cs);
     eq_lanes_ = row_lanes(es);
+    // Switchable rows (prototype): the weights with those rows zeroed, kept for hold_switchable_rows().
+    if (!d.con_switch.empty()) {
+      std::vector<double> sw(static_cast<std::size_t>(nslots_ - neq_), 0.0);
+      for (std::size_t k = 0; k < sw.size(); ++k) sw[k] = d.con_switch[k] ? 1.0 : 0.0;
+      for (const double x : sw) switch_rows_ += x > 0.0 ? 1 : 0;
+      if (switch_rows_ > 0) {
+        std::vector<double> cwh = d.con_weight, ewh = ew;
+        for (std::size_t k = 0; k < sw.size(); ++k)
+          if (sw[k] > 0.0)
+            for (auto t = d.con_start[k]; t < d.con_start[k + 1]; ++t) cwh[static_cast<std::size_t>(t)] = 0.0;
+        for (std::size_t t = 0; t < eslot.size(); ++t)
+          if (sw[static_cast<std::size_t>(eslot[t] - neq_)] > 0.0) ewh[t] = 0.0;
+        con_w_full_ = upload("con_weight_full", d.con_weight);
+        eq_w_full_ = upload("eq_con_weight_full", ew);
+        con_w_held_ = upload("con_weight_held", cwh);
+        eq_w_held_ = upload("eq_con_weight_held", ewh);
+        slot_switch_ = upload("slot_switch", sw);
+        slot_offset_ = Vec("slot_offset", sw.size());
+      }
+    }
   }
   // The nodal masses' shares, for the stable step of elements that take them (beams).
   if (!c.nodal_mass_share.empty()) {
@@ -310,6 +330,37 @@ int InternalForce::row_lanes(const std::vector<std::int64_t>& start) {
   if (w <= 1 || start.size() < 2) return 1;
   const double mean = static_cast<double>(start.back() - start.front()) / static_cast<double>(start.size() - 1);
   return mean >= 32.0 ? w : 1;
+}
+
+void InternalForce::add_slot_offset(const Vec& x) const {
+  if (!slot_offset_on_) return;
+  const Vec off = slot_offset_;
+  const Index n = neq_;
+  Kokkos::parallel_for(
+      "slot_offset", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, nslots_ - neq_),
+      KOKKOS_LAMBDA(const Index k) { x(n + k) += off(k); });
+}
+
+void InternalForce::hold_switchable_rows() {
+  if (switch_rows_ == 0) return;
+  Kokkos::deep_copy(con_w_, con_w_held_);
+  Kokkos::deep_copy(eq_w_, eq_w_held_);
+  Kokkos::deep_copy(slot_offset_, 0.0);
+  slot_offset_on_ = false;
+}
+
+void InternalForce::connect_switchable_rows(const Vec& u_eq) {
+  if (switch_rows_ == 0) return;
+  Kokkos::deep_copy(con_w_, con_w_full_);
+  Kokkos::deep_copy(eq_w_, eq_w_full_);
+  copy_equations(ux_, u_eq);
+  expand_slots(ux_);
+  const Vec off = slot_offset_, sw = slot_switch_, x = ux_;
+  const Index n = neq_;
+  Kokkos::parallel_for(
+      "slot_connect", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, nslots_ - neq_),
+      KOKKOS_LAMBDA(const Index k) { off(k) = -sw(k) * x(n + k); });
+  slot_offset_on_ = true;
 }
 
 void InternalForce::expand_slots(const Vec& x) const {
@@ -441,6 +492,7 @@ void InternalForce::require_no_constraints(const char* what) const {
 void InternalForce::compute(const ForceSettings& settings) {
   for (auto& b : batches_) b->set_step(step);
   expand_slots(u, v);
+  add_slot_offset(u);
   const ForceSettings s = resolve(settings);
   if (s.scatter == Scatter::Colored && !has_coloring_) {
     Kokkos::abort("InternalForce: colored scatter needs CompileOptions::build_coloring");
@@ -485,6 +537,7 @@ std::int64_t InternalForce::subset_elements(int subset) const {
 void InternalForce::compute_subset(const ForceSettings& settings, int subset) {
   for (auto& b : batches_) b->set_step(step);
   expand_slots(u, v);
+  add_slot_offset(u);
   const ForceSettings s = resolve(settings);
   const Subset& sub = subsets_[static_cast<std::size_t>(subset)];
   for (std::size_t bi = 0; bi < batches_.size(); ++bi)
@@ -626,6 +679,7 @@ void InternalForce::store_tangents(const Vec& u_at, const OperatorSettings& sett
   if (nslots_ > neq_ && static_cast<Index>(u_at.extent(0)) < nslots_) {
     copy_equations(ux_, u_at);
     expand_slots(ux_);
+    add_slot_offset(ux_);
     store_tangents(ux_, settings);
     return;
   }
@@ -642,6 +696,7 @@ void InternalForce::apply_operator(const OperatorCoefficients& k, const Operator
     // contract (docs/design.md, "Exact constraints u = T q").
     copy_equations(ux_, u_at);
     expand_slots(ux_);
+    add_slot_offset(ux_);
     copy_equations(xx_, Vec(const_cast<double*>(x.data()), x.extent(0)));
     expand_slots(xx_);
     apply_operator(k, settings, ux_, xx_, yy_);
@@ -672,6 +727,7 @@ void InternalForce::operator_diagonal(const OperatorCoefficients& k, const Opera
     // (the diagonal of T^T A T without the cross terms: a Jacobi preconditioner's diagonal).
     copy_equations(ux_, u_at);
     expand_slots(ux_);
+    add_slot_offset(ux_);
     operator_diagonal(k, settings, ux_, yy_);
     contract_slots(yy_, true);
     copy_equations(d, yy_);
@@ -696,6 +752,7 @@ void InternalForce::mass_times_ground(int direction, const OperatorSettings& set
   if (nslots_ > neq_ && static_cast<Index>(y.extent(0)) < nslots_) {
     copy_equations(ux_, u_at);
     expand_slots(ux_);
+    add_slot_offset(ux_);
     mass_times_ground(direction, settings, ux_, yy_);
     contract_slots(yy_);
     copy_equations(y, yy_);

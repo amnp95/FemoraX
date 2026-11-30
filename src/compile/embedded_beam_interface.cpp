@@ -661,6 +661,7 @@ std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model, int nP, in
         w.node = ebi.beam_nodes[static_cast<std::size_t>(r / 6)];
         w.dof = r % 6;
         w.exact = true;
+        w.switchable = true;
         for (int c = 0; c < ns; ++c) {
           const double v = rows.W[static_cast<std::size_t>(r) * static_cast<std::size_t>(ns) + static_cast<std::size_t>(c)];
           if (v != 0.0) w.terms.push_back({ebi.solid_nodes[static_cast<std::size_t>(c / 3)], c % 3, v});
