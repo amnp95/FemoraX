@@ -1057,9 +1057,38 @@ TEST(PileRun, TheSoilMassInThePilesVolumeIsTakenOff) {
 namespace {
 // The pile model with its interface set up in OpenSees' formulation, a head force H in a Plain pattern and a
 // recorder of the head's six DOFs; one stage: a static push or an explicit run (CentralDifference, alphaM 40).
-Model ebip_model(bool explicit_stage, double H, const std::string& file, double solver_tolerance = -1.0, bool setup = true) {
+// cap: a concrete brick 1 m across on the ground above the pile (not tied to the soil), the pile's head node at the
+// centre of its bottom face tied to it as an embedded node with its rotations (a pile head cast into a cap), H on the
+// cap's four top nodes instead of the head.
+Model ebip_model(bool explicit_stage, double H, const std::string& file, double solver_tolerance = -1.0, bool setup = true,
+                 bool cap = false) {
   Model m = pile_model();
   m.elements[1].beam.density = 2.5;
+  if (cap) {
+    const double x0[2] = {0.95, 1.95}, y0[2] = {1.05, 2.05}, z0[2] = {5.0, 6.0};
+    int c = 0;
+    for (int k = 0; k < 2; ++k)
+      for (const int corner : {0, 1, 2, 3}) {  // the brick's node order: counter-clockwise below, then above
+        const int i = corner == 1 || corner == 2, j = corner >= 2;
+        m.nodes.tags.push_back(3001 + c++);
+        m.nodes.ndf.push_back(3);
+        m.nodes.coords.insert(m.nodes.coords.end(), {x0[i], y0[j], z0[k]});
+      }
+    m.materials.push_back({3, femorax::io::ElasticIsotropicData{20.0e6, 0.2, 2.4}, {}});
+    femorax::io::ElementGroup g;
+    g.id = "cap";
+    g.type = femorax::io::ElementType::StdBrick;
+    g.material = 3;
+    g.lumped = true;
+    g.tags = {900};
+    g.connectivity = {3001, 3002, 3003, 3004, 3005, 3006, 3007, 3008};
+    m.elements.push_back(g);
+    femorax::io::EmbeddedNode en;
+    en.node = 1000;
+    en.host = 900;
+    en.rot = true;
+    m.embedded_nodes.push_back(en);
+  }
   const auto rep = setup ? femorax::compile::add_embedded_beam_interfaces(m) : std::vector<femorax::compile::EbipSetup>{};
   if (setup) {
     EXPECT_EQ(rep.size(), 1u);
@@ -1082,9 +1111,15 @@ Model ebip_model(bool explicit_stage, double H, const std::string& file, double 
   femorax::io::PlainPattern pl;
   pl.tag = 9;
   pl.series = 5;
-  pl.node = {1000};
-  pl.dof = {1};
-  pl.value = {H};
+  if (cap) {
+    pl.node = {3005, 3006, 3007, 3008};
+    pl.dof = {1, 1, 1, 1};
+    pl.value = {H / 4, H / 4, H / 4, H / 4};
+  } else {
+    pl.node = {1000};
+    pl.dof = {1};
+    pl.value = {H};
+  }
   m.plain_patterns.push_back(pl);
   femorax::io::NodeRecorder nr;
   nr.file = file;
@@ -1102,7 +1137,9 @@ Model ebip_model(bool explicit_stage, double H, const std::string& file, double 
   st.system = "BandGeneral";
   if (explicit_stage) {
     st.type = femorax::io::AnalysisType::Transient;
-    st.integrator = femorax::io::Integrator::CentralDifference;
+    // With the cap, ExplicitDifference: CentralDifference's damping of a lumped constraint row (the cap's rotation tie)
+    // is not consistent at rest (docs/todo.md, "CentralDifference with damped lumped rows").
+    st.integrator = cap ? femorax::io::Integrator::ExplicitDifference : femorax::io::Integrator::CentralDifference;
     st.dt = 2.0e-5;
     st.num_steps = 60000;
   } else {
@@ -1413,6 +1450,87 @@ TEST(PileRunOpenSeesInterface, AnExplicitRunSettlesAtTheStaticAnswer) {
               std::abs(re[1] - rs[1]) / std::abs(rs[1]), re[5], rs[5]);
   EXPECT_NEAR(re[1], rs[1], 1e-6 * std::abs(rs[1]));
   EXPECT_NEAR(re[5], rs[5], 1e-6 * std::abs(rs[5]) + 1e-14);
+}
+
+// A pile whose head node is held by another tie: an embedded node in a cap brick with its rotations (a pile head cast
+// into a concrete block), while the head is also a node of the interface. The head keeps the cap's tie, its own six
+// conditions are dropped, and the other pile nodes are tied to the soil with the head's motion as known
+// (docs/deviations.md). The setup's rows; a rigid motion of soil and cap together through the DOF numbering moves the
+// whole pile rigidly (the interface rows chained through the cap's tie); an explicit run (ExplicitDifference, alphaM 40)
+// settles at the static push's answer (the chained rows in the explicit mass blocks); Newmark to rest gives the same
+// (1.029396e-4 against 1.029399e-4 m, checked once while writing the test).
+TEST(PileRunOpenSeesInterface, AHeadHeldByACapKeepsItsTie) {
+  const double H = 10.0;
+  const fs::path dir = fs::temp_directory_path() / ("femorax_test_ebip_cap_" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  {
+    Model m = ebip_model(false, H, (dir / "unused.txt").string(), -1.0, false, true);
+    const auto rep = femorax::compile::add_embedded_beam_interfaces(m);
+    ASSERT_EQ(rep.size(), 1u);
+    bool warned = false;
+    for (const auto& w : rep[0].warnings) warned |= w.find("6 beam DOFs of the interface are tied by another constraint") != std::string::npos;
+    EXPECT_TRUE(warned);
+    std::size_t head_rows = 0, rows_with_head = 0;
+    for (const auto& w : m.weighted_dofs) {
+      head_rows += w.node == 1000;
+      bool h = false;
+      for (const auto& t : w.terms) h |= t.node == 1000;
+      rows_with_head += h;
+    }
+    EXPECT_EQ(head_rows, 0u);
+    EXPECT_EQ(m.weighted_dofs.size(), 6u * 6u);  // the six nodes below the head
+    EXPECT_EQ(rows_with_head, m.weighted_dofs.size());
+    std::vector<std::int32_t> order(m.nodes.tags.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = static_cast<std::int32_t>(i);
+    const auto n = femorax::compile::number_dofs(m, order, false);
+    const Eigen::Vector3d t(0.3, -0.7, 0.2), w(0.011, -0.004, 0.007);
+    const auto rigid = [&](int node, int d) {
+      const auto mi = static_cast<std::size_t>(n.node_model_index[static_cast<std::size_t>(node)]);
+      const Eigen::Vector3d x(m.nodes.coords[3 * mi], m.nodes.coords[3 * mi + 1], m.nodes.coords[3 * mi + 2]);
+      return d < 3 ? (t + w.cross(x))(d) : w(d - 3);
+    };
+    std::vector<double> q(static_cast<std::size_t>(n.num_slots), 0.0);
+    for (int i = 0; i < n.num_nodes(); ++i)
+      for (int d = 0; d < n.ndf[static_cast<std::size_t>(i)]; ++d) {
+        const auto e = n.eq[static_cast<std::size_t>(n.dof_offset[static_cast<std::size_t>(i)] + d)];
+        if (e >= 0 && e < n.num_equations) q[static_cast<std::size_t>(e)] = rigid(i, d);
+      }
+    double err = 0.0, scale = 0.0;
+    int pile_dofs = 0;
+    for (int i = 0; i < n.num_nodes(); ++i) {
+      const auto tag = n.node_tag[static_cast<std::size_t>(i)];
+      if (tag < 1000 || tag > 1006) continue;
+      for (int d = 0; d < 6; ++d) {
+        const auto e = n.eq[static_cast<std::size_t>(n.dof_offset[static_cast<std::size_t>(i)] + d)];
+        ASSERT_GE(e, n.num_equations) << "pile node " << tag << " DOF " << d << " is not tied";
+        const auto s = static_cast<std::size_t>(e - n.num_equations);
+        double v = 0.0;
+        for (auto k = n.con_start[s]; k < n.con_start[s + 1]; ++k)
+          v += n.con_weight[static_cast<std::size_t>(k)] * q[static_cast<std::size_t>(n.con_eq[static_cast<std::size_t>(k)])];
+        err = std::max(err, std::abs(v - rigid(i, d)));
+        scale = std::max(scale, std::abs(rigid(i, d)));
+        ++pile_dofs;
+      }
+    }
+    EXPECT_EQ(pile_dofs, 42);
+    std::printf("[ebip cap] the setup's condition %.1e; a rigid motion of soil and cap moves the pile within %.1e\n", rep[0].condition,
+                err / scale);
+    EXPECT_LT(err / scale, 1e-8);
+  }
+  const std::string fs_ = (dir / "static.txt").string(), fe_ = (dir / "explicit.txt").string();
+  femorax::exec::RunOptions o;
+  o.verbose = false;
+  femorax::exec::run_model(ebip_model(false, H, fs_, -1.0, true, true), o);
+  femorax::exec::run_model(ebip_model(true, H, fe_, -1.0, true, true), o);
+  const auto rs = last_row_of(fs_), re = last_row_of(fe_);
+  ASSERT_EQ(rs.size(), 7u);
+  ASSERT_EQ(re.size(), 7u);
+  std::printf("[ebip cap] explicit after %.2f s: head %.6e against the static %.6e (%.2e); rotation %.6e against %.6e\n", re[0], re[1],
+              rs[1], std::abs(re[1] - rs[1]) / std::abs(rs[1]), re[5], rs[5]);
+  EXPECT_GT(std::abs(rs[1]), 0.0);
+  EXPECT_NEAR(re[1], rs[1], 1e-6 * std::abs(rs[1]));
+  EXPECT_NEAR(re[5], rs[5], 1e-6 * std::abs(rs[5]) + 1e-14);
+  if (!::testing::Test::HasFailure()) fs::remove_all(dir);
 }
 
 // Implicit dynamics with the exact tie: a sudden 100 kN head force, alphaM 5, 0.1 s; Newmark with Newton at 1e-4 s

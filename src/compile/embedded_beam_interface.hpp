@@ -85,13 +85,17 @@ std::vector<double> embedded_beam_interface_stiffness(const EmbeddedBeamInterfac
 // estimate of the LU factorization). Throws std::invalid_argument when B is singular (no points).
 struct EbipRows {
   std::vector<double> W;
+  // With held DOFs: WH[r * nb + h], the weight of held beam DOF h in the row of beam DOF r (empty without held DOFs).
+  std::vector<double> WH;
   double condition = 0.0;
 };
 EbipRows embedded_beam_interface_rows(const EmbeddedBeamInterface& ebi);
-// The same with some beam DOFs held (fixed in the model): `held[r]` for beam DOF r (6 * beam node + dof). A held DOF
-// keeps its fix and its own condition (the same node and DOF) is dropped, so B(E, E)^T u_E = A(:, E)^T u_soil over
-// the others; the rows of held DOFs are empty. (OpenSees keeps every condition as a penalty against the fixed DOF;
-// at a fixed base the soil there is fixed too, so that condition holds anyway: docs/deviations.md.)
+// The same with some beam DOFs held by another tie of the model (`held[r]` for beam DOF r = 6 * beam node + dof): a fix,
+// an equalDOF, an embedded node, a rigid link or diaphragm slave, another interface's row. A held DOF keeps that tie
+// and its own condition (the same node and DOF) is dropped; the other beam DOFs are solved from the remaining
+// conditions with the held DOFs' motion as known: B(E, E)^T u_E = A(:, E)^T u_soil - B(H, E)^T u_H, so the row of a
+// beam DOF r in E is W(r, :) u_soil + WH(r, H) u_H; the rows of held DOFs are empty. (OpenSees keeps every condition
+// as a penalty against the other tie: docs/deviations.md.)
 EbipRows embedded_beam_interface_rows(const EmbeddedBeamInterface& ebi, const std::vector<char>& held);
 
 // The setup of a model's pile interfaces in OpenSees' formulation, exact form (docs/design.md, "The pile

@@ -752,19 +752,30 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
 - Test: `EmbeddedBeamInterface.TheTangentAndForceAreOpenSees` (the 2 cm case, where OpenSees is right: the
   tangent within 7.1e-17 of OpenSees'); the deviation itself is visible in `ebip_inv_iso_mapping`'s return value.
 
-### EmbeddedBeamInterfaceP — a beam DOF fixed in the model keeps its fix; its own tie condition is dropped (2026-11-28)
+### EmbeddedBeamInterfaceP — a beam DOF that another tie defines keeps that tie; its own tie condition is dropped (2026-11-28; any tie since 2026-11-30)
 - OpenSees: `SRC/element/UWelements/EmbeddedBeamInterfaceP.cpp`, commit 955ceb0: the tie is a penalty on every
-  condition (6 per beam node), whatever the model fixes; a fixed beam DOF (a pile tip on a fixed base) stays fixed and
-  its conditions still pull the soil around it towards it.
-- Difference: FemoraX applies the tie exactly (the beam's DOFs slaved to the soil), so a beam DOF cannot be both
-  fixed and slaved: it keeps its fix, and the condition of the same node and DOF is dropped; the others are solved
-  for the remaining beam DOFs (`embedded_beam_interface_rows` with `held`).
-- Why: the exact form needs as many conditions as slaved DOFs. Pairing each fixed DOF with its own condition is the
-  natural choice, and where it occurs (a tip on a fixed base) the soil around the tip is fixed too, so that condition
-  holds anyway.
-- Effect on results: none where the soil at the fixed beam node is fixed too; elsewhere not measured.
-- Test: `PileFemora.DISABLED_OpenSeesInterfaceOnTheModel` (Femora's laterally loaded pile: three tip DOFs held; the
-  setup's warning names them).
+  condition (6 per beam node), whatever else holds the node: a fixed beam DOF (a pile tip on a fixed base) stays fixed
+  and its conditions still pull the soil around it towards it; a beam node also tied to a cap by an
+  `ASDEmbeddedNodeElement` (a pile head cast into a concrete block, Femora's pile foundations) carries both penalties,
+  and neither holds exactly.
+- Difference: FemoraX applies the tie exactly (the beam's DOFs slaved to the soil), and a DOF can follow one rule only.
+  A beam DOF that another tie of the model defines keeps that tie: a fix (held at zero), an equalDOF, an embedded node
+  (translations, and rotations with `-rot`), a rigid link or diaphragm slave, another interface's row. The condition of
+  the same node and DOF is dropped, and the other beam DOFs are solved from the remaining conditions with the held
+  DOFs' motion as known: `B(E, E)^T u_E = A(:, E)^T u_soil - B(H, E)^T u_H` (`embedded_beam_interface_rows` with
+  `held`; the rows then carry terms on the held DOFs, which the DOF numbering resolves through the other tie). The
+  setup's report counts the held DOFs.
+- Why: the exact form needs as many conditions as slaved DOFs, and a DOF cannot be slaved twice. Pairing each held
+  DOF with its own condition is the natural choice: at a fixed base the soil there is fixed too, so that condition
+  holds anyway; at a pile head in a cap the head moves with the cap, and the soil along the element below it still
+  acts through the next node's conditions (an element's points enter the conditions of both its nodes).
+- Effect on results: none where the soil at the fixed beam node is fixed too; at a pile head in a cap not measured
+  against OpenSees (OpenSees' two penalties there do not converge to one answer as they grow: the node is
+  over-constrained).
+- Tests: `PileFemora.DISABLED_OpenSeesInterfaceOnTheModel` (Femora's laterally loaded pile: three tip DOFs held);
+  `PileRunOpenSeesInterface.AHeadHeldByACapKeepsItsTie` (a pile head tied with its rotations into a cap brick: no
+  row for the head, the head's DOFs in every other row; a rigid motion of soil and cap moves the pile within 5.2e-13;
+  an explicit run settles at the static push's answer within 3.9e-11, Newmark to rest at it within 3e-6).
 
 ### EmbeddedBeamInterfaceP — each pile of a command is tied on its own, with its own local axes (2026-11-30)
 - OpenSees: `SRC/element/UWelements/EmbeddedBeamInterfaceP.cpp` (setDomain) and `Tcl_generateInterfacePoints.cpp`,

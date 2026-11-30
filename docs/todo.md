@@ -252,3 +252,16 @@ Recorded 2026-11-09 from the review of milestone 2 so far. Not being worked on n
     input of every element's bound (a contract change), so it comes with the first beam.
     Give each element a share of its nodes' masses (a partition of the assembled mass keeps the
     element eigenvalue bound valid); local time stepping needs the same per-element step.
+23. **Bug: CentralDifference with damped lumped constraint rows ("CentralDifference with damped lumped rows").**
+    Found 2026-11-30 (`PileRunOpenSeesInterface.AHeadHeldByACapKeepsItsTie`): CentralDifference takes the damping
+    implicitly, `(c3 M + c2 C) u(n+1)`, and the rest of it through the force with the garbage velocity `-c2 u(n-1)`.
+    For a slot of a lumped (not exact) row (embedded nodes, their rotation tie) the force's damping is the exact
+    `T^T (alphaM M) T` (the element's alphaM M v on the expanded slots, contracted), but the left side takes the
+    dominant lumping of `alphaM m` on the diagonal; the two differ, so at rest the step leaves the force
+    `c2 (C_lumped - C_exact) u`, which shifts the equilibrium (a pile head tied with its rotations into a cap brick,
+    alphaM 40, dt 2e-5: 26 % below the static answer; ExplicitDifference, whose damping uses the velocity only, and
+    Newmark give the static answer to 4e-11). Affects CentralDifference stages with mass-proportional damping on
+    the masses of embedded nodes (translations with weights not uniform over the host, and the rotation tie);
+    exact rows (rigid links, diaphragms, the pile interface) use the same exact `C` on both sides and are not
+    affected. Fix to decide: the same `C` on both sides (the lumped slots' damping applied through the diagonal in
+    the force too, or the exact `T^T C T` blocks for those equations), or refuse the combination with a message.

@@ -468,15 +468,15 @@ EbipRows embedded_beam_interface_rows(const EmbeddedBeamInterface& ebi, const st
   const int ns = ebi.num_solid_dofs(), nb = ebi.num_beam_dofs();
   if (nb == 0) throw std::invalid_argument("embedded beam interface: no points, no tie");
   if (static_cast<int>(held.size()) != nb) throw std::invalid_argument("embedded beam interface: held has the wrong size");
-  std::vector<int> E;
-  for (int r = 0; r < nb; ++r)
-    if (!held[static_cast<std::size_t>(r)]) E.push_back(r);
-  const auto ne = static_cast<Eigen::Index>(E.size());
+  std::vector<int> E, Hd;
+  for (int r = 0; r < nb; ++r) (held[static_cast<std::size_t>(r)] ? Hd : E).push_back(r);
+  const auto ne = static_cast<Eigen::Index>(E.size()), nh = static_cast<Eigen::Index>(Hd.size());
   using RowMat = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
   const Eigen::Map<const RowMat> A(ebi.A.data(), ns, nb), B(ebi.B.data(), nb, nb);
-  Eigen::MatrixXd BEEt(ne, ne), AEt(ne, ns);
+  Eigen::MatrixXd BEEt(ne, ne), AEt(ne, ns), BHEt(ne, nh);
   for (Eigen::Index i = 0; i < ne; ++i) {
     for (Eigen::Index j = 0; j < ne; ++j) BEEt(i, j) = B(E[static_cast<std::size_t>(j)], E[static_cast<std::size_t>(i)]);
+    for (Eigen::Index h = 0; h < nh; ++h) BHEt(i, h) = B(Hd[static_cast<std::size_t>(h)], E[static_cast<std::size_t>(i)]);
     AEt.row(i) = A.col(E[static_cast<std::size_t>(i)]).transpose();
   }
   const Eigen::PartialPivLU<Eigen::MatrixXd> lu(BEEt);
@@ -484,10 +484,15 @@ EbipRows embedded_beam_interface_rows(const EmbeddedBeamInterface& ebi, const st
   r.condition = 1.0 / lu.rcond();
   if (!std::isfinite(r.condition)) throw std::invalid_argument("embedded beam interface: the tie is singular");
   const Eigen::MatrixXd WE = lu.solve(AEt);
+  const Eigen::MatrixXd WHE = -lu.solve(BHEt);
   r.W.assign(static_cast<std::size_t>(nb) * static_cast<std::size_t>(ns), 0.0);
-  for (Eigen::Index i = 0; i < ne; ++i)
-    for (Eigen::Index c = 0; c < ns; ++c)
-      r.W[static_cast<std::size_t>(E[static_cast<std::size_t>(i)]) * static_cast<std::size_t>(ns) + static_cast<std::size_t>(c)] = WE(i, c);
+  r.WH.assign(static_cast<std::size_t>(nb) * static_cast<std::size_t>(nb), 0.0);
+  for (Eigen::Index i = 0; i < ne; ++i) {
+    const auto row = static_cast<std::size_t>(E[static_cast<std::size_t>(i)]);
+    for (Eigen::Index c = 0; c < ns; ++c) r.W[row * static_cast<std::size_t>(ns) + static_cast<std::size_t>(c)] = WE(i, c);
+    for (Eigen::Index h = 0; h < nh; ++h)
+      r.WH[row * static_cast<std::size_t>(nb) + static_cast<std::size_t>(Hd[static_cast<std::size_t>(h)])] = WHE(i, h);
+  }
   return r;
 }
 
@@ -598,7 +603,7 @@ std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model, int nP, in
     }
     EbipSetup rep;
     rep.name = pi.name;
-    int held_count = 0;
+    int held_count = 0, tied_count = 0;
     double widest = 0.0;
     std::size_t most = 0;
     for (const auto& [first, chain] : chains) {
@@ -607,22 +612,48 @@ std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model, int nP, in
         throw io::UnsupportedComponent("unsupported component: " + what + ": the pile of element " + std::to_string(chain.front().tag) +
                                        " has no point in a brick");
       const int ns = ebi.num_solid_dofs(), nb = ebi.num_beam_dofs();
-      // Beam DOFs fixed in the model keep their fix (their own conditions dropped).
-      std::vector<char> held(static_cast<std::size_t>(nb), 0);
+      // Beam DOFs another tie of the model defines keep that tie (their own conditions dropped): fixed DOFs (held at
+      // zero), and DOFs tied by an equalDOF, an embedded node, a rigid link or diaphragm, or another interface's row
+      // (held at their own motion, which the other rows take as known).
+      std::vector<char> held(static_cast<std::size_t>(nb), 0), fixed_dof(static_cast<std::size_t>(nb), 0);
       int held_here = 0;
       {
         std::unordered_map<std::int32_t, int> beam_index;
         for (std::size_t i = 0; i < ebi.beam_nodes.size(); ++i) beam_index[ebi.beam_nodes[i]] = static_cast<int>(i);
-        for (std::size_t r = 0; r < model.fix.node.size(); ++r) {
-          const auto it = beam_index.find(model.fix.node[r]);
-          const int d = model.fix.dof[r] - 1;
-          if (it != beam_index.end() && d >= 0 && d < 6 && !held[static_cast<std::size_t>(6 * it->second + d)]) {
-            held[static_cast<std::size_t>(6 * it->second + d)] = 1;
+        const auto hold = [&](std::int32_t node, int d, bool fixed) {
+          const auto it = beam_index.find(node);
+          if (it == beam_index.end() || d < 0 || d >= 6) return;
+          const auto r = static_cast<std::size_t>(6 * it->second + d);
+          if (fixed) fixed_dof[r] = 1;
+          if (!held[r]) {
+            held[r] = 1;
             ++held_here;
           }
+        };
+        for (std::size_t r = 0; r < model.fix.node.size(); ++r) hold(model.fix.node[r], model.fix.dof[r] - 1, true);
+        for (std::size_t r = 0; r < model.equal_dof.retained.size(); ++r) {
+          hold(model.equal_dof.retained[r], model.equal_dof.dof[r] - 1, false);
+          hold(model.equal_dof.constrained[r], model.equal_dof.dof[r] - 1, false);
         }
+        for (const auto& en : model.embedded_nodes)
+          for (int d = 0; d < (en.rot ? 6 : 3); ++d) hold(en.node, d, false);
+        for (const auto& l : model.rigid_links)
+          for (int d = 0; d < (l.type == "bar" ? 3 : 6); ++d) hold(l.slave, d, false);
+        for (const auto& dg : model.rigid_diaphragms) {
+          // The in-plane translations and the rotation about the normal (perp 1, 2, 3: x, y, z).
+          const int a = dg.perp % 3, b = (dg.perp + 1) % 3, rot = 3 + dg.perp - 1;
+          for (const auto s : dg.slaves) {
+            hold(s, a, false);
+            hold(s, b, false);
+            hold(s, rot, false);
+          }
+        }
+        for (const auto& w : model.weighted_dofs) hold(w.node, w.dof, false);
       }
-      held_count += held_here;
+      int fixed_here = 0;
+      for (int r = 0; r < nb; ++r) fixed_here += fixed_dof[static_cast<std::size_t>(r)];
+      held_count += fixed_here;
+      tied_count += held_here - fixed_here;
       const EbipRows rows = held_here > 0 ? embedded_beam_interface_rows(ebi, held) : embedded_beam_interface_rows(ebi);
       for (int r = 0; r < nb; ++r) {
         if (held[static_cast<std::size_t>(r)]) continue;
@@ -634,6 +665,13 @@ std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model, int nP, in
           const double v = rows.W[static_cast<std::size_t>(r) * static_cast<std::size_t>(ns) + static_cast<std::size_t>(c)];
           if (v != 0.0) w.terms.push_back({ebi.solid_nodes[static_cast<std::size_t>(c / 3)], c % 3, v});
         }
+        // The held DOFs' motion (a fixed DOF's is zero: no term).
+        if (!rows.WH.empty())
+          for (int h = 0; h < nb; ++h) {
+            if (!held[static_cast<std::size_t>(h)] || fixed_dof[static_cast<std::size_t>(h)]) continue;
+            const double v = rows.WH[static_cast<std::size_t>(r) * static_cast<std::size_t>(nb) + static_cast<std::size_t>(h)];
+            if (v != 0.0) w.terms.push_back({ebi.beam_nodes[static_cast<std::size_t>(h / 6)], h % 6, v});
+          }
         model.weighted_dofs.push_back(std::move(w));
       }
       rep.points += static_cast<int>(ebi.points.size());
@@ -685,6 +723,12 @@ std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model, int nP, in
       rep.warnings.push_back(what + ": " + std::to_string(held_count) +
                              " beam DOFs of the interface are fixed in the model; they keep their fix and their own tie "
                              "conditions are dropped (OpenSees keeps them as penalties; docs/deviations.md)");
+    if (tied_count > 0)
+      rep.warnings.push_back(what + ": " + std::to_string(tied_count) +
+                             " beam DOFs of the interface are tied by another constraint (an embedded node, equalDOF, rigid "
+                             "link or diaphragm, another interface); they keep that tie, their own tie conditions are dropped "
+                             "and the pile's other nodes are tied to the soil with their motion as known (OpenSees keeps "
+                             "both as penalties; docs/deviations.md)");
     if (rep.searches_not_converged > 0)
       rep.warnings.push_back(what + ": " + std::to_string(rep.searches_not_converged) +
                              " point searches did not converge in a brick and were left out of it (OpenSees would keep "
