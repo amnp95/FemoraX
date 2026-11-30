@@ -2066,3 +2066,10 @@ no idea tested yet). No plan for the element is approved yet.
     Done 2026-11-30 (gh c642-002): `system.femora_example_vs_stored_opensees` alone on the H200 passed (21.6 s; the
     timeout was the GPU shared with the braced frame), so the full check of 97865dc is complete; master fast-forwarded
     to uniform-groups.
+  * 2026-11-30 (gh c642-002), **dynamic relaxation, step 1** (branch `dynamic-relaxation`): the stage method with FLAC's
+    density scaling and local damping (docs/design.md, "Dynamic relaxation for static stages", with the two changes the
+    first runs forced and the measurements); the app's developer switch `FEMORAX_STATIC_RELAXATION` until schema 1.14 is
+    read. The full check was stopped at the user's decision (checks at milestones); the relaxation and pile tests pass on
+    vista-cpu-release. On the pile building (Site 2, 5 storeys, H200): elastic gravity in 41 s; the plastic stage has no
+    equilibrium (the piles carry about 1/40 of the block and building once the basin yields; the block is not tied to the
+    soil): questions to the user. Next: schema 1.14 (step 2) once the user answers; the 12 models.

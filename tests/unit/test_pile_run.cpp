@@ -1533,6 +1533,32 @@ TEST(PileRunOpenSeesInterface, AHeadHeldByACapKeepsItsTie) {
   if (!::testing::Test::HasFailure()) fs::remove_all(dir);
 }
 
+// The pile-in-cap model's static push solved by dynamic relaxation (docs/design.md, "Dynamic relaxation for static
+// stages"), against the Krylov solve; a measurement, not in the regular check: at the default tolerance 1e-5 it takes
+// about 495,000 pseudo steps (16 s on 16 Grace threads) where CG takes 1,686 iterations, because local damping
+// removes the slowest mode at a rate of about 1 / condition (this model's tie makes it large). FEMORAX_RELAX_TOL sets
+// the tolerance.
+TEST(PileRunOpenSeesInterface, DISABLED_DynamicRelaxationOnTheCapModel) {
+  const double H = 10.0;
+  const fs::path dir = fs::temp_directory_path() / ("femorax_test_ebip_relax_" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  femorax::exec::RunOptions o;
+  o.verbose = false;
+  femorax::exec::run_model(ebip_model(false, H, (dir / "static.txt").string(), -1.0, true, true), o);
+  Model mr = ebip_model(false, H, (dir / "relax.txt").string(), -1.0, true, true);
+  auto& st = std::get<femorax::io::AnalysisStep>(mr.process.back().step);
+  st.solution = femorax::io::StaticSolution::Relaxation;
+  st.relaxation_tolerance = std::getenv("FEMORAX_RELAX_TOL") ? std::atof(std::getenv("FEMORAX_RELAX_TOL")) : 1e-5;
+  o.verbose = true;
+  femorax::exec::run_model(mr, o);
+  const auto rs = last_row_of((dir / "static.txt").string()), rr = last_row_of((dir / "relax.txt").string());
+  ASSERT_EQ(rr.size(), 7u);
+  std::printf("[ebip cap] dynamic relaxation: head %.6e against the static %.6e (%.2e)\n", rr[1], rs[1],
+              std::abs(rr[1] - rs[1]) / std::abs(rs[1]));
+  EXPECT_NEAR(rr[1], rs[1], 1e-5 * std::abs(rs[1]));
+  fs::remove_all(dir);
+}
+
 // Implicit dynamics with the exact tie: a sudden 100 kN head force, alphaM 5, 0.1 s; Newmark with Newton at 1e-4 s
 // (the tie's T^T K T and T^T M T through the slots) against CentralDifference at 2e-5 s (the pile's mass as an
 // exact block); elastic clay and yielding clay (OpenSees' tie in any soil). The two differ by their time

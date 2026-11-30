@@ -402,6 +402,9 @@ enum class Algorithm { Linear, Newton, ModifiedNewton };
 enum class Preconditioner { Auto, Jacobi };  // Auto: FemoraX chooses (Jacobi today)
 enum class ConstraintHandler { Transformation, Plain };
 enum class TestType { NormUnbalance, NormDispIncr, EnergyIncr };
+// How a Static stage's load steps reach equilibrium (schema 1.14): Newton-type iterations with the matrix-free
+// Krylov solve, or dynamic relaxation (docs/design.md, "Dynamic relaxation for static stages").
+enum class StaticSolution { Krylov, Relaxation };
 
 const char* to_string(Integrator i);
 bool is_explicit(Integrator i);
@@ -435,6 +438,13 @@ struct AnalysisStep {
   std::optional<std::int32_t> max_retries, num_sublevels, num_substeps;
   bool initialize = false;
   bool allow_unstable_dt = false;
+  // Static stages (schema 1.14): the solution method and dynamic relaxation's settings: the largest unbalanced force
+  // over the largest applied force at convergence, FLAC's local damping coefficient, the pseudo-time steps allowed
+  // per load step.
+  StaticSolution solution = StaticSolution::Krylov;
+  double relaxation_tolerance = 1e-5;
+  double relaxation_damping = 0.8;
+  std::int64_t relaxation_max_steps = 1000000;
 };
 
 struct PatternStep { std::int32_t tag = 0; };

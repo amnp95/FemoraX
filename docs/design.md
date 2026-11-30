@@ -4647,6 +4647,36 @@ the pile building models' gravity.
 
 **Steps (one commit each):** (1) the stage method in the time loop, in-memory tests; (2) schema 1.14, the reader,
 fixtures, the converter's flag; (3) the comparisons above and the pile models' gravity.
+Step 1 done (2026-11-30, Vista gh): `StaticSolution`, `AnalysisStep::solution` and the three settings in memory;
+`ImplicitStage::run` solves a Static stage's load steps by relaxation in place of Newton (`relax_update`; the load
+step's time, loads, commit, record and retries unchanged). Two changes to the plan, both forced by the first runs:
+(i) **FLAC's density scaling** instead of the lumped mass at the stable step (listed in the plan as optional): with the
+real masses the pile's tiny rotary inertia and the stiff cap set the step and the soft soil's slow modes took over
+1,000,000 steps; now each equation's mass is lambda_max (D^-1 K_0) (1 + alpha) D_qq / 4 with D the diagonal of the
+initial stiffness (an upper bound of every tangent's) and a pseudo step of 1, lambda_max by power iteration (Chebyshev's
+setup, 50 iterations, safety 1.25; 3.48 against the exact 2.80 on the test column); (ii) **the factor (1 + alpha)**: in
+the fastest mode the local damping force points with the unbalanced force (both change sign every step), so it acts as
+(1 + alpha) times the stiffness; without it the column diverged (the residual growing 2.3 times a step). The reference
+force: the largest unbalanced force at the start of a load step so far in the run (the first relaxation stage starts
+unloaded: the applied force). Tests: `Implicit.DynamicRelaxationReachesTheStaticSolution` (the soil column under
+gravity, every Rayleigh term in the model and none acting: within 2.8e-7 of the exact static solution at tolerance
+1e-5 in about 110 pseudo steps, 1.75e-11 at 1e-9 in about 200). **Finding, to decide with the user:** on a badly
+conditioned model local damping is slow. The pile-in-cap model (`DISABLED_DynamicRelaxationOnTheCapModel`) converges
+to the Krylov answer (4.1e-7 at tolerance 1e-5, 1.2e-8 at 1e-6) but takes about 495,000 pseudo steps where CG takes
+1,686 iterations: local damping removes the slowest mode at a rate of about 1 / condition, CG at about
+1 / sqrt(condition). The SSI pile models are worse conditioned still (GMRES halves their residual in 10,000
+iterations). A prototype of Underwood's adaptive viscous damping (critical damping of the slowest mode estimated as it
+runs, sqrt(condition) in theory) converged on the column and stalled on the cap model at a ratio of 3e-3: not kept.
+Candidates: the adaptive damping done properly, Chebyshev acceleration of the relaxation (needs lambda_min), or a
+preconditioner (mass) that treats each pile's coupled equations as a block (the explicit mass blocks' machinery).
+**On the building on the SW4 basin with piles (2026-11-30, the H200; Site 2, 5 storeys; `FEMORAX_STATIC_RELAXATION=1`,
+a developer switch of the app until schema 1.14 is read).** The elastic gravity stage, where GMRES stalled: 10 load steps,
+84,020 pseudo steps in all (the first step nearly all of them), 40.6 s, the ratio 9.8e-6. The plastic re-equilibration did
+not converge in 1,000,000 pseudo steps (the ratio stayed at 1.4e-3, 10 min): most likely no equilibrium exists. In the
+pile case the concrete block is tied only to the piles (not to the soil it sits on; no contact), so the nine piles carry
+the block (about 48 MN) and the building (about 18 MN), while their capacity in the basin's soil once it is plastic
+(cohesion 8 kPa) is about 1.5 MN (shaft about 136 m^2 x 9 kPa, tips about 0.3 MN): the foundation plunges. Elastic soil
+has no strength limit, which is why the elastic stage converged. To settle with the user (the model, not the solver).
 
 ## Precision and hardware
 

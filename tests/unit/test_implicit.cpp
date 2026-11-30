@@ -208,6 +208,34 @@ TEST(Implicit, StaticLoadControlGravityIsTheExactSolution) {
   }
 }
 
+// Dynamic relaxation (docs/design.md, "Dynamic relaxation for static stages"): the same static stage solved by
+// relaxation instead of Newton reaches the exact solution, closer with a smaller tolerance; the model's Rayleigh
+// damping (every term is in this column) does not act; the later load steps (the body force is constant) converge at
+// once.
+TEST(Implicit, DynamicRelaxationReachesTheStaticSolution) {
+  io::Model m0 = column(true);
+  compile::CompileOptions co;
+  co.renumbering = compile::Renumbering::Off;
+  const compile::Compiled c = compile::compile_model(m0, co);
+  const auto ref = femorax::testing::assemble_reference(m0, c);
+  Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> ldlt(ref.to_eigen(ref.K));
+  const auto want = recorded(c, ldlt.solve(body_force(c)));
+  for (const double tol : {1e-5, 1e-9}) {
+    SCOPED_TRACE(tol);
+    io::Model m = m0;
+    io::AnalysisStep st = static_step(io::Algorithm::Newton);
+    st.solution = io::StaticSolution::Relaxation;
+    st.relaxation_tolerance = tol;
+    m.process.push_back({"000000", "", st});
+    const auto rows = run(m, "relax.txt");
+    ASSERT_EQ(rows.size(), 3u);
+    double worst = 0.0;
+    for (const auto& r : rows) worst = std::max(worst, max_rel(std::vector<double>(r.begin() + 1, r.end()), want));
+    std::printf("[relaxation] tolerance %.0e: the displacements within %.2e of the exact static solution\n", tol, worst);
+    EXPECT_LE(worst, 100.0 * tol);
+  }
+}
+
 // OpenSees Newmark (form D) on the host with exact solves: the reference history.
 std::vector<std::vector<double>> host_newmark(const io::Model& m, const compile::Compiled& c, double dt, int steps) {
   const auto ref = femorax::testing::assemble_reference(m, c);

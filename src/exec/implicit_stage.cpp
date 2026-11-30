@@ -68,6 +68,47 @@ void form_residual(const Vec& b, const Vec& f, const Vec& ma, bool inertia, cons
       });
 }
 
+// Dynamic relaxation's pseudo step (docs/design.md, "Dynamic relaxation for static stages"): FLAC's local damping, a
+// force opposing each equation's motion, a fraction alpha of its unbalanced force:
+// v += dt (r - alpha |r| sign(v)) / m, then u += dt v (the velocity at the half step, as ExplicitDifference).
+void relax_update(const Vec& r, const Vec& m, const Vec& v, const Vec& u, double dt, double alpha) {
+  Kokkos::parallel_for(
+      "relax_update", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(u.extent(0))),
+      KOKKOS_LAMBDA(const Index q) {
+        const double rq = r(q), vq = v(q);
+        const double sgn = vq > 0.0 ? 1.0 : vq < 0.0 ? -1.0 : 0.0;
+        const double vn = vq + dt * (rq - alpha * (rq < 0.0 ? -rq : rq) * sgn) / m(q);
+        v(q) = vn;
+        u(q) += dt * vn;
+      });
+}
+
+// Density scaling: m_q = scale d_q, with a check that every diagonal entry is positive (the first one that is not).
+Index scale_mass(const Vec& d, const Vec& m, double scale) {
+  Index bad = -1;
+  Kokkos::parallel_reduce(
+      "relax_mass", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(d.extent(0))),
+      KOKKOS_LAMBDA(const Index q, Index& b) {
+        m(q) = scale * d(q);
+        if (!(d(q) > 0.0) && (b < 0 || q < b)) b = q;
+      },
+      Kokkos::Min<Index>(bad));
+  return bad == Kokkos::reduction_identity<Index>::min() ? -1 : bad;
+}
+
+// The largest |x_q| (a max reduction: the same value whatever the order).
+double max_abs(const Vec& x) {
+  double out = 0.0;
+  Kokkos::parallel_reduce(
+      "relax_max_abs", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(x.extent(0))),
+      KOKKOS_LAMBDA(const Index q, double& mx) {
+        const double a = x(q) < 0.0 ? -x(q) : x(q);
+        if (!(a <= mx)) mx = a;  // a NaN wins, so a diverged relaxation is seen
+      },
+      Kokkos::Max<double>(out));
+  return out;
+}
+
 }  // namespace
 
 struct ImplicitStage::Impl {
@@ -81,6 +122,11 @@ struct ImplicitStage::Impl {
   Vec ut, vt, at, du, du0, b, tmp, mr[3];
   Vec v_out, a_out;  // with exact constraints: the recorded velocity and acceleration with slots
   std::unique_ptr<VectorOps> ops;
+  // Dynamic relaxation (made at the run's first relaxation stage): the fictitious mass, the pseudo velocity, the
+  // initial stiffness's diagonal, and the reference force, the largest unbalanced force at the start of a load step so far in the run: the first
+  // relaxation stage starts unloaded, so it is the largest applied force (the elements' weights and the loads).
+  Vec relax_m, relax_v, relax_d;
+  double relax_reference = 0.0;
 
   Impl(InternalForce& f, const compile::Compiled& cc, Vec u_, Vec v_, Vec a_, const ForceSettings& s)
       : force(f), c(cc), u(u_.data(), static_cast<std::size_t>(f.num_equations())),  // the equations only:
@@ -141,7 +187,8 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
   // the strain after it (Linear::solveCurrentStep updates the domain without another
   // getStress); for a material with history that pair is inconsistent, so FemoraX refuses
   // it rather than reproduce it.
-  if (linear && force.has_state())
+  const bool relax = is_static && an.solution == io::StaticSolution::Relaxation;
+  if (linear && !relax && force.has_state())
     throw io::UnsupportedComponent("unsupported component: the Linear algorithm in stage \"" + an.name +
                                    "\" with a material that has history state (OpenSees would commit a stress "
                                    "inconsistent with the strain); use Newton or ModifiedNewton. Run this model "
@@ -247,6 +294,50 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     return 0.5 * std::abs(s.ops->dot(s.du, s.b));
   };
 
+  // Dynamic relaxation: FLAC's density scaling (docs/design.md, "Dynamic relaxation for static stages"). The inertia is
+  // fictitious, so each equation's mass is lambda_max (D^-1 K_0) (1 + alpha) D_qq / 4, D the diagonal of the initial stiffness K_0
+  // (an upper bound of the tangent's, so the step stays stable as the materials yield), lambda_max estimated by power
+  // iteration (Chebyshev's setup, a fixed start: deterministic) with a safety factor, and the pseudo step is 1: every
+  // part of the model, stiff or soft, converges at the same pace. Formed at the start of each load step.
+  double relax_lambda = 0.0;
+  std::unique_ptr<MatrixFreeOperator> relax_op;
+  if (relax) {
+    if (!(an.relaxation_tolerance > 0.0) || !(an.relaxation_damping > 0.0 && an.relaxation_damping < 1.0) ||
+        an.relaxation_max_steps <= 0)
+      throw io::ModelError("stage \"" + an.name + "\": dynamic relaxation needs a tolerance > 0, a damping between 0 and 1 "
+                           "and a positive step limit");
+    if (!s.relax_m.data()) {
+      s.relax_m = Vec("relax_m", static_cast<std::size_t>(s.n));
+      s.relax_v = Vec("relax_v", static_cast<std::size_t>(s.n));
+      s.relax_d = Vec("relax_d", static_cast<std::size_t>(s.n));
+    }
+    relax_op = std::make_unique<MatrixFreeOperator>(force, u, OperatorCoefficients{1.0, 0.0, 0.0, true}, s.os);
+  }
+  auto relax_mass = [&] {
+    if (stored) force.store_tangents(u, s.os);
+    solvers::ChebyshevOptions co;
+    co.power_iterations = 50;
+    co.safety = 1.25;
+    solvers::Chebyshev estimate(co, s.lanes);
+    estimate.setup(*relax_op);
+    relax_lambda = estimate.lambda_max();
+    relax_op->diagonal(s.relax_d);
+    // The local damping force -alpha |r| sign(v) points with the unbalanced force in the fastest mode (velocity and force
+    // change sign every step there), so it acts as (1 + alpha) times the stiffness: the mass takes that factor too.
+    const Index bad = scale_mass(s.relax_d, s.relax_m, relax_lambda * (1.0 + an.relaxation_damping) / 4.0);
+    if (bad >= 0) {
+      std::string where = "equation " + std::to_string(bad);
+      for (std::int32_t i = 0; i < s.c.dofs.num_nodes(); ++i)
+        for (int d = 0; d < s.c.dofs.ndf[static_cast<std::size_t>(i)]; ++d)
+          if (s.c.dofs.equation(i, d) == bad)
+            where = "node " + std::to_string(s.c.dofs.node_tag[static_cast<std::size_t>(i)]) + " DOF " + std::to_string(d + 1);
+      throw io::ModelError("stage \"" + an.name + "\": dynamic relaxation needs stiffness on every free DOF; " + where +
+                           " has none");
+    }
+  };
+  std::int64_t relax_steps = 0;
+  double relax_ratio = 0.0;
+
   // LoadControl state (one integrator per stage, as Femora writes one per analysis).
   double dlambda = an.load_increment;
   const double dmin = an.load_min_increment.value_or(an.load_increment);
@@ -301,7 +392,49 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     };
     int iterations = 0;
     bool ok = true;
-    if (linear) {
+    if (relax) {
+      // From rest: pseudo steps until the largest unbalanced force is below the tolerance times the reference force,
+      // checked every 10 steps; the trial state is the last state determination's, committed below.
+      relax_mass();
+      Kokkos::deep_copy(s.relax_v, 0.0);
+      for (std::int64_t pk = 0;; ++pk) {
+        form_unbalance();
+        if (failed_element >= 0) {
+          ok = false;
+          failure = "the element iteration of element " + std::to_string(failed_element) +
+                    " (force-based beam) did not converge";
+          break;
+        }
+        if (pk % 10 == 0) {
+          const double rmax = max_abs(s.b);
+          if (!std::isfinite(rmax)) {
+            ok = false;
+            failure = "dynamic relaxation diverged (the unbalanced force is not finite after " + std::to_string(pk) +
+                      " pseudo steps)";
+            break;
+          }
+          if (pk == 0) s.relax_reference = std::max(s.relax_reference, rmax);
+          relax_ratio = s.relax_reference > 0.0 ? rmax / s.relax_reference : 0.0;
+          if (relax_ratio <= an.relaxation_tolerance) {
+            relax_steps += pk;
+            break;
+          }
+          if (pk >= an.relaxation_max_steps) {
+            char msg[240];
+            std::snprintf(msg, sizeof(msg),
+                          "dynamic relaxation did not converge in %lld pseudo steps (unbalanced force ratio %.3g, "
+                          "tolerance %.3g)",
+                          static_cast<long long>(pk), relax_ratio, an.relaxation_tolerance);
+            failure = msg;
+            relax_steps += pk;
+            ok = false;
+            break;
+          }
+        }
+        relax_update(s.b, s.relax_m, s.relax_v, u, 1.0, an.relaxation_damping);
+      }
+      iterations = 1;
+    } else if (linear) {
       update_tangent(h);
       form_unbalance();
       if (failed_element >= 0) {
@@ -426,7 +559,14 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
   if (!is_static) Kokkos::deep_copy(s.v_committed, v);
   Kokkos::fence();
   rep.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
-  if (verbose && rep.steps > 0) {
+  if (verbose && rep.steps > 0 && relax) {
+    std::printf("femorax: stage %s: LoadControl, dynamic relaxation, %lld steps, %.0f pseudo steps per step (density "
+                "scaling, lambda_max %.4g; local damping %.2f; unbalanced force ratio %.2g at the end, tolerance %.2g), "
+                "%.3f s\n",
+                an.name.c_str(), static_cast<long long>(rep.steps),
+                static_cast<double>(relax_steps) / static_cast<double>(rep.steps), relax_lambda, an.relaxation_damping,
+                relax_ratio, an.relaxation_tolerance, rep.seconds);
+  } else if (verbose && rep.steps > 0) {
     char recovery[160] = "";
     if (rep.retries > 0 || rep.substepped > 0)
       std::snprintf(recovery, sizeof(recovery), "; recovery: %lld retries, %lld steps split into substeps",

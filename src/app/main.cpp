@@ -19,6 +19,8 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <string>
+#include <variant>
 #include <string_view>
 
 namespace {
@@ -132,7 +134,17 @@ int main(int argc, char* argv[]) {
       }
     }
     try {
-      const femorax::io::Model m = femorax::io::read_model(argv[2]);
+      femorax::io::Model m = femorax::io::read_model(argv[2]);
+      // Developer switch until schema 1.14 is read (docs/design.md, "Dynamic relaxation for static stages"): every
+      // Static stage solved by dynamic relaxation, FEMORAX_STATIC_RELAXATION's value its tolerance (1 or empty: the
+      // default).
+      if (const char* e = std::getenv("FEMORAX_STATIC_RELAXATION"); e && *e && std::string(e) != "0")
+        for (auto& step : m.process)
+          if (auto* a = std::get_if<femorax::io::AnalysisStep>(&step.step); a && a->type == femorax::io::AnalysisType::Static) {
+            a->solution = femorax::io::StaticSolution::Relaxation;
+            const double tol = std::atof(e);
+            if (tol > 0.0 && tol < 1.0) a->relaxation_tolerance = tol;
+          }
       for (const auto& w : m.warnings) std::fprintf(stderr, "warning: %s\n", w.c_str());
       femorax::io::check_supported(m, build_capabilities());
       const auto r = femorax::exec::run_model(m, opt);
