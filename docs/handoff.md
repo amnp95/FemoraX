@@ -2060,3 +2060,6 @@ no idea tested yet). No plan for the element is approved yet.
     is fictitious). The reference force: to settle (the applied loads include the elements' body forces, which sit inside
     the element force; candidates: the largest |f| of the elements' gather at the step's start from a zero state, or a
     body-force pass).
+    The H200 check of 97865dc ended: 410 of 411 passed; `system.femora_example_vs_stored_opensees` timed out (900 s) while
+    the braced frame (2,551 s) shared the GPU. To do first on the next gh node: that test alone on the H200, then
+    `git fetch . uniform-groups:master` (the user pushes master).
