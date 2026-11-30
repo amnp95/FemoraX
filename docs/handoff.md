@@ -2073,3 +2073,16 @@ no idea tested yet). No plan for the element is approved yet.
     vista-cpu-release. On the pile building (Site 2, 5 storeys, H200): elastic gravity in 41 s; the plastic stage has no
     equilibrium (the piles carry about 1/40 of the block and building once the basin yields; the block is not tied to the
     soil): questions to the user. Next: schema 1.14 (step 2) once the user answers; the 12 models.
+    **Why the pile building's plastic gravity has no equilibrium (2026-11-30, H200; `/scratch/.../sw4_ssi_vista/
+    gravity_probe/`, `gravity_state.py` in the ssi folder):** the piles are tied (the corner pile settles 27.9 mm with the
+    soil beside it at 27.0 mm), but the soil column compresses under its own weight (27 / 23 / 16 mm at -4 / -24 / -48 m),
+    and a steel pile tied exactly to it is forced to shorten with it: its axial force 2.1 MN in the block, 7.0 MN just below
+    it, 27.2 MN at the tip; the block puts a few MN into each pile, the rest is the soil's own settlement dragging the pile
+    (a shaft shear of about 1.7 MPa against the basin's 8 kPa). At the plastic switch the soil cannot hold it: no
+    equilibrium. OpenSees converges because its tie is a soft penalty (1e6): the soil slides past the pile. 66 % of the
+    basin elements are above 8 kPa in the elastic state (the mat model too, which converges). Options put to the user: the
+    tie from a reference state (the piles follow the soil's motion only after the soil's own gravity settlement: a pile
+    installed into settled soil; my recommendation), a softer tie during gravity, or the pile cases' basin elastic in
+    gravity. The mat runs on the H200 (separate recorders): Site 1, 2, 3 five-storey done (about 8 min each:
+    gravity 80 s with GMRES, shaking 385 s at 1.1 ms a step); Site 1 ten-storey running at the node's end; Sites 2, 3
+    ten-storey to run.
