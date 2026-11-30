@@ -2107,3 +2107,8 @@ no idea tested yet). No plan for the element is approved yet.
     (`connect_full/` for Site 2 5 storeys, `connect_runs/site*_pile/` for the others; gravity by relaxation at 1e-4,
     about 40 s; 443-459 s each, 1.15-1.17 ms a step; the stable step 1.09e-4 s against 2.12e-4 s with the mat). Next:
     the building results (Femora's BuildingResults: drift, floor accelerations, base shear) and report part 3.
+    The building responses of the 12 runs (`/work/08189/amnp95/femorax_logs/sw4_sites_20261130/ssi/building_results.py`,
+    `.json`, `.png`) are in report part 3 (artifact GferXRSZeUEvotaSn13MnS, version 8). At Sites 1 and 2 the piled buildings
+    respond 2-4 times more than on the mat (5-storey roof 17-22 against 5 m/s^2; base shear 20-28 against 6-7 MN): to be
+    checked first (the floor-mean drifts include the block's rocking; accelerations sampled every 0.02 s can alias the block's
+    high-frequency motion; the pile models run at 0.92 of their stable step), then against OpenSees' runs of the pile models.
