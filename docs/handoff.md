@@ -2163,3 +2163,9 @@ no idea tested yet). No plan for the element is approved yet.
     user's post-processing) anti-correlated (-0.97 to -0.99) with equal peaks. Likely how each program treats the DRM
     layer's nodes (total against scattered motion), not the wave field: to check next (OpenSees' H5DRMLoadPattern and
     FemoraX's DRM node sets, internal flags under the transformation).
+    Correction, the same day: the DRM-layer difference is not total against scattered motion (the displacements agree at
+    every depth, -48 m included: 1.5 mm in both, the exterior node's scattered field). Accelerations derived from each
+    program's recorded displacements (second differences at 0.02 s) agree at every depth within 1-2 % (correlation
+    0.98-1.000, -32 to -48 m). So the wave field is the same; the recorded accelerations near the DRM layer carry
+    high-frequency content (Newmark without numerical damping, the DRM forcing from 0.02 s data at 0.01 s steps) that
+    the 0.02 s recording aliases differently in the two programs. Local to the layer; gone above about -32 m.
