@@ -4089,6 +4089,17 @@ between 0.33 and 0.53 ms with the same kernels: host noise of 300-step stages). 
 change): the soil 0.446 ms, OpenSees' tie 1.71 ms a step, the expands 494 us of it.
 
 
+**A pile node held by another tie (2026-11-30, decided with the user).** A pile head cast into a cap (Femora's pile
+foundations: the head nodes tied to the concrete block by `ASDEmbeddedNodeElement`, the element below reaching into the
+soil) is a node of the interface and of another tie; FemoraX ties exactly, and a DOF can follow one rule only, so the
+setup refused such models. Now every beam DOF that another tie defines (a fix, an equalDOF, an embedded node, a rigid
+link or diaphragm slave, another interface's row) keeps that tie, its own condition is dropped, and the other pile
+nodes are solved from the remaining conditions with its motion as known (`B(E, E)^T u_E = A(:, E)^T u_soil -
+B(H, E)^T u_H`; the rows carry terms on the held DOFs, resolved through the other tie by the DOF numbering). The pile
+tip on a fixed base was the first case of the rule. Test: `PileRunOpenSeesInterface.AHeadHeldByACapKeepsItsTie` (a
+rigid motion of soil and cap moves the pile within 5.2e-13; an explicit run settles at the static answer within
+3.9e-11); docs/deviations.md. Found with it: CentralDifference with damped lumped constraint rows (docs/todo.md 23).
+
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
 **The problem.** An explicit stage steps every element at the smallest stable step of the
@@ -4543,7 +4554,11 @@ changelog (checked 2026-11-06):
   ParCSR structures. Full 64-bit integers are not supported on the GPU; mixed 32/64-bit
   carries no documented GPU restriction.
 
-### A direct solver for small models (plan, 2026-11-29: for the user's approval, nothing built)
+### A direct solver for small models (plan, 2026-11-29; not wanted: decided with the user, 2026-11-30)
+
+**Not built.** FemoraX's solvers must scale to billions of elements and add no library (the user, 2026-11-30); a
+static stage that the Krylov solve cannot do is solved by dynamic relaxation (next section), and matrix-free
+multigrid stays the long-term static solver. The plan as it was proposed:
 
 **Why.** Three cases where the matrix-free Krylov solvers fail or are slow, all on small models:
 1. Static stages with OpenSees' exact pile tie: on Femora's laterally loaded pile (6,756 equations) CG with Jacobi did
@@ -4586,6 +4601,52 @@ tolerance).
 
 **Steps (one commit each):** (1) the pattern of T^T K T and the probing, against the reference assembly; (2) the solver
 behind `LinearSolver`, its choice in the implicit stage, the memory check; (3) the system tests and timings.
+
+### Dynamic relaxation for static stages (plan approved by the user, 2026-11-30)
+
+**Why.** The static gravity stages of the buildings on the SW4 basin with piles (OpenSees' embedded beam interface held
+exactly, the pile heads tied into the block) do not converge: GMRES with Jacobi halves the residual in 10,000
+iterations (137,000 equations). The exact tie's rows make the static system badly conditioned; an implicit dynamic or
+an explicit stage is not affected (the mass term). A direct solver is not wanted (scale, dependencies). Dynamic
+relaxation solves a static step with the explicit machinery alone: no linear solve, the same kernels, constraints and
+mass blocks as the explicit stages, so it scales like them and is insensitive to stiff inclusions (FLAC computes its
+static states this way). Multigrid stays the long-term static solver for huge models (relaxation's step count grows
+with the model's size, as CG's iteration count does).
+
+**Design.**
+1. A solution method of a Static stage, not a stage of its own: the stage keeps its patterns, its LoadControl steps
+   and its semantics; only how each load step reaches equilibrium changes. The same Femora analysis means the same in
+   OpenSees, which runs it with its usual solver.
+2. Each load step: from rest, explicit pseudo-time steps (ExplicitDifference's update) with the lumped mass at the
+   stage's stable step, until the largest unbalanced force over the largest applied force is below the tolerance
+   (1e-5 by default, FLAC's ratio); then commit, as a converged static step.
+3. Its own damping: FLAC's local damping, at each DOF a force `-alpha |f_unbalanced| sign(v)` (alpha 0.8 by default):
+   independent of frequency and mesh, near quasi-static. The model's own damping is off: no Rayleigh forces, and the
+   Uniform filters track the stress as in a static stage (the step context's `dynamic = 0`), so Uniform damping's
+   reference stays at the end of gravity, as today.
+4. The material: each pseudo step updates the trial state from the committed state (as Newton's iterates do) and the
+   load step commits at convergence, so plasticity follows the static load path and no dynamic overshoot is
+   committed.
+5. The convergence check is one reduction every few steps (10 by default) to keep host round-trips rare on GPUs.
+6. A load step that reaches the step limit fails the stage with a message (the ratio reached, the steps), as a static
+   step that does not converge.
+
+**Schema 1.14 (approved with this text, a backward-compatible addition):** `/process/<index>` analysis steps of
+`type = "Static"` may have `solution` (string, optional: `"krylov"`, the default, a Newton-type algorithm with the
+matrix-free Krylov solve; or `"relaxation"`, each load step solved by dynamic relaxation, the algorithm, test and solver
+attributes then unused), `relaxation_tolerance` (float64 > 0, default 1e-5: the largest unbalanced force over the
+largest applied force at convergence), `relaxation_damping` (float64, 0 < alpha < 1, default 0.8: the local damping
+coefficient), `relaxation_max_steps` (int32 > 0, default 1,000,000: the pseudo-time steps per load step). FemoraX-only
+(compatibility level 3): Femora's OpenSees export writes the static stage as today, with a warning. The Tcl converter's
+`--relaxation` sets it on every static stage (tests).
+
+**Verification.** Against the static Krylov solve where both converge: the mat building-on-basin models' elastic and
+plastic gravity, the pile test (the head in a cap included), a PIMY column switched to plastic; Uniform damping's filter
+state after relaxation equal to the static stage's; bit-identical across kernel variants; CPU and the H200; a timing on
+the pile building models' gravity.
+
+**Steps (one commit each):** (1) the stage method in the time loop, in-memory tests; (2) schema 1.14, the reader,
+fixtures, the converter's flag; (3) the comparisons above and the pile models' gravity.
 
 ## Precision and hardware
 
