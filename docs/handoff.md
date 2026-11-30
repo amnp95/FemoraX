@@ -2086,3 +2086,10 @@ no idea tested yet). No plan for the element is approved yet.
     gravity. The mat runs on the H200 (separate recorders): Site 1, 2, 3 five-storey done (about 8 min each:
     gravity 80 s with GMRES, shaking 385 s at 1.1 ms a step); Site 1 ten-storey running at the node's end; Sites 2, 3
     ten-storey to run.
+    **Open, check first next session:** in the same recorded state the nine cap elements (-4 to -3 m) carry 24 MN in
+    total, while the block (48 MN, its body force 23.57 kN/m^3 over 32 x 32 x 2 m) and the building (17.6 MN of nodal
+    loads) weigh 66 MN, and the block shares no node and no equalDOF with the soil (checked); 34 embedded nodes (column
+    bases at z = -2 among them). Either `gravity_state.py` reads the forces wrong or another path carries the block.
+    The user asked whether option 1 (the tie from a reference state) changes the time step (no: the same rows plus a
+    constant offset) and whether it is correct (physically yes: wished-in-place piles in soil already settled under its
+    own weight; but it is staged gravity, which the user ruled out on 2026-11-28, and would need a schema addition).
