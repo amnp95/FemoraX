@@ -2112,3 +2112,13 @@ no idea tested yet). No plan for the element is approved yet.
     respond 2-4 times more than on the mat (5-storey roof 17-22 against 5 m/s^2; base shear 20-28 against 6-7 MN): to be
     checked first (the floor-mean drifts include the block's rocking; accelerations sampled every 0.02 s can alias the block's
     high-frequency motion; the pile models run at 0.92 of their stable step), then against OpenSees' runs of the pile models.
+    **The piled buildings' large response, checked (2026-11-30, gh; `ssi/rocking_check.py` and inline checks):** the
+    drifts in the report come from my own script (floor-mean displacements), not Femora's BuildingResults (still to run).
+    Not the cause: rocking (the piled block rocks 0.01-0.02 %, the mat 0.02-0.22 %; drifts unchanged with it removed),
+    aliasing (the roof peaks are the same below 5 Hz), the building (its frequencies are the same on both foundations:
+    1.74-1.91 Hz and 0.57-0.60 Hz). The cause: the input at the building's base. Site 1, 5 storeys: the mat's block
+    2.3 m/s^2 at 0.54 Hz, moving with the soil beside it (22-28 mm relative); the piled block 6.1 m/s^2 at 1.46 Hz, close
+    to the free field 28 m away (6.7 m/s^2, the same in both models), and moving 95 mm relative to the soil at its own depth
+    4 m beside it (181 mm to the surface there): the block touches no soil (the user's model: on the piles only, no
+    contact at its sides or base), so it sways on the nine piles in the soft basin, near the building's 1.8 Hz. To decide
+    with the user: OpenSees' runs of the same pile models as the check; whether the cap's sides should bear on the soil.
