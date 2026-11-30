@@ -2156,3 +2156,10 @@ no idea tested yet). No plan for the element is approved yet.
     with a higher penalty on each (the user's side). The converter now takes several UniformExcitation patterns and Path
     series (needed for x and y shaking; uncommitted, in the tree with schema 1.14's reader, fixtures, README and
     `--relaxation`, none of it built or tested yet).
+    The ground motions (no basin, realization 1, both mat cases): the mat's 48 corner nodes within 0.97-1.02 of
+    OpenSees' peak acceleration (correlation 0.977-1.000), displacements 1.000; the borehole under the centre within
+    0.93-1.01 (correlation 0.98-1.000) from -4 to -32 m, displacements within 3 % at every depth. Near the DRM layer the
+    accelerations differ: -36 m 1.05-1.31, -40 m 0.31-0.71, -44 m 2.8-4.8 (z correlation -0.98), -48 m (flagged by the
+    user's post-processing) anti-correlated (-0.97 to -0.99) with equal peaks. Likely how each program treats the DRM
+    layer's nodes (total against scattered motion), not the wave field: to check next (OpenSees' H5DRMLoadPattern and
+    FemoraX's DRM node sets, internal flags under the transformation).
