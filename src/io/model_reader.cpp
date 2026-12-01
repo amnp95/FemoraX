@@ -204,6 +204,14 @@ void require_1_13(const Model& m, const std::string& what) {
   }
 }
 
+// An item schema 1.14 added (dynamic relaxation for static stages).
+void require_1_14(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 14)) {
+    invalid(what + " was added in schema 1.14, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
 // An item schema 1.10 added (the VTKHDF member responses force3D and localForce3D).
 void require_1_10(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 10)) {
@@ -1597,6 +1605,36 @@ AnalysisStep read_analysis(Group& g, const Model& m) {
     if (*pc == "auto") a.preconditioner = Preconditioner::Auto;
     else if (*pc == "jacobi") a.preconditioner = Preconditioner::Jacobi;
     else unsupported("preconditioner " + quoted(*pc) + " in " + g.path(), "auto, jacobi");
+  }
+
+  // Dynamic relaxation for static stages (1.14; docs/design.md, "Dynamic relaxation for static stages").
+  for (const char* k : {"solution", "relaxation_tolerance", "relaxation_damping", "relaxation_max_steps"}) {
+    if (g.has_attr(k)) {
+      require_1_14(m, g.attr_item(k));
+      if (a.type != AnalysisType::Static) invalid(g.attr_item(k) + " applies only to Static analyses");
+    }
+  }
+  if (auto s = g.opt_attr_string("solution")) {
+    if (*s == "krylov") a.solution = StaticSolution::Krylov;
+    else if (*s == "relaxation") a.solution = StaticSolution::Relaxation;
+    else invalid(g.attr_item("solution") + " must be \"krylov\" or \"relaxation\"");
+  }
+  if (a.solution != StaticSolution::Relaxation) {
+    for (const char* k : {"relaxation_tolerance", "relaxation_damping", "relaxation_max_steps"}) {
+      if (g.has_attr(k)) invalid(g.attr_item(k) + " applies only when solution is \"relaxation\"");
+    }
+  }
+  if (auto t = g.opt_attr_double("relaxation_tolerance")) {
+    if (!(std::isfinite(*t) && *t > 0.0)) invalid(g.attr_item("relaxation_tolerance") + " must be positive");
+    a.relaxation_tolerance = *t;
+  }
+  if (auto d = g.opt_attr_double("relaxation_damping")) {
+    if (!(*d > 0.0 && *d < 1.0)) invalid(g.attr_item("relaxation_damping") + " must be in (0, 1)");
+    a.relaxation_damping = *d;
+  }
+  if (auto n = g.opt_attr_int("relaxation_max_steps")) {
+    if (*n < 1) invalid(g.attr_item("relaxation_max_steps") + " must be positive");
+    a.relaxation_max_steps = *n;
   }
   return a;
 }

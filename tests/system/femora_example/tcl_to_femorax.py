@@ -361,8 +361,8 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
     uniform_regions: list[tuple[list[int], int]] = []
     drm = None
     pile_faces: dict[str, dict] = {}   # Femora's EmbeddedBeamSolidInterface by name (schema 1.12)
-    series = None
-    pattern = None
+    series = []   # Path time series (tag, times, values, factor): one per UniformExcitation pattern
+    pattern = []  # UniformExcitation patterns (tag, dof, series)
     simple_series: dict[int, tuple[str, float]] = {}     # tag -> (Constant | Linear, factor), schema 1.8
     plain_patterns: dict[int, dict] = {}                 # tag -> series, factor, rows (schema 1.8)
     global_rayleigh: list[list[float]] = []              # `rayleigh aM bK bK0 bKc`: every element
@@ -595,8 +595,6 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
             simple_series[int(tok[2])] = (tok[1], float(o.get("-factor", 1.0)))
         elif head == "timeSeries" and tok[1] == "Path" and "-values" in tok:
             # timeSeries Path tag -values {v ...} -time {t ...} | -dt dt [-factor f]
-            if series is not None:
-                raise Unsupported(s)
             lists = dict(re.findall(r"-(values|time) \{([^}]*)\}", s))
             rest = re.sub(r"-(values|time) \{[^}]*\}", "", s).split()[3:]
             o = dict(zip(rest[0::2], rest[1::2]))
@@ -605,7 +603,7 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
             vals = np.array([float(x) for x in lists["values"].split()])
             times = (np.array([float(x) for x in lists["time"].split()]) if "time" in lists
                      else float(o["-dt"]) * np.arange(len(vals)))
-            series = (int(tok[2]), times, vals, float(o.get("-factor", 1.0)))
+            series.append((int(tok[2]), times, vals, float(o.get("-factor", 1.0))))
         elif head == "pattern" and tok[1] == "Plain":
             # pattern Plain tag tsTag [-fact f] { load node v1 v2 ... } (schema 1.8)
             if tok[-1] != "{" or len(tok) not in (5, 7) or (len(tok) == 7 and tok[4] != "-fact"):
@@ -643,13 +641,13 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
                                            "rows": rows, "element_loads": ele_loads}
             process.append(("pattern", {"tag": w.i32(int(tok[2]))}, {}))
         elif head == "timeSeries":
-            if tok[1] != "Path" or series is not None:
+            if tok[1] != "Path":
                 raise Unsupported(s)
             o = dict(zip(tok[3::2], tok[4::2]))
             base = tcl.parent
             vals = np.loadtxt(base / o["-filePath"]).ravel()
             times = np.loadtxt(base / o["-fileTime"]).ravel()
-            series = (int(tok[2]), times, vals, float(o.get("-factor", 1.0)))
+            series.append((int(tok[2]), times, vals, float(o.get("-factor", 1.0))))
         elif head == "pattern" and tok[1] == "H5DRM":
             m = re.match(r'pattern H5DRM (\d+) "([^"]+)" (.*)$', s)
             v = [float(x) for x in m.group(3).split()] if m else []
@@ -665,8 +663,8 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
         elif head == "pattern":
             if tok[1] != "UniformExcitation" or tok[4] != "-accel":
                 raise Unsupported(s)
-            pattern = (int(tok[2]), int(tok[3]), int(tok[5]))
-            process.append(("pattern", {"tag": w.i32(pattern[0])}, {}))
+            pattern.append((int(tok[2]), int(tok[3]), int(tok[5])))
+            process.append(("pattern", {"tag": w.i32(pattern[-1][0])}, {}))
         elif "[generateInterfacePoints" in s:
             # Femora's EmbeddedBeamSolidInterface: `set maxEleTag [generateInterfacePoints -beamEle t ...
             # -solidEle t ... -radius r ...]`, one call per beam path and partition, named by the
@@ -998,8 +996,7 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
         region_nodes[len(m["regions"])] = sorted(n[0] for n in m["nodes"])
         m["regions"].append((all_elements, ray))
     series_groups, patterns = {}, {}
-    if m["series"] is not None:
-        stag, times, vals, factor = m["series"]
+    for stag, times, vals, factor in m["series"]:
         series_groups[str(stag)] = w.node(attrs={"type": "Path", "factor": w.f64(factor)},
                                           data={"time": w.f64(times), "values": w.f64(vals)})
     for stag, (stype, sfactor) in sorted(m["simple_series"].items()):
@@ -1015,8 +1012,7 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
             attrs={"type": "Plain", "time_series": w.i32(pl["series"]), "factor": w.f64(pl["factor"])},
             data=nodal if (pl["rows"] or not loads) else {},
             groups={"element_loads": w.node(groups=loads)} if loads else {})
-    if m["pattern"] is not None:
-        ptag, pdof, pseries = m["pattern"]
+    for ptag, pdof, pseries in m["pattern"]:
         patterns[str(ptag)] = w.node(attrs={"type": "UniformExcitation", "dof": w.i32(pdof), "accel": w.i32(pseries)})
     if m["drm"] is not None:
         d = m["drm"]
@@ -1121,6 +1117,8 @@ def main() -> int:
     ap.add_argument("--pile-interface", default="spring", choices=("spring", "rigid"),
                     help="Femora's EmbeddedBeamSolidInterface as FemoraX's pile-soil interface (spring, the default) "
                          "or as each pile node embedded with its rotations in the brick it stands in (rigid, a study)")
+    ap.add_argument("--relaxation", action="store_true",
+                    help="solve every Static stage by dynamic relaxation (schema 1.14's solution = \"relaxation\")")
     ap.add_argument("--solver-max-iterations", type=int, default=None, metavar="N",
                     help="every analysis step's Krylov iteration limit (schema 0.3's solver_max_iterations)")
     o = ap.parse_args()
@@ -1130,6 +1128,10 @@ def main() -> int:
             for kind, a, _d in model["process"]:
                 if kind == "analysis":
                     a["solver_max_iterations"] = o.solver_max_iterations
+        if o.relaxation:
+            for kind, a, _d in model["process"]:
+                if kind == "analysis" and a.get("analysis_type") == "Static":
+                    a["solution"] = "relaxation"
         if o.pile_interface == "rigid":
             rigid_pile_ties(model)
         model["uniform_fit"] = o.uniform_fit

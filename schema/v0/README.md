@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.13
+# FemoraX model file, schema version 1.14
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13 approved 2026-11-30**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13 and 1.14 approved 2026-11-30**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -69,6 +69,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.11 | element loads on beams: optional `element_loads/<index>` groups in a `Plain` pattern (`beamUniform`, `beamPoint`; section 3.9) |
 | 1.12 | pile-soil interfaces: optional `/interfaces/piles/<index>` groups (`radius`, `elements`, optional `bricks`, `name`; section 3.6.1): OpenSees' EmbeddedBeamInterfaceP in exact form (until 2026-11-29: FemoraX's measured spring) |
 | 1.13 | per-group Uniform damping ratios: optional `ratio_volume`, `ratio_shear` in `/damping/uniform` (section 3.7.1) |
+| 1.14 | dynamic relaxation for static stages: optional `solution`, `relaxation_tolerance`, `relaxation_damping`, `relaxation_max_steps` in Static analysis steps (section 3.11) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -699,6 +700,14 @@ step has attrs `kind` (string) and `label` (string, *optional*, Femora's descrip
 | `solver_tolerance` | float64 *(optional, since 0.3)* | FemoraX only: relative tolerance of each Krylov solve, in (0, 1). Absent: FemoraX chooses (1e-12) |
 | `solver_max_iterations` | int32 *(optional, since 0.3)* | FemoraX only: maximum Krylov iterations per solve. Absent: FemoraX chooses (the number of equations, between 200 and 10000) |
 | `preconditioner` | string *(optional, since 0.3)* | FemoraX only: `"auto"` (default: FemoraX chooses; Jacobi today) or `"jacobi"`. The solver itself (CG or GMRES) follows from the declared tangent symmetry and is never chosen in the file |
+| `solution` | string *(optional, since 1.14; Static only)* | FemoraX only: `"krylov"` (the default: a Newton-type algorithm with the matrix-free Krylov solve) or `"relaxation"` (each load step solved by dynamic relaxation; the algorithm, test and solver attributes are then unused) |
+| `relaxation_tolerance` | float64 *(optional, since 1.14)* | > 0, default 1e-5: the largest unbalanced force over the largest applied force at convergence |
+| `relaxation_damping` | float64 *(optional, since 1.14)* | 0 < alpha < 1, default 0.8: the local damping coefficient |
+| `relaxation_max_steps` | int32 *(optional, since 1.14)* | > 0, default 1,000,000: the pseudo-time steps per load step |
+
+The relaxation attributes are FemoraX-only (Femora's OpenSees export writes the static stage as
+before, with a warning). They are invalid on a Transient analysis, and the three settings are
+invalid unless `solution` is `"relaxation"`.
 
 Femora's retry and substep recovery (defined in 0.5; the three attributes exist since 0.0
 and keep this meaning in every 0.x file). An implicit step fails when its convergence test
