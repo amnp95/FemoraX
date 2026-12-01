@@ -2169,3 +2169,13 @@ no idea tested yet). No plan for the element is approved yet.
     0.98-1.000, -32 to -48 m). So the wave field is the same; the recorded accelerations near the DRM layer carry
     high-frequency content (Newmark without numerical damping, the DRM forcing from 0.02 s data at 0.01 s steps) that
     the 0.02 s recording aliases differently in the two programs. Local to the layer; gone above about -32 m.
+    **Confirmed: the column-base ties at 1e6 (the user's cheaper test, 2026-11-30):** the Hercules 5-storey building
+    on its concrete block, the block's bottom fixed, no soil (`block_building.py`, `compare_block.py`; results in
+    `/work/08189/amnp95/femorax_logs/hercules_site0/block_test/`), shaken by the recorded base motion. OpenSees
+    (serial, Vista) with the 16 column-base ASDEmbeddedNodeElement ties at K = KP = 1e6: 1.56 / 1.64 Hz, roof 77 / 74
+    mm, base shear 10.5 / 9.3 MN: OpenSees' SSI run's own numbers (1.56 Hz, 78.5 / 75.4 mm, 10.0 / 9.4 MN). At 1e8:
+    2.08 Hz, 69.0 / 35.8 mm (correlation 0.995 with 1e10); at 1e10: 68.07 / 35.54 mm, equal to FemoraX's exact tie to
+    four digits (68.06 / 35.54 mm, correlation 1.000, base shear 14.50 / 7.21 MN both). So the 1e6 building ties alone
+    account for OpenSees' softer building; the mat-soil ties add little. FemoraX reproduces OpenSees in the penalty's
+    limit. Advice for Femora's Hercules runs: the building ties at 1e8 or more (implicit: no cost; explicit: a rough
+    estimate puts 1e8 inside the 5e-5 s step, 1e10 not; to check with the real nodal masses).
