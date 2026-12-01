@@ -2179,3 +2179,11 @@ no idea tested yet). No plan for the element is approved yet.
     account for OpenSees' softer building; the mat-soil ties add little. FemoraX reproduces OpenSees in the penalty's
     limit. Advice for Femora's Hercules runs: the building ties at 1e8 or more (implicit: no cost; explicit: a rough
     estimate puts 1e8 inside the 5e-5 s step, 1e10 not; to check with the real nodal masses).
+    **FemoraX's mat-surface motion on OpenSees' fixed-base building (2026-11-30; `fx_base_motion/` in the same work
+    folder):** FemoraX's SSI structural base acceleration (x, y) applied to the fixed-base building in OpenSees, against
+    FemoraX's SSI building: 10 storeys within 1-4 % (roof, drifts, base shear; correlation 0.97-0.98), 5 storeys y within
+    3-5 % (0.965-0.975), 5 storeys x 15-17 % lower on the fixed base (roof 68 / 82 mm, drift 0.448 / 0.527 %, correlation
+    0.82). The mat rocks in FemoraX's SSI run (0.033 % about y for the 5-storey building, 0.010 % about x): removing the
+    rigid tilt takes the drift to 0.495 %; the rest is the rocking's rotational input at the building's own 2 Hz (about
+    h theta'' = 12 m x 0.05 rad/s^2 = 0.6 m/s^2 against 3.2 m/s^2 at the base), which a fixed base cannot give. An SSI
+    effect, not a program difference (fixed base: OpenSees and FemoraX equal).
