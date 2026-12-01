@@ -4696,6 +4696,39 @@ The full model with 35 s of shaking ran (444 s; the explicit stage 1.15 ms a ste
 proposal, to be planned with the schema text: a general geostatic stage (every soil-structure tie held during it,
 connected stress-free at its end).
 
+## Stages, Femora's export and multi-GPU: decisions with the user (2026-12-01; plans to follow)
+
+**Stages by purpose.** Femora states what a stage is for; each backend decides how. Three kinds: *geostatic* (the
+model at rest and in balance under its permanent loads, time reset to 0, those loads held after it), *static* (loads
+applied slowly: a pushover, a surcharge) and *dynamic* (to a final time). In FemoraX: geostatic by dynamic relaxation
+with a fixed internal sequence (soil weight with the soil elastic and the soil-structure ties held; the ties connected
+stress-free; the soil to its own law and balanced again), every element, material, tie and damping declaring what it
+does in each stage kind (as materials declare their material stage today); dynamic explicit at a safety factor of the
+stable step, implicit only on request. The recording interval belongs to each recorder, not to the stage. For
+OpenSees, Femora writes a default analysis for each stage kind (today's gravity sequence for geostatic). Open: whether
+the structure's weight comes after the ties connect (a construction sequence), and whether geostatic always includes
+the switch to the materials' own law. The detailed per-step settings stay available. This replaces the prototype
+switches FEMORAX_PILE_CONNECT_AFTER and FEMORAX_STATIC_RELAXATION; the plan and its schema text come for approval.
+
+**Femora's direct export.** Femora writes FemoraX's model file itself: `model.export(path)` (the main export; the
+format from the extension or `format=`, HDF5 first) calls `export(out)` on every component, each writing its own part
+into a format-neutral writer; OpenSees stays the translation (`to_tcl()`, `export_to_tcl()`). The schema
+specification stays in FemoraX; the shared Python writer (`schema/v0/writer.py`) becomes a small package Femora
+imports for the export. The Tcl converter becomes the test reference: for every Femora example the direct export and
+the converted Tcl give the same model file. FemoraX never imports Femora; Femora imports only the writer.
+
+**Multi-GPU and multi-node.** One process per separate memory: one per GPU, or one per CPU node (later perhaps one per
+Grace chip) with threads inside; no pieces within one memory. Femora's partitions are for OpenSees only: the export
+writes the whole model, and FemoraX cuts it at start-up into as many pieces as processes (a geometric cut weighted by
+each element type's cost measured at start-up, plastic materials at their yielding cost; tie groups such as a
+building with its floors or a pile group with its cap kept in one piece; METIS (Apache-2.0) only if the borders prove
+too large; ParMETIS is not usable). Every element in one piece; border nodes with one owner and ghost copies; each
+step the border forces are summed by the owner (in piece order: deterministic) and the new values sent back, the
+border elements first so the exchange overlaps the interior's work. Each recorder still writes one file, whatever the
+number of pieces. The run reports the pieces' imbalance and border sizes. Test: the same model on 1, 2 and 4 pieces
+gives the same answer to rounding. Femora's job description becomes backend-neutral (nodes, GPUs or cores per node),
+translated per backend (OpenSees: one process per core; FemoraX: one per GPU or node).
+
 ## Precision and hardware
 
 - FP64 throughout (one exception: the internals of machine-learned materials, see
