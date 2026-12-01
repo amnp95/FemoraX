@@ -1027,13 +1027,13 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
         if kind == "analysis":
             if explicit_dt is not None and a["analysis_type"] == "Transient":
                 a = {k: v for k, v in a.items() if k in ("name", "analysis_type", "final_time", "num_steps",
-                                                          "constraint_handler", "numberer", "system")}
+                                                          "constraint_handler", "numberer", "system", "initialize")}
                 a.update(integrator="ExplicitDifference", algorithm="Linear", dt=explicit_dt)
             elif a.get("integrator") in ("ExplicitDifference", "CentralDifference"):
                 # An explicit stage as the Tcl has it: no convergence test, retries or substeps.
                 a = {k: v for k, v in a.items() if k in ("name", "analysis_type", "final_time", "num_steps", "dt",
                                                           "constraint_handler", "numberer", "system", "integrator",
-                                                          "algorithm")}
+                                                          "algorithm", "initialize")}
             a = typed(a)
         elif kind == "update_material_stage":
             a = {"stage": w.i32(a["stage"])}
