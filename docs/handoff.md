@@ -2216,3 +2216,11 @@ no idea tested yet). No plan for the element is approved yet.
     refuses FemoraX's recorder times (FemoraX samples at dt, dt + 0.02, ..., 34.98005; OpenSees at 0, 0.02, ..., 35): either
     FemoraX's recorder takes OpenSees' sampling (a solver change, to check against the system tests) or the campaign keeps
     FemoraX's times with a relaxed check; (2) one realization end to end, then submit.
+    **The recorder times fixed (74db892, 2026-11-30).** OpenSees' `initialize` commits the domain before the first step
+    (DirectIntegrationAnalysis::initialize -> integrator commit -> Domain::commit), so Femora's earthquake recorders start
+    at t = 0; FemoraX read the flag and did nothing. Now an analysis with `initialize` records its starting state (Femora's
+    braced frame: 0, 0.01, ... where it was one step late). Schema 1.14 committed (318bec4). Check: vista-cpu-release,
+    the io, recorder and system tests (32). Next: finish the vista-cuda-hopper90 build (stopped at 85/92 when the node
+    ended), copy it to the campaign's `bin/femorax`, run one realization of Site 0 (8 cases) through
+    `scripts/hercules_case.py`, check every output against the workflow's format, then the user submits
+    `scripts/all_sites.slurm`.
