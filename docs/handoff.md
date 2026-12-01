@@ -2207,3 +2207,12 @@ no idea tested yet). No plan for the element is approved yet.
     mat tilts on the plastic basin, much of its drift); the piled cap rocks 0.03-0.04 % in both. On this basin FemoraX's
     piled cap shakes 12-21 % more than OpenSees' (no basin: 15-32 % less): exact tie against penalty, the gravity
     procedure, 8 x 10 against 8 x 4 points; to separate.
+    **The FemoraX Hercules campaign (asked by the user, 2026-11-30): set up, not submitted.** All 8 sites x 10 realizations
+    x 8 cases again with FemoraX, explicit at 1e-4 s, in the workflow's output format, organized per case into building /
+    soil / foundation / piles: `/scratch/08189/amnp95/femorax_hercules/` (README.txt; scripts/hercules_case.py,
+    scripts/site.slurm: one gh node per site, `sbatch --array=0-7`). The user copied the original DRM files to
+    `/work/08189/amnp95/stampede3/canonical_drm/sourcefiles<r>/h5drm/` (80 files, 127 GB). Tested: the model step (Femora's
+    build_model, the converter, the pile connection stage; 3 min), the DRM copies. Open: (1) Femora's `compact_recorder`
+    refuses FemoraX's recorder times (FemoraX samples at dt, dt + 0.02, ..., 34.98005; OpenSees at 0, 0.02, ..., 35): either
+    FemoraX's recorder takes OpenSees' sampling (a solver change, to check against the system tests) or the campaign keeps
+    FemoraX's times with a relaxed check; (2) one realization end to end, then submit.
