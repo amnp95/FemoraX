@@ -2224,3 +2224,8 @@ no idea tested yet). No plan for the element is approved yet.
     ended), copy it to the campaign's `bin/femorax`, run one realization of Site 0 (8 cases) through
     `scripts/hercules_case.py`, check every output against the workflow's format, then the user submits
     `scripts/all_sites.slurm`.
+    **The campaign tested and ready (2026-12-01).** One case end to end on a gg node with the CPU build (site 0,
+    sourcefiles1, plastic, five_story, pile: 7.8 min, 1.2 ms a step at 1e-4 s): Femora's own `compact_recorder` accepts the
+    files and every output matches the OpenSees package's format (`scripts/check_format.py`: 0 differences; 1,751 samples,
+    0 to 35 s). Found on the way: the converter's explicit rewrite dropped `initialize` (0af6e18). The GPU binary of
+    74db892 is the campaign's `bin/femorax`. The user submits `scripts/all_sites.slurm` (8 gh nodes, one site each).
