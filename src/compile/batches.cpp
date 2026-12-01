@@ -419,11 +419,19 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
         // keeps the rotary inertia that a row sum would drop.
         double S = 0.0;
         for (auto t = a; t < b; ++t) S += std::abs(n.con_weight[static_cast<std::size_t>(t)]);
+        if (cs != 0.0) {
+          if (c.lumped_slot_alpha.empty()) {
+            c.lumped_slot_alpha.assign(static_cast<std::size_t>(n.num_constrained()), 0.0);
+            c.lumped_slot_damping.assign(static_cast<std::size_t>(neq), 0.0);
+          }
+          c.lumped_slot_alpha[static_cast<std::size_t>(k)] = cs;
+        }
         for (auto t = a; t < b; ++t) {
           const auto q = static_cast<std::size_t>(n.con_eq[static_cast<std::size_t>(t)]);
           const double w = std::abs(n.con_weight[static_cast<std::size_t>(t)]) * S;
           c.lumped_mass[q] += w * ms;
           c.lumped_alpha_mass[q] += w * cs;
+          if (cs != 0.0) c.lumped_slot_damping[q] += w * cs;
           if (block_of[q] >= 0) {
             const auto bb = static_cast<std::size_t>(block_of[q]);
             const auto nb = mb.start[bb + 1] - mb.start[bb];

@@ -252,7 +252,12 @@ Recorded 2026-11-09 from the review of milestone 2 so far. Not being worked on n
     input of every element's bound (a contract change), so it comes with the first beam.
     Give each element a share of its nodes' masses (a partition of the assembled mass keeps the
     element eigenvalue bound valid); local time stepping needs the same per-element step.
-23. **Bug: CentralDifference with damped lumped constraint rows ("CentralDifference with damped lumped rows").**
+23. **Fixed 2026-12-01: CentralDifference with damped lumped constraint rows ("CentralDifference with damped lumped rows").**
+    The fix: the force takes the lumped rows' dominant-lumped damping too, `f += (D - T^T diag(c) T) v` with the garbage
+    velocity (`cd_lumped_rows`, `Compiled::lumped_slot_alpha` and `lumped_slot_damping`), so both sides of the update hold
+    the same lumped damping D, as they hold the lumped mass; models without such rows are unchanged. The pile head in a
+    cap (alphaM 40) now settles at the static answer within 1.1e-9 with CentralDifference (26 % below before) and 3.9e-11
+    with ExplicitDifference (`PileRunOpenSeesInterface.AHeadHeldByACapKeepsItsTie`, both schemes). The finding:
     Found 2026-11-30 (`PileRunOpenSeesInterface.AHeadHeldByACapKeepsItsTie`): CentralDifference takes the damping
     implicitly, `(c3 M + c2 C) u(n+1)`, and the rest of it through the force with the garbage velocity `-c2 u(n-1)`.
     For a slot of a lumped (not exact) row (embedded nodes, their rotation tie) the force's damping is the exact

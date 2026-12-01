@@ -102,6 +102,10 @@ struct Compiled {
   // it (a partition of the assembled nodal mass): the share an element adds to its own mass in
   // its stable step (docs/todo.md item 22; elements that take it declare NODAL_MASS_IN_STEP).
   std::vector<double> nodal_mass_share;
+  // CentralDifference with damped lumped constraint rows (docs/todo.md item 23): [num_slots - num_equations] the
+  // alphaM mass of each slot of a lumped (not exact) row, zero for exact rows; [num_equations] the dominant lumping
+  // of those slots' damping on the equations (their part of lumped_alpha_mass). Empty without such rows.
+  std::vector<double> lumped_slot_alpha, lumped_slot_damping;
   // [num_slots]: alphaM times the nodal masses, alphaM of each node's Rayleigh region
   // (the nodal masses' damping C = alphaM M; zero without nodal masses in damped regions)
   std::vector<double> nodal_alpha_mass;

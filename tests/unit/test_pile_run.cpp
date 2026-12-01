@@ -1061,7 +1061,7 @@ namespace {
 // centre of its bottom face tied to it as an embedded node with its rotations (a pile head cast into a cap), H on the
 // cap's four top nodes instead of the head.
 Model ebip_model(bool explicit_stage, double H, const std::string& file, double solver_tolerance = -1.0, bool setup = true,
-                 bool cap = false) {
+                 bool cap = false, bool ed = false) {
   Model m = pile_model();
   m.elements[1].beam.density = 2.5;
   if (cap) {
@@ -1137,9 +1137,7 @@ Model ebip_model(bool explicit_stage, double H, const std::string& file, double 
   st.system = "BandGeneral";
   if (explicit_stage) {
     st.type = femorax::io::AnalysisType::Transient;
-    // With the cap, ExplicitDifference: CentralDifference's damping of a lumped constraint row (the cap's rotation tie)
-    // is not consistent at rest (docs/todo.md, "CentralDifference with damped lumped rows").
-    st.integrator = cap ? femorax::io::Integrator::ExplicitDifference : femorax::io::Integrator::CentralDifference;
+    st.integrator = ed ? femorax::io::Integrator::ExplicitDifference : femorax::io::Integrator::CentralDifference;
     st.dt = 2.0e-5;
     st.num_steps = 60000;
   } else {
@@ -1532,19 +1530,28 @@ TEST(PileRunOpenSeesInterface, AHeadHeldByACapKeepsItsTie) {
                 err / scale);
     EXPECT_LT(err / scale, 1e-8);
   }
-  const std::string fs_ = (dir / "static.txt").string(), fe_ = (dir / "explicit.txt").string();
+  // Explicit runs settle at the static answer with both schemes. The cap's rotation tie is a lumped constraint row
+  // with alphaM damping: CentralDifference applies its lumped damping on both sides of the update (docs/todo.md item
+  // 23: before, the force took the exact damping and the run settled 26 % below the static answer).
+  const std::string fs_ = (dir / "static.txt").string();
   femorax::exec::RunOptions o;
   o.verbose = false;
   femorax::exec::run_model(ebip_model(false, H, fs_, -1.0, true, true), o);
-  femorax::exec::run_model(ebip_model(true, H, fe_, -1.0, true, true), o);
-  const auto rs = last_row_of(fs_), re = last_row_of(fe_);
+  const auto rs = last_row_of(fs_);
   ASSERT_EQ(rs.size(), 7u);
-  ASSERT_EQ(re.size(), 7u);
-  std::printf("[ebip cap] explicit after %.2f s: head %.6e against the static %.6e (%.2e); rotation %.6e against %.6e\n", re[0], re[1],
-              rs[1], std::abs(re[1] - rs[1]) / std::abs(rs[1]), re[5], rs[5]);
   EXPECT_GT(std::abs(rs[1]), 0.0);
-  EXPECT_NEAR(re[1], rs[1], 1e-6 * std::abs(rs[1]));
-  EXPECT_NEAR(re[5], rs[5], 1e-6 * std::abs(rs[5]) + 1e-14);
+  for (const bool ed : {true, false}) {
+    SCOPED_TRACE(ed ? "ExplicitDifference" : "CentralDifference");
+    const std::string fe_ = (dir / (ed ? "ed.txt" : "cd.txt")).string();
+    femorax::exec::run_model(ebip_model(true, H, fe_, -1.0, true, true, ed), o);
+    const auto re = last_row_of(fe_);
+    ASSERT_EQ(re.size(), 7u);
+    std::printf("[ebip cap] %s after %.2f s: head %.6e against the static %.6e (%.2e); rotation %.6e against %.6e\n",
+                ed ? "ExplicitDifference" : "CentralDifference", re[0], re[1], rs[1], std::abs(re[1] - rs[1]) / std::abs(rs[1]),
+                re[5], rs[5]);
+    EXPECT_NEAR(re[1], rs[1], 1e-6 * std::abs(rs[1]));
+    EXPECT_NEAR(re[5], rs[5], 1e-6 * std::abs(rs[5]) + 1e-14);
+  }
   if (!::testing::Test::HasFailure()) fs::remove_all(dir);
 }
 

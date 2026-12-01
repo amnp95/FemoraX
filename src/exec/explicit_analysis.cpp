@@ -118,6 +118,26 @@ void cd_solve(const Vec& f, const Vec& m, const Vec& mg, const Vec& cm, const CV
       });
 }
 
+// CentralDifference with damped lumped constraint rows (docs/todo.md item 23): the update's left side holds the
+// dominant lumping D of the lumped slots' alphaM masses (cm), the force their exact damping T^T diag(c) T v (the
+// elements' and nodal masses' alphaM M on the expanded slots, contracted). With v the garbage velocity -c2 u(n-1)
+// the two differ at rest and shift the equilibrium. f += (D - T^T diag(c) T) v gives the force D v as well, so
+// both sides agree: CentralDifference with the lumped damping D for those rows, as for their lumped mass. v holds
+// its slots expanded (the force evaluation did it); w is a work vector of the slots' length.
+void cd_lumped_rows(const InternalForce& force, const Vec& f, const Vec& v, const Vec& w, const Vec& slot_alpha,
+                    const Vec& eq_damping, Index neq) {
+  const Index ns = static_cast<Index>(w.extent(0));
+  Kokkos::parallel_for(
+      "cd_lumped_rows_slots", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, ns), KOKKOS_LAMBDA(const Index i) {
+        w(i) = i < neq ? 0.0 : slot_alpha(i - neq) * v(i);
+      });
+  force.contract_slots(w);  // w(q) = (T^T diag(c) T v)_q
+  Kokkos::parallel_for(
+      "cd_lumped_rows_force", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, neq), KOKKOS_LAMBDA(const Index q) {
+        f(q) += eq_damping(q) * v(q) - w(q);
+      });
+}
+
 // --- Mass blocks of exact constraints (rigid links, diaphragms; docs/design.md, "Exact
 // constraints u = T q"): the equations coupled by T^T M T are solved per block with the
 // inverse of the block's M (ExplicitDifference) or of c3 M + c2 C (CentralDifference),
@@ -715,6 +735,11 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
   const Vec mg = c.ground_mass.empty() ? m : upload("ground_mass", c.ground_mass);
   const CVec eq_dof = upload("eq_dof", c.eq_dof);
   MassBlocks blocks = upload_mass_blocks(c);
+  // CentralDifference with damped lumped constraint rows (docs/todo.md item 23): the force takes their lumped damping.
+  const bool lumped_rows = !c.lumped_slot_alpha.empty();
+  const Vec lumped_slot_alpha = lumped_rows ? upload("lumped_slot_alpha", c.lumped_slot_alpha) : Vec();
+  const Vec lumped_slot_damping = lumped_rows ? upload("lumped_slot_damping", c.lumped_slot_damping) : Vec();
+  const Vec lumped_rows_work = lumped_rows ? Vec("lumped_rows_work", force.u.extent(0)) : Vec();
   const Vec& u = force.u;       // displacement
   // Prototype: the piles held until the named stage ends, then connected from that state (RunOptions).
   if (!opt.pile_connect_after.empty()) {
@@ -1109,6 +1134,7 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
           motions.load_factors(time, force.step);
           force.compute(choice.settings);
           motions.apply_drm(time, force.f);
+          if (lumped_rows) cd_lumped_rows(force, force.f, v_elem, lumped_rows_work, lumped_slot_alpha, lumped_slot_damping, n);
           cd_block(blocks, force.f, eq_dof, motions.accel(), motions.dof(), motions.num_active(), u, um, v_rec, a,
                    c2, c3, dt);  // before cd_solve: it reads u and um of the block's equations only
           cd_solve(force.f, m, mg, cm, eq_dof, motions.accel(), motions.dof(), motions.num_active(), u, um, v_rec,
