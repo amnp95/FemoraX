@@ -2187,3 +2187,13 @@ no idea tested yet). No plan for the element is approved yet.
     rigid tilt takes the drift to 0.495 %; the rest is the rocking's rotational input at the building's own 2 Hz (about
     h theta'' = 12 m x 0.05 rad/s^2 = 0.6 m/s^2 against 3.2 m/s^2 at the base), which a fixed base cannot give. An SSI
     effect, not a program difference (fixed base: OpenSees and FemoraX equal).
+    **The pile case's cap (2026-11-30, the user's question: is it again only the building's connection?).** FemoraX
+    explicit (1e-4 s, lumped; `runs/r1_nobasin_five_{mat,pile}_explicit/`, `compare_ground.py`): the explicit mat run
+    against OpenSees' implicit one gives the building's base 1.03 / 1.00 (correlation 0.98 / 0.995), the corners
+    0.95-1.05, as the implicit run: the scheme does not move the horizontal motions. The pile case: the cap's displacement
+    and the soil under it (-4 to -32 m) match OpenSees, but the cap's acceleration does not (corners 0.65-1.04 / 0.68-0.79,
+    correlation 0.61-0.80; the building's base 0.85 / 0.68, correlation 0.66 / 0.79). FemoraX's piled cap moves as its mat
+    (3.20 / 2.41 against 3.18 / 2.40 m/s^2); OpenSees' piled cap 1.2 / 1.5 times its mat (3.76 / 3.57 against
+    3.08 / 2.40). So in the pile cases the 1e6 pile connections (the interface and / or the cap-to-pile ties) change the
+    cap's motion too, not only the building's ties. To separate: OpenSees with `--ties piles` (the interface only);
+    `make_penalty_case.py --ties building` changes the column bases and the pile heads together (split on request).
