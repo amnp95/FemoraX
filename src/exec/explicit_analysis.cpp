@@ -1058,6 +1058,17 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
         Kokkos::deep_copy(Kokkos::subview(u, std::pair<std::size_t, std::size_t>{0, static_cast<std::size_t>(neq)}), lu_ut);
         force.compute_subset(lts_settings, ring);
       };
+      // OpenSees' `initialize` (after `analysis`) commits the domain once before the first step
+      // (DirectIntegrationAnalysis::initialize -> integrator commit -> Domain::commit), which records
+      // the starting state at the stage's time: the t = 0 sample of Femora's earthquake recorders.
+      if (an->initialize) {
+        if (force.has_constraints()) {
+          force.expand_displacement(u);
+          force.expanded_copy(v_rec, v_out);
+          force.expanded_copy(a, a_out);
+        }
+        recorders.record(time, u, v_out, a_out);
+      }
       while (more()) {
         if (lts && lts_uniform) {
           motions.evaluate(time);

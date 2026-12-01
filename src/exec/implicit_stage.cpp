@@ -558,6 +558,19 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
 
   const double final_time = an.final_time ? as_tcl_time(*an.final_time) : 0.0;
   auto more = [&] { return an.final_time ? as_tcl_time(time) < final_time : rep.steps < *an.num_steps; };
+  // OpenSees' `initialize` (after `analysis`) commits the domain once before the first step
+  // (DirectIntegrationAnalysis::initialize -> integrator commit -> Domain::commit), which records the
+  // starting state at the stage's time: the t = 0 sample of Femora's earthquake recorders.
+  if (an.initialize) {
+    if (force.has_constraints()) {
+      force.expand_displacement(force.u);
+      force.expanded_copy(is_static ? s.v_committed : v, s.v_out);
+      force.expanded_copy(a, s.a_out);
+      recorders.record(time, force.u, s.v_out, s.a_out);
+    } else {
+      recorders.record(time, u, is_static ? s.v_committed : v, a);
+    }
+  }
   while (more()) {
     if (!recover(an.dt, 0)) {
       char msg[512];
