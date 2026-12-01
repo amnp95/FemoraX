@@ -4729,6 +4729,12 @@ number of pieces. The run reports the pieces' imbalance and border sizes. Test: 
 gives the same answer to rounding. Femora's job description becomes backend-neutral (nodes, GPUs or cores per node),
 translated per backend (OpenSees: one process per core; FemoraX: one per GPU or node).
 
+**The order (agreed 2026-12-01):** (1) close milestone 4 (schema 1.15, todo 23, the GPU checks owed, the full check,
+the milestone review); (2) the stages by purpose (plan and schema text first); (3) multi-GPU and multi-node (plan
+first), explicit then implicit; (4) Femora's direct export (the FemoraX side: the writer package, a model-file
+comparison tool; the Femora side after). Until (4), the Tcl converter feeds FemoraX, with an option that turns a
+Femora-style gravity sequence into a geostatic stage.
+
 ## Precision and hardware
 
 - FP64 throughout (one exception: the internals of machine-learned materials, see
