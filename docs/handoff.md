@@ -2197,3 +2197,13 @@ no idea tested yet). No plan for the element is approved yet.
     3.08 / 2.40). So in the pile cases the 1e6 pile connections (the interface and / or the cap-to-pile ties) change the
     cap's motion too, not only the building's ties. To separate: OpenSees with `--ties piles` (the interface only);
     `make_penalty_case.py --ties building` changes the column bases and the pile heads together (split on request).
+    **Plastic basin, pile against mat (2026-11-30; `runs/r1_plastic_five_{mat,pile}/`, `compare_mat_pile.py`):** FemoraX
+    explicit at OpenSees' 5e-5 s (the pile case with the piles held during the elastic gravity, then connected; relaxation
+    at 1e-4). FemoraX piles / mat: the building's base 3.40 / 2.16 and 3.15 / 2.24 m/s^2 (x / y), the building at 1.88
+    against 2.08 / 2.00 Hz, roof 70 / 31 and 44 / 33 mm, drift 0.445 / 0.179 and 0.282 / 0.199 %, base shear 12.5 / 5.1 and
+    8.6 / 5.7 MN. OpenSees: 2.80 / 2.08 and 2.80 / 2.38 m/s^2, 1.40-1.44 against 1.52-1.56 Hz (its soft column ties),
+    roof 59 / 41 and 57 / 59 mm, drift 0.349 / 0.242 and 0.331 / 0.346 %, base shear 6.5 / 4.4 and 7.0 / 6.4 MN. The mat:
+    FemoraX against OpenSees within 4-6 % at the base and the same rocking (0.155 / 0.206 against 0.155 / 0.205 %: the
+    mat tilts on the plastic basin, much of its drift); the piled cap rocks 0.03-0.04 % in both. On this basin FemoraX's
+    piled cap shakes 12-21 % more than OpenSees' (no basin: 15-32 % less): exact tie against penalty, the gravity
+    procedure, 8 x 10 against 8 x 4 points; to separate.
