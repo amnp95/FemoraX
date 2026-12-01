@@ -205,6 +205,13 @@ void require_1_13(const Model& m, const std::string& what) {
 }
 
 // An item schema 1.14 added (dynamic relaxation for static stages).
+void require_1_15(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 15)) {
+    invalid(what + " was added in schema 1.15, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
 void require_1_14(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 14)) {
     invalid(what + " was added in schema 1.14, but the file declares " + std::to_string(m.version.major) + "." +
@@ -939,7 +946,7 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
   if (m.elements.empty()) invalid("/elements: the model has no element groups");
 }
 
-// /interfaces/piles/<index> (schema 1.12): pile-soil interfaces, set up by the run.
+// /interfaces/piles/<index> (schema 1.12; n_peri, n_long 1.15): pile-soil interfaces, set up by the run.
 void read_interfaces(Group& root, Model& m) {
   auto ifs = root.optional_group("interfaces");
   if (!ifs) return;
@@ -960,6 +967,16 @@ void read_interfaces(Group& root, Model& m) {
     pi.radius = g.attr_double("radius");
     pi.elements = g.dataset_int("elements").data;
     if (auto b = g.opt_dataset_int("bricks")) pi.bricks = b->data;
+    if (auto v = g.opt_attr_int("n_peri")) {
+      require_1_15(m, g.attr_item("n_peri"));
+      if (*v < 3) invalid(g.attr_item("n_peri") + ": " + std::to_string(*v) + " must be at least 3");
+      pi.n_peri = static_cast<int>(*v);
+    }
+    if (auto v = g.opt_attr_int("n_long")) {
+      require_1_15(m, g.attr_item("n_long"));
+      if (*v < 1) invalid(g.attr_item("n_long") + ": " + std::to_string(*v) + " must be at least 1");
+      pi.n_long = static_cast<int>(*v);
+    }
     g.finish();
     if (!(pi.radius > 0.0)) invalid(g.path() + "/radius: " + std::to_string(pi.radius) + " must be positive");
     if (pi.elements.empty()) invalid(g.path() + "/elements: no element");

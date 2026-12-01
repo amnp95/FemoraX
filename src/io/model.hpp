@@ -23,7 +23,7 @@ struct SchemaVersion {
 // with a minor version up to this one, and the 0.x files (up to 0.7) except their H5DRM
 // patterns: 1.0 changed what an H5DRM pattern means (the DRM file is read in its own frame,
 // with no flip of z; schema/v0/README.md).
-inline constexpr SchemaVersion reader_schema_version{1, 14};
+inline constexpr SchemaVersion reader_schema_version{1, 15};
 inline constexpr int last_v0_minor = 7;
 
 // Femora's own identifiers, kept for messages only (never used to resolve references).
@@ -263,6 +263,9 @@ struct PileInterface {
   std::vector<std::int32_t> elements;
   double radius = 0.0;
   std::vector<std::int32_t> bricks;
+  // OpenSees' points of the tie (schema 1.15; Femora's defaults): n_peri around the pile in each ring, n_long
+  // rings along each beam element.
+  int n_peri = 8, n_long = 10;
 };
 
 struct EqualDof {

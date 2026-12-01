@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.14
+# FemoraX model file, schema version 1.15
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13 and 1.14 approved 2026-11-30**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -70,6 +70,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.12 | pile-soil interfaces: optional `/interfaces/piles/<index>` groups (`radius`, `elements`, optional `bricks`, `name`; section 3.6.1): OpenSees' EmbeddedBeamInterfaceP in exact form (until 2026-11-29: FemoraX's measured spring) |
 | 1.13 | per-group Uniform damping ratios: optional `ratio_volume`, `ratio_shear` in `/damping/uniform` (section 3.7.1) |
 | 1.14 | dynamic relaxation for static stages: optional `solution`, `relaxation_tolerance`, `relaxation_damping`, `relaxation_max_steps` in Static analysis steps (section 3.11) |
+| 1.15 | /interfaces/piles: optional n_peri, n_long (the interface's points, section 3.6.1) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -409,8 +410,8 @@ retained DOF is free. Chains in ascending tag order over all DOFs are accepted.
 
 One group per pile-soil interface (Femora's `EmbeddedBeamSolidInterface` written for FemoraX):
 OpenSees' `EmbeddedBeamInterfaceP` between the piles' beam elements and the soil bricks around them, in
-exact form (docs/design.md, "The pile interface"). FemoraX places OpenSees' points on the piles (Femora's
-8 around and 10 along each beam element), forms OpenSees' tie and holds it exactly, without a penalty: each
+exact form (docs/design.md, "The pile interface"). FemoraX places OpenSees' points on the piles (`n_peri`
+around and `n_long` along each beam element; Femora's 8 and 10 by default), forms OpenSees' tie and holds it exactly, without a penalty: each
 beam DOF of the interface follows the soil, the pile's mass going with the soil it follows. The file names
 the parts only. Until 2026-11-29 this group meant FemoraX's measured spring (decided with the user to change
 its meaning; the format is unchanged, so the version stays 1.12); the spring is now a developer option
@@ -422,18 +423,21 @@ its meaning; the format is unchanged, so the version stays 1.12); the spring is 
 | `elements` | dataset | int32 [M] | tags of the `dispBeamColumn` / `forceBeamColumn` elements of the interface's piles; each connected chain of them is one pile |
 | `bricks` | dataset, optional | int32 [B] | tags of the `stdBrick` / `SSPbrick` elements the piles may lie in; absent: every brick of the model |
 | `name` | attr, optional | string | for messages |
+| `n_peri` | attr, optional (1.15) | int32 ≥ 3 | points around the pile in each ring (OpenSees' `-nP`, Femora's `n_peri`); default 8 |
+| `n_long` | attr, optional (1.15) | int32 ≥ 1 | rings of points along each beam element (OpenSees' `-nL`, Femora's `n_long`); default 10 |
 
 Rules (invalid, exit 4): an element that does not exist, is not a beam, appears twice or is in two
-interfaces; a radius that is not positive; a brick tag that does not exist or is not a brick. Another
+interfaces; a radius that is not positive; a brick tag that does not exist or is not a brick; `n_peri` < 3 or
+`n_long` < 1. Another
 group under `/interfaces` is unsupported (exit 3). Found when the run sets the interface up
 (unsupported, the run stops with a message): an interface element that is not a dispBeamColumn or
 forceBeamColumn; no point of the piles in a brick. A beam DOF that is fixed keeps its fix and its own tie condition is dropped (a
 pile tip on a fixed base; docs/deviations.md). Advice (warnings, not errors): bricks wider than 1.5 pile
 diameters or a brick touching more than 3 pile nodes (OpenSees' tie then locks: the pile too stiff, its
 moments zig-zag from element to element); beams without a mass of their own (in explicit stages the stable
-step does not cover them through the tie). Femora's OpenSees-only options (`penalty_param`, `n_peri`,
-`n_long`, `g_penalty`, `scale_start`, `scale_end`, `selection_margin`, `shape` other than circle) are not
-written for FemoraX: the tie is exact, with Femora's defaults of 8 and 10 points. The interface is bonded:
+step does not cover them through the tie). Femora's OpenSees-only options (`penalty_param`, `g_penalty`,
+`scale_start`, `scale_end`, `selection_margin`, `shape` other than circle) are not written for FemoraX: the
+tie is exact. `n_peri` and `n_long` are written (1.15); without them FemoraX uses Femora's defaults of 8 and 10. The interface is bonded:
 no slip or gap.
 
 ### 3.7 `/damping/rayleigh/<index>` *(optional)*

@@ -510,7 +510,7 @@ EbipRows embedded_beam_interface_rows(const EmbeddedBeamInterface& ebi) {
   return r;
 }
 
-std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model, int nP, int nL) {
+std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model) {
   std::vector<EbipSetup> out;
   if (model.pile_interfaces.empty()) return out;
   std::unordered_map<std::int32_t, std::size_t> node_at;
@@ -576,8 +576,8 @@ std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model, int nP, in
     }
     EbipOptions opt;
     opt.radius = pi.radius;
-    opt.nP = nP;
-    opt.nL = nL;
+    opt.nP = pi.n_peri;
+    opt.nL = pi.n_long;
     // Each pile (a connected chain of the interface's beams) is tied on its own: B couples only the beam DOFs of one
     // chain, so the tie of the whole interface is the piles' ties side by side, and solving it at once (as one
     // OpenSees element does) would make W dense across piles (docs/deviations.md: each pile's local axes are its own).

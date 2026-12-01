@@ -99,8 +99,8 @@ EbipRows embedded_beam_interface_rows(const EmbeddedBeamInterface& ebi);
 EbipRows embedded_beam_interface_rows(const EmbeddedBeamInterface& ebi, const std::vector<char>& held);
 
 // The setup of a model's pile interfaces in OpenSees' formulation, exact form (docs/design.md, "The pile
-// interface", step c'): for each io::PileInterface, OpenSees' points on its beam elements (nP x nL per element,
-// Femora's 8 x 10 by default) in its bricks (the interface's, else every stdBrick and SSPbrick of the model, by
+// interface", step c'): for each io::PileInterface, OpenSees' points on its beam elements (n_peri x n_long per
+// element, the interface's own counts: Femora's 8 x 10 unless the file gives others, schema 1.15) in its bricks (the interface's, else every stdBrick and SSPbrick of the model, by
 // tag), A, B and W, and an exact io::WeightedDof for each of the 6 DOFs of every beam node of the interface: the
 // beam's motion is the soil's through OpenSees' tie, the pile's mass an exact block with the soil it follows. The
 // interfaces are consumed (cleared). Throws io::UnsupportedComponent for a pile in no brick or a beam element of
@@ -112,7 +112,7 @@ struct EbipSetup {
   double condition = 0.0;  // the largest of the piles' B condition numbers
   std::vector<std::string> warnings;
 };
-std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model, int nP = 8, int nL = 10);
+std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model);
 
 // OpenSees' invIsoMapping: natural coordinates of point p in a trilinear brick. Returns whether the Newton
 // search converged (residual below 1e-10 within 20 iterations); `inside` whether the coordinates are within

@@ -1344,6 +1344,21 @@ TEST(PileRunOpenSeesInterface, EachPileOfAnInterfaceIsTiedOnItsOwn) {
   }
 }
 
+// Schema 1.15: the setup places each interface's own n_peri x n_long points per beam element (OpenSees' -nP, -nL),
+// Femora's 8 x 10 by default. The test pile: 6 elements, every point in a brick.
+TEST(PileRunOpenSeesInterface, TheInterfacesPointCountsAreUsed) {
+  for (const auto& [np, nl] : {std::pair{8, 10}, std::pair{8, 4}, std::pair{12, 3}}) {
+    SCOPED_TRACE(std::to_string(np) + " x " + std::to_string(nl));
+    Model m = pile_model();
+    m.pile_interfaces[0].n_peri = np;
+    m.pile_interfaces[0].n_long = nl;
+    const auto rep = femorax::compile::add_embedded_beam_interfaces(m);
+    ASSERT_EQ(rep.size(), 1u);
+    EXPECT_EQ(rep[0].points, 6 * np * nl);
+    EXPECT_EQ(rep[0].beam_nodes, 7);
+  }
+}
+
 // What OpenSees' exact tie costs in explicit stages with many piles (docs/design.md, "The pile interface", step
 // (c')): the benchmark's column (explicit_force_pile_springs: n^3 bricks, a 0.6 m pile every 4 bricks, 21 nodes,
 // elastic) from rest under its own weight, CentralDifference at 5e-5 s (the piles' beams set the step), against the

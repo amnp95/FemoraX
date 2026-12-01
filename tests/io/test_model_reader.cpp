@@ -59,7 +59,7 @@ class ReaderFixtures : public ::testing::Test {
 TEST_F(ReaderFixtures, ReadsExplicitSoilColumn) {
   const Model m = read_model(path("explicit.femorax.h5"));
   EXPECT_EQ(m.version.major, 1);
-  EXPECT_EQ(m.version.minor, 14);
+  EXPECT_EQ(m.version.minor, 15);
   EXPECT_EQ(m.ndm, 3);
   EXPECT_EQ(m.model_name, "layered_elastic_soil_column_explicit");
   EXPECT_TRUE(m.warnings.empty());
@@ -308,7 +308,14 @@ TEST_F(ReaderFixtures, PileInterfacesAreSupported) {
     Capabilities spring;
     spring.pile_spring = true;
     EXPECT_NO_THROW(check_supported(m, spring));
+    EXPECT_EQ(m.pile_interfaces[0].n_peri, 8);  // Femora's defaults without the attributes
+    EXPECT_EQ(m.pile_interfaces[0].n_long, 10);
   }
+  // schema 1.15: the interface's own point counts
+  const Model m = read_model(path("piles_points.femorax.h5"));
+  ASSERT_EQ(m.pile_interfaces.size(), 1u);
+  EXPECT_EQ(m.pile_interfaces[0].n_peri, 8);
+  EXPECT_EQ(m.pile_interfaces[0].n_long, 4);
 }
 
 // ---------------------------------------------------------------------------

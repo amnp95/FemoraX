@@ -1025,7 +1025,7 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 15)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 16)),
     # schema 1.9: the nodes of a Rayleigh region
     ("rayleigh_nodes", "explicit", "valid", "", m_rayleigh_nodes()),
     ("rayleigh_nodes_in_1_8_file", "explicit", "invalid", "was added in schema 1.9", m_rayleigh_nodes(version=[1, 8])),
@@ -1065,6 +1065,12 @@ CASES = [
     ("piles_in_two_interfaces", "implicit", "invalid", "is in /interfaces/piles/000000 too", m_piles(second=(9002,), elements=(9001, 9002))),
     ("piles_beam_as_brick", "implicit", "invalid", "is not a stdBrick or SSPbrick element", m_piles(bricks=(9001,))),
     ("piles_other_interface_type", "implicit", "unsupported", "the interface type piles", m_piles(other_type=True)),
+    # schema 1.15: the interface's point counts
+    ("piles_points", "implicit", "valid", "", m_piles(attrs={"n_peri": np.int32(8), "n_long": np.int32(4)})),
+    ("piles_points_in_1_14_file", "implicit", "invalid", "was added in schema 1.15",
+     m_piles(attrs={"n_peri": np.int32(8)}, version=[1, 14])),
+    ("piles_n_peri_two", "implicit", "invalid", "must be at least 3", m_piles(attrs={"n_peri": np.int32(2)})),
+    ("piles_n_long_zero", "implicit", "invalid", "must be at least 1", m_piles(attrs={"n_long": np.int32(0)})),
     ("plain_pattern_in_1_7_file", "implicit", "invalid", "was added in schema 1.8", m_plain(version=[1, 7])),
     ("plain_pattern_no_series", "implicit", "invalid", "time_series", m_plain(pattern={"time_series": None})),
     ("plain_pattern_unknown_series", "implicit", "invalid", "time series 8 does not exist", m_plain(ts=8)),

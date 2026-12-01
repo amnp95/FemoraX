@@ -672,6 +672,7 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
             # pile-soil interface (schema 1.12, the measured spring) in place of OpenSees' penalty points.
             body = s[s.index("[generateInterfacePoints") + 1:].rstrip("]").split()
             beams_, solids_, radius_ = [], [], None
+            n_peri_, n_long_ = 8, 10  # OpenSees' and Femora's defaults
             k = 1
             while k < len(body):
                 if body[k] in ("-beamEle", "-solidEle"):
@@ -685,6 +686,10 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
                     dest += list(range(int(body[k + 1]), int(body[k + 2]) + 1)); k += 3
                 elif body[k] == "-radius":
                     radius_ = float(body[k + 1]); k += 2
+                elif body[k] == "-nP":
+                    n_peri_ = int(body[k + 1]); k += 2
+                elif body[k] == "-nL":
+                    n_long_ = int(body[k + 1]); k += 2
                 elif body[k] == "-shape" and body[k + 1] != "circle":
                     raise Unsupported(s + " (FemoraX's interface: circular piles only)")
                 elif body[k] in ("-gPenalty", "-lagrange"):
@@ -699,9 +704,12 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
                 if mm:
                     name = mm.group(1)
                     break
-            face = pile_faces.setdefault(name, {"radius": radius_, "elements": [], "bricks": []})
+            face = pile_faces.setdefault(name, {"radius": radius_, "elements": [], "bricks": [],
+                                                "n_peri": n_peri_, "n_long": n_long_})
             if face["radius"] != radius_:
                 raise Unsupported(f"interface {name}: two radii")
+            if (face["n_peri"], face["n_long"]) != (n_peri_, n_long_):
+                raise Unsupported(f"interface {name}: two point counts (-nP, -nL)")
             face["elements"] += [b for b in beams_ if b not in face["elements"]]
             face["bricks"] += [b for b in solids_ if b not in face["bricks"]]
         elif head == "recorder" and tok[1] == "Element":
@@ -1087,7 +1095,8 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
                                        for name, (f, prec, t, nn, dd, resp) in m["node_recorders"].items()}}),
         "process": w.node(groups=steps),
         **({"interfaces": w.node(groups={"piles": w.node(groups={
-            f"{k:06d}": w.node(attrs={"radius": w.f64(f["radius"]), "name": name},
+            f"{k:06d}": w.node(attrs={"radius": w.f64(f["radius"]), "name": name,
+                                      "n_peri": w.i32(f["n_peri"]), "n_long": w.i32(f["n_long"])},
                                data={"elements": w.i32(f["elements"]), "bricks": w.i32(f["bricks"])})
             for k, (name, f) in enumerate(m["pile_faces"].items())})})} if m["pile_faces"] else {}),
     })
