@@ -4813,6 +4813,61 @@ masses for a set of active batches; host tests. (2) the kernels and run_model's 
 gains the two actions before the reader does); the tests above. (3) the pile prototype replaced. (4) schema 1.16
 after its approval: reader, fixtures, writer, converter. (5) the H200, the support table, docs/deviations.md.
 
+## Multi-node: the plan (design agreed with the user 2026-12-01; the goal set that day)
+
+The decisions are in "Stages, Femora's export and multi-GPU". The plan in detail:
+
+**Processes and devices.** One MPI process per separate memory: per GPU (Vista gh: 1 a node; Stampede3 h100: 4; Lonestar6
+gpu-a100: 3), or per CPU node (later perhaps per Grace chip) with OpenMP threads inside. Launched as any MPI program
+(`srun -n N femorax run model.h5`, `ibrun`); each process picks its GPU from its local rank. One process is today's run,
+unchanged.
+
+**Build.** MPI optional (`FEMORAX_ENABLE_MPI`; Vista: OpenMPI 5.0.5 with UCX, CUDA-aware). A thin layer `src/parallel/`
+(`Comm`: rank, size, reductions of scalars and short vectors, the border exchange of device buffers, staged through the
+host when MPI is not CUDA-aware); no MPI type outside it, as no solver type outside `src/solvers/`. Without MPI the layer
+is a one-process stub, so every test and build keeps working.
+
+**Reading and cutting.** Every process reads the whole model file (the host model is small next to the device state;
+reading only its part comes later). The DOF numbering stays global (deterministic, as today); FemoraX then cuts the
+elements into as many pieces as processes:
+- a weighted recursive coordinate bisection over the element centroids (deterministic: the same pieces for the same
+  model and process count), each element weighted by its type's cost (a table from the benchmarks: elastic brick 1,
+  plastic soil brick, beams by sections and fibers; later measured at start-up);
+- tie groups kept whole: elements coupled by an exact constraint row with a mass block (a rigid diaphragm's floor, a pile
+  of OpenSees' interface with the soil it follows, a building's members) are joined first and cut as one unit;
+- a report: each piece's weight against the mean, its elements and its border equations.
+
+**Each piece.** Its own elements; a node is owned by the piece of its lowest-numbered element (a fixed rule), the others
+that touch it hold a ghost copy; an equation is owned by the owner of its lowest DOF's node. Each piece compiles its own
+part (batches, maps, masses, geometry) in a local equation numbering, with the lists of equations it shares with each
+neighbour. Constraint rows: the piece owning a constrained node computes the slot, its retained equations being local
+or ghost.
+
+**Explicit step.** Each piece computes its elements' forces into its local vector; the ghosts' contributions go to their
+owners, which add them in piece order (deterministic) and update their equations; the new displacements and velocities
+of shared equations go back to the ghosts. The masses are summed the same way once per stage. Then: the border elements
+first, the exchange started, the interior elements while the messages travel, then the update. The stable step (min),
+the NaN check (max), relaxation's ratio and the stage summaries: reductions.
+
+**Implicit and static stages.** The operator and its diagonal exchange like the force; every dot product is each piece's
+sum over its owned equations, gathered in piece order and added the same way on every process (bit-identical run to
+run for a given process count).
+
+**Output, DRM, staged construction.** Each recorder's values are gathered to one process, which writes the one file;
+parallel HDF5 for whole-domain recorders later. Each piece reads the DRM histories of its own DRM nodes. Activation and
+deactivation act on each piece's batches; the masses and the equation activity are exchanged as above.
+
+**Determinism and tests.** For a given number of pieces, the same bits run after run; across piece counts, rounding. The
+tests run the same models on 1, 2 and 4 processes (one CPU node first, then gh nodes) and compare to rounding: soil
+columns, the DRM box, Uniform damping, beams and fiber frames, the pile models with OpenSees' interface, staged
+construction, implicit and static stages.
+
+**Steps (one commit each).** (1) the build option and `src/parallel/` with its tests; (2) the cutter with tie groups and
+its tests; (3) each piece's compile step (owned and ghost nodes and equations, local numbering, exchange lists, masses);
+(4) explicit stages across pieces (forces, updates, reductions, recorders, DRM); (5) the exchange overlapped with the
+interior, GPU memory sent directly, gh nodes; (6) implicit and static stages; (7) staged construction, constraints and
+beams across pieces; (8) scaling benchmarks, the support table. Local time stepping stays refused with several pieces.
+
 ## Precision and hardware
 
 - FP64 throughout (one exception: the internals of machine-learned materials, see
