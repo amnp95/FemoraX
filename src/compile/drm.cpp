@@ -136,7 +136,8 @@ DrmSetup setup_drm(const io::H5DrmPattern& p, const io::DrmFile& f, const Compil
       s.elements.push_back({static_cast<std::int32_t>(bi), e, mask});
     }
   }
-  if (s.elements.empty()) {
+  // A piece of a multi-node run may hold no DRM element (docs/design.md, "Multi-node: the plan").
+  if (s.elements.empty() && c.subdomain.count <= 1) {
     throw io::ModelError("H5DRM pattern " + std::to_string(p.tag) + ": no element has both boundary and exterior "
                          "DRM nodes (" + std::to_string(s.node.size()) + " nodes matched " +
                          std::to_string(s.stations_matched) + " of " + std::to_string(S) +

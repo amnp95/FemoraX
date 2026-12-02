@@ -130,6 +130,7 @@ void DrmLoad::read_window(std::int64_t s0, std::vector<double>& hu, std::vector<
   const std::int64_t n = std::min(W_, T - s0);
   hu.assign(static_cast<std::size_t>(3 * nodes * W_), 0.0);
   ha.assign(hu.size(), 0.0);
+  if (nodes == 0) return;  // a piece of a multi-node run without DRM nodes
   std::vector<double> block;
   for (int h = 0; h < 2; ++h) {
     reader_->read(h == 0 ? "displacement" : "acceleration", row_min_, row_count_, s0, n, block);

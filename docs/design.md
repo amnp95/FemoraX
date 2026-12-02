@@ -4867,6 +4867,28 @@ its tests; (3) each piece's compile step (owned and ghost nodes and equations, l
 (4) explicit stages across pieces (forces, updates, reductions, recorders, DRM); (5) the exchange overlapped with the
 interior, GPU memory sent directly, gh nodes; (6) implicit and static stages; (7) staged construction, constraints and
 beams across pieces; (8) scaling benchmarks, the support table. Local time stepping stays refused with several pieces.
+Steps 1-3 done (2026-12-01, gg node): the optional MPI build and `src/parallel/` (55c5097), the cutter (d994e6d), each
+piece's compile step (c3b9d60).
+Step 4 done (2026-12-01, gg node, CPU): explicit stages across pieces. With several processes `run_model` cuts the
+model (`RunOptions::pieces_from_processes`, on by default; off: every process runs the whole model, for tests) and
+compiles this process's piece. `exec::PieceExchange` (`src/exec/pieces.hpp`): each shared equation's value is replaced
+by the sum of every holder's value in piece order, so the holders get the same bits and update it the same way, and
+nothing is sent back after the update; it sums the lumped, ground and alphaM masses once (host) and the force every
+step (device, after the loads and the DRM forces, before the update). Loads and nodal masses on a shared equation are
+counted by its owner only. The stable step, the NaN check and a failed beam iteration are reductions over the pieces.
+The recorders keep the whole model's numbering (`Subdomain::global`): when one is due the owned values are gathered
+into the whole model's vectors (`gather_global`: one sum over the processes, each value from one piece) and the first
+process writes the files (`Recorders::set_writes`; the others keep the schedule). H5DRM: each piece reads its own nodes'
+histories and applies its own DRM elements' forces; a piece may hold none. Refused with several processes, with a
+message: implicit and static stages, activation, element output, local time stepping, a mass block of exact constraints
+cut between pieces (the cutter keeps them whole). Test (`parallel.explicit_mpi_{2,3,4}`, the MPI build): a laminar soil
+column with two Rayleigh regions, base shaking, nodal masses and loads on its top (CentralDifference with alphaM only,
+docs/todo.md 24; ExplicitDifference with the full Rayleigh damping), and a column driven by an H5DRM file whose layer is
+its bottom row: on 2, 3 and 4 pieces every node's displacement within 5e-16 to 5e-14 and acceleration within 6e-14 to
+6.5e-13 of the peak of the whole model on one process. The app on two processes runs the explicit cantilever (one
+structure: one piece holds it, the other idles) with the same recorder file, byte for byte. Not yet: GPUs (step 5:
+device-aware messages, the GPU per local rank, gh nodes), the overlap of the exchange with the interior, gathering to
+one process instead of every process at record steps.
 
 ## Precision and hardware
 

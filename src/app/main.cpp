@@ -14,6 +14,7 @@
 #include "exec/runtime.hpp"
 #include "femorax_version.hpp"
 #include "exec/explicit_analysis.hpp"
+#include "parallel/comm.hpp"
 #include "io/model_reader.hpp"
 #include "io/support.hpp"
 
@@ -174,10 +175,13 @@ int main(int argc, char* argv[]) {
         if (it == m.process.end()) throw femorax::io::ModelError("FEMORAX_ACTIVATE_AFTER: no analysis stage " + stage);
         m.process.insert(it + 1, femorax::io::ProcessStep{"activate_after_" + stage, "", act});
       }
-      for (const auto& w : m.warnings) std::fprintf(stderr, "warning: %s\n", w.c_str());
+      // Several processes (docs/design.md, "Multi-node: the plan"): one prints.
+      const bool first = femorax::parallel::Comm::world().rank() == 0;
+      if (first)
+        for (const auto& w : m.warnings) std::fprintf(stderr, "warning: %s\n", w.c_str());
       femorax::io::check_supported(m, build_capabilities());
       const auto r = femorax::exec::run_model(m, opt);
-      if (opt.verbose) {
+      if (opt.verbose && first) {
         std::printf("femorax: done in %.3f s (compile %.3f s, setup %.3f s), %lld records written\n",
                     r.total_seconds, r.compile_seconds, r.setup_seconds, static_cast<long long>(r.records));
         std::printf("femorax: %lld equations, %lld elements; device memory estimate %.3f GB (%s free at start); "

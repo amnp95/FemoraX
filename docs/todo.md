@@ -270,3 +270,15 @@ Recorded 2026-11-09 from the review of milestone 2 so far. Not being worked on n
     exact rows (rigid links, diaphragms, the pile interface) use the same exact `C` on both sides and are not
     affected. Fix to decide: the same `C` on both sides (the lumped slots' damping applied through the diagonal in
     the force too, or the exact `T^T C T` blocks for those equations), or refuse the combination with a message.
+
+24. **Bug (found 2026-12-01): CentralDifference with Rayleigh stiffness damping on solids is unstable.** The update
+    solves the diagonal `c3 M + c2 C` with only the lumped alphaM part of `C` (`cd_solve`), while the elements' force
+    carries `(betaK K + betaKinit K0 + betaKcomm Kc)` times the garbage velocity `-c2 u(n-1)`, so the stiffness damping is
+    explicit and lagged, where the stable-step check takes CentralDifference as unaffected by damping (design.md, "Stable
+    time step": only the diagonal case, alphaM, was meant to be accepted). Seen on the synthetic soil column (4 x 3 x 16,
+    alphaM 0.6 / 0.9, betaK 5.8e-4 / 3e-4, betaKinit 1e-4 on top): at dt = 0.28 of the reported stable step 9.44e-4 the
+    response grows from 1e-3 to 7,000 m in 300 steps, on one process as on several (tests/parallel/explicit_mpi_test.cpp
+    now runs CentralDifference with alphaM only). Beams already refuse stiffness damping in explicit stages (`check_beams`);
+    solids do not. Fix to decide: refuse it for CentralDifference with a message (as the design intended), or give the
+    stable step the damping's limit (ExplicitDifference's formula). Check first which tests and system comparisons run
+    CentralDifference with betaK (OpenSees solves the full `c3 M + c2 C` there, a matrix FemoraX has no solver for).

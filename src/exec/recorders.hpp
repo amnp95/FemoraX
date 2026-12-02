@@ -84,6 +84,9 @@ class Recorders {
   void finish();
 
   std::int64_t records_written() const { return records_; }
+  // Several processes (docs/design.md, "Multi-node: the plan"): every process keeps the recorders' schedule (due()), one
+  // writes the files.
+  void set_writes(bool writes) { writes_ = writes; }
 
  private:
   enum class Kind { Node, Vtkhdf };
@@ -128,6 +131,7 @@ class Recorders {
   void write(Job& job);
 
   std::vector<Recorder> recorders_;
+  bool writes_ = true;
   InternalForce* force_ = nullptr;
   Vec stage_;
   Kokkos::View<double*, Kokkos::SharedHostPinnedSpace> pinned_[2];

@@ -86,6 +86,8 @@ struct Subdomain {
   std::vector<std::int8_t> owned_equation;    // [local equations]
   std::vector<std::int32_t> neighbour;        // the pieces sharing equations, ascending
   std::vector<std::vector<std::int32_t>> shared;  // [neighbour]: local equations, in global order
+  std::vector<std::int32_t> global_slot;      // [local slots] -> the whole model's slot (its constraint row)
+  DofNumbering global;                        // the whole model's numbering (recorders, output)
 };
 
 struct Compiled {

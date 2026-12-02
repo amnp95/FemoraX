@@ -193,6 +193,7 @@ bool Recorders::activate(const std::string& name) {
     auto& r = recorders_[i];
     if (r.name != name) continue;
     r.active = true;
+    if (!writes_) return true;
     std::vector<Job> jobs(1);
     jobs[0].type = Job::Type::Open;
     jobs[0].recorder = static_cast<int>(i);
@@ -226,6 +227,7 @@ void Recorders::record(double time, const Vec& disp, const Vec& vel, const Vec& 
       due.emplace_back(static_cast<int>(i), time);
     }
   }
+  if (!writes_) return;
   if (!meshes.empty()) enqueue(std::move(meshes));
   if (due.empty()) return;
 

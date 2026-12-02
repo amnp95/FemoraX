@@ -416,4 +416,15 @@ if(FEMORAX_ENABLE_MPI)
                      $<TARGET_FILE:femorax_comm_mpi_test>)
     set_tests_properties(parallel.comm_mpi_${np} PROPERTIES PROCESSORS ${np})
   endforeach()
+  # Explicit stages cut into pieces against the whole model (docs/design.md, "Multi-node: the plan", step 4).
+  add_executable(femorax_explicit_mpi_test parallel/explicit_mpi_test.cpp)
+  target_link_libraries(femorax_explicit_mpi_test PRIVATE femorax::exec HDF5::HDF5)
+  target_include_directories(femorax_explicit_mpi_test PRIVATE "${PROJECT_SOURCE_DIR}/tests")
+  femorax_set_warnings(femorax_explicit_mpi_test)
+  foreach(np 2 3 4)
+    add_test(NAME parallel.explicit_mpi_${np}
+             COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+                     $<TARGET_FILE:femorax_explicit_mpi_test> ${CMAKE_CURRENT_BINARY_DIR}/parallel_explicit_${np})
+    set_tests_properties(parallel.explicit_mpi_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
+  endforeach()
 endif()

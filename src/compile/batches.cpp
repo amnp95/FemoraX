@@ -141,6 +141,7 @@ DofNumbering restrict_to_piece(const io::Model& m, const DofNumbering& g, const 
   l.num_slots = nl + sl;
   for (std::int32_t k = 0; k < nk; ++k) {
     if (local_slot[static_cast<std::size_t>(k)] < 0) continue;
+    sd.global_slot.push_back(k);
     for (auto t = g.con_start[static_cast<std::size_t>(k)]; t < g.con_start[static_cast<std::size_t>(k) + 1]; ++t) {
       const std::int32_t lq = local_eq[static_cast<std::size_t>(g.con_eq[static_cast<std::size_t>(t)])];
       if (lq < 0) throw io::ModelError("piece " + std::to_string(piece) + ": a constraint row retains an equation it does not hold");
@@ -154,6 +155,7 @@ DofNumbering restrict_to_piece(const io::Model& m, const DofNumbering& g, const 
   // The subdomain: equations' global numbers, ownership, the neighbours' shared lists.
   sd.id = piece;
   sd.count = part.pieces;
+  sd.global = g;
   sd.global_equations = neq;
   sd.global_equation.assign(static_cast<std::size_t>(nl), 0);
   sd.owned_equation.assign(static_cast<std::size_t>(nl), 0);
@@ -442,6 +444,8 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
       const std::int32_t q = n.equation(it_node->second, p.dof[r] - 1);
       if (q < 0) continue;  // a fixed DOF takes no load
       if (q < n.num_equations) {
+        // A shared equation's load counts once over the pieces: its owner's.
+        if (!c.subdomain.owned_equation.empty() && !c.subdomain.owned_equation[static_cast<std::size_t>(q)]) continue;
         P[static_cast<std::size_t>(q)] += p.value[r];
       } else {
         const auto k = static_cast<std::size_t>(q - n.num_equations);

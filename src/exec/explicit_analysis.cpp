@@ -1,4 +1,7 @@
 #include "exec/explicit_analysis.hpp"
+#include "exec/pieces.hpp"
+#include "compile/partition.hpp"
+#include "parallel/comm.hpp"
 
 #include <Kokkos_Core.hpp>
 
@@ -628,7 +631,7 @@ std::string gb(std::int64_t b) {
 
 }  // namespace
 
-std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compiled& c) {
+std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compiled& c, const compile::Compiled* rc) {
   const std::int64_t neq = c.dofs.num_equations;
   std::int64_t nslots = 0, geometry = 0, tangents = 0;
   bool non_spd = false;
@@ -657,7 +660,8 @@ std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compil
     bytes += tangents;      // stored Gauss-point tangents
     if (gmres) bytes += (2 * 30 + 3) * neq * 8;  // GMRES(30): basis V, Z, w, r
   }
-  bytes += Recorders::device_bytes_estimate(model, c);
+  bytes += Recorders::device_bytes_estimate(model, rc ? *rc : c);
+  if (rc) bytes += 3 * static_cast<std::int64_t>(rc->dofs.num_slots) * 8;  // the whole model's vectors for the recorders
   for (const auto& p : model.drm_patterns) {  // host work only: the header and the matching
     const io::DrmFile f = io::read_drm_header(p.path);
     const compile::DrmSetup s = compile::setup_drm(p, f, c);
@@ -672,7 +676,33 @@ std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compil
   return bytes;
 }
 
+// What a run on several processes does not take yet (docs/design.md, "Multi-node: the plan"; step 4: explicit stages).
+void check_pieces(const io::Model& model, const RunOptions& opt) {
+  auto refuse = [](const std::string& what) {
+    throw io::UnsupportedComponent("unsupported component: " + what + " in a run on several processes (not yet; run it "
+                                   "on one process)");
+  };
+  if (opt.local_time_stepping) refuse("local time stepping");
+  if (!opt.pile_connect_after.empty()) refuse("pile_connect_after");
+  for (const auto& s : model.process) {
+    if (const auto* a = std::get_if<io::AnalysisStep>(&s.step); a && !io::is_explicit(a->integrator))
+      refuse("implicit and static stages (" + a->name + ")");
+    if (std::holds_alternative<io::ActivationStep>(s.step)) refuse("activation and deactivation");
+  }
+  for (const auto& r : model.recorders)
+    if (const auto* v = std::get_if<io::VtkhdfRecorder>(&r.data))
+      for (const auto& x : v->responses)
+        if (cell_response_index(x) >= 0) refuse("element output (" + x + ")");
+}
+
 RunReport run_model(const io::Model& model, const RunOptions& opt) {
+  // Several processes (docs/design.md, "Multi-node: the plan"): one prints.
+  const parallel::Comm& comm = parallel::Comm::world();
+  if (opt.verbose && comm.size() > 1 && comm.rank() != 0) {
+    RunOptions quiet = opt;
+    quiet.verbose = false;
+    return run_model(model, quiet);
+  }
   // Pile-soil interfaces: OpenSees' EmbeddedBeamInterfaceP in exact form (docs/design.md, "The pile interface"):
   // the setup ties the piles' beam DOFs to the soil in a copy of the model, which then runs as any other.
   if (!model.pile_interfaces.empty() && !opt.pile_spring) {
@@ -715,14 +745,39 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
   co.simd_width = simd_width();
   if (const char* o = std::getenv("FEMORAX_FORCE_SETTINGS"); o && std::string(o).find("colored") != std::string::npos)
     co.build_coloring = true;
+  // Several processes: each compiles its piece of the cut (docs/design.md, "Multi-node: the plan").
+  const bool pieces = opt.pieces_from_processes && comm.size() > 1;
+  compile::Partition part;
+  if (pieces) {
+    check_pieces(model, opt);
+    part = compile::cut_into_pieces(model, compile::number_dofs(model, compile::file_order(model), false), comm.size());
+    co.partition = &part;
+    co.piece = comm.rank();
+    if (opt.verbose) std::printf("femorax: pieces: %s\n", part.report().c_str());
+  }
   compile::Compiled c = compile::compile_model(model, co);  // its masses change with staged construction
   std::vector<std::int8_t> batch_active = c.batch_active;
+  std::unique_ptr<PieceExchange> exchange;
+  compile::Compiled rc;  // the recorders' numbering: the whole model's
+  if (pieces) {
+    exchange = std::make_unique<PieceExchange>(comm, c.subdomain, c.dofs.num_equations);
+    exchange->sum(c.lumped_mass);
+    exchange->sum(c.lumped_alpha_mass);
+    if (!c.ground_mass.empty()) exchange->sum(c.ground_mass);
+    std::vector<std::int8_t> shared(static_cast<std::size_t>(c.dofs.num_equations), 0);
+    for (const auto& l : c.subdomain.shared)
+      for (const auto q : l) shared[static_cast<std::size_t>(q)] = 1;
+    for (const auto q : c.mass_blocks.eq)
+      if (shared[static_cast<std::size_t>(q)])
+        throw io::UnsupportedComponent("unsupported component: a mass block of exact constraints cut between pieces");
+    rc.dofs = c.subdomain.global;
+  }
   rep.compile_seconds = now() - t_start;
-  rep.equations = c.dofs.num_equations;
+  rep.equations = pieces ? c.subdomain.global_equations : c.dofs.num_equations;
 
   // Memory check before allocating anything on the device.
   const std::int64_t neq = c.dofs.num_equations;
-  rep.device_bytes_estimate = estimate_device_bytes(model, c);
+  rep.device_bytes_estimate = estimate_device_bytes(model, c, pieces ? &rc : nullptr);
   rep.device_bytes_free = device_free_memory_bytes();
   if (rep.device_bytes_free > 0 && rep.device_bytes_estimate > rep.device_bytes_free / 10 * 9) {
     throw io::ModelError("the model needs about " + gb(rep.device_bytes_estimate) + " of device memory, but " +
@@ -736,6 +791,7 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
   rep.force_settings = to_string(choice.settings);
   rep.force_settings_source = choice.source;
   rep.elements = force.num_elements();
+  if (pieces) rep.elements = static_cast<std::int64_t>(comm.sum(static_cast<double>(rep.elements)));
 
   Vec m = upload("lumped_mass", c.lumped_mass);
   Vec cm = upload("lumped_alpha_mass", c.lumped_alpha_mass);
@@ -784,8 +840,34 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
   std::vector<std::unique_ptr<DrmLoad>> drm;
   for (const auto& p : model.drm_patterns)
     drm.push_back(std::make_unique<DrmLoad>(p, c, force, opt.drm_window_samples));
-  Recorders recorders(model, c, opt.vtkhdf_single_precision);
+  Recorders recorders(model, pieces ? rc : c, opt.vtkhdf_single_precision);
   recorders.attach(force);
+  if (comm.size() > 1) recorders.set_writes(comm.rank() == 0);
+  // Pieces: the recorders read the whole model's vectors, gathered when one is due.
+  Vec gu, gv, ga;
+  if (pieces) {
+    gu = Vec("global_displacement", static_cast<std::size_t>(exchange->global_size()));
+    gv = Vec("global_velocity", static_cast<std::size_t>(exchange->global_size()));
+    ga = Vec("global_acceleration", static_cast<std::size_t>(exchange->global_size()));
+  }
+  const auto record = [&](double t) {
+    if (!pieces) return recorders.record(t, u, v_out, a_out);
+    if (!recorders.due(t)) return;
+    exchange->gather_global(u, gu);
+    exchange->gather_global(v_out, gv);
+    exchange->gather_global(a_out, ga);
+    recorders.record(t, gu, gv, ga);
+  };
+  // Collective checks (one value from every piece).
+  const auto global_min = [&](double x) { return pieces ? comm.min(x) : x; };
+  const auto failed_element = [&](bool committed) {
+    const std::int32_t bad = force.failed_element(committed);
+    return pieces ? static_cast<std::int32_t>(comm.max(static_cast<double>(bad))) : bad;
+  };
+  const auto finite = [&]() {
+    const bool ok = all_finite(u);
+    return pieces ? comm.min(ok ? 1.0 : 0.0) > 0.5 : ok;
+  };
   rep.setup_seconds = now() - t_setup;
   if (opt.verbose) {
     std::printf("femorax: %lld elements, %lld equations, force kernel %s (%s), device %s\n",
@@ -938,8 +1020,8 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
       const ExplicitScheme scheme = ed ? ExplicitScheme::ExplicitDifference : ExplicitScheme::CentralDifference;
       // Batches whose stable step cannot change keep it for the whole stage: computed once
       // here; the periodic re-check below covers only the others, with the cheap bound.
-      const double fixed_dt = force.min_critical_dt(scheme, InternalForce::Batches::Fixed);
-      st.critical_dt = std::min(fixed_dt, force.min_critical_dt(scheme, InternalForce::Batches::Changing));
+      const double fixed_dt = global_min(force.min_critical_dt(scheme, InternalForce::Batches::Fixed));
+      st.critical_dt = std::min(fixed_dt, global_min(force.min_critical_dt(scheme, InternalForce::Batches::Changing)));
       // Local time stepping: the levels from every element's own stable step.
       bool lts = false;
       compile::LtsCoefficients lcoef;
@@ -1151,7 +1233,7 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
           force.expanded_copy(v_rec, v_out);
           force.expanded_copy(a, a_out);
         }
-        recorders.record(time, u, v_out, a_out);
+        record(time);
       }
       while (more()) {
         if (lts && lts_uniform) {
@@ -1182,6 +1264,7 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
           motions.load_factors(time, force.step);
           force.compute(choice.settings);
           motions.apply_drm(time, force.f);
+          if (exchange) exchange->sum(force.f);  // pieces: every holder's force on the shared equations
           ed_correct(force.f, m, mg, eq_dof, motions.accel(), motions.dof(), motions.num_active(), v_elem, a,
                      v_rec, dt, n, blocks.in_block);
           ed_block(blocks, force.f, eq_dof, motions.accel(), motions.dof(), motions.num_active(), v_elem, a, v_rec,
@@ -1194,6 +1277,7 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
           force.compute(choice.settings);
           motions.apply_drm(time, force.f);
           if (lumped_rows) cd_lumped_rows(force, force.f, v_elem, lumped_rows_work, lumped_slot_alpha, lumped_slot_damping, n);
+          if (exchange) exchange->sum(force.f);  // pieces: every holder's force on the shared equations
           cd_block(blocks, force.f, eq_dof, motions.accel(), motions.dof(), motions.num_active(), u, um, v_rec, a,
                    c2, c3, dt);  // before cd_solve: it reads u and um of the block's equations only
           cd_solve(force.f, m, mg, cm, eq_dof, motions.accel(), motions.dof(), motions.num_active(), u, um, v_rec,
@@ -1210,14 +1294,14 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
           force.expanded_copy(v_rec, v_out);
           force.expanded_copy(a, a_out);
         }
-        recorders.record(time, u, v_out, a_out);
+        record(time);
         if (recheck && k % opt.stable_step_check_interval == 0) {
           // History materials change their stiffness during the stage (PressureDependMultiYield
           // with confinement), so the stable step can fall below dt.
           // The bound never overstates the step; when it falls below dt, the exact check
           // decides, so a run stops only when the stable step itself is below dt.
-          double dtc = std::min(fixed_dt, force.min_critical_dt_bound(scheme));
-          if (dt > dtc) dtc = std::min(fixed_dt, force.min_critical_dt(scheme, InternalForce::Batches::Changing));
+          double dtc = std::min(fixed_dt, global_min(force.min_critical_dt_bound(scheme)));
+          if (dt > dtc) dtc = std::min(fixed_dt, global_min(force.min_critical_dt(scheme, InternalForce::Batches::Changing)));
           st.min_critical_dt = std::min(st.min_critical_dt, dtc);
           if (dt > dtc && !warned) {
             char msg[384];
@@ -1233,23 +1317,23 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
         // A force-based beam whose element iteration failed stops the run (an explicit stage
         // cannot retry), checked with the NaN check on the just-committed state.
         if (opt.nan_check_interval > 0 && k % opt.nan_check_interval == 0) {
-          const std::int32_t bad = force.failed_element(true);
+          const std::int32_t bad = failed_element(true);
           if (bad >= 0)
             throw io::ModelError("stage \"" + an->name + "\": the element iteration of element " +
                                  std::to_string(bad) + " (force-based beam) did not converge at or before step " +
                                  std::to_string(k) + " (time " + std::to_string(time) + ")");
         }
-        if (opt.nan_check_interval > 0 && k % opt.nan_check_interval == 0 && !all_finite(u)) {
+        if (opt.nan_check_interval > 0 && k % opt.nan_check_interval == 0 && !finite()) {
           throw io::ModelError("stage \"" + an->name + "\": displacements are not finite at step " +
                                std::to_string(k) + " (t = " + std::to_string(time) +
                                "): the analysis is unstable");
         }
       }
       Kokkos::fence();
-      if (const std::int32_t bad = force.failed_element(true); bad >= 0)
+      if (const std::int32_t bad = failed_element(true); bad >= 0)
         throw io::ModelError("stage \"" + an->name + "\": the element iteration of element " + std::to_string(bad) +
                              " (force-based beam) did not converge during the stage");
-      if (!all_finite(u))
+      if (!finite())
         throw io::ModelError("stage \"" + an->name + "\": displacements are not finite at the end of the stage");
       st.steps = k;
       st.seconds = now() - t0;

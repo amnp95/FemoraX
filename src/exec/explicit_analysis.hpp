@@ -39,6 +39,9 @@ struct RunOptions {
   int nan_check_interval = 100;
   int stable_step_check_interval = 100;  // 0: only at the start of each stage
   bool verbose = true;
+  // Several processes (MPI): cut the model into one piece per process (docs/design.md, "Multi-node: the plan");
+  // false: every process runs the whole model (tests), one writes the recorders.
+  bool pieces_from_processes = true;
   bool vtkhdf_single_precision = false;  // VTKHDF responses as float32 (computation stays FP64)
   // H5DRM: history samples on the device per pattern (0: from a 256 MB budget; tests set 2).
   std::int64_t drm_window_samples = 0;
@@ -95,6 +98,8 @@ RunReport run_model(const io::Model& model, const RunOptions& options);
 // element constants (assumed built), the implicit stages' vectors, stored tangents and
 // Krylov work vectors (GMRES's basis when a stage's operator may be non-SPD), and the
 // recorders. test_memory_estimate checks it against the allocated peak.
-std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compiled& c);
+// rc: with pieces, the whole model's numbering (the recorders'); null otherwise.
+std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compiled& c,
+                                   const compile::Compiled* rc = nullptr);
 
 }  // namespace femorax::exec
