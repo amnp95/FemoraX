@@ -1,5 +1,22 @@
 # Handoff: where FemoraX stands (updated 2026-11-11)
 
+## Goal (set by the user, 2026-12-01): a multi-node FemoraX
+
+Work on without waiting, session after session, until FemoraX runs one model on several GPUs / nodes. The path
+(designs: docs/design.md, "Stages, Femora's export and multi-GPU"):
+1. Close milestone 4: the full check (CPU presets on gg, the H200 on gh), the GPU checks owed, the Hercules campaign
+   report, the milestone review (findings list first), CLAUDE.md's milestone line.
+2. Activation / deactivation (general staged construction): `/regions/<name>`, `activate` / `deactivate` actions,
+   stress-free activation, frozen nodes, ties connected without force; replaces FEMORAX_PILE_CONNECT_AFTER.
+3. Multi-node: FemoraX cuts the whole model at start-up; one process per GPU or CPU node; border exchange; one file
+   per recorder; explicit, then implicit.
+4. Femora's direct export.
+Stop points: the exact schema text of every file change (build in memory meanwhile), a new dependency beyond MPI,
+anything that moves the stored OpenSees comparisons beyond rounding, batch jobs on the allocation unless allowed.
+Progress (newest last):
+- 2026-12-01, gg node: schema 1.15 (a4115ae), todo 23 (a61d0ab); the full check's CPU presets started; the Hercules
+  campaign at 601 / 640 cases, no failure.
+
 A note for a new Claude Code session (for example on TACC) that does not have the earlier
 conversation. `CLAUDE.md`, `docs/design.md` (Roadmap), `docs/todo.md` and the git log are the
 full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
