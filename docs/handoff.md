@@ -45,6 +45,15 @@ Progress (newest last):
   Owed, the user's: a run on two nodes (`scripts/vista_two_node_check.sbatch`: a batch job on the allocation), the
   approval of schema 1.16 and of the direct-export proposal, the decision on todo 24. Owed, ours: the milestone-4 close
   (full check, review), the exchange overlapped with the interior only if the two-node numbers ask for it.
+- 2026-12-02, gh node: the Hercules mat model shaken 5 s from rest on four processes against one (displacements within
+  9.8e-15 of the peak, accelerations 2.2e-9; design.md); the CUDA + MPI build's whole suite: 465 of 475 passed before it
+  was stopped to give the full check the GPU (one timeout, `system.femora_example_vs_stored_opensees`, from the two suites
+  sharing the H200; the rest repeat the full check's tests or passed on their own). **Milestone 4 closed:** the full
+  check on a2285bb (vista-cpu-debug 429, release 432, ubsan 426, vista-cuda-hopper90 427; logs /work/08189/amnp95/femorax_logs/gh_check_20261202/); CLAUDE.md's milestone
+  line now names the multi-node goal; the review's findings and cleanup plan in docs/review-milestone4.md, **waiting for
+  the user's choice** (nothing changed). Report page (multi-node results and the review): artifact QjayGSNXtaA2bhT1rHpydy.
+  Next, once the user answers: the two-node run, schema 1.16 (then the pile prototype's removal), the direct export's
+  package, the review's cleanups in the order chosen; the stages by purpose (design.md) after the `run_model` split.
 
 A note for a new Claude Code session (for example on TACC) that does not have the earlier
 conversation. `CLAUDE.md`, `docs/design.md` (Roadmap), `docs/todo.md` and the git log are the
