@@ -448,3 +448,17 @@ TEST(Activation, ExcavatingTheLayerReleasesItsWeight) {
   }
   std::filesystem::remove_all(dir);
 }
+
+// Without MPI processes (a one-process run): the communication layer is the identity.
+#include "parallel/comm.hpp"
+TEST(Comm, OneProcessIsTheIdentity) {
+  const auto& c = femorax::parallel::Comm::world();
+  EXPECT_EQ(c.rank(), 0);
+  EXPECT_EQ(c.size(), 1);
+  EXPECT_EQ(c.sum(2.5), 2.5);
+  EXPECT_EQ(c.min(-1.0), -1.0);
+  EXPECT_EQ(c.max(3.0), 3.0);
+  std::vector<double> v = {1.0, 2.0};
+  c.sum(v);
+  EXPECT_EQ(v[1], 2.0);
+}

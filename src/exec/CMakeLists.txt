@@ -27,6 +27,6 @@ add_library(femorax::exec ALIAS femorax_exec)
 target_include_directories(femorax_exec PUBLIC
   "${PROJECT_SOURCE_DIR}/src"
   "${PROJECT_BINARY_DIR}/generated")
-target_link_libraries(femorax_exec PUBLIC femorax::physics femorax::compile femorax::io femorax::solvers Kokkos::kokkos
+target_link_libraries(femorax_exec PUBLIC femorax::physics femorax::compile femorax::io femorax::solvers femorax::parallel Kokkos::kokkos
                       PRIVATE femorax::native)
 femorax_set_warnings(femorax_exec)

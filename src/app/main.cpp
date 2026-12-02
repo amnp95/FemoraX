@@ -17,6 +17,7 @@
 #include "io/model_reader.hpp"
 #include "io/support.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -146,6 +147,33 @@ int main(int argc, char* argv[]) {
             const double tol = std::atof(e);
             if (tol > 0.0 && tol < 1.0) a->relaxation_tolerance = tol;
           }
+      // Developer switch until schema 1.16 is read (docs/design.md, "Activation and deactivation"):
+      // FEMORAX_ACTIVATE_AFTER=<stage>:<group>,<group>,... starts the named element groups inactive and activates them
+      // right after the analysis stage of that name (stress-free; ties to them connect without force).
+      if (const char* e = std::getenv("FEMORAX_ACTIVATE_AFTER"); e && *e) {
+        const std::string spec = e;
+        const auto colon = spec.find(':');
+        if (colon == std::string::npos) throw femorax::io::ModelError("FEMORAX_ACTIVATE_AFTER: expected <stage>:<groups>");
+        const std::string stage = spec.substr(0, colon);
+        femorax::io::ActivationStep act;
+        for (std::size_t at = colon + 1; at <= spec.size();) {
+          const auto comma = std::min(spec.find(',', at), spec.size());
+          const std::string id = spec.substr(at, comma - at);
+          bool found = false;
+          for (const auto& g : m.elements)
+            if (g.id == id) {
+              act.elements.insert(act.elements.end(), g.tags.begin(), g.tags.end());
+              found = true;
+            }
+          if (!found) throw femorax::io::ModelError("FEMORAX_ACTIVATE_AFTER: no element group " + id);
+          at = comma + 1;
+        }
+        auto it = m.process.begin();
+        for (; it != m.process.end(); ++it)
+          if (const auto* a = std::get_if<femorax::io::AnalysisStep>(&it->step); a && a->name == stage) break;
+        if (it == m.process.end()) throw femorax::io::ModelError("FEMORAX_ACTIVATE_AFTER: no analysis stage " + stage);
+        m.process.insert(it + 1, femorax::io::ProcessStep{"activate_after_" + stage, "", act});
+      }
       for (const auto& w : m.warnings) std::fprintf(stderr, "warning: %s\n", w.c_str());
       femorax::io::check_supported(m, build_capabilities());
       const auto r = femorax::exec::run_model(m, opt);

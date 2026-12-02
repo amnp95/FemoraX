@@ -1,5 +1,7 @@
 #include "exec/runtime.hpp"
 
+#include "parallel/comm.hpp"
+
 #include <Kokkos_Core.hpp>
 
 #include <string>
@@ -7,9 +9,17 @@
 
 namespace femorax {
 
+// The processes start before Kokkos and end after it (docs/design.md, "Multi-node: the plan"); Kokkos maps each
+// process to its node's GPU by its local rank.
+struct MpiGuard {
+  MpiGuard(int& argc, char**& argv) { parallel::Comm::init(argc, argv); }
+  ~MpiGuard() { parallel::Comm::finalize(); }
+};
+
 struct Runtime::Impl {
+  MpiGuard mpi;
   Kokkos::ScopeGuard guard;
-  Impl(int& argc, char* argv[]) : guard(argc, argv) {}
+  Impl(int& argc, char* argv[]) : mpi(argc, argv), guard(argc, argv) {}
 };
 
 Runtime::Runtime(int& argc, char* argv[]) : impl_(std::make_unique<Impl>(argc, argv)) {}

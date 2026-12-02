@@ -402,3 +402,17 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_fiber_beams
                    ${femorax_pile_tol} ${femorax_fiber_force_tol})
 endif()
+
+# The processes of a multi-node run (src/parallel/), with several MPI processes when built with FEMORAX_ENABLE_MPI.
+if(FEMORAX_ENABLE_MPI)
+  find_package(MPI REQUIRED COMPONENTS CXX)
+  add_executable(femorax_comm_mpi_test parallel/comm_mpi_test.cpp)
+  target_link_libraries(femorax_comm_mpi_test PRIVATE femorax::parallel)
+  femorax_set_warnings(femorax_comm_mpi_test)
+  foreach(np 2 4)
+    add_test(NAME parallel.comm_mpi_${np}
+             COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+                     $<TARGET_FILE:femorax_comm_mpi_test>)
+    set_tests_properties(parallel.comm_mpi_${np} PROPERTIES PROCESSORS ${np})
+  endforeach()
+endif()

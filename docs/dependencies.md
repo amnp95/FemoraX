@@ -12,6 +12,7 @@ this file.
 | HDF5 | system (`libhdf5-dev`, 1.10.10 here) | apt | n/a | model reader, VTKHDF recorder |
 | HDF5 (reference build only) | 1.14.6 | `github.com/HDFGroup/hdf5/releases/download/hdf5_1.14.6/hdf5-1.14.6.tar.gz` (`tests/reference/build_hdf5.sh`) | `e4defbac30f50d64e1556374aa49e574417c9e72c6b1de7a4ff88c4b1bea6e9b` | OpenSees' VTKHDF recorder, which OpenSees compiles only with HDF5 >= 1.12 |
 | Eigen | 3.4.0 (system `libeigen3-dev`) | apt | n/a | tests: reference solutions (`SimplicialLDLT`, `SparseLU`) on host-assembled matrices (`tests/common/reference_assembly.hpp`). In FemoraX itself only the setup of the pile-soil interface (`src/compile/pile_table.cpp`, private to the compile library, host code before the run; approved 2026-11-26): since then Eigen is needed to build FemoraX, not only its tests |
+| MPI (optional) | system (Vista: OpenMPI 5.0.5, module `openmpi/5.0.5`) | TACC modules | n/a | several processes of one run, multi-GPU and multi-node (`src/parallel/`, `FEMORAX_ENABLE_MPI`, off by default; docs/design.md, "Multi-node: the plan"); MPI's C interface only, in `src/parallel/comm.cpp` |
 
 ### Kokkos 5.1.0 and CUDA 13
 
