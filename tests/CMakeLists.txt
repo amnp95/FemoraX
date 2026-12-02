@@ -65,6 +65,7 @@ add_executable(femorax_unit_tests
   unit/test_pile_setup.cpp
   unit/test_pile_run.cpp
   unit/test_activation.cpp
+  unit/test_partition.cpp
   unit/test_pile_shake.cpp
   unit/test_pile_profiles.cpp
   unit/test_pile_femora.cpp
