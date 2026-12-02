@@ -4735,6 +4735,84 @@ first), explicit then implicit; (4) Femora's direct export (the FemoraX side: th
 comparison tool; the Femora side after). Until (4), the Tcl converter feeds FemoraX, with an option that turns a
 Femora-style gravity sequence into a geostatic stage.
 
+## Activation and deactivation: staged construction (design agreed with the user 2026-12-01; schema text awaiting approval)
+
+**What the user decided.** Not a geotechnical "geostatic" stage but a general tool for any model (soil, dams, tunnels,
+mechanical assemblies, soil-structure systems): parts of the model are activated and deactivated during the analysis.
+- Process actions `activate` and `deactivate` name a region (`/regions/<name>`: element tags, defined once, resolved by
+  FemoraX) or list element tags; everything inside FemoraX works on element tags.
+- Activation is stress-free: an element's starting shape is the current deformed shape (its displacements at the
+  action are its reference), its material starts from its initial state, its mass, weight and damping switch on.
+- Nodes that no active element uses are frozen; a node that becomes active starts at zero displacement in its own
+  terms (new parts: their nodes are at their original coordinates), with zero velocity. At an activation the run
+  prints how far the shared nodes had moved.
+- Ties connect without force when both sides are active, and are held while either side is inactive (the prototype's
+  offset c = -W u, generalized to every constraint row).
+- Every element, material and tie declares what activation means for it; a new component adds that declaration.
+- Femora offers recipes built from the actions (an SSI initial state: the soil at rest, elastic then plastic; the piles,
+  cap and building activated; at rest again); OpenSees gets the closest equivalent, with a warning where it differs.
+
+**Semantics in detail.**
+- An element named in an `activate` action is inactive from the start until that action (unless a `deactivate` names it
+  first); every other element starts active. Actions take effect between analysis stages, in process order.
+- `deactivate`: the element's force, mass, weight and damping switch off, so the forces it carried are released onto
+  what remains (an excavation unloads its walls); its state is kept but unused. Activated again, it starts afresh
+  (stress-free from that moment).
+- An equation is active when an active element touches it, directly or through a constraint row. Inactive equations
+  keep their displacement, have zero velocity and acceleration, take no load, and are left out of the explicit updates
+  and of the implicit and relaxation solves (identity rows). Nodal masses and loads on them wait until they are active.
+- `equalDOF` (and the laminar boundary) merges equations in the DOF numbering, so it always acts: a node of an inactive
+  element tied by `equalDOF` moves with its group. Ties to parts built later use constraint rows (embedded nodes, rigid
+  links and diaphragms, the pile interface), which hold and connect as above.
+- Recorders: frozen nodes report their held values; inactive elements report zeros in element output.
+- Refused for now, with a message: DRM-layer elements and FemoraX's (hidden) pile spring elements in an action.
+
+**Design in FemoraX.**
+1. *Compile step:* each element's activity signature (the actions that name it) from the process; batches keyed by
+   (pair, signature), so elements that switch together share batches and a batch is wholly active or inactive; per
+   batch its element masses kept on the host, so the lumped mass, the ground mass, the nodal-mass shares and the
+   explicit mass blocks can be formed for any set of active batches. A model without actions has one signature: the
+   same batches, the same bits as today.
+2. *Kernels:* inactive batches are not launched (force, subset, operator, diagonal, stored tangent, stable step; element
+   output gives zeros); a batch that turns inactive has its gather slots zeroed once. A batch activated late holds a
+   reference displacement per element and DOF (`u_ref`, `ndof x padded`), subtracted in one shared gather helper that
+   every kernel uses (`ue = u(q) - u_ref`); batches without it read as today.
+3. *Equations and rows:* an equation activity mask on the device used by the explicit updates, the implicit and
+   relaxation solves and the loads; every constraint row with an offset (zero at the start) and an activity flag.
+4. *Process actions in run_model:* `activate` / `deactivate` set the batch flags, store `u_ref` (from the current u),
+   reset the material state of the activated elements, update the equation and row masks (connecting rows with their
+   offsets), and recompute the masses on the host for the next stage.
+5. The pile prototype (`FEMORAX_PILE_CONNECT_AFTER`) becomes "activate the piles' beams after the soil's gravity", and
+   the switch is removed.
+
+**Schema 1.16, proposed text (a backward-compatible addition; to be approved before any reader change):**
+- `/regions/<name>` *(optional, 1.16)*: dataset `elements` int32 [N]: element tags (each must exist, each at most once);
+  attr `label` string *(optional)*. A named set of elements for process actions (and later for damping).
+- `/process/<index>` kinds *(1.16)*: `activate` and `deactivate`, with attr `region` string (a `/regions` name) and/or
+  dataset `elements` int32 [K] (element tags); the elements named are the union, at least one. Meaning as above
+  (stress-free activation; release on deactivation; frozen nodes; ties held and connected without force). Invalid
+  (exit 4): an unknown region or element, an empty action, a region with a duplicate tag. Unsupported (exit 3):
+  DRM-layer elements, pile spring elements.
+- FemoraX-only (compatibility level 3): Femora's OpenSees export writes the closest equivalent (elements created after
+  the earlier stages, `remove element`) and warns.
+
+**Verification.**
+- A column built in lifts (elastic, 1D): each lift activated on the column at rest, then balanced; the stresses equal the
+  whole column's, the displacements equal the closed form of staged construction (a point moves only under the lifts
+  placed after it existed).
+- Excavation: the top layer deactivated from a column at rest; the rest rebounds by the closed form.
+- Stress-free activation: an element activated on displaced nodes gives no force; its material state is the initial one.
+- The pile model of the SW4 basin (5 storeys): the piles' beams activated after the soil's gravity equal the
+  prototype's run (the nine tips 94 MN).
+- Frozen parts: an explicit run with an inactive building keeps its nodes still, without a division by its zero mass.
+- Every kernel variant gives the same bits with active and inactive batches; a model without actions gives today's
+  bits; the H200.
+
+**Steps (one commit each):** (1) the compile step: signatures, batch keys, activity of batches, equations and rows, the
+masses for a set of active batches; host tests. (2) the kernels and run_model's actions, in memory (`io::ProcessStep`
+gains the two actions before the reader does); the tests above. (3) the pile prototype replaced. (4) schema 1.16
+after its approval: reader, fixtures, writer, converter. (5) the H200, the support table, docs/deviations.md.
+
 ## Precision and hardware
 
 - FP64 throughout (one exception: the internals of machine-learned materials, see
