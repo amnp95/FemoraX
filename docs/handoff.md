@@ -48,7 +48,7 @@ Progress (newest last):
 - 2026-12-02, gh node: the Hercules mat model shaken 5 s from rest on four processes against one (displacements within
   9.8e-15 of the peak, accelerations 2.2e-9; design.md); the CUDA + MPI build's whole suite: 465 of 475 passed before it
   was stopped to give the full check the GPU (one timeout, `system.femora_example_vs_stored_opensees`, from the two suites
-  sharing the H200; the rest repeat the full check's tests or passed on their own). **Milestone 4 closed:** the full
+  sharing the H200: alone it passes in 25 s; the rest repeat the full check's tests or passed on their own). **Milestone 4 closed:** the full
   check on a2285bb (vista-cpu-debug 429, release 432, ubsan 426, vista-cuda-hopper90 427; logs /work/08189/amnp95/femorax_logs/gh_check_20261202/); CLAUDE.md's milestone
   line now names the multi-node goal; the review's findings and cleanup plan in docs/review-milestone4.md, **waiting for
   the user's choice** (nothing changed). Report page (multi-node results and the review): artifact QjayGSNXtaA2bhT1rHpydy.
