@@ -16,6 +16,20 @@ anything that moves the stored OpenSees comparisons beyond rounding, batch jobs 
 Progress (newest last):
 - 2026-12-01, gg node: schema 1.15 (a4115ae), todo 23 (a61d0ab); the full check's CPU presets started; the Hercules
   campaign at 601 / 640 cases, no failure.
+- 2026-12-01, gg node (later): the full check's CPU presets passed (debug 415, release 418, UBSan 412); the campaign
+  finished (640 cases, no failure; report artifact SKZnWzxABG7stASEsR4pAd; results copied to
+  /work/08189/amnp95/femorax_logs/hercules_campaign/). Activation, steps 1-2 done (03b7b0c, f30dde4, 897e3da): batches
+  by activity signature, masses for any set of active batches, stress-free activation in the kernels (u_ref),
+  deactivation, rows held and connected, inactive equations skipped (explicit) or identity rows (implicit, relaxation);
+  tests against the closed forms of a column built in a lift and an excavation (explicit, Newton, relaxation). On the
+  Hercules pile case (site 0, r1, plastic, 5 storeys) the construction sequence (FEMORAX_ACTIVATE_AFTER: the cap,
+  building, piles and braces activated after the soil's elastic gravity, then the plastic re-equilibration with the
+  structure's weight) runs, and its earthquake response equals the prototype's within 0.5 % (base acceleration 3.38 /
+  3.40, drift 0.444 / 0.445 %, base shear 12.46 / 12.48 MN in x). Owed: schema 1.16 (approval), the H200 check,
+  removing the pile prototype after 1.16. Multi-node, steps 1-3 done (55c5097, d994e6d, and the piece compile): the
+  optional MPI build and src/parallel/ (OpenMPI 5.0.5 on Vista, tests on 2 and 4 processes), the cutter, each piece's
+  compile step. Next: step 4, explicit stages across pieces (the force exchange of shared equations, summed masses,
+  reductions, node recorders gathered; DRM, element output, implicit stages refused at first).
 
 A note for a new Claude Code session (for example on TACC) that does not have the earlier
 conversation. `CLAUDE.md`, `docs/design.md` (Roadmap), `docs/todo.md` and the git log are the
