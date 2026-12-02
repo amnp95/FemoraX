@@ -275,6 +275,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     if (!is_static) force.apply_operator({0.0, 0.0, 1.0}, s.os, u, a, s.tmp);
     form_residual(s.b, force.f, s.tmp, !is_static, motions.accel(), motions.dof(), motions.num_active(), s.mr[0],
                   s.mr[1], s.mr[2]);
+    force.zero_inactive(s.b);  // staged construction: inactive equations take no load and stay where they are
   };
   // A failed solve fails the step (OpenSees: the algorithm returns an error, the analysis
   // reverts), so recovery can retry or substep it.

@@ -309,7 +309,7 @@ namespace {
 // The column with rollers on its sides (1D compression), its weight on, Rayleigh mass damping to settle explicit
 // stages at rest: stage 1 the column alone, then the layer activated, stage 2. The vertical displacement of the
 // nodes on the line x = y = 0, recorded at the end.
-Model lifted_column(const std::string& file, double alphaM) {
+Model lifted_column(const std::string& file, double alphaM, int kind = 0) {  // kind: 0 explicit, 1 Newton, 2 relaxation
   Model m = column(true);
   m.fix = {};
   for (std::size_t i = 0; i < m.nodes.tags.size(); ++i) {
@@ -346,6 +346,23 @@ Model lifted_column(const std::string& file, double alphaM) {
   st.system = "Diagonal";
   st.dt = 1.0e-3;
   st.num_steps = 3000;
+  if (kind > 0) {
+    st = {};
+    st.type = femorax::io::AnalysisType::Static;
+    st.integrator = femorax::io::Integrator::LoadControl;
+    st.numberer = "Plain";
+    st.system = "BandGeneral";
+    st.num_steps = 1;
+    st.load_increment = 1.0;
+    st.algorithm = femorax::io::Algorithm::Newton;
+    st.test_type = femorax::io::TestType::NormDispIncr;
+    st.test_tol = 1e-14;
+    st.test_max_iter = 10;
+    if (kind == 2) {
+      st.solution = femorax::io::StaticSolution::Relaxation;
+      st.relaxation_tolerance = 1e-12;
+    }
+  }
   const auto action = m.process.front();  // the layer's activation
   m.process.clear();
   m.process.push_back({"r", "", femorax::io::RecorderStep{"d"}});
@@ -377,10 +394,12 @@ std::vector<double> last_row(const std::string& file) {
 TEST(Activation, AColumnBuiltInALiftSettlesAsTheClosedForm) {
   const auto dir = std::filesystem::temp_directory_path() / ("femorax_test_activation_" + std::to_string(::getpid()));
   std::filesystem::create_directories(dir);
-  const std::string file = (dir / "line.txt").string();
+  for (int kind = 0; kind <= 2; ++kind) {
+  SCOPED_TRACE(kind == 0 ? "explicit" : kind == 1 ? "static, Newton" : "static, relaxation");
+  const std::string file = (dir / ("line" + std::to_string(kind) + ".txt")).string();
   femorax::exec::RunOptions o;
   o.verbose = false;
-  femorax::exec::run_model(lifted_column(file, 200.0), o);
+  femorax::exec::run_model(lifted_column(file, 200.0, kind), o);
   const auto row = last_row(file);
   ASSERT_EQ(row.size(), static_cast<std::size_t>(nz + 3));
   const double E = 1.0e5, nu = 0.3, M = E * (1 - nu) / ((1 + nu) * (1 - 2 * nu));
@@ -393,8 +412,39 @@ TEST(Activation, AColumnBuiltInALiftSettlesAsTheClosedForm) {
     else exact = -(q / M) * H - (g2 / M) * (h * h / 2.0);  // the layer's top: zero at its activation
     peak = std::max(peak, std::abs(exact));
     err = std::max(err, std::abs(row[static_cast<std::size_t>(k) + 1] - exact));
-    std::printf("[activation] z = %.0f: %.10e, closed form %.10e\n", z, row[static_cast<std::size_t>(k) + 1], exact);
+    std::printf("[activation] %d z = %.0f: %.10e, closed form %.10e\n", kind, z, row[static_cast<std::size_t>(k) + 1], exact);
   }
   EXPECT_LT(err, 1e-9 * peak);
+  }
+  std::filesystem::remove_all(dir);
+}
+
+// Excavation: the layer (active from the start) deactivated from the column at rest; the column rebounds by the layer's
+// weight, q z / M, and the layer's own top node stays where it was. Explicit and static (Newton).
+TEST(Activation, ExcavatingTheLayerReleasesItsWeight) {
+  const auto dir = std::filesystem::temp_directory_path() / ("femorax_test_excavation_" + std::to_string(::getpid()));
+  std::filesystem::create_directories(dir);
+  const double E = 1.0e5, nu = 0.3, M = E * (1 - nu) / ((1 + nu) * (1 - 2 * nu));
+  const double g1 = 9.81 * 2.0, g2 = 9.81 * 3.0, H = nz, h = 1.0, q = g2 * h;
+  for (int kind = 0; kind <= 1; ++kind) {
+    SCOPED_TRACE(kind == 0 ? "explicit" : "static, Newton");
+    const std::string file = (dir / ("line" + std::to_string(kind) + ".txt")).string();
+    Model m = lifted_column(file, 200.0, kind);
+    m.process[2].step = femorax::io::ActivationStep{false, "layer", {}};  // the layer active from the start
+    femorax::exec::RunOptions o;
+    o.verbose = false;
+    femorax::exec::run_model(m, o);
+    const auto row = last_row(file);
+    ASSERT_EQ(row.size(), static_cast<std::size_t>(nz + 3));
+    double peak = 0.0, err = 0.0;
+    for (int k = 0; k <= nz + 1; ++k) {
+      const double z = k;
+      const double before_top = -(g1 / M) * (H * H - H * H / 2.0) - (q / M) * H - (g2 / M) * (h * h / 2.0);
+      const double exact = k <= nz ? -(g1 / M) * (H * z - z * z / 2.0) : before_top;
+      peak = std::max(peak, std::abs(exact));
+      err = std::max(err, std::abs(row[static_cast<std::size_t>(k) + 1] - exact));
+    }
+    EXPECT_LT(err, 1e-9 * peak);
+  }
   std::filesystem::remove_all(dir);
 }

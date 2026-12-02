@@ -240,6 +240,7 @@ InternalForce::InternalForce(const compile::Compiled& c, GeometryCache cache)
   if (nslots_ > neq_ && !c.slot_active.empty() &&
       std::find(c.slot_active.begin(), c.slot_active.end(), std::int8_t{0}) != c.slot_active.end())
     set_row_activity(c.slot_active);
+  set_equation_activity(c.equation_active);
   // The nodal masses' shares, for the stable step of elements that take them (beams).
   if (!c.nodal_mass_share.empty()) {
     bool any = false;
@@ -395,6 +396,36 @@ void InternalForce::set_row_activity(const std::vector<std::int8_t>& slot_active
       KOKKOS_LAMBDA(const Index k) { off(k) = x(n + k) - y(n + k); });
   slot_offset_on_ = true;
   Kokkos::fence();
+}
+
+void InternalForce::set_equation_activity(const std::vector<std::int8_t>& eq_active) {
+  if (std::find(eq_active.begin(), eq_active.end(), std::int8_t{0}) == eq_active.end()) {
+    eq_inactive_ = {};
+    return;
+  }
+  std::vector<std::int8_t> off(eq_active.size());
+  for (std::size_t q = 0; q < off.size(); ++q) off[q] = eq_active[q] ? 0 : 1;
+  eq_inactive_ = upload("eq_inactive", off);
+}
+
+void InternalForce::zero_inactive(const Vec& r) const {
+  if (eq_inactive_.extent(0) == 0) return;
+  const auto off = eq_inactive_;
+  Kokkos::parallel_for(
+      "zero_inactive", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(off.extent(0))),
+      KOKKOS_LAMBDA(const Index q) {
+        if (off(q)) r(q) = 0.0;
+      });
+}
+
+void InternalForce::add_identity(const Kokkos::View<const double*, Space>& x, const Vec& y) const {
+  if (eq_inactive_.extent(0) == 0) return;
+  const auto off = eq_inactive_;
+  Kokkos::parallel_for(
+      "identity_inactive", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(off.extent(0))),
+      KOKKOS_LAMBDA(const Index q) {
+        if (off(q)) y(q) += x(q);
+      });
 }
 
 void InternalForce::refresh_masses(const compile::Compiled& c) {
@@ -791,6 +822,7 @@ void InternalForce::apply_operator(const OperatorCoefficients& k, const Operator
   if (out == Out::Slots) gather_.gather(y);
   add_nodal_mass(k.mass, nodal_mass_, x, y, false);
   if (nodal_damping_) add_nodal_mass(k.damping, nodal_alpha_mass_, x, y, false);
+  add_identity(x, y);  // staged construction: inactive equations are identity rows
 }
 
 void InternalForce::operator_diagonal(const OperatorCoefficients& k, const OperatorSettings& settings,
@@ -819,6 +851,14 @@ void InternalForce::operator_diagonal(const OperatorCoefficients& k, const Opera
   if (out == Out::Slots) gather_.gather(d);
   add_nodal_mass(k.mass, nodal_mass_, d, d, true);
   if (nodal_damping_) add_nodal_mass(k.damping, nodal_alpha_mass_, d, d, true);
+  if (eq_inactive_.extent(0) > 0) {
+    const auto off = eq_inactive_;
+    Kokkos::parallel_for(
+        "diagonal_inactive", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(off.extent(0))),
+        KOKKOS_LAMBDA(const Index q) {
+          if (off(q)) d(q) += 1.0;
+        });
+  }
 }
 
 void InternalForce::mass_times_ground(int direction, const OperatorSettings& settings, const Vec& u_at,

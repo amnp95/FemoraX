@@ -852,6 +852,7 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
       force.set_batch_activity(batch_active);
       force.set_row_activity(c.slot_active);
       force.refresh_masses(c);
+      force.set_equation_activity(c.equation_active);
       m = upload("lumped_mass", c.lumped_mass);
       cm = upload("lumped_alpha_mass", c.lumped_alpha_mass);
       mg = c.ground_mass.empty() ? m : upload("ground_mass", c.ground_mass);
@@ -907,10 +908,6 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
     } else if (const auto* ia = std::get_if<io::AnalysisStep>(&step.step); ia && !io::is_explicit(ia->integrator)) {
       const auto* an = ia;
       check_beams(model, c, *an);
-      if (std::find(c.equation_active.begin(), c.equation_active.end(), std::int8_t{0}) != c.equation_active.end())
-        throw io::UnsupportedComponent("unsupported component: stage \"" + an->name +
-                                       "\" is implicit or static while parts of the model are inactive; staged "
-                                       "construction runs explicit stages so far");
       if (!implicit) implicit = std::make_unique<ImplicitStage>(force, c, u, v_rec, a, choice.settings);
       StageReport st;
       st.name = an->name;

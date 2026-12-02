@@ -224,6 +224,10 @@ class InternalForce {
   void set_row_activity(const std::vector<std::int8_t>& slot_active);
   // The nodal masses and their shares after compile::assemble_masses changed them.
   void refresh_masses(const compile::Compiled& c);
+  // The equations' activity (compile::Compiled::equation_active). An inactive equation is an identity row of the
+  // operator (and 1 on its diagonal), so implicit and static stages leave it where it is once its residual is zeroed.
+  void set_equation_activity(const std::vector<std::int8_t>& eq_active);
+  void zero_inactive(const Vec& r) const;  // r on the equations: zero on the inactive ones
   bool batch_active(std::size_t i) const;
   void connect_switchable_rows(const Vec& u_eq);
   void add_slot_offset(const Vec& x) const;  // public: nvcc refuses device lambdas in private members
@@ -265,6 +269,8 @@ class InternalForce {
   std::vector<double> host_con_w_, host_eq_w_;
   std::vector<std::int32_t> host_eslot_;
   std::vector<std::int64_t> host_con_start_;
+  Kokkos::View<std::int8_t*, Space> eq_inactive_;  // [num_equations] 1 inactive; empty when every equation is active
+  void add_identity(const Kokkos::View<const double*, Space>& x, const Vec& y) const;
   // Vector lanes per row for the expand and the contract: 1 (one thread a row, the plain loop) on CPU
   // backends and for short rows; simd_width() on GPUs when the rows are long (OpenSees' exact pile tie:
   // rows of a few hundred weights), so a warp sums a row and many rows are in flight.
