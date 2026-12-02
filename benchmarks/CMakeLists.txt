@@ -26,6 +26,13 @@ femorax_set_warnings(femorax_bench)
 set_source_files_properties(flop_count.cpp PROPERTIES COMPILE_OPTIONS
   "$<$<CXX_COMPILER_ID:Clang,IntelLLVM>:-Wno-keyword-macro>")
 
+# The pieces of a multi-node run, timed with one or several MPI processes (bench_pieces.cpp; docs/design.md,
+# "Multi-node: the plan"). Its model comes from the tests' synthetic models.
+add_executable(femorax_bench_pieces bench_pieces.cpp)
+target_include_directories(femorax_bench_pieces PRIVATE "${PROJECT_SOURCE_DIR}/tests")
+target_link_libraries(femorax_bench_pieces PRIVATE femorax::exec femorax::compile femorax::parallel)
+femorax_set_warnings(femorax_bench_pieces)
+
 if(FEMORAX_BUILD_TESTS)
   # Smoke run: every benchmark runs and writes valid JSON. Not a timing check.
   add_test(NAME bench.smoke

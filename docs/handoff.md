@@ -30,6 +30,16 @@ Progress (newest last):
   optional MPI build and src/parallel/ (OpenMPI 5.0.5 on Vista, tests on 2 and 4 processes), the cutter, each piece's
   compile step. Next: step 4, explicit stages across pieces (the force exchange of shared equations, summed masses,
   reductions, node recorders gathered; DRM, element output, implicit stages refused at first).
+- 2026-12-01, gg then gh node: multi-node steps 4 and 6-7 (13d1de7, 1fb6b45, and the next commit): explicit stages,
+  relaxation, Newton / ModifiedNewton / Linear with LoadControl and Newmark (CG and GMRES), staged construction, H5DRM,
+  element output, constraint rows with mass blocks (OpenSees' exact pile tie) and beams across pieces; recorders
+  gathered to the first process; `parallel.pieces_mpi_{2,3,4}` (CPU) within rounding of one process (the Krylov and
+  relaxation cases to their tolerances). Four hangs on two processes taught one rule: every decision before a
+  collective call must be the whole model's (`InternalForce::combine_over_pieces`, the Krylov limit, the ground mass);
+  an error on one process ends all (`Comm::abort`). Owed: the GPU run of the pieces test (CUDA + MPI build:
+  `build/vista-cuda-hopper90-mpi`, configured with the cuda12 OpenMPI, see `scripts/vista_two_node_check.sbatch`), a
+  run on two nodes (the script; a batch job on the allocation: the user's to submit), the scaling numbers
+  (`benchmarks/bench_pieces.cpp`), the milestone-4 close (full check, review, schema 1.16, todo 24).
 
 A note for a new Claude Code session (for example on TACC) that does not have the earlier
 conversation. `CLAUDE.md`, `docs/design.md` (Roadmap), `docs/todo.md` and the git log are the

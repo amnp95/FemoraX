@@ -184,8 +184,21 @@ Recorders::~Recorders() {
 
 void Recorders::attach(InternalForce& force) {
   force_ = &force;
-  for (auto& r : recorders_)
-    if (!r.cell_responses.empty()) r.selection = force.select_elements(r.mesh->ele_tags);
+  for (auto& r : recorders_) {
+    if (r.cell_responses.empty()) continue;
+    r.selection = force.select_elements(r.mesh->ele_tags, comm_ != nullptr);
+    if (!comm_) continue;
+    // A multi-node run: each piece's elements' values go to the first process (each element is in one piece).
+    const auto& rows = force.selected_rows(r.selection);
+    r.piece_cells.clear();
+    for (std::size_t k = 0; k < r.cell_responses.size(); ++k) {
+      const std::int64_t w = cell_response_width(r.cell_responses[k]);
+      const std::int64_t base = cell_offset(r, k) - cell_offset(r, 0);
+      for (const auto row : rows)
+        for (std::int64_t c = 0; c < w; ++c) r.piece_cells.push_back(base + row * w + c);
+    }
+    comm_->gather_to_first(r.piece_cells, r.first_cells);
+  }
 }
 
 bool Recorders::activate(const std::string& name) {
@@ -227,13 +240,15 @@ void Recorders::record(double time, const Vec& disp, const Vec& vel, const Vec& 
       due.emplace_back(static_cast<int>(i), time);
     }
   }
-  if (!writes_) return;
-  if (!meshes.empty()) enqueue(std::move(meshes));
+  if (writes_ && !meshes.empty()) enqueue(std::move(meshes));
   if (due.empty()) return;
+  // A process that does not write still gives its elements' output on a multi-node run's piece (comm_); otherwise it
+  // has nothing to do.
+  if (!writes_ && !comm_) return;
 
   // The previous record's copy is complete once the device reaches this point; hand it to
   // the writer before reusing a pinned buffer.
-  if (pending_.size() >= 2) flush_pending();
+  if (writes_ && pending_.size() >= 2) flush_pending();
 
   const int slot = next_slot_;
   next_slot_ ^= 1;
@@ -253,16 +268,30 @@ void Recorders::record(double time, const Vec& disp, const Vec& vel, const Vec& 
             stage(off + j) = q >= 0 ? src(q) : 0.0;  // fixed DOFs: 0
           });
     }
+    const std::pair<std::int64_t, std::int64_t> cells{r.stage_offset + cell_offset(r, 0), r.stage_offset + size_of(r)};
+    if (comm_ && cells.second > cells.first) Kokkos::deep_copy(Kokkos::subview(stage_, cells), 0.0);
     for (std::size_t k = 0; k < r.cell_responses.size(); ++k) {
       if (!force_ || r.selection < 0) throw io::ModelError("recorder " + r.name + ": element output without a source");
       const std::int64_t off = r.stage_offset + cell_offset(r, k);
       force_->element_output(r.selection, r.cell_responses[k], stage, off);
     }
+    if (comm_ && cells.second > cells.first) {  // each element's values from its own piece, to the first process
+      auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), Kokkos::subview(stage_, cells));
+      piece_values_.clear();
+      for (const auto p : r.piece_cells) piece_values_.push_back(h(static_cast<std::size_t>(p)));
+      comm_->gather_to_first(piece_values_, first_values_);
+      if (writes_) {
+        for (std::size_t j = 0; j < first_values_.size(); ++j) h(static_cast<std::size_t>(r.first_cells[j])) = first_values_[j];
+        Kokkos::deep_copy(Kokkos::subview(stage_, cells), h);
+      }
+    }
+    if (!writes_) continue;
     const std::pair<std::int64_t, std::int64_t> range{r.stage_offset, r.stage_offset + size_of(r)};
     // Asynchronous on device backends: only this recorder's values cross to the host.
     Kokkos::deep_copy(Space(), Kokkos::subview(pinned_[slot], range), Kokkos::subview(stage_, range));
   }
-  pending_.push_back({slot, due});
+  if (writes_) pending_.push_back({slot, due});
+  else next_slot_ ^= 1;  // nothing pending: the slot stays free
 }
 
 void Recorders::enqueue(std::vector<Job> jobs) {

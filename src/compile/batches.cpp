@@ -468,11 +468,12 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
     const auto& sig = c.signatures[static_cast<std::size_t>(c.batches[i].signature)];
     if (!sig.empty() && c.action_activates[static_cast<std::size_t>(sig.front())]) c.batch_active[i] = 0;
   }
-  assemble_masses(m, c, c.batch_active);
+  assemble_masses(m, c, c.batch_active, opt.combine_activity);
   return c;
 }
 
-void assemble_masses(const io::Model& m, Compiled& c, const std::vector<std::int8_t>& active) {
+void assemble_masses(const io::Model& m, Compiled& c, const std::vector<std::int8_t>& active,
+                     const CombineActivity& combine) {
   const auto& n = c.dofs;
   const std::int32_t N = n.num_nodes(), neq = n.num_equations, nk = n.num_constrained();
   c.lumped_mass.assign(static_cast<std::size_t>(n.num_slots), 0.0);  // slots contracted below
@@ -491,7 +492,9 @@ void assemble_masses(const io::Model& m, Compiled& c, const std::vector<std::int
   // equation it retains is active; a held row passes no mass and (in the kernels) no force.
   c.equation_active.assign(static_cast<std::size_t>(neq), 1);
   c.slot_active.assign(static_cast<std::size_t>(nk), 1);
-  if (std::find(active.begin(), active.end(), std::int8_t{0}) != active.end()) {
+  // A multi-node run decides on every process at once (the flags of shared equations OR'ed over their holders).
+  const bool collective = combine && c.subdomain.count > 1;
+  if (collective || std::find(active.begin(), active.end(), std::int8_t{0}) != active.end()) {
     std::vector<std::int8_t> used(static_cast<std::size_t>(N), 0), on(static_cast<std::size_t>(N), 0);
     for (std::size_t bi = 0; bi < c.batches.size(); ++bi) {
       const auto& b = c.batches[bi];
@@ -517,6 +520,10 @@ void assemble_masses(const io::Model& m, Compiled& c, const std::vector<std::int
         if (used[static_cast<std::size_t>(i)]) eq_used[static_cast<std::size_t>(q)] = 1;
         if (on[static_cast<std::size_t>(i)]) eq_on[static_cast<std::size_t>(q)] = 1;
       }
+    if (collective) {
+      combine(c.subdomain, eq_on);
+      combine(c.subdomain, eq_used);
+    }
     auto node_on = [&](std::int32_t i) { return i >= 0 && (on[static_cast<std::size_t>(i)] || !used[static_cast<std::size_t>(i)]); };
     std::vector<std::int8_t> retained(static_cast<std::size_t>(neq), 0), retained_on(static_cast<std::size_t>(neq), 0);
     for (std::int32_t k = 0; k < nk; ++k)
@@ -525,6 +532,10 @@ void assemble_masses(const io::Model& m, Compiled& c, const std::vector<std::int
         retained[q] = 1;
         if (node_on(slot_node[static_cast<std::size_t>(k)])) retained_on[q] = 1;
       }
+    if (collective) {
+      combine(c.subdomain, retained);
+      combine(c.subdomain, retained_on);
+    }
     for (std::int32_t q = 0; q < neq; ++q) {
       const auto u = static_cast<std::size_t>(q);
       c.equation_active[u] = eq_on[u] ? 1 : (!eq_used[u] && (!retained[u] || retained_on[u])) ? 1 : 0;

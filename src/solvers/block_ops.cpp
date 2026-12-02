@@ -46,8 +46,9 @@ void reduce_block(const Block& src, const ConstVector& w, bool with_w, std::int6
 
 }  // namespace
 
-BlockOps::BlockOps(std::int64_t n, int max_columns, int lanes)
-    : lanes_(lanes > 0 ? lanes : 1), max_columns_(max_columns) {
+BlockOps::BlockOps(std::int64_t n, int max_columns, int lanes, const Pieces* pieces)
+    : lanes_(lanes > 0 ? lanes : 1), max_columns_(max_columns), pieces_(pieces) {
+  if (pieces_) weighted_ = Vector("block_weighted", static_cast<std::size_t>(std::max<std::int64_t>(n, 1)));
   const std::int64_t level1 = std::max<std::int64_t>(1, chunks_of(n));
   const auto mc = static_cast<std::size_t>(max_columns);
   partial_[0] = Block("block_partial0", static_cast<std::size_t>(level1), mc);
@@ -61,8 +62,20 @@ void BlockOps::dots(const Block& V, int k, const ConstVector& w, std::vector<dou
   if (k == 0) return;
   if (k > max_columns_) throw std::invalid_argument("BlockOps::dots: too many columns");
   const auto n = static_cast<std::int64_t>(w.extent(0));
-  if (n == 0) return;
-  reduce_block(V, w, true, n, k, lanes_, partial_[0]);
+  const auto finish = [&] {  // a multi-node run: every process joins the sums, in rank order
+    if (pieces_) {
+      if (pieces_->sums) pieces_->sums(h);
+      else
+        for (auto& x : h) x = pieces_->sum(x);
+    }
+  };
+  if (n == 0) {
+    finish();
+    return;
+  }
+  // The owned equations' terms only (each shared equation counted once), as VectorOps::dot.
+  if (pieces_) VectorOps::multiply(pieces_->owned, w, weighted_);
+  reduce_block(V, pieces_ ? ConstVector(weighted_) : w, true, n, k, lanes_, partial_[0]);
   std::int64_t len = chunks_of(n);
   int cur = 0;
   while (len > 1) {
@@ -73,6 +86,7 @@ void BlockOps::dots(const Block& V, int k, const ConstVector& w, std::vector<dou
   auto row = Kokkos::subview(partial_[cur], 0, std::make_pair(0, k));
   auto hr = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), row);
   for (int c = 0; c < k; ++c) h[static_cast<std::size_t>(c)] = hr(c);
+  finish();
 }
 
 void BlockOps::combine(const Block& V, int k, const std::vector<double>& y, double a, const Vector& w) const {

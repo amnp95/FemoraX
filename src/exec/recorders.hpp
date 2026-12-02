@@ -36,6 +36,7 @@
 #include "exec/internal_force.hpp"
 #include "io/model.hpp"
 #include "io/vtkhdf_writer.hpp"
+#include "parallel/comm.hpp"
 
 namespace femorax::exec {
 
@@ -87,6 +88,9 @@ class Recorders {
   // Several processes (docs/design.md, "Multi-node: the plan"): every process keeps the recorders' schedule (due()), one
   // writes the files.
   void set_writes(bool writes) { writes_ = writes; }
+  // A multi-node run's pieces: each process gives its own elements' output (the others' rows zero) and the element
+  // output is summed over the processes. Before attach().
+  void set_pieces(const parallel::Comm* comm) { comm_ = comm; }
 
  private:
   enum class Kind { Node, Vtkhdf };
@@ -105,6 +109,9 @@ class Recorders {
     std::vector<int> cell_responses;        // VTKHDF element output (cell_response_index)
     std::int64_t cells = 0;                 // elements of the mesh
     int selection = -1;                     // InternalForce::select_elements
+    // A multi-node run: the positions in the element output (from its first cell value) this piece's elements fill, and
+    // on the first process every piece's, in rank order.
+    std::vector<std::int64_t> piece_cells, first_cells;
   };
   struct Job {
     enum class Type { Open, Mesh, Frame } type = Type::Frame;
@@ -132,6 +139,8 @@ class Recorders {
 
   std::vector<Recorder> recorders_;
   bool writes_ = true;
+  const parallel::Comm* comm_ = nullptr;
+  std::vector<double> piece_values_, first_values_;  // the element output on its way to the first process
   InternalForce* force_ = nullptr;
   Vec stage_;
   Kokkos::View<double*, Kokkos::SharedHostPinnedSpace> pinned_[2];

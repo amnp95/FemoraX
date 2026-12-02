@@ -32,7 +32,14 @@ class Comm {
   std::int64_t sum(std::int64_t x) const;
   void sum(std::vector<double>& x) const;     // element by element, in rank order
   std::vector<double> gather_all(double x) const;  // every process's value, by rank
+  // Every process's values concatenated in rank order, on the first process (empty on the others): the recorders' data,
+  // each value from the one process that holds it, without a whole-model vector on every process.
+  void gather_to_first(const std::vector<double>& mine, std::vector<double>& all) const;
+  void gather_to_first(const std::vector<std::int64_t>& mine, std::vector<std::int64_t>& all) const;
   void barrier() const;
+  // Ends every process with this exit code (MPI_Abort): an error seen by one process would otherwise leave the others
+  // waiting in their next collective call. Without MPI: std::exit.
+  [[noreturn]] void abort(int code) const;
 
   // Point-to-point exchange of contiguous buffers (host memory, or device memory when device_aware()): post every
   // receive and send of one exchange, then wait for all. Messages between two processes are matched by order.

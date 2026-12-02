@@ -51,15 +51,20 @@ PieceExchange::PieceExchange(const parallel::Comm& comm, const compile::Subdomai
   host_send_ = Kokkos::create_mirror_view(send_buf_);
   host_recv_ = Kokkos::create_mirror_view(recv_buf_);
   // The recorders' gather.
+  // Each value comes from one piece: an equation from its owner, a slot from the piece that holds its row (the cutter
+  // keeps a row and its constrained node in one piece). The positions go to the first process once.
   global_equations_ = sd.global.num_equations;
   global_size_ = sd.global.num_slots;
+  std::vector<std::int64_t> positions;
   for (std::int32_t q = 0; q < local_equations; ++q)
     if (sd.owned_equation[static_cast<std::size_t>(q)]) {
       owned_local_.push_back(q);
-      owned_global_.push_back(sd.global_equation[static_cast<std::size_t>(q)]);
+      positions.push_back(sd.global_equation[static_cast<std::size_t>(q)]);
     }
   slot_global_ = sd.global_slot;
-  host_global_.assign(static_cast<std::size_t>(global_size_), 0.0);
+  for (const auto k : slot_global_) positions.push_back(global_equations_ + k);
+  comm_.gather_to_first(positions, first_positions_);
+  if (comm_.rank() == 0) host_global_.assign(static_cast<std::size_t>(global_size_), 0.0);
 }
 
 void PieceExchange::exchange_buffers() {
@@ -121,14 +126,15 @@ void PieceExchange::sum(std::vector<double>& x) const {
 
 void PieceExchange::gather_global(const Vec& local, const Vec& global) {
   auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), local);
-  std::fill(host_global_.begin(), host_global_.end(), 0.0);
-  for (std::size_t i = 0; i < owned_local_.size(); ++i)
-    host_global_[static_cast<std::size_t>(owned_global_[i])] = h(static_cast<std::size_t>(owned_local_[i]));
-  if (static_cast<std::int64_t>(h.extent(0)) > local_equations_)
-    for (std::size_t k = 0; k < slot_global_.size(); ++k)
-      host_global_[static_cast<std::size_t>(global_equations_ + slot_global_[k])] =
-          h(static_cast<std::size_t>(local_equations_) + k);
-  comm_.sum(host_global_);  // one piece gives each value, the others 0
+  mine_.clear();
+  for (const auto q : owned_local_) mine_.push_back(h(static_cast<std::size_t>(q)));
+  const bool slots = static_cast<std::int64_t>(h.extent(0)) > local_equations_;
+  for (std::size_t k = 0; k < slot_global_.size(); ++k)
+    mine_.push_back(slots ? h(static_cast<std::size_t>(local_equations_) + k) : 0.0);
+  comm_.gather_to_first(mine_, first_values_);
+  if (comm_.rank() != 0) return;
+  for (std::size_t i = 0; i < first_values_.size(); ++i)
+    host_global_[static_cast<std::size_t>(first_positions_[i])] = first_values_[i];
   auto g = Kokkos::create_mirror_view(global);
   for (std::size_t i = 0; i < host_global_.size(); ++i) g(i) = host_global_[i];
   Kokkos::deep_copy(global, g);

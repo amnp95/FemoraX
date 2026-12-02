@@ -27,8 +27,9 @@ class PieceExchange {
   // least the local equations (force, mass), or a host one.
   void sum(const Vec& x);
   void sum(std::vector<double>& x) const;
-  // The whole model's vector (its equations, then its slots) from every piece's owned equations and slots, on every
-  // process: `local` spans the local equations and, when it is longer, the local slots.
+  // The whole model's vector (its equations, then its slots) from every piece's owned equations and slots, on the first
+  // process (the recorders' writer; the others' `global` is left as it is): `local` spans the local equations and, when
+  // it is longer, the local slots.
   void gather_global(const Vec& local, const Vec& global);
   std::int64_t global_size() const { return global_size_; }
   std::int64_t shared_equations() const { return static_cast<std::int64_t>(host_comb_eq_.size()); }
@@ -47,9 +48,10 @@ class PieceExchange {
   Vec::host_mirror_type host_send_, host_recv_;
   // Recorders: owned equations and local slots with their global positions.
   std::int32_t local_equations_ = 0;
-  std::vector<std::int32_t> owned_local_, owned_global_, slot_global_;
+  std::vector<std::int32_t> owned_local_, slot_global_;
   std::int64_t global_equations_ = 0, global_size_ = 0;
-  std::vector<double> host_global_;
+  std::vector<std::int64_t> first_positions_;  // the first process: every piece's owned positions, in rank order
+  std::vector<double> mine_, first_values_, host_global_;
   void exchange_buffers();
 };
 

@@ -19,8 +19,9 @@ using Block = Kokkos::View<double**, Kokkos::LayoutLeft, Space>;  // (n, columns
 
 class BlockOps {
  public:
-  // Vectors of up to n entries, up to max_columns columns; lanes = exec::simd_width().
-  BlockOps(std::int64_t n, int max_columns, int lanes);
+  // Vectors of up to n entries, up to max_columns columns; lanes = exec::simd_width(). With pieces (a multi-node run)
+  // the dot products take the owned equations' terms, then the processes' sum.
+  BlockOps(std::int64_t n, int max_columns, int lanes, const Pieces* pieces = nullptr);
 
   void dots(const Block& V, int k, const ConstVector& w, std::vector<double>& h) const;
   void combine(const Block& V, int k, const std::vector<double>& y, double a, const Vector& w) const;
@@ -33,6 +34,8 @@ class BlockOps {
   Block partial_[2];
   Kokkos::View<double*, Space> coef_;
   Kokkos::View<double*, Kokkos::HostSpace> coef_host_;
+  const Pieces* pieces_ = nullptr;
+  Vector weighted_;
 };
 
 }  // namespace femorax::solvers

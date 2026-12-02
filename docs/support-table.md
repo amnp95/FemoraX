@@ -90,3 +90,15 @@ Status: **supported**, **in progress** (milestone named), or **planned**.
 | VTKHDF member forces (`force3D`, `localForce3D`) | supported (schema 1.10, 2026-11-23; CPUs, the H200 owed) | dispBeamColumn, forceBeamColumn, trussSection: 12 values per element as OpenSees' recorder; within 3e-15 to 2e-12 of OpenSees on Femora's braced frame (4e-9 with yielding force beams at the default element tolerance); zeros for solid elements (docs/deviations.md) |
 | Element loads on beams (`eleLoad -beamUniform`, `-beamPoint` in a Plain pattern) | supported (schema 1.11, 2026-11-23; CPUs, the H200 owed) | dispBeamColumn and forceBeamColumn, static, implicit and explicit stages, loadConst; within 4.3e-15 of OpenSees on the braced frame; at most four patterns with element loads, one pattern and one point load per element; not with local time stepping |
 | MPCO | planned | |
+
+## Runs on several processes (multi-node; docs/design.md, "Multi-node: the plan")
+
+| What | Status | Notes |
+|---|---|---|
+| One process per GPU or per CPU node (`mpiexec` / `ibrun femorax run model.h5`) | supported in the MPI build (`FEMORAX_ENABLE_MPI`, 2026-12-01) | the model is read by every process and cut into one piece per process (weighted coordinate bisection; members, constraint rows and their mass blocks kept whole); the same answer as one process to rounding (Krylov and relaxation stages: to their tolerances); deterministic for a given number of processes; each GPU from its process's local rank |
+| Explicit stages (ExplicitDifference, CentralDifference), H5DRM, Rayleigh and Uniform damping | supported | `parallel.pieces_mpi_{2,3,4}` |
+| Static stages by dynamic relaxation; Newton, ModifiedNewton, Linear with LoadControl and Newmark (CG, GMRES) | supported | the operator, its diagonal and every reduction over the whole model |
+| Staged construction (`activate`, `deactivate`), constraints (equalDOF, rigid links and diaphragms, embedded nodes, OpenSees' exact pile tie), beams and braces | supported | |
+| Recorders (node, VTKHDF with element output) | supported | gathered to the first process, which writes the files |
+| Local time stepping, `pile_connect_after`, FemoraX's pile spring | refused on several processes | |
+| Two or more nodes | not yet run | `scripts/vista_two_node_check.sbatch` (two gh nodes); one node with 2-4 processes is tested |

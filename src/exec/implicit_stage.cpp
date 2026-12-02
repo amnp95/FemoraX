@@ -145,6 +145,7 @@ struct ImplicitStage::Impl {
   // relaxation stage starts unloaded, so it is the largest applied force (the elements' weights and the loads).
   Vec relax_m, relax_v, relax_d;
   ImplicitStage::PieceHooks hooks;  // a multi-node run's piece; empty otherwise
+  std::int64_t n_model = 0;         // the whole model's equations (a piece's own count, n, differs from piece to piece)
   double relax_reference = 0.0;
   double relax_reference_sum = 0.0;  // sum |unbalanced| at a load step's start, the largest so far (measurement)
 
@@ -152,7 +153,7 @@ struct ImplicitStage::Impl {
       : force(f), c(cc), u(u_.data(), static_cast<std::size_t>(f.num_equations())),  // the equations only:
         // the force object's u also spans the embedded nodes' slots
         v_committed(std::move(v_)), a(std::move(a_)), fs(s),
-        os(f.resolve(OperatorSettings{})), lanes(simd_width()), n(f.num_equations()) {
+        os(f.resolve(OperatorSettings{})), lanes(simd_width()), n(f.num_equations()), n_model(f.num_equations()) {
     const auto un = static_cast<std::size_t>(n);
     ut = Vec("implicit_ut", un);
     vt = Vec("implicit_vt", un);
@@ -185,6 +186,13 @@ ImplicitStage::~ImplicitStage() = default;
 void ImplicitStage::set_pieces(PieceHooks hooks) {
   impl_->hooks = std::move(hooks);
   for (auto& m : impl_->mr) impl_->hooks.sum(m);  // M r: the element masses of every piece
+  // The convergence tests' norms over the whole model: the owned equations, then the processes' sum.
+  impl_->ops = std::make_unique<VectorOps>(impl_->n, impl_->lanes, impl_->hooks.pieces);
+  // Every setting that depends on the model's size takes the whole model's (the Krylov iteration limit).
+  auto owned = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), impl_->hooks.pieces->owned);
+  double count = 0.0;
+  for (std::size_t q = 0; q < owned.extent(0); ++q) count += owned(q);
+  impl_->n_model = std::llround(impl_->hooks.pieces->sum(count));
 }
 
 ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time, GroundMotions& motions,
@@ -213,10 +221,10 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
   // getStress); for a material with history that pair is inconsistent, so FemoraX refuses
   // it rather than reproduce it.
   const bool relax = is_static && an.solution == io::StaticSolution::Relaxation;
+  // A multi-node run (docs/design.md, "Multi-node: the plan", step 6): every holder of a shared equation gets the same
+  // force, operator product and diagonal (summed over the holders in piece order) and every reduction is over the whole
+  // model, so the holders take the same Newton and Krylov steps on it, bit for bit.
   const bool pieces = static_cast<bool>(s.hooks.sum);
-  if (pieces && !relax)
-    throw io::UnsupportedComponent("unsupported component: stage \"" + an.name + "\" in a run on several processes: "
-                                   "static stages solved by dynamic relaxation only, so far (run it on one process)");
   // The recorders: in a multi-node run the whole model's vectors (the hook gathers them).
   const auto record = [&](double t, const Vec& U, const Vec& V, const Vec& A) {
     if (pieces) s.hooks.record(t, U, V, A);
@@ -233,7 +241,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
   solvers::SolveOptions so;
   so.relative_tolerance = an.solver_tolerance.value_or(1e-12);
   so.max_iterations = an.solver_max_iterations.value_or(
-      static_cast<int>(std::max<std::int64_t>(200, std::min<std::int64_t>(s.n, 10000))));
+      static_cast<int>(std::max<std::int64_t>(200, std::min<std::int64_t>(s.n_model, 10000))));
   // Integrator constants (Newmark::newStep, displ == 1) per step size: substeps change them.
   auto coefficients = [&](double h) -> OperatorCoefficients {
     // ModifiedNewton -initial: the initial stiffness K_0 in the stiffness term (the damping
@@ -242,6 +250,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     return {1.0, gamma / (beta * h), 1.0 / (beta * h * h), initial};
   };
   MatrixFreeOperator op(force, u, coefficients(an.dt), s.os);
+  if (pieces) op.set_pieces(s.hooks.sum, s.hooks.pieces);
   // Preconditioner: Jacobi (the automatic choice today). Developer override for studies:
   // FEMORAX_PRECONDITIONER=chebyshev[:degree] (not a user setting; the model file's
   // preconditioner attribute is "auto" or "jacobi").
@@ -299,7 +308,10 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     if (pieces) failed_element = static_cast<std::int32_t>(s.hooks.max(static_cast<double>(failed_element)));
     motions.apply_drm(time, force.f);  // H5DRM forces (external loads) at the load time
     if (pieces) s.hooks.sum(force.f);  // a multi-node run: every holder's force on the shared equations
-    if (!is_static) force.apply_operator({0.0, 0.0, 1.0}, s.os, u, a, s.tmp);
+    if (!is_static) {
+      force.apply_operator({0.0, 0.0, 1.0}, s.os, u, a, s.tmp);
+      if (pieces) s.hooks.sum(s.tmp);  // M a: the masses of every holder
+    }
     form_residual(s.b, force.f, s.tmp, !is_static, motions.accel(), motions.dof(), motions.num_active(), s.mr[0],
                   s.mr[1], s.mr[2]);
     force.zero_inactive(s.b);  // staged construction: inactive equations take no load and stay where they are

@@ -24,6 +24,7 @@
 #include <Kokkos_Core.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -141,6 +142,11 @@ class InternalForce {
   std::int64_t stored_tangent_bytes() const { return stored_bytes_; }
   // State determination for TangentSource::Stored: D at every point at u.
   void store_tangents(const Vec& u, const OperatorSettings& s);
+  // A multi-node run (docs/design.md, "Multi-node: the plan"): tangent_symmetry, constant_tangents, has_state,
+  // state_is_linear and stability_may_change answer for the whole model, every piece's batches, so every process
+  // takes the same decisions before its collective calls (the Krylov solver, the tangent source and its Jacobi setup,
+  // the stable step's re-check). `max` is the processes' maximum.
+  void combine_over_pieces(const std::function<double(double)>& max);
   // The weakest declared tangent symmetry over the batches (TangentSymmetry).
   TangentSymmetry tangent_symmetry() const;
   bool constant_tangents() const;  // every material has CONSTANT_TANGENT
@@ -168,7 +174,12 @@ class InternalForce {
   // element's values to out(offset + row * width + c): which 0 stress3D6, 1 strain3D6 (width 6,
   // averaged over the points as the element does), 2 force3D, 3 localForce3D (width 12, the
   // members' end forces; exec::cell_response_width). An element type without the response: zeros.
-  int select_elements(const std::vector<std::int32_t>& tags);
+  // missing_ok: a multi-node run's piece selects the elements it holds and skips the others' (their rows untouched).
+  int select_elements(const std::vector<std::int32_t>& tags, bool missing_ok = false);
+  // The rows (positions in `tags`) a selection holds: on a piece, its own elements'.
+  const std::vector<std::int32_t>& selected_rows(int selection) const {
+    return selections_.at(static_cast<std::size_t>(selection)).host_rows;
+  }
   void element_output(int selection, int which, const Vec& out, std::int64_t offset);
 
   // H5DRM effective forces of the DRM elements of batch `batch` (exec/drm_load.hpp,
@@ -228,6 +239,9 @@ class InternalForce {
   // operator (and 1 on its diagonal), so implicit and static stages leave it where it is once its residual is zeroed.
   void set_equation_activity(const std::vector<std::int8_t>& eq_active);
   void zero_inactive(const Vec& r) const;  // r on the equations: zero on the inactive ones
+  // y += x on the inactive equations (identity rows of the operator). Public: nvcc does not take a device lambda in a
+  // private member function.
+  void add_identity(const Kokkos::View<const double*, Space>& x, const Vec& y) const;
   bool batch_active(std::size_t i) const;
   void connect_switchable_rows(const Vec& u_eq);
   void add_slot_offset(const Vec& x) const;  // public: nvcc refuses device lambdas in private members
@@ -270,7 +284,10 @@ class InternalForce {
   std::vector<std::int32_t> host_eslot_;
   std::vector<std::int64_t> host_con_start_;
   Kokkos::View<std::int8_t*, Space> eq_inactive_;  // [num_equations] 1 inactive; empty when every equation is active
-  void add_identity(const Kokkos::View<const double*, Space>& x, const Vec& y) const;
+  struct ModelWide {  // combine_over_pieces: the other pieces' answers
+    TangentSymmetry symmetry = TangentSymmetry::SymmetricPositiveDefinite;
+    bool state = false, nonconstant = false, nonlinear_state = false, may_change = false;
+  } wide_;
   // Vector lanes per row for the expand and the contract: 1 (one thread a row, the plain loop) on CPU
   // backends and for short rows; simd_width() on GPUs when the rows are long (OpenSees' exact pile tie:
   // rows of a few hundred weights), so a warp sums a row and many rows are in flight.
@@ -289,6 +306,7 @@ class InternalForce {
   std::vector<std::vector<std::int32_t>> batch_tags_;  // element tags per batch (-1: padding)
   struct Selection {
     std::vector<Kokkos::View<std::int32_t*, Space>> elems, rows;  // per batch
+    std::vector<std::int32_t> host_rows;                          // every row selected, in batch order
   };
   std::vector<Selection> selections_;
   struct Subset {

@@ -292,9 +292,22 @@ double InternalForce::min_critical_dt(ExplicitScheme scheme, Batches which) cons
 }
 
 bool InternalForce::stability_may_change() const {
+  if (wide_.may_change) return true;
   for (const auto& b : batches_)
     if (b->stability_may_change()) return true;
   return false;
+}
+
+void InternalForce::combine_over_pieces(const std::function<double(double)>& max) {
+  wide_ = ModelWide{};
+  const auto flag = [&](bool x) { return max(x ? 1.0 : 0.0) > 0.0; };
+  ModelWide w;
+  w.symmetry = static_cast<TangentSymmetry>(static_cast<int>(max(static_cast<double>(static_cast<int>(tangent_symmetry())))));
+  w.state = flag(has_state());
+  w.nonconstant = flag(!constant_tangents());
+  w.nonlinear_state = flag(!state_is_linear());
+  w.may_change = flag(stability_may_change());
+  wide_ = w;
 }
 
 void InternalForce::prepare_stability_bounds() {
@@ -691,18 +704,19 @@ void add_nodal_mass(double c, const Vec& m, const Kokkos::View<const double*, Sp
 }  // namespace
 
 TangentSymmetry InternalForce::tangent_symmetry() const {
-  TangentSymmetry t = TangentSymmetry::SymmetricPositiveDefinite;
+  TangentSymmetry t = wide_.symmetry;
   for (const auto& b : batches_) t = weakest(t, b->tangent_symmetry());
   return t;
 }
 
 bool InternalForce::constant_tangents() const {
+  if (wide_.nonconstant) return false;
   for (const auto& b : batches_)
     if (!b->constant_tangent()) return false;
   return true;
 }
 
-int InternalForce::select_elements(const std::vector<std::int32_t>& tags) {
+int InternalForce::select_elements(const std::vector<std::int32_t>& tags, bool missing_ok) {
   std::unordered_map<std::int32_t, std::pair<std::size_t, Index>> where;
   for (std::size_t bi = 0; bi < batch_tags_.size(); ++bi)
     for (std::size_t e = 0; e < batch_tags_[bi].size(); ++e)
@@ -710,6 +724,7 @@ int InternalForce::select_elements(const std::vector<std::int32_t>& tags) {
   std::vector<std::vector<Index>> elems(batches_.size()), rows(batches_.size());
   for (std::size_t r = 0; r < tags.size(); ++r) {
     const auto it = where.find(tags[r]);
+    if (it == where.end() && missing_ok) continue;  // another piece's element
     if (it == where.end()) throw io::ModelError("element output: element " + std::to_string(tags[r]) + " is not in the model");
     elems[it->second.first].push_back(it->second.second);
     rows[it->second.first].push_back(static_cast<Index>(r));
@@ -718,6 +733,7 @@ int InternalForce::select_elements(const std::vector<std::int32_t>& tags) {
   for (std::size_t bi = 0; bi < batches_.size(); ++bi) {
     s.elems.push_back(upload("output_elements", elems[bi]));
     s.rows.push_back(upload("output_rows", rows[bi]));
+    s.host_rows.insert(s.host_rows.end(), rows[bi].begin(), rows[bi].end());
   }
   selections_.push_back(std::move(s));
   return static_cast<int>(selections_.size()) - 1;
@@ -740,12 +756,14 @@ std::int32_t InternalForce::failed_element(bool committed) const {
 }
 
 bool InternalForce::has_state() const {
+  if (wide_.state) return true;
   for (const auto& b : batches_)
     if (b->has_state()) return true;
   return false;
 }
 
 bool InternalForce::state_is_linear() const {
+  if (wide_.nonlinear_state) return false;
   for (const auto& b : batches_)
     if (b->has_state() && !b->state_is_linear()) return false;
   return true;

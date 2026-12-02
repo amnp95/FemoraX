@@ -4881,7 +4881,7 @@ into the whole model's vectors (`gather_global`: one sum over the processes, eac
 process writes the files (`Recorders::set_writes`; the others keep the schedule). H5DRM: each piece reads its own nodes'
 histories and applies its own DRM elements' forces; a piece may hold none. Refused with several processes, with a
 message: implicit and static stages, activation, element output, local time stepping, a mass block of exact constraints
-cut between pieces (the cutter keeps them whole). Test (`parallel.explicit_mpi_{2,3,4}`, the MPI build): a laminar soil
+cut between pieces (the cutter keeps them whole). Test (`parallel.explicit_mpi_{2,3,4}`, now `parallel.pieces_mpi_*`, the MPI build): a laminar soil
 column with two Rayleigh regions, base shaking, nodal masses and loads on its top (CentralDifference with alphaM only,
 docs/todo.md 24; ExplicitDifference with the full Rayleigh damping), and a column driven by an H5DRM file whose layer is
 its bottom row: on 2, 3 and 4 pieces every node's displacement within 5e-16 to 5e-14 and acceleration within 6e-14 to
@@ -4902,6 +4902,62 @@ uses sign(v), so a rounding difference in a velocity near zero takes another pse
 (tolerance 1e-9: 1.1e-9 of the peak; 1e-12: 1.4e-12 to 1.9e-12; `parallel.explicit_mpi_*` uses 1e-12, then shaking).
 Newton, ModifiedNewton, Linear and Newmark stages stay refused on several processes (GMRES's block reductions, the
 stored tangents' Krylov solves: the rest of step 6).
+Element output across pieces (2026-12-01): each piece selects the elements it holds (`select_elements(tags, true)`),
+writes their rows of a due recorder with the other rows zeroed, and the element output is summed over the processes
+(each value from one piece), so every process computes and the first writes (`Recorders::set_pieces`). The test adds a
+VTKHDF recorder of the whole mesh: on 2-4 pieces its displacements within 7.6e-16 to 1.9e-12 and its elements'
+stresses within 2.0e-15 to 5.2e-13 of the peak of one process.
+Step 6 done and step 7 (2026-12-01, gh node, CPU): implicit stages, staged construction, constraints and beams across
+pieces. Newton, ModifiedNewton and Linear with LoadControl and Newmark run on pieces: the operator and its diagonal are
+summed over the holders (`MatrixFreeOperator::set_pieces`), the inertia term M a too, GMRES's block of dot products takes
+the owned equations and one sum over the processes (`BlockOps` with `Pieces::sums`), and the convergence tests' norms
+are the whole model's. Every decision taken before a collective call must be the same on every process; four were not,
+each found as a hang on two processes: (i) the solver (CG or GMRES) from the weakest tangent declaration of the piece's
+own batches (a piece of elastic bricks chose CG, a piece of PIMY bricks GMRES); (ii) the tangent source (stored or
+constant), which decides whether Jacobi is set up again every Newton iteration; (iii) the Krylov iteration limit,
+min(n, 10000) with the piece's own n; (iv) the ground-motion mass, which only pieces with constraint rows had. Now
+`InternalForce::combine_over_pieces` gives the tangent symmetry, constant_tangents, has_state, state_is_linear and
+stability_may_change for the whole model (the stable step's periodic re-check was another such decision), the limit
+takes the whole model's equations, and every piece sums a ground-motion mass when any piece has one (its own lumped
+mass when it has no rows). An error seen by one process ends every process (`Comm::abort`, the app and the test), so a
+divergence fails at once instead of hanging. Constraint rows and beams: the cutter keeps a row's constrained node, its
+retained equations' elements and its mass block in one piece (the block's equations then belong to no other piece), so
+OpenSees' exact pile tie runs on pieces unchanged. The recorders' data go to the first process only
+(`Comm::gather_to_first`: each process's owned values, their positions sent once), for nodes and element output alike;
+before, every process held and summed a whole-model vector at every record (an `MPI_Allgather` of P x N values).
+Test (`parallel.pieces_mpi_{2,3,4}`, which also runs a single case by name): worst over 2, 3 and 4 pieces, of the peak of
+the whole model on one process (displacement / acceleration):
+
+| case | displacement | acceleration |
+|---|---|---|
+| CentralDifference (alphaM), ExplicitDifference (Rayleigh), VTKHDF stresses | 4.7e-14, 7.6e-16, 7.0e-14 | 6.5e-13, 7.1e-14 |
+| gravity by relaxation (tolerance 1e-12), then ExplicitDifference | 1.9e-12 | 6.2e-12 |
+| staged construction (the upper layer activated after gravity) | 2.5e-12 | 5.3e-12 |
+| H5DRM | 8.6e-16 | 1.1e-13 |
+| gravity by Newton (CG), Newmark with Newton and ModifiedNewton | 2.9e-15 | 1.2e-13 |
+| the same with a PIMY layer (GMRES in the static stage) | 3.3e-15 | 1.3e-13 |
+| a pile tied to soil by OpenSees' exact interface (rows, a mass block), CentralDifference | 2.7e-14 | 1.4e-12 |
+| the same pile, Newmark with Newton (210 CG iterations a solve) | 8.9e-13 | 3.3e-10 |
+
+The last row agrees to its solve's tolerance (the dot products are summed in another order), the relaxation rows to
+relaxation's ("Step 6, first part"), the others to rounding.
+The H200 (2026-12-01, gh node; the CUDA + MPI build `vista-cuda-hopper90-mpi` with the cuda12 OpenMPI, 2, 3 and 4
+processes sharing the GPU, device-aware exchange and, with `FEMORAX_MPI_DEVICE_AWARE=0`, through the host): every case
+within the CPU's bounds except the explicit pile on 3 and 4 pieces, 1.5e-6 of the peak acceleration (6.8e-10 of the
+displacement), the same with either exchange and every force-kernel variant, deterministic. Not a fault of the pieces:
+OpenSees' exact tie amplifies rounding (the tie's condition 4.7e4, weights near 1e2 that cancel), and on one process
+the same run moves by 2e-6 between the H200's kernel layouts for the rows and the mass block (a warp a row or a thread
+a row: 5e-11 after the first step) and by 2.2e-6 between the CPU and the H200. The pieces sum some terms in another
+order, so this case agrees to that sensitivity (the test's tolerance for it: 1e-5); on CPUs it happens to agree to
+1.4e-12. The nvcc build needed one change in the test (a braced list of pairs in a range-for, design.md's nvcc rule).
+A real model on four processes (the same day, the H200 shared by all four): the Hercules site 0 mat case (plastic
+basin, five storeys; 47,224 elements, 135,294 equations: PIMY bricks, fiber force beams, braces, Uniform damping,
+H5DRM), its two static gravity stages by ModifiedNewton with GMRES, then one second of ExplicitDifference. Against one
+process: the displacements within 2.5e-5 of the peak, the stresses 3.0e-5, the member forces 1.5e-5, which is the
+plastic stage's own test (EnergyIncr 1e-4: GMRES takes 3,333 / 4,404 iterations a step on pieces against 2,999 /
+4,410, its dot products summed in another order); the first second of the DRM record is still quiet. Four processes on
+one GPU are slow (the explicit step 3.3 ms against 0.91 ms, the gravity stages 18 minutes against 76 s): a check of the
+pieces on a real model, not a timing; one GPU per process is the configuration (`scripts/vista_two_node_check.sbatch`).
 
 ## Precision and hardware
 

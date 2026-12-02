@@ -18,14 +18,15 @@ void Gmres::setup(const LinearOperator& a, const Preconditioner* p) {
   a_ = &a;
   p_ = p;
   const auto n = a.info().rows;
-  if (static_cast<std::int64_t>(w_.extent(0)) != n) {
+  if (static_cast<std::int64_t>(w_.extent(0)) != n || !ops_ || ops_pieces_ != a.pieces()) {
+    ops_pieces_ = a.pieces();
     const auto un = static_cast<std::size_t>(n);
     V_ = Block("gmres_V", un, static_cast<std::size_t>(m_ + 1));
     Z_ = Block("gmres_Z", un, static_cast<std::size_t>(m_));
     w_ = Vector("gmres_w", un);
     r_ = Vector("gmres_r", un);
-    ops_ = std::make_unique<VectorOps>(n, lanes_);
-    block_ = std::make_unique<BlockOps>(n, m_ + 1, lanes_);
+    ops_ = std::make_unique<VectorOps>(n, lanes_, a.pieces());
+    block_ = std::make_unique<BlockOps>(n, m_ + 1, lanes_, a.pieces());
   }
 }
 

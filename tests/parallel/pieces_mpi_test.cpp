@@ -1,0 +1,471 @@
+// Models cut into pieces (docs/design.md, "Multi-node: the plan"), run by ctest with several MPI processes
+// (parallel.pieces_mpi_*): a model cut into one piece per process gives the node and element responses of the same model
+// run whole on one process, to rounding (to the solvers' tolerances for relaxation and the Krylov solves): explicit
+// stages, gravity by relaxation and by Newton, Newmark (CG; GMRES in a static stage), staged construction, H5DRM, a pile
+// tied to soil by exact constraint rows with a mass block. Exits 1 on a failure, naming it. Argument: a directory for the
+// recorder files.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <hdf5.h>
+
+#include "common/drm_writer.hpp"
+#include "common/synthetic_models.hpp"
+#include "compile/batches.hpp"
+#include "exec/explicit_analysis.hpp"
+#include "exec/internal_force.hpp"
+#include "exec/runtime.hpp"
+#include "parallel/comm.hpp"
+
+namespace {
+
+namespace io = femorax::io;
+
+// A layered soil column (laminar boundary, two Rayleigh regions) under a base pulse in x, with nodal masses and a
+// constant load in y on its top nodes, two stages of one scheme. CentralDifference takes mass-proportional damping only
+// (docs/todo.md item 24). `implicit` (with relax_first): gravity by Newton with the Krylov solve, then Newmark with
+// Newton and ModifiedNewton; `pimy`: the upper layer PressureIndependMultiYield in its elastic stage, whose
+// semi-definite tangent makes the static solve GMRES.
+io::Model column(const std::string& dir, double dt, int steps, io::Integrator integ, bool relax_first = false,
+                 bool staged = false, bool implicit = false, bool pimy = false) {
+  femorax::testing::ColumnSpec s;
+  s.nx = 4, s.ny = 3, s.nz = 16;
+  io::Model m = femorax::testing::soil_column(s);
+  if (pimy) {
+    io::PressureIndependMultiYieldData d;
+    d.rho = 2.0183;
+    d.refShearModul = 42000.0, d.refBulkModul = 91000.0, d.cohesi = 30.0, d.peakShearStra = 0.1;
+    m.materials[1].data = d;
+  }
+  if (integ == io::Integrator::CentralDifference)
+    for (auto& r : m.rayleigh) r.betaK = r.betaKinit = r.betaKcomm = 0.0;
+  const int NX = s.nx + 1, NY = s.ny + 1;
+  io::PathSeries ps;
+  ps.tag = 1;
+  ps.dt = dt;
+  for (int k = 0; k <= 2 * steps + 4; ++k) {
+    const double t = k * dt, T = 80 * dt;
+    ps.values.push_back(t < T ? 3.0 * std::sin(M_PI * t / T) : 0.0);
+  }
+  m.time_series.push_back(ps);
+  m.patterns.push_back({2, 1, 1, 0.0, 1.0, {}});
+  io::SimpleSeries ss;
+  ss.tag = 5;
+  m.simple_series.push_back(ss);
+  io::PlainPattern pl;
+  pl.tag = 3;
+  pl.series = 5;
+  for (int j = 0; j < NY; ++j)
+    for (int i = 0; i < NX; ++i) {
+      const int tag = 1 + i + NX * (j + NY * s.nz);
+      pl.node.push_back(tag), pl.dof.push_back(2), pl.value.push_back(0.5 + 0.1 * i);
+      m.mass.node.push_back(tag), m.mass.dof.push_back(1), m.mass.value.push_back(0.3 + 0.05 * j);
+    }
+  m.plain_patterns.push_back(pl);
+  // A named array, not a braced list in the range-for: nvcc cannot deduce the latter's type.
+  const std::array<std::pair<const char*, io::NodeResponse>, 2> node_responses{
+      {{"d", io::NodeResponse::Disp}, {"a", io::NodeResponse::Accel}}};
+  for (const auto& [name, response] : node_responses) {
+    io::NodeRecorder nr;
+    nr.file = dir + "/" + name + ".txt";
+    nr.response = response;
+    nr.time = true;
+    nr.precision = 17;
+    nr.nodes = m.nodes.tags;
+    nr.dofs = {1, 2, 3};
+    m.recorders.push_back({name, nr, {}});
+    m.process.push_back({std::string("r") + name, "", io::RecorderStep{name}});
+  }
+  {  // the whole mesh's displacements and the elements' stresses (VTKHDF, element output across pieces)
+    io::VtkhdfRecorder vr;
+    vr.file = dir + "/v.vtkhdf";
+    vr.responses = {"disp", "stress3D6"};
+    m.recorders.push_back({"v", vr, {}});
+    m.process.push_back({"rv", "", io::RecorderStep{"v"}});
+  }
+  m.process.push_back({"p3", "", io::PatternStep{3}});
+  if (relax_first) {  // the weight and the loads by dynamic relaxation first (a static stage)
+    io::AnalysisStep st;
+    st.name = "gravity";
+    st.type = io::AnalysisType::Static;
+    st.num_steps = 3;
+    st.integrator = io::Integrator::LoadControl;
+    st.load_increment = 1.0 / 3.0;
+    st.algorithm = io::Algorithm::Newton;
+    st.test_type = io::TestType::NormDispIncr;
+    st.test_tol = 1e-12;
+    st.test_max_iter = 10;
+    st.solution = implicit ? io::StaticSolution::Krylov : io::StaticSolution::Relaxation;
+    st.relaxation_tolerance = 1e-12;
+    st.solver_tolerance = 1e-13;
+    m.process.push_back({st.name, "", st});
+    if (staged) {  // the upper layer built after the lower one's gravity, then gravity again
+      io::ActivationStep act;
+      act.elements = m.elements[1].tags;
+      m.process.push_back({"build", "", act});
+      st.name = "gravity2";
+      m.process.push_back({st.name, "", st});
+    }
+    io::LoadConstStep lc;
+    lc.time = 0.0;
+    m.process.push_back({"hold", "", lc});
+  }
+  m.process.push_back({"p2", "", io::PatternStep{2}});
+  for (const char* name : {"first", "second"}) {
+    io::AnalysisStep a;
+    a.name = name;
+    a.dt = dt;
+    a.num_steps = steps;
+    a.integrator = integ;
+    if (implicit) {
+      a.integrator = io::Integrator::Newmark;
+      a.gamma = 0.5, a.beta = 0.25;
+      a.algorithm = std::string(name) == "first" ? io::Algorithm::Newton : io::Algorithm::ModifiedNewton;
+      a.test_type = io::TestType::NormDispIncr;
+      a.test_tol = 1e-12;
+      a.test_max_iter = 20;
+      a.solver_tolerance = 1e-13;
+    }
+    m.process.push_back({a.name, "", a});
+  }
+  return m;
+}
+
+// A pile of six displacement beams with a mass of their own, tied to a block of elastic soil (sides and base fixed) by
+// OpenSees' interface in exact form (constraint rows, one exact mass block), alphaM damping, a sudden force and moment at
+// its head; CentralDifference, or Newmark with Newton (`implicit`). The cutter keeps the pile, the bricks around it and
+// its mass block in one piece.
+io::Model pile_block(const std::string& dir, double dt, int steps, bool implicit) {
+  constexpr int nx = 6, ny = 6, nz = 8;
+  io::Model m;
+  auto sid = [&](int i, int j, int k) { return 1 + (i * (ny + 1) + j) * (nz + 1) + k; };
+  for (int i = 0; i <= nx; ++i)
+    for (int j = 0; j <= ny; ++j)
+      for (int k = 0; k <= nz; ++k) {
+        m.nodes.tags.push_back(sid(i, j, k));
+        m.nodes.ndf.push_back(3);
+        m.nodes.coords.insert(m.nodes.coords.end(), {1.0 * i, 1.0 * j, 1.0 * k});
+        if (i == 0 || i == nx || j == 0 || j == ny || k == 0)
+          for (int d = 1; d <= 3; ++d) m.fix.node.push_back(sid(i, j, k)), m.fix.dof.push_back(d);
+      }
+  constexpr double R = 0.3, Ep = 30.0e6;
+  const double A = M_PI * R * R, I = M_PI * R * R * R * R / 4.0;
+  m.materials.push_back({1, io::ElasticIsotropicData{30.0e3, 0.3, 2.0}, {}});
+  m.materials.push_back({2, io::ElasticSection3dData{Ep, A, I, I, Ep / 2.4, 2.0 * I}, {}});
+  io::ElementGroup soil;
+  soil.id = "soil";
+  soil.type = io::ElementType::StdBrick;
+  soil.material = 1;
+  soil.lumped = true;
+  int tag = 1;
+  for (int i = 0; i < nx; ++i)
+    for (int j = 0; j < ny; ++j)
+      for (int k = 0; k < nz; ++k) {
+        soil.tags.push_back(tag++);
+        soil.connectivity.insert(soil.connectivity.end(),
+                                 {sid(i, j, k), sid(i + 1, j, k), sid(i + 1, j + 1, k), sid(i, j + 1, k), sid(i, j, k + 1),
+                                  sid(i + 1, j, k + 1), sid(i + 1, j + 1, k + 1), sid(i, j + 1, k + 1)});
+      }
+  m.elements.push_back(soil);
+  constexpr int segments = 6;
+  for (int a = 0; a <= segments; ++a) {
+    m.nodes.tags.push_back(1000 + a);
+    m.nodes.ndf.push_back(6);
+    m.nodes.coords.insert(m.nodes.coords.end(), {3.45, 3.55, 8.0 - 3.0 * a / segments});
+  }
+  io::ElementGroup beam;
+  beam.id = "pile";
+  beam.type = io::ElementType::DispBeamColumn;
+  beam.material = 2;
+  beam.beam.vecxz = {1.0, 0.0, 0.0};
+  beam.beam.points = 3;
+  beam.beam.density = 2.5;
+  io::PileInterface face;
+  face.radius = R;
+  for (int sg = 0; sg < segments; ++sg) {
+    beam.tags.push_back(5000 + sg);
+    beam.connectivity.insert(beam.connectivity.end(), {1000 + sg, 1001 + sg});
+    face.elements.push_back(5000 + sg);
+  }
+  m.elements.push_back(beam);
+  m.pile_interfaces.push_back(face);
+  io::RayleighRegion r;
+  r.id = "all";
+  r.alphaM = 20.0;
+  r.elements = soil.tags;
+  r.elements.insert(r.elements.end(), beam.tags.begin(), beam.tags.end());
+  m.rayleigh.push_back(r);
+  io::SimpleSeries ss;
+  ss.tag = 5;
+  m.simple_series.push_back(ss);
+  io::PlainPattern pl;
+  pl.tag = 3;
+  pl.series = 5;
+  pl.node = {1000, 1000, 1000}, pl.dof = {1, 2, 6}, pl.value = {100.0, 40.0, 10.0};
+  m.plain_patterns.push_back(pl);
+  // A named array, not a braced list in the range-for: nvcc cannot deduce the latter's type.
+  const std::array<std::pair<const char*, io::NodeResponse>, 2> node_responses{
+      {{"d", io::NodeResponse::Disp}, {"a", io::NodeResponse::Accel}}};
+  for (const auto& [name, response] : node_responses) {
+    io::NodeRecorder nr;
+    nr.file = dir + "/" + name + ".txt";
+    nr.response = response;
+    nr.time = true;
+    nr.precision = 17;
+    nr.nodes = m.nodes.tags;
+    nr.dofs = {1, 2, 3};
+    m.recorders.push_back({name, nr, {}});
+    m.process.push_back({std::string("r") + name, "", io::RecorderStep{name}});
+  }
+  m.process.push_back({"p3", "", io::PatternStep{3}});
+  io::AnalysisStep a;
+  a.name = "push";
+  a.dt = dt;
+  a.num_steps = steps;
+  a.integrator = io::Integrator::CentralDifference;
+  if (implicit) {
+    a.integrator = io::Integrator::Newmark;
+    a.gamma = 0.5, a.beta = 0.25;
+    a.algorithm = io::Algorithm::Newton;
+    a.test_type = io::TestType::NormDispIncr;
+    a.test_tol = 1e-12;
+    a.test_max_iter = 20;
+    a.solver_tolerance = 1e-13;
+  }
+  m.process.push_back({a.name, "", a});
+  return m;
+}
+
+// A dataset of an HDF5 file as doubles (empty when the file or the dataset is missing).
+std::vector<double> dataset(const std::string& file, const char* name) {
+  std::vector<double> out;
+  if (!std::filesystem::exists(file)) return out;
+  const hid_t f = H5Fopen(file.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+  if (f < 0) return out;
+  if (H5Lexists(f, name, H5P_DEFAULT) > 0) {
+    const hid_t d = H5Dopen2(f, name, H5P_DEFAULT);
+    const hid_t sp = H5Dget_space(d);
+    const auto n = H5Sget_simple_extent_npoints(sp);
+    out.resize(static_cast<std::size_t>(n));
+    H5Dread(d, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, out.data());
+    H5Sclose(sp);
+    H5Dclose(d);
+  }
+  H5Fclose(f);
+  return out;
+}
+
+std::vector<std::vector<double>> rows(const std::string& file) {
+  std::vector<std::vector<double>> out;
+  std::ifstream in(file);
+  for (std::string line; std::getline(in, line);) {
+    std::istringstream ss(line);
+    std::vector<double> r;
+    for (double x; ss >> x;) r.push_back(x);
+    if (!r.empty()) out.push_back(r);
+  }
+  return out;
+}
+
+// The column driven by an H5DRM pattern whose layer is its bottom row of elements (stations: the nodes at the two lowest
+// levels; boundary: the upper one), a synthetic incident motion, ExplicitDifference with Rayleigh damping. On several
+// pieces the upper ones hold no DRM node. The file is written once (`write`).
+io::Model drm_column(const std::string& dir, const std::string& drm, double dt, int steps, bool write) {
+  femorax::testing::ColumnSpec s;
+  s.nx = 3, s.ny = 3, s.nz = 24;
+  io::Model m = femorax::testing::soil_column(s);
+  if (write) {
+    femorax::testing::DrmData d;
+    for (int k = 0; k <= 1; ++k)
+      for (int j = 0; j <= s.ny; ++j)
+        for (int i = 0; i <= s.nx; ++i) {
+          d.xyz.insert(d.xyz.end(), {i * s.dx, j * s.dy, -s.nz * s.dz + k * s.dz});
+          d.internal.push_back(k == 1 ? 1 : 0);
+        }
+    const auto S = d.internal.size();
+    d.samples = steps + 3;
+    d.dt = dt;
+    d.tend = (d.samples - 1) * dt;
+    d.disp.assign(3 * S * static_cast<std::size_t>(d.samples), 0.0);
+    d.acc = d.disp;
+    const double w = 2.0 * M_PI * 25.0, A = 1e-3, c = 200.0;
+    for (std::size_t st = 0; st < S; ++st)
+      for (std::int64_t n = 0; n < d.samples; ++n) {
+        const double t = n * dt - (d.xyz[3 * st + 2] + s.nz * s.dz) / c;
+        const double env = t > 0.0 ? 1.0 : 0.0;
+        for (int comp = 0; comp < 2; ++comp) {
+          const std::size_t r = (3 * st + static_cast<std::size_t>(comp)) * static_cast<std::size_t>(d.samples) + static_cast<std::size_t>(n);
+          const double a = comp == 0 ? A : 0.4 * A;
+          d.disp[r] = env * a * (1.0 - std::cos(w * t));
+          d.acc[r] = env * a * w * w * std::cos(w * t);
+        }
+      }
+    femorax::testing::write_drm_file(drm, d);
+  }
+  io::H5DrmPattern hp;
+  hp.tag = 4;
+  hp.file = hp.path = drm;
+  m.drm_patterns.push_back(hp);
+  // A named array, not a braced list in the range-for: nvcc cannot deduce the latter's type.
+  const std::array<std::pair<const char*, io::NodeResponse>, 2> node_responses{
+      {{"d", io::NodeResponse::Disp}, {"a", io::NodeResponse::Accel}}};
+  for (const auto& [name, response] : node_responses) {
+    io::NodeRecorder nr;
+    nr.file = dir + "/" + name + ".txt";
+    nr.response = response;
+    nr.time = true;
+    nr.precision = 17;
+    nr.nodes = m.nodes.tags;
+    nr.dofs = {1, 2, 3};
+    m.recorders.push_back({name, nr, {}});
+    m.process.push_back({std::string("r") + name, "", io::RecorderStep{name}});
+  }
+  m.process.push_back({"p4", "", io::PatternStep{4}});
+  io::AnalysisStep a;
+  a.name = "drm";
+  a.dt = dt;
+  a.num_steps = steps;
+  a.integrator = io::Integrator::ExplicitDifference;
+  m.process.push_back({a.name, "", a});
+  return m;
+}
+
+// Runs `make(dir)` cut into pieces and whole, and compares the recorders d and a (at least `records` rows).
+std::string g_only;  // the second argument: run only the cases whose name starts with it
+
+// tol: the largest difference allowed, relative to each record's peak (the Krylov cases: their solves' tolerance).
+int compare(const femorax::parallel::Comm& comm, const std::string& base, const std::string& name, std::size_t records,
+            const std::function<io::Model(const std::string&)>& make, double tol = 1e-10) {
+  if (!g_only.empty() && name.rfind(g_only, 0) != 0) return 0;
+  int failures = 0;
+  const std::string pieces = base + "/" + name + "_pieces", whole = base + "/" + name + "_whole";
+  if (comm.rank() == 0) {
+    std::filesystem::create_directories(pieces);
+    std::filesystem::create_directories(whole);
+  }
+  comm.barrier();
+  try {
+    femorax::exec::RunOptions o;
+    o.verbose = true;
+    femorax::exec::run_model(make(pieces), o);
+    o.verbose = false;
+    o.pieces_from_processes = false;
+    femorax::exec::run_model(make(whole), o);
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "rank %d: %s: %s\n", comm.rank(), name.c_str(), e.what());
+    std::fflush(stderr);
+    comm.abort(1);  // the other processes may be waiting in a collective call
+  }
+  comm.barrier();
+  if (comm.rank() == 0 && failures == 0) {
+    for (const char* rec : {"d", "a"}) {
+      const auto A = rows(pieces + "/" + rec + ".txt"), B = rows(whole + "/" + rec + ".txt");
+      if (A.size() != B.size() || A.size() < records) {
+        std::fprintf(stderr, "%s %s: %zu rows on %d pieces, %zu whole\n", name.c_str(), rec, A.size(), comm.size(), B.size());
+        ++failures;
+        continue;
+      }
+      double peak = 0.0, diff = 0.0;
+      for (std::size_t r = 0; r < A.size(); ++r) {
+        if (A[r].size() != B[r].size()) {
+          ++failures;
+          break;
+        }
+        for (std::size_t k = 1; k < A[r].size(); ++k) {
+          peak = std::max(peak, std::abs(B[r][k]));
+          diff = std::max(diff, std::abs(A[r][k] - B[r][k]));
+        }
+        if (A[r][0] != B[r][0]) ++failures;  // the same times
+      }
+      std::printf("%s %s on %d pieces: %zu records, the largest difference %.3e of the peak %.4e\n", name.c_str(), rec,
+                  comm.size(), A.size(), diff / peak, peak);
+      if (!(peak > 0.0) || diff > tol * peak) ++failures;
+    }
+    // The VTKHDF recorder's node and element output, when the model has one.
+    for (const char* ds : {"/VTKHDF/PointData/displacement", "/VTKHDF/CellData/stress3D6"}) {
+      const auto A = dataset(pieces + "/v.vtkhdf", ds), B = dataset(whole + "/v.vtkhdf", ds);
+      if (A.empty() && B.empty()) continue;
+      if (A.size() != B.size() || A.empty()) {
+        std::fprintf(stderr, "%s %s: %zu values on %d pieces, %zu whole\n", name.c_str(), ds, A.size(), comm.size(), B.size());
+        ++failures;
+        continue;
+      }
+      double peak = 0.0, diff = 0.0;
+      for (std::size_t k = 0; k < A.size(); ++k) {
+        peak = std::max(peak, std::abs(B[k]));
+        diff = std::max(diff, std::abs(A[k] - B[k]));
+      }
+      std::printf("%s %s on %d pieces: %zu values, the largest difference %.3e of the peak %.4e\n", name.c_str(), ds,
+                  comm.size(), A.size(), diff / peak, peak);
+      if (!(peak > 0.0) || diff > tol * peak) ++failures;
+    }
+  }
+  return failures;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  femorax::Runtime runtime(argc, argv);
+  const auto& comm = femorax::parallel::Comm::world();
+  const std::string base = argc > 1 ? argv[1] : "pieces_mpi_out";
+  if (argc > 2) g_only = argv[2];
+  int failures = 0;
+  // The stable step of the column (both schemes), from its compiled model on every process.
+  double dt = 0.0;
+  {
+    const io::Model m = column(base, 1e-3, 10, io::Integrator::ExplicitDifference);
+    const auto c = femorax::compile::compile_model(m, femorax::compile::CompileOptions{});
+    femorax::exec::InternalForce force(c, femorax::exec::GeometryCache::Auto);
+    dt = 0.5 * std::min(force.min_critical_dt(femorax::ExplicitScheme::CentralDifference),
+                        force.min_critical_dt(femorax::ExplicitScheme::ExplicitDifference));
+  }
+  const int steps = 300;
+  for (const auto integ : {io::Integrator::CentralDifference, io::Integrator::ExplicitDifference})
+    failures += compare(comm, base, integ == io::Integrator::CentralDifference ? "cd" : "ed", 2 * steps,
+                        [&](const std::string& dir) { return column(dir, dt, steps, integ); });
+  // Gravity by dynamic relaxation, then shaking.
+  failures += compare(comm, base, "relax", 2 * steps + 3, [&](const std::string& dir) {
+    return column(dir, dt, steps, io::Integrator::ExplicitDifference, true);
+  });
+  // Staged construction: the upper layer activated after the lower one's gravity.
+  failures += compare(comm, base, "staged", 2 * steps + 6, [&](const std::string& dir) {
+    return column(dir, dt, steps, io::Integrator::ExplicitDifference, true, true);
+  });
+  // Implicit stages (step 6): gravity by Newton with the Krylov solve (CG; GMRES with the PIMY layer), then Newmark with
+  // Newton and ModifiedNewton at four times the explicit step.
+  for (const bool pimy : {false, true})
+    failures += compare(comm, base, pimy ? "newmark_gmres" : "newmark", steps / 2 + 3, [&](const std::string& dir) {
+      return column(dir, 4.0 * dt, steps / 4, io::Integrator::Newmark, true, false, true, pimy);
+    });
+  // Constraints and beams (step 7): the pile tied to the soil, explicit and implicit.
+  // OpenSees' exact tie (the tie's condition 4.7e4, rows of weights near 1e2 that cancel) amplifies rounding: on one
+  // process the same run moves by 2e-6 of the peak acceleration (1e-8 of the displacement) between the H200's kernel
+  // layouts for the rows and the mass block, and between the CPU and the H200. Pieces sum in another order, so they
+  // agree to that sensitivity, not to the last bits (CPUs: 1.4e-12; the H200 on 3 and 4 pieces: 1.5e-6).
+  failures += compare(
+      comm, base, "pile_cd", 400, [&](const std::string& dir) { return pile_block(dir, 2e-5, 400, false); }, 1e-5);
+  // The tie squares the condition of the Krylov solve (about 210 CG iterations a Newton iteration here): the dot
+  // products' order differs on pieces, so their accelerations agree to the solve's tolerance, not to rounding.
+  failures += compare(
+      comm, base, "pile_newmark", 60, [&](const std::string& dir) { return pile_block(dir, 2e-4, 60, true); }, 1e-8);
+  // H5DRM: the file written once by the first process.
+  const std::string drm = base + "/input.h5drm";
+  if (comm.rank() == 0) {
+    std::filesystem::create_directories(base);
+    drm_column(base, drm, dt, steps, true);
+  }
+  comm.barrier();
+  failures += compare(comm, base, "drm", steps, [&](const std::string& dir) { return drm_column(dir, drm, dt, steps, false); });
+  const double total = comm.sum(static_cast<double>(failures));
+  if (comm.rank() == 0) std::printf("%s\n", total == 0.0 ? "every check passed" : "FAILED");
+  return total == 0.0 ? 0 : 1;
+}

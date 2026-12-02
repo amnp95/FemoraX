@@ -676,7 +676,7 @@ std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compil
   return bytes;
 }
 
-// What a run on several processes does not take yet (docs/design.md, "Multi-node: the plan"; step 4: explicit stages).
+// What a run on several processes does not take yet (docs/design.md, "Multi-node: the plan").
 void check_pieces(const io::Model& model, const RunOptions& opt) {
   auto refuse = [](const std::string& what) {
     throw io::UnsupportedComponent("unsupported component: " + what + " in a run on several processes (not yet; run it "
@@ -684,17 +684,8 @@ void check_pieces(const io::Model& model, const RunOptions& opt) {
   };
   if (opt.local_time_stepping) refuse("local time stepping");
   if (!opt.pile_connect_after.empty()) refuse("pile_connect_after");
-  for (const auto& s : model.process) {
-    if (const auto* a = std::get_if<io::AnalysisStep>(&s.step);
-        a && !io::is_explicit(a->integrator) &&
-        !(a->type == io::AnalysisType::Static && a->solution == io::StaticSolution::Relaxation))
-      refuse("implicit stages and static stages without dynamic relaxation (" + a->name + ")");
-    if (std::holds_alternative<io::ActivationStep>(s.step)) refuse("activation and deactivation");
-  }
-  for (const auto& r : model.recorders)
-    if (const auto* v = std::get_if<io::VtkhdfRecorder>(&r.data))
-      for (const auto& x : v->responses)
-        if (cell_response_index(x) >= 0) refuse("element output (" + x + ")");
+  for (const auto& g : model.elements)
+    if (g.type == io::ElementType::PileSpring) refuse("FemoraX's pile spring (a developer option)");
 }
 
 RunReport run_model(const io::Model& model, const RunOptions& opt) {
@@ -750,22 +741,41 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
   // Several processes: each compiles its piece of the cut (docs/design.md, "Multi-node: the plan").
   const bool pieces = opt.pieces_from_processes && comm.size() > 1;
   compile::Partition part;
+  // Staged construction on pieces: a shared equation's activity flags OR'ed over its holders.
+  std::unique_ptr<PieceExchange> activity_exchange;
+  compile::CombineActivity combine_activity;
+  if (pieces)
+    combine_activity = [&](const compile::Subdomain& sd, std::vector<std::int8_t>& flag) {
+      if (!activity_exchange)
+        activity_exchange = std::make_unique<PieceExchange>(comm, sd, static_cast<std::int32_t>(flag.size()));
+      std::vector<double> x(flag.begin(), flag.end());
+      activity_exchange->sum(x);
+      for (std::size_t i = 0; i < flag.size(); ++i) flag[i] = x[i] > 0.0 ? 1 : 0;
+    };
   if (pieces) {
     check_pieces(model, opt);
     part = compile::cut_into_pieces(model, compile::number_dofs(model, compile::file_order(model), false), comm.size());
     co.partition = &part;
     co.piece = comm.rank();
+    co.combine_activity = combine_activity;
     if (opt.verbose) std::printf("femorax: pieces: %s\n", part.report().c_str());
   }
   compile::Compiled c = compile::compile_model(model, co);  // its masses change with staged construction
   std::vector<std::int8_t> batch_active = c.batch_active;
   std::unique_ptr<PieceExchange> exchange;
+  // Every holder's masses on the shared equations. The ground-motion mass exists on a piece with constraint rows only;
+  // when any piece has one, every piece takes part, a piece without one with its own lumped mass (what it contributes).
+  const auto sum_piece_masses = [&](compile::Compiled& cc) {
+    if (comm.max(cc.ground_mass.empty() ? 0.0 : 1.0) > 0.0 && cc.ground_mass.empty())
+      cc.ground_mass.assign(cc.lumped_mass.begin(), cc.lumped_mass.begin() + cc.dofs.num_equations);
+    exchange->sum(cc.lumped_mass);
+    exchange->sum(cc.lumped_alpha_mass);
+    if (!cc.ground_mass.empty()) exchange->sum(cc.ground_mass);
+  };
   compile::Compiled rc;  // the recorders' numbering: the whole model's
   if (pieces) {
     exchange = std::make_unique<PieceExchange>(comm, c.subdomain, c.dofs.num_equations);
-    exchange->sum(c.lumped_mass);
-    exchange->sum(c.lumped_alpha_mass);
-    if (!c.ground_mass.empty()) exchange->sum(c.ground_mass);
+    sum_piece_masses(c);
     std::vector<std::int8_t> shared(static_cast<std::size_t>(c.dofs.num_equations), 0);
     for (const auto& l : c.subdomain.shared)
       for (const auto q : l) shared[static_cast<std::size_t>(q)] = 1;
@@ -789,6 +799,7 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
 
   const double t_setup = now();
   InternalForce force(c, GeometryCache::Auto);
+  if (pieces) force.combine_over_pieces([&comm](double x) { return comm.max(x); });
   const Choice choice = choose_force_settings(force, c);
   rep.force_settings = to_string(choice.settings);
   rep.force_settings_source = choice.source;
@@ -843,6 +854,7 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
   for (const auto& p : model.drm_patterns)
     drm.push_back(std::make_unique<DrmLoad>(p, c, force, opt.drm_window_samples));
   Recorders recorders(model, pieces ? rc : c, opt.vtkhdf_single_precision);
+  if (pieces) recorders.set_pieces(&comm);
   recorders.attach(force);
   if (comm.size() > 1) recorders.set_writes(comm.rank() == 0);
   // Pieces: the recorders read the whole model's vectors, gathered when one is due.
@@ -877,6 +889,7 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
     std::vector<double> owned(c.subdomain.owned_equation.begin(), c.subdomain.owned_equation.end());
     solver_pieces.owned = upload("owned_equations", owned);
     solver_pieces.sum = [&comm](double x) { return comm.sum(x); };
+    solver_pieces.sums = [&comm](std::vector<double>& x) { comm.sum(x); };
     solver_pieces.global = upload("global_equations", c.subdomain.global_equation);
     implicit_hooks.sum = [&exchange](const Vec& x) { exchange->sum(x); };
     implicit_hooks.pieces = &solver_pieces;
@@ -951,7 +964,8 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
       const auto action = static_cast<std::int32_t>(at - c.action_process_step.begin());
       const std::vector<std::int8_t> old_eq = c.equation_active;
       batch_active = compile::batch_activity_after(c, batch_active, action);
-      compile::assemble_masses(model, c, batch_active);
+      compile::assemble_masses(model, c, batch_active, combine_activity);
+      if (pieces) sum_piece_masses(c);  // every holder's mass on the shared equations
       force.set_batch_activity(batch_active);
       force.set_row_activity(c.slot_active);
       force.refresh_masses(c);

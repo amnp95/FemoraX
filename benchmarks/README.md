@@ -189,5 +189,17 @@ Current:
   is small but does not spread over many threads (100 spring elements, one thread each, and the
   slots' expand and contract): the candidate if a model with piles shows it. Not in the baseline.
 
+Outside the registry (a program of its own, because it needs several processes):
+
+- `femorax_bench_pieces <n> [explicit steps] [implicit steps]` (`bench_pieces.cpp`, the MPI build;
+  `mpiexec -n P`): an n^3 elastic column cut into one piece per process (docs/design.md, "Multi-node:
+  the plan"), an ExplicitDifference stage at half the stable step, then Newmark with Newton and CG at
+  four times that step; one JSON line with the time per step of each stage (the time loop's wall
+  time, the border exchange and the reductions included), Newton and CG iterations, compile and
+  setup time. Strong scaling: one n on 1, 2, 4, ... processes with the same cores in all; weak
+  scaling: n^3 / P fixed. The exchange's compulsory traffic is 2 x 8 bytes per shared equation and
+  neighbour each way per force evaluation, small next to the elements'. Not in the baseline (no
+  multi-process baseline yet). `scripts/vista_two_node_check.sbatch` runs it on two gh nodes.
+
 Planned: the explicit step (time per step and DOFs per second) and the recorders' per-step
 cost.

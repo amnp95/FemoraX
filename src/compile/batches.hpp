@@ -14,6 +14,7 @@
 // ghost nodes (docs/design.md, "Multi-GPU").
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -152,6 +153,9 @@ struct Compiled {
 };
 
 struct Partition;
+// A multi-node run: a per-equation flag OR'ed over the pieces holding each equation, on every process at once (staged
+// construction's activity; docs/design.md, "Multi-node: the plan"). Empty with one process.
+using CombineActivity = std::function<void(const Subdomain&, std::vector<std::int8_t>&)>;
 struct CompileOptions {
   Renumbering renumbering = Renumbering::RCM;
   int simd_width = 1;           // pad batches to a multiple of this (exec::simd_width())
@@ -160,6 +164,7 @@ struct CompileOptions {
   // Compiled::subdomain describes the piece). Null: the whole model.
   const Partition* partition = nullptr;
   int piece = 0;
+  CombineActivity combine_activity = {};
 };
 
 // Throws io::ModelError (constraint problems) or io::UnsupportedComponent (an element and
@@ -171,7 +176,8 @@ Compiled compile_model(const io::Model& model, const CompileOptions& options);
 // the ground mass, and the activity of the equations and rows. Inactive batches give no mass; nodal masses on inactive
 // equations and inactive rows are left out. compile_model calls it with its starting set; with every batch active
 // it adds in the order it always did (the same bits).
-void assemble_masses(const io::Model& model, Compiled& c, const std::vector<std::int8_t>& batch_active);
+void assemble_masses(const io::Model& model, Compiled& c, const std::vector<std::int8_t>& batch_active,
+                     const CombineActivity& combine = {});
 
 // The batch activity after action number `action` (an ordinal into Compiled::action_process_step).
 std::vector<std::int8_t> batch_activity_after(const Compiled& c, std::vector<std::int8_t> active, std::int32_t action);

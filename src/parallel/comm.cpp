@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -77,6 +78,41 @@ std::vector<double> Comm::gather_all(double x) const {
   return all;
 }
 
+namespace {
+#ifdef FEMORAX_HAVE_MPI
+template <class T>
+void gather_first(const std::vector<T>& mine, std::vector<T>& all, MPI_Datatype type, int rank, int size) {
+  const int count = static_cast<int>(mine.size());
+  std::vector<int> counts(static_cast<std::size_t>(size), 0), displs(static_cast<std::size_t>(size), 0);
+  MPI_Gather(&count, 1, MPI_INT, counts.data(), 1, MPI_INT, 0, MPI_COMM_WORLD);
+  std::int64_t total = 0;
+  if (rank == 0) {
+    for (int r = 0; r < size; ++r) {
+      if (total > std::numeric_limits<int>::max()) throw std::overflow_error("Comm::gather_to_first: more than 2^31 values");
+      displs[static_cast<std::size_t>(r)] = static_cast<int>(total);
+      total += counts[static_cast<std::size_t>(r)];
+    }
+  }
+  all.assign(static_cast<std::size_t>(rank == 0 ? total : 0), T{});
+  MPI_Gatherv(mine.data(), count, type, all.data(), counts.data(), displs.data(), type, 0, MPI_COMM_WORLD);
+}
+#endif
+}  // namespace
+
+void Comm::gather_to_first(const std::vector<double>& mine, std::vector<double>& all) const {
+#ifdef FEMORAX_HAVE_MPI
+  if (size_ > 1) return gather_first(mine, all, MPI_DOUBLE, rank_, size_);
+#endif
+  all = mine;
+}
+
+void Comm::gather_to_first(const std::vector<std::int64_t>& mine, std::vector<std::int64_t>& all) const {
+#ifdef FEMORAX_HAVE_MPI
+  if (size_ > 1) return gather_first(mine, all, MPI_INT64_T, rank_, size_);
+#endif
+  all = mine;
+}
+
 double Comm::min(double x) const {
   const auto all = gather_all(x);
   return *std::min_element(all.begin(), all.end());
@@ -116,6 +152,13 @@ void Comm::sum(std::vector<double>& x) const {
 #else
   (void)x;
 #endif
+}
+
+void Comm::abort(int code) const {
+#ifdef FEMORAX_HAVE_MPI
+  if (size_ > 1) MPI_Abort(MPI_COMM_WORLD, code);
+#endif
+  std::exit(code);
 }
 
 void Comm::barrier() const {

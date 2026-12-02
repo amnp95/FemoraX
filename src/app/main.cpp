@@ -52,6 +52,19 @@ int cmd_info() {
 constexpr int kExitUnsupported = 3;
 constexpr int kExitInvalid = 4;
 
+// A failed run: the message, then the exit code; on several processes every process ends with it (an error seen by one
+// process would leave the others waiting in their next collective call).
+int fail(const char* file, const char* what, int code) {
+  std::fprintf(stderr, "%s: %s\n", file, what);
+  const auto& comm = femorax::parallel::Comm::world();
+  if (comm.size() > 1) {
+    std::fflush(stderr);
+    std::fflush(stdout);
+    comm.abort(code);
+  }
+  return code;
+}
+
 // FemoraX's measured pile spring, hidden while OpenSees' EmbeddedBeamInterfaceP is ported: a developer
 // switch only (docs/design.md, "Embedded piles").
 bool pile_spring_requested() {
@@ -195,11 +208,9 @@ int main(int argc, char* argv[]) {
       }
       return 0;
     } catch (const femorax::io::UnsupportedComponent& e) {
-      std::fprintf(stderr, "%s: %s\n", argv[2], e.what());
-      return kExitUnsupported;
+      return fail(argv[2], e.what(), kExitUnsupported);
     } catch (const femorax::io::ModelError& e) {
-      std::fprintf(stderr, "%s: %s\n", argv[2], e.what());
-      return kExitInvalid;
+      return fail(argv[2], e.what(), kExitInvalid);
     }
   }
   std::fprintf(stderr, "femorax: unknown command '%.*s'\n\n", static_cast<int>(cmd.size()),

@@ -34,6 +34,7 @@ class Gmres final : public LinearSolver {
   const Preconditioner* p_ = nullptr;
   std::unique_ptr<VectorOps> ops_;
   std::unique_ptr<BlockOps> block_;
+  const Pieces* ops_pieces_ = nullptr;  // the pieces the reductions were made for
   Block V_, Z_;
   Vector w_, r_;
 };
