@@ -44,8 +44,9 @@ void reduce_chunks(const ConstVector& x, const ConstVector& y, bool with_y, std:
 
 }  // namespace
 
-VectorOps::VectorOps(std::int64_t n, int lanes)
-    : lanes_(lanes > 0 ? lanes : 1) {
+VectorOps::VectorOps(std::int64_t n, int lanes, const Pieces* pieces)
+    : lanes_(lanes > 0 ? lanes : 1), pieces_(pieces) {
+  if (pieces_) weighted_ = Vector("solvers_weighted", static_cast<std::size_t>(std::max<std::int64_t>(n, 1)));
   const std::int64_t level1 = std::max<std::int64_t>(1, chunks_of(n));
   partial_[0] = Vector("solvers_partial0", static_cast<std::size_t>(level1));
   partial_[1] = Vector("solvers_partial1", static_cast<std::size_t>(std::max<std::int64_t>(1, chunks_of(level1))));
@@ -65,9 +66,14 @@ double VectorOps::reduce_levels(std::int64_t n_partial) const {
 
 double VectorOps::dot(const ConstVector& x, const ConstVector& y) const {
   const auto n = static_cast<std::int64_t>(x.extent(0));
-  if (n == 0) return 0.0;
+  if (n == 0) return pieces_ ? pieces_->sum(0.0) : 0.0;  // every process joins the sum
   if (chunks_of(n) > static_cast<std::int64_t>(partial_[0].extent(0)))
     throw std::invalid_argument("VectorOps::dot: vector of " + std::to_string(n) + " entries exceeds the capacity");
+  if (pieces_) {  // the owned equations' terms, then the processes' sum (docs/design.md, "Multi-node: the plan")
+    multiply(pieces_->owned, x, weighted_);
+    reduce_chunks(weighted_, y, true, n, lanes_, partial_[0]);
+    return pieces_->sum(reduce_levels(chunks_of(n)));
+  }
   reduce_chunks(x, y, true, n, lanes_, partial_[0]);
   return reduce_levels(chunks_of(n));
 }

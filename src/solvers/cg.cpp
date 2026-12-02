@@ -11,13 +11,14 @@ void ConjugateGradient::setup(const LinearOperator& a, const Preconditioner* p) 
   a_ = &a;
   p_ = p;
   const auto n = a.info().rows;
-  if (static_cast<std::int64_t>(r_.extent(0)) != n) {
+  if (static_cast<std::int64_t>(r_.extent(0)) != n || !ops_ || ops_pieces_ != a.pieces()) {
+    ops_pieces_ = a.pieces();
     const auto un = static_cast<std::size_t>(n);
     r_ = Vector("cg_r", un);
     z_ = Vector("cg_z", un);
     p_dir_ = Vector("cg_p", un);
     ap_ = Vector("cg_ap", un);
-    ops_ = std::make_unique<VectorOps>(n, lanes_);
+    ops_ = std::make_unique<VectorOps>(n, lanes_, a.pieces());
   }
 }
 

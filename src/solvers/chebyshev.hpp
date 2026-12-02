@@ -42,6 +42,7 @@ class Chebyshev final : public Preconditioner {
   const LinearOperator* a_ = nullptr;
   Vector inv_, d_, res_, w_;
   std::unique_ptr<VectorOps> ops_;
+  const Pieces* ops_pieces_ = nullptr;  // the operator's pieces the reductions were made for
   double lmax_ = 0.0, lmin_ = 0.0;
 };
 

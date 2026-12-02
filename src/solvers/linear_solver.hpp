@@ -19,6 +19,7 @@
 #include <Kokkos_Core.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -54,9 +55,19 @@ struct CsrMatrix {
   Kokkos::View<const double*, Space> values;              // [nnz]
 };
 
+// A multi-node run's piece (docs/design.md, "Multi-node: the plan"): each equation's weight in a dot product (1 for the
+// equations this process owns, 0 for those another piece owns) and the sum of the processes' values, in rank order.
+struct Pieces {
+  ConstVector owned;
+  std::function<double(double)> sum;
+  Kokkos::View<const std::int32_t*, Space> global;  // each equation's number in the whole model (start vectors)
+};
+
 class LinearOperator {
  public:
   virtual ~LinearOperator() = default;
+  // The pieces of a multi-node run, or nullptr (one process): reductions over the equations take them.
+  virtual const Pieces* pieces() const { return nullptr; }
   virtual const OperatorInfo& info() const = 0;
   // y = A x. x and y never alias.
   virtual void apply(const ConstVector& x, const Vector& y) const = 0;

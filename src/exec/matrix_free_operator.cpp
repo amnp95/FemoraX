@@ -30,10 +30,12 @@ void MatrixFreeOperator::set_coefficients(const OperatorCoefficients& k) {
 
 void MatrixFreeOperator::apply(const solvers::ConstVector& x, const solvers::Vector& y) const {
   force_.apply_operator(k_, settings_, u_, x, y);
+  if (sum_) sum_(y);
 }
 
 void MatrixFreeOperator::diagonal(const solvers::Vector& d) const {
   force_.operator_diagonal(k_, settings_, u_, d);
+  if (sum_) sum_(d);
 }
 
 }  // namespace femorax::exec

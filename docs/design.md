@@ -4889,6 +4889,19 @@ its bottom row: on 2, 3 and 4 pieces every node's displacement within 5e-16 to 5
 structure: one piece holds it, the other idles) with the same recorder file, byte for byte. Not yet: GPUs (step 5:
 device-aware messages, the GPU per local rank, gh nodes), the overlap of the exchange with the interior, gathering to
 one process instead of every process at record steps.
+Step 6, first part (2026-12-01, gg node, CPU): static stages by dynamic relaxation across pieces. The solvers' interface
+gained `solvers::Pieces` (each equation's weight in a dot product, 1 where this process owns it; the processes' sum; each
+equation's number in the whole model), which a `LinearOperator` reports (`pieces()`) and `VectorOps`, Chebyshev's
+estimate and CG take, so the solvers stay free of MPI; `MatrixFreeOperator::set_pieces` sums its products and diagonal
+over the holders. `ImplicitStage::set_pieces` gives the relaxation the force exchange, the reductions (the largest
+unbalanced force, the owned unbalanced sum), a collective stop, and the recorders in the whole model's numbering; M r is
+summed once. Chebyshev's power iteration starts from a vector of the equations' numbers in the whole model, so its
+estimate is the same on any cut (by the local index it was not: lambda_max 4.177 / 4.185 / 4.23 on 2 / 3 / 4 pieces,
+4.225 on all of them now). Relaxation agrees across cuts within its tolerance, not to rounding: FLAC's local damping
+uses sign(v), so a rounding difference in a velocity near zero takes another pseudo path to the same equilibrium
+(tolerance 1e-9: 1.1e-9 of the peak; 1e-12: 1.4e-12 to 1.9e-12; `parallel.explicit_mpi_*` uses 1e-12, then shaking).
+Newton, ModifiedNewton, Linear and Newmark stages stay refused on several processes (GMRES's block reductions, the
+stored tangents' Krylov solves: the rest of step 6).
 
 ## Precision and hardware
 

@@ -685,8 +685,10 @@ void check_pieces(const io::Model& model, const RunOptions& opt) {
   if (opt.local_time_stepping) refuse("local time stepping");
   if (!opt.pile_connect_after.empty()) refuse("pile_connect_after");
   for (const auto& s : model.process) {
-    if (const auto* a = std::get_if<io::AnalysisStep>(&s.step); a && !io::is_explicit(a->integrator))
-      refuse("implicit and static stages (" + a->name + ")");
+    if (const auto* a = std::get_if<io::AnalysisStep>(&s.step);
+        a && !io::is_explicit(a->integrator) &&
+        !(a->type == io::AnalysisType::Static && a->solution == io::StaticSolution::Relaxation))
+      refuse("implicit stages and static stages without dynamic relaxation (" + a->name + ")");
     if (std::holds_alternative<io::ActivationStep>(s.step)) refuse("activation and deactivation");
   }
   for (const auto& r : model.recorders)
@@ -868,6 +870,25 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
     const bool ok = all_finite(u);
     return pieces ? comm.min(ok ? 1.0 : 0.0) > 0.5 : ok;
   };
+  // Static stages by dynamic relaxation on pieces: the same exchange, reductions and recorders.
+  solvers::Pieces solver_pieces;
+  ImplicitStage::PieceHooks implicit_hooks;
+  if (pieces) {
+    std::vector<double> owned(c.subdomain.owned_equation.begin(), c.subdomain.owned_equation.end());
+    solver_pieces.owned = upload("owned_equations", owned);
+    solver_pieces.sum = [&comm](double x) { return comm.sum(x); };
+    solver_pieces.global = upload("global_equations", c.subdomain.global_equation);
+    implicit_hooks.sum = [&exchange](const Vec& x) { exchange->sum(x); };
+    implicit_hooks.pieces = &solver_pieces;
+    implicit_hooks.max = [&comm](double x) { return comm.max(x); };
+    implicit_hooks.record = [&](double t, const Vec& U, const Vec& V, const Vec& A) {
+      if (!recorders.due(t)) return;
+      exchange->gather_global(U, gu);
+      exchange->gather_global(V, gv);
+      exchange->gather_global(A, ga);
+      recorders.record(t, gu, gv, ga);
+    };
+  }
   rep.setup_seconds = now() - t_setup;
   if (opt.verbose) {
     std::printf("femorax: %lld elements, %lld equations, force kernel %s (%s), device %s\n",
@@ -990,7 +1011,10 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
     } else if (const auto* ia = std::get_if<io::AnalysisStep>(&step.step); ia && !io::is_explicit(ia->integrator)) {
       const auto* an = ia;
       check_beams(model, c, *an);
-      if (!implicit) implicit = std::make_unique<ImplicitStage>(force, c, u, v_rec, a, choice.settings);
+      if (!implicit) {
+        implicit = std::make_unique<ImplicitStage>(force, c, u, v_rec, a, choice.settings);
+        if (pieces) implicit->set_pieces(implicit_hooks);
+      }
       StageReport st;
       st.name = an->name;
       st.integrator = io::to_string(an->integrator);
@@ -1005,7 +1029,7 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
       st.commits = ir.commits;
       st.krylov_iterations = ir.krylov_iterations;
       st.solver = ir.solver;
-      if (!all_finite(u))
+      if (!finite())
         throw io::ModelError("stage \"" + an->name + "\": displacements are not finite at the end of the stage");
       rep.stages.push_back(st);
       connect_after(st.name);

@@ -27,20 +27,27 @@ Chebyshev::Chebyshev(const ChebyshevOptions& options, int lanes) : o_(options), 
 void Chebyshev::setup(const LinearOperator& a) {
   a_ = &a;
   const auto n = static_cast<std::size_t>(a.info().rows);
-  if (inv_.extent(0) != n) {
+  if (inv_.extent(0) != n || !ops_ || ops_pieces_ != a.pieces()) {
+    ops_pieces_ = a.pieces();
     inv_ = Vector("chebyshev_inv", n);
     d_ = Vector("chebyshev_d", n);
     res_ = Vector("chebyshev_res", n);
     w_ = Vector("chebyshev_w", n);
-    ops_ = std::make_unique<VectorOps>(static_cast<std::int64_t>(n), lanes_);
+    ops_ = std::make_unique<VectorOps>(static_cast<std::int64_t>(n), lanes_, a.pieces());
   }
   a.diagonal(d_);
   VectorOps::reciprocal(d_, inv_);
   // Power iteration on D^-1 A from a fixed start vector.
+  // On a multi-node run's piece, by the equation's number in the whole model: the same start on any cut.
   const auto x = d_;
+  const auto global = a.pieces() ? a.pieces()->global : Kokkos::View<const std::int32_t*, Space>();
+  const bool by_global = global.extent(0) > 0;
   Kokkos::parallel_for(
       "chebyshev_start", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, x.extent(0)),
-      KOKKOS_LAMBDA(const Index i) { x(i) = 1.0 + 0.5 * Kokkos::sin(0.7 * static_cast<double>(i)); });
+      KOKKOS_LAMBDA(const Index i) {
+        const double k = by_global ? static_cast<double>(global(i)) : static_cast<double>(i);
+        x(i) = 1.0 + 0.5 * Kokkos::sin(0.7 * k);
+      });
   double lambda = 0.0;
   for (int it = 0; it < o_.power_iterations; ++it) {
     const double nx = ops_->norm2(x);

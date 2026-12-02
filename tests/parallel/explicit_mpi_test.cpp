@@ -26,7 +26,7 @@ namespace io = femorax::io;
 // A layered soil column (laminar boundary, two Rayleigh regions) under a base pulse in x, with nodal masses and a
 // constant load in y on its top nodes, two stages of one scheme. CentralDifference takes mass-proportional damping only
 // (docs/todo.md item 24).
-io::Model column(const std::string& dir, double dt, int steps, io::Integrator integ) {
+io::Model column(const std::string& dir, double dt, int steps, io::Integrator integ, bool relax_first = false) {
   femorax::testing::ColumnSpec s;
   s.nx = 4, s.ny = 3, s.nz = 16;
   io::Model m = femorax::testing::soil_column(s);
@@ -67,8 +67,26 @@ io::Model column(const std::string& dir, double dt, int steps, io::Integrator in
     m.recorders.push_back({name, nr, {}});
     m.process.push_back({std::string("r") + name, "", io::RecorderStep{name}});
   }
-  m.process.push_back({"p2", "", io::PatternStep{2}});
   m.process.push_back({"p3", "", io::PatternStep{3}});
+  if (relax_first) {  // the weight and the loads by dynamic relaxation first (a static stage)
+    io::AnalysisStep st;
+    st.name = "gravity";
+    st.type = io::AnalysisType::Static;
+    st.num_steps = 3;
+    st.integrator = io::Integrator::LoadControl;
+    st.load_increment = 1.0 / 3.0;
+    st.algorithm = io::Algorithm::Newton;
+    st.test_type = io::TestType::NormDispIncr;
+    st.test_tol = 1e-12;
+    st.test_max_iter = 10;
+    st.solution = io::StaticSolution::Relaxation;
+    st.relaxation_tolerance = 1e-12;
+    m.process.push_back({st.name, "", st});
+    io::LoadConstStep lc;
+    lc.time = 0.0;
+    m.process.push_back({"hold", "", lc});
+  }
+  m.process.push_back({"p2", "", io::PatternStep{2}});
   for (const char* name : {"first", "second"}) {
     io::AnalysisStep a;
     a.name = name;
@@ -223,6 +241,10 @@ int main(int argc, char** argv) {
   for (const auto integ : {io::Integrator::CentralDifference, io::Integrator::ExplicitDifference})
     failures += compare(comm, base, integ == io::Integrator::CentralDifference ? "cd" : "ed", 2 * steps,
                         [&](const std::string& dir) { return column(dir, dt, steps, integ); });
+  // Gravity by dynamic relaxation, then shaking.
+  failures += compare(comm, base, "relax", 2 * steps + 3, [&](const std::string& dir) {
+    return column(dir, dt, steps, io::Integrator::ExplicitDifference, true);
+  });
   // H5DRM: the file written once by the first process.
   const std::string drm = base + "/input.h5drm";
   if (comm.rank() == 0) {

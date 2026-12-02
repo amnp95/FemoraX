@@ -84,6 +84,15 @@ class ImplicitStage {
   ImplicitStageReport run(const io::AnalysisStep& an, double& time, GroundMotions& motions,
                           Recorders& recorders, bool verbose);
 
+  // A multi-node run's piece (docs/design.md, "Multi-node: the plan"): only dynamic relaxation so far.
+  struct PieceHooks {
+    std::function<void(const Vec&)> sum;     // each shared equation summed over its holders, in piece order
+    const solvers::Pieces* pieces = nullptr;  // the reductions' weights and the processes' sum
+    std::function<double(double)> max;       // the largest value over the processes
+    std::function<void(double, const Vec&, const Vec&, const Vec&)> record;  // in place of Recorders::record
+  };
+  void set_pieces(PieceHooks hooks);
+
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

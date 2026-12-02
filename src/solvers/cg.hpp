@@ -31,6 +31,7 @@ class ConjugateGradient final : public LinearSolver {
   const LinearOperator* a_ = nullptr;
   const Preconditioner* p_ = nullptr;
   std::unique_ptr<VectorOps> ops_;
+  const Pieces* ops_pieces_ = nullptr;  // the operator's pieces the reductions were made for
   Vector r_, z_, p_dir_, ap_;
 };
 

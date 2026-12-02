@@ -29,7 +29,7 @@ class VectorOps {
 
   // For vectors of up to n entries; lanes = exec::simd_width() (src/solvers does not depend
   // on src/exec, which uses the solvers).
-  VectorOps(std::int64_t n, int lanes);
+  VectorOps(std::int64_t n, int lanes, const Pieces* pieces = nullptr);
 
   int lanes() const { return lanes_; }
 
@@ -52,6 +52,8 @@ class VectorOps {
 
   int lanes_;
   Vector partial_[2];  // chunk sums of the current and the next level
+  const Pieces* pieces_ = nullptr;  // a multi-node run: the owned equations' terms, then the processes' sum
+  Vector weighted_;
 };
 
 }  // namespace femorax::solvers

@@ -118,6 +118,15 @@ double sum_abs(const Vec& x) {
   return out;
 }
 
+// sum w_q |x_q| (a multi-node run: the owned equations, w = 1, then the processes' sum).
+double sum_abs_weighted(const Vec& x, const solvers::ConstVector& w) {
+  double out = 0.0;
+  Kokkos::parallel_reduce(
+      "relax_sum_abs_owned", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(x.extent(0))),
+      KOKKOS_LAMBDA(const Index q, double& acc) { acc += w(q) * (x(q) < 0.0 ? -x(q) : x(q)); }, out);
+  return out;
+}
+
 }  // namespace
 
 struct ImplicitStage::Impl {
@@ -135,6 +144,7 @@ struct ImplicitStage::Impl {
   // initial stiffness's diagonal, and the reference force, the largest unbalanced force at the start of a load step so far in the run: the first
   // relaxation stage starts unloaded, so it is the largest applied force (the elements' weights and the loads).
   Vec relax_m, relax_v, relax_d;
+  ImplicitStage::PieceHooks hooks;  // a multi-node run's piece; empty otherwise
   double relax_reference = 0.0;
   double relax_reference_sum = 0.0;  // sum |unbalanced| at a load step's start, the largest so far (measurement)
 
@@ -172,6 +182,11 @@ ImplicitStage::ImplicitStage(InternalForce& force, const compile::Compiled& c, V
 
 ImplicitStage::~ImplicitStage() = default;
 
+void ImplicitStage::set_pieces(PieceHooks hooks) {
+  impl_->hooks = std::move(hooks);
+  for (auto& m : impl_->mr) impl_->hooks.sum(m);  // M r: the element masses of every piece
+}
+
 ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time, GroundMotions& motions,
                                        Recorders& recorders, bool verbose) {
   Impl& s = *impl_;
@@ -198,6 +213,16 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
   // getStress); for a material with history that pair is inconsistent, so FemoraX refuses
   // it rather than reproduce it.
   const bool relax = is_static && an.solution == io::StaticSolution::Relaxation;
+  const bool pieces = static_cast<bool>(s.hooks.sum);
+  if (pieces && !relax)
+    throw io::UnsupportedComponent("unsupported component: stage \"" + an.name + "\" in a run on several processes: "
+                                   "static stages solved by dynamic relaxation only, so far (run it on one process)");
+  // The recorders: in a multi-node run the whole model's vectors (the hook gathers them).
+  const auto record = [&](double t, const Vec& U, const Vec& V, const Vec& A) {
+    if (pieces) s.hooks.record(t, U, V, A);
+    else recorders.record(t, U, V, A);
+  };
+  const auto global_max = [&](double x) { return pieces ? s.hooks.max(x) : x; };
   if (linear && !relax && force.has_state())
     throw io::UnsupportedComponent("unsupported component: the Linear algorithm in stage \"" + an.name +
                                    "\" with a material that has history state (OpenSees would commit a stress "
@@ -271,7 +296,9 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
   auto form_unbalance = [&] {
     force.compute(s.fs);  // f_int(u) + Rayleigh damping forces at v (v = 0 in static stages)
     failed_element = force.failed_element();
+    if (pieces) failed_element = static_cast<std::int32_t>(s.hooks.max(static_cast<double>(failed_element)));
     motions.apply_drm(time, force.f);  // H5DRM forces (external loads) at the load time
+    if (pieces) s.hooks.sum(force.f);  // a multi-node run: every holder's force on the shared equations
     if (!is_static) force.apply_operator({0.0, 0.0, 1.0}, s.os, u, a, s.tmp);
     form_residual(s.b, force.f, s.tmp, !is_static, motions.accel(), motions.dof(), motions.num_active(), s.mr[0],
                   s.mr[1], s.mr[2]);
@@ -323,6 +350,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
       s.relax_d = Vec("relax_d", static_cast<std::size_t>(s.n));
     }
     relax_op = std::make_unique<MatrixFreeOperator>(force, u, OperatorCoefficients{1.0, 0.0, 0.0, true}, s.os);
+    if (pieces) relax_op->set_pieces(s.hooks.sum, s.hooks.pieces);
   }
   auto relax_mass = [&] {
     if (stored) force.store_tangents(u, s.os);
@@ -336,8 +364,8 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     // The local damping force -alpha |r| sign(v) points with the unbalanced force in the fastest mode (velocity and force
     // change sign every step there), so it acts as (1 + alpha) times the stiffness: the mass takes that factor too.
     const Index bad = scale_mass(s.relax_d, s.relax_m, relax_lambda * (1.0 + an.relaxation_damping) / 4.0);
-    if (bad >= 0) {
-      std::string where = "equation " + std::to_string(bad);
+    if (global_max(bad >= 0 ? 1.0 : 0.0) > 0.0) {  // every process stops
+      std::string where = bad >= 0 ? "equation " + std::to_string(bad) : "an equation of another piece";
       for (std::int32_t i = 0; i < s.c.dofs.num_nodes(); ++i)
         for (int d = 0; d < s.c.dofs.ndf[static_cast<std::size_t>(i)]; ++d)
           if (s.c.dofs.equation(i, d) == bad)
@@ -418,7 +446,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
           break;
         }
         if (pk % 10 == 0) {
-          const double rmax = max_abs(s.b);
+          const double rmax = global_max(max_abs(s.b));
           if (!std::isfinite(rmax)) {
             ok = false;
             failure = "dynamic relaxation diverged (the unbalanced force is not finite after " + std::to_string(pk) +
@@ -428,7 +456,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
           if (pk == 0) s.relax_reference = std::max(s.relax_reference, rmax);
           relax_ratio = s.relax_reference > 0.0 ? rmax / s.relax_reference : 0.0;
           if (pk == 0 || relax_ratio <= an.relaxation_tolerance || pk >= an.relaxation_max_steps) {
-            const double rsum = sum_abs(s.b);
+            const double rsum = pieces ? s.hooks.pieces->sum(sum_abs_weighted(s.b, s.hooks.pieces->owned)) : sum_abs(s.b);
             if (pk == 0) s.relax_reference_sum = std::max(s.relax_reference_sum, rsum);
             relax_ratio_sum = s.relax_reference_sum > 0.0 ? rsum / s.relax_reference_sum : 0.0;
           }
@@ -532,9 +560,9 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
         force.expanded_copy(is_static ? s.v_committed : v, s.v_out);
         force.expanded_copy(a, s.a_out);
       }
-      recorders.record(time, force.u, s.v_out, s.a_out);
+      record(time, force.u, s.v_out, s.a_out);
     } else {
-      recorders.record(time, u, is_static ? s.v_committed : v, a);
+      record(time, u, is_static ? s.v_committed : v, a);
     }
     return true;
   };
@@ -567,9 +595,9 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
       force.expand_displacement(force.u);
       force.expanded_copy(is_static ? s.v_committed : v, s.v_out);
       force.expanded_copy(a, s.a_out);
-      recorders.record(time, force.u, s.v_out, s.a_out);
+      record(time, force.u, s.v_out, s.a_out);
     } else {
-      recorders.record(time, u, is_static ? s.v_committed : v, a);
+      record(time, u, is_static ? s.v_committed : v, a);
     }
   }
   while (more()) {
