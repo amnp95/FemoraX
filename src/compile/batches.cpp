@@ -1,4 +1,5 @@
 #include "compile/batches.hpp"
+#include "compile/partition.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -49,12 +50,137 @@ void color(Batch& b, std::int32_t num_equations) {
   for (std::int32_t e = 0; e < b.count; ++e) b.color_elements[fill[element_color[e]]++] = e;
 }
 
+
+// One piece of a multi-node run (docs/design.md, "Multi-node: the plan"): the whole model's numbering restricted to
+// what the piece holds, renumbered locally in global order. A piece holds an equation when one of its elements touches
+// it, when one of its constraint rows retains it, or (an equation nothing touches) when it is piece 0; a row belongs
+// to the piece of the elements at its constrained node (the cutter keeps them together). Fills the subdomain.
+DofNumbering restrict_to_piece(const io::Model& m, const DofNumbering& g, const Partition& part, int piece,
+                               Subdomain& sd) {
+  const std::int32_t N = g.num_nodes(), neq = g.num_equations, nk = g.num_constrained();
+  std::unordered_map<std::int32_t, std::int32_t> internal_of_tag;
+  for (std::int32_t i = 0; i < N; ++i) internal_of_tag[g.node_tag[static_cast<std::size_t>(i)]] = i;
+  std::vector<std::vector<std::int32_t>> holders(static_cast<std::size_t>(neq));
+  std::vector<std::vector<std::int32_t>> slot_pieces(static_cast<std::size_t>(nk));
+  std::vector<std::int8_t> node_here(static_cast<std::size_t>(N), 0);
+  auto add = [](std::vector<std::int32_t>& v, std::int32_t x) {
+    if (std::find(v.begin(), v.end(), x) == v.end()) v.push_back(x);
+  };
+  std::size_t e_global = 0;
+  for (const auto& grp : m.elements) {
+    const int nn = io::node_count(grp);
+    for (std::size_t e = 0; e < grp.size(); ++e, ++e_global) {
+      const std::int32_t pe = part.piece_of_element[e_global];
+      for (int a = 0; a < nn; ++a) {
+        const std::int32_t i = internal_of_tag.at(grp.connectivity[e * static_cast<std::size_t>(nn) + static_cast<std::size_t>(a)]);
+        if (pe == piece) node_here[static_cast<std::size_t>(i)] = 1;
+        for (std::int32_t d = 0; d < g.ndf[static_cast<std::size_t>(i)]; ++d) {
+          const std::int32_t q = g.equation(i, d);
+          if (q < 0) continue;
+          if (q < neq) add(holders[static_cast<std::size_t>(q)], pe);
+          else add(slot_pieces[static_cast<std::size_t>(q - neq)], pe);
+        }
+      }
+    }
+  }
+  std::vector<std::int32_t> row_piece(static_cast<std::size_t>(nk), 0);
+  for (std::int32_t k = 0; k < nk; ++k) {
+    auto& sp = slot_pieces[static_cast<std::size_t>(k)];
+    if (!sp.empty()) {
+      row_piece[static_cast<std::size_t>(k)] = *std::min_element(sp.begin(), sp.end());
+    } else {
+      std::int32_t best = -1;
+      for (auto t = g.con_start[static_cast<std::size_t>(k)]; t < g.con_start[static_cast<std::size_t>(k) + 1]; ++t)
+        for (const auto h : holders[static_cast<std::size_t>(g.con_eq[static_cast<std::size_t>(t)])])
+          best = best < 0 ? h : std::min(best, h);
+      row_piece[static_cast<std::size_t>(k)] = std::max(best, 0);
+    }
+  }
+  for (std::int32_t k = 0; k < nk; ++k)
+    for (auto t = g.con_start[static_cast<std::size_t>(k)]; t < g.con_start[static_cast<std::size_t>(k) + 1]; ++t)
+      add(holders[static_cast<std::size_t>(g.con_eq[static_cast<std::size_t>(t)])], row_piece[static_cast<std::size_t>(k)]);
+  for (auto& h : holders) {
+    if (h.empty()) h.push_back(0);
+    std::sort(h.begin(), h.end());
+  }
+  // The piece's equations and slots, in global order.
+  std::vector<std::int32_t> local_eq(static_cast<std::size_t>(neq), -1), local_slot(static_cast<std::size_t>(nk), -1);
+  std::int32_t nl = 0, sl = 0;
+  for (std::int32_t q = 0; q < neq; ++q)
+    if (std::binary_search(holders[static_cast<std::size_t>(q)].begin(), holders[static_cast<std::size_t>(q)].end(), piece))
+      local_eq[static_cast<std::size_t>(q)] = nl++;
+  for (std::int32_t k = 0; k < nk; ++k)
+    if (row_piece[static_cast<std::size_t>(k)] == piece) local_slot[static_cast<std::size_t>(k)] = sl++;
+  // The piece's nodes: those its elements touch, and those holding one of its equations or slots.
+  for (std::int32_t i = 0; i < N; ++i)
+    for (std::int32_t d = 0; d < g.ndf[static_cast<std::size_t>(i)] && !node_here[static_cast<std::size_t>(i)]; ++d) {
+      const std::int32_t q = g.equation(i, d);
+      if (q >= 0 && ((q < neq && local_eq[static_cast<std::size_t>(q)] >= 0) || (q >= neq && local_slot[static_cast<std::size_t>(q - neq)] >= 0)))
+        node_here[static_cast<std::size_t>(i)] = 1;
+    }
+  DofNumbering l;
+  l.dof_offset = {0};
+  for (std::int32_t i = 0; i < N; ++i) {
+    if (!node_here[static_cast<std::size_t>(i)]) continue;
+    l.node_model_index.push_back(g.node_model_index[static_cast<std::size_t>(i)]);
+    l.node_tag.push_back(g.node_tag[static_cast<std::size_t>(i)]);
+    l.ndf.push_back(g.ndf[static_cast<std::size_t>(i)]);
+    for (std::int32_t d = 0; d < g.ndf[static_cast<std::size_t>(i)]; ++d) {
+      const std::int32_t q = g.equation(i, d);
+      std::int32_t lq = -1;
+      if (q >= 0 && q < neq) lq = local_eq[static_cast<std::size_t>(q)];
+      else if (q >= neq && local_slot[static_cast<std::size_t>(q - neq)] >= 0) lq = nl + local_slot[static_cast<std::size_t>(q - neq)];
+      if (q >= 0 && lq < 0)
+        throw io::ModelError("piece " + std::to_string(piece) + ": node " + std::to_string(g.node_tag[static_cast<std::size_t>(i)]) +
+                             " has a DOF this piece does not hold (a constraint row cut apart)");
+      l.eq.push_back(lq);
+    }
+    l.dof_offset.push_back(static_cast<std::int32_t>(l.eq.size()));
+  }
+  l.num_equations = nl;
+  l.num_slots = nl + sl;
+  for (std::int32_t k = 0; k < nk; ++k) {
+    if (local_slot[static_cast<std::size_t>(k)] < 0) continue;
+    for (auto t = g.con_start[static_cast<std::size_t>(k)]; t < g.con_start[static_cast<std::size_t>(k) + 1]; ++t) {
+      const std::int32_t lq = local_eq[static_cast<std::size_t>(g.con_eq[static_cast<std::size_t>(t)])];
+      if (lq < 0) throw io::ModelError("piece " + std::to_string(piece) + ": a constraint row retains an equation it does not hold");
+      l.con_eq.push_back(lq);
+      l.con_weight.push_back(g.con_weight[static_cast<std::size_t>(t)]);
+    }
+    l.con_start.push_back(static_cast<std::int64_t>(l.con_eq.size()));
+    l.con_exact.push_back(g.con_exact[static_cast<std::size_t>(k)]);
+    if (!g.con_switch.empty()) l.con_switch.push_back(g.con_switch[static_cast<std::size_t>(k)]);
+  }
+  // The subdomain: equations' global numbers, ownership, the neighbours' shared lists.
+  sd.id = piece;
+  sd.count = part.pieces;
+  sd.global_equations = neq;
+  sd.global_equation.assign(static_cast<std::size_t>(nl), 0);
+  sd.owned_equation.assign(static_cast<std::size_t>(nl), 0);
+  std::map<std::int32_t, std::vector<std::int32_t>> shared;
+  for (std::int32_t q = 0; q < neq; ++q) {
+    const std::int32_t lq = local_eq[static_cast<std::size_t>(q)];
+    if (lq < 0) continue;
+    const auto& h = holders[static_cast<std::size_t>(q)];
+    sd.global_equation[static_cast<std::size_t>(lq)] = q;
+    sd.owned_equation[static_cast<std::size_t>(lq)] = h.front() == piece ? 1 : 0;
+    for (const auto r : h)
+      if (r != piece) shared[r].push_back(lq);
+  }
+  for (auto& [r, list] : shared) {
+    sd.neighbour.push_back(r);
+    sd.shared.push_back(std::move(list));
+  }
+  return l;
+}
+
 }  // namespace
 
 Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
   Compiled c;
   c.ordering = compute_ordering(m, opt.renumbering);
   c.dofs = number_dofs(m, c.ordering.node_order);
+  if (opt.partition && opt.partition->pieces > 1) c.dofs = restrict_to_piece(m, c.dofs, *opt.partition, opt.piece, c.subdomain);
   const auto& n = c.dofs;
   const std::int32_t N = n.num_nodes();
 
@@ -182,6 +308,9 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
   };
   std::map<std::pair<int, std::int32_t>, std::vector<std::int32_t>> members;
   for (const auto ge : c.ordering.element_order) {
+    if (opt.partition && opt.partition->pieces > 1 &&
+        opt.partition->piece_of_element[static_cast<std::size_t>(ge)] != opt.piece)
+      continue;  // another piece's element
     const auto& g = m.elements[where[ge].first];
     const auto& mat = m.materials[material_of(g)];
     const std::int32_t ur = uniform_region(g.tags[where[ge].second]);
@@ -308,7 +437,9 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
   for (const auto& p : m.plain_patterns) {
     std::vector<double> P(static_cast<std::size_t>(n.num_equations), 0.0);
     for (std::size_t r = 0; r < p.node.size(); ++r) {
-      const std::int32_t q = n.equation(internal_of_tag.at(p.node[r]), p.dof[r] - 1);
+      const auto it_node = internal_of_tag.find(p.node[r]);
+      if (it_node == internal_of_tag.end()) continue;  // another piece's node
+      const std::int32_t q = n.equation(it_node->second, p.dof[r] - 1);
       if (q < 0) continue;  // a fixed DOF takes no load
       if (q < n.num_equations) {
         P[static_cast<std::size_t>(q)] += p.value[r];
@@ -446,9 +577,13 @@ void assemble_masses(const io::Model& m, Compiled& c, const std::vector<std::int
   std::unordered_map<std::int32_t, std::int32_t> internal_of_tag;
   for (std::int32_t i = 0; i < N; ++i) internal_of_tag[n.node_tag[static_cast<std::size_t>(i)]] = i;
   for (std::size_t r = 0; r < m.mass.node.size(); ++r) {
-    const std::int32_t node = internal_of_tag.at(m.mass.node[r]);
+    const auto it_node = internal_of_tag.find(m.mass.node[r]);
+    if (it_node == internal_of_tag.end()) continue;  // another piece's node
+    const std::int32_t node = it_node->second;
     const std::int32_t q = n.equation(node, m.mass.dof[r] - 1);
-    if (q >= 0 && slot_on(q)) {
+    // A shared equation's nodal mass counts once over the pieces: its owner's.
+    const bool counted = c.subdomain.owned_equation.empty() || q >= neq || (q >= 0 && c.subdomain.owned_equation[static_cast<std::size_t>(q)]);
+    if (q >= 0 && slot_on(q) && counted) {
       c.lumped_mass[q] += m.mass.value[r];
       c.nodal_mass[q] += m.mass.value[r];
       const std::int32_t region = c.node_region[static_cast<std::size_t>(node)];

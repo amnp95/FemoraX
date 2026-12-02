@@ -78,6 +78,14 @@ struct Subdomain {
   int id = 0, count = 1;
   std::vector<std::int32_t> owned_nodes;  // internal node indices this subdomain owns
   std::vector<std::int32_t> ghost_nodes;  // internal node indices owned elsewhere (none yet)
+  // A piece of a multi-node run (docs/design.md, "Multi-node: the plan"; count > 1): its equations in the whole model's
+  // numbering, which it owns (the lowest piece touching an equation owns it: dot products, nodal masses, output), and
+  // for each neighbouring piece the local equations they share, in global order (the same order on both sides).
+  std::vector<std::int32_t> global_equation;  // [local equations] -> the whole model's equation
+  std::int32_t global_equations = 0;
+  std::vector<std::int8_t> owned_equation;    // [local equations]
+  std::vector<std::int32_t> neighbour;        // the pieces sharing equations, ascending
+  std::vector<std::vector<std::int32_t>> shared;  // [neighbour]: local equations, in global order
 };
 
 struct Compiled {
@@ -141,10 +149,15 @@ struct Compiled {
   std::vector<std::string> warnings;
 };
 
+struct Partition;
 struct CompileOptions {
   Renumbering renumbering = Renumbering::RCM;
   int simd_width = 1;           // pad batches to a multiple of this (exec::simd_width())
   bool build_coloring = false;  // only the colored scatter needs it
+  // A multi-node run: compile only this piece of the cut (its elements, the equations they touch, renumbered locally;
+  // Compiled::subdomain describes the piece). Null: the whole model.
+  const Partition* partition = nullptr;
+  int piece = 0;
 };
 
 // Throws io::ModelError (constraint problems) or io::UnsupportedComponent (an element and

@@ -123,3 +123,76 @@ TEST(Partition, TiedGroupsStayInOnePiece) {
     EXPECT_EQ(part.piece_of_element[static_cast<std::size_t>(host - 1)], part.piece_of_element[beams]);
   }
 }
+
+#include "compile/batches.hpp"
+
+namespace {
+
+// The whole model's lumped mass from the pieces' partial masses, by global equation.
+std::vector<double> summed_mass(const Model& m, const femorax::compile::Partition& part) {
+  std::vector<double> total;
+  for (int piece = 0; piece < part.pieces; ++piece) {
+    femorax::compile::CompileOptions o;
+    o.partition = &part;
+    o.piece = piece;
+    const auto c = femorax::compile::compile_model(m, o);
+    total.resize(static_cast<std::size_t>(c.subdomain.global_equations), 0.0);
+    for (std::int32_t q = 0; q < c.dofs.num_equations; ++q)
+      total[static_cast<std::size_t>(c.subdomain.global_equation[static_cast<std::size_t>(q)])] += c.lumped_mass[static_cast<std::size_t>(q)];
+  }
+  return total;
+}
+
+}  // namespace
+
+TEST(Partition, PiecesHoldEveryEquationAndTheirMassesAddUp) {
+  Model m = grid(8);
+  // A nodal mass on a node in the middle of the grid, likely on a border: counted once over the pieces.
+  m.mass.node = {1 + 4 + 9 * (4 + 9 * 4)};
+  m.mass.dof = {1};
+  m.mass.value = {11.0};
+  const auto whole = femorax::compile::compile_model(m, femorax::compile::CompileOptions{});
+  for (const int p : {2, 3, 4}) {
+    SCOPED_TRACE(p);
+    const auto part = cut(m, p);
+    std::vector<int> held(static_cast<std::size_t>(whole.dofs.num_equations), 0), owned(held.size(), 0);
+    std::int64_t elements = 0;
+    std::vector<femorax::compile::Compiled> cs;
+    for (int piece = 0; piece < p; ++piece) {
+      femorax::compile::CompileOptions o;
+      o.partition = &part;
+      o.piece = piece;
+      cs.push_back(femorax::compile::compile_model(m, o));
+      const auto& c = cs.back();
+      EXPECT_EQ(c.subdomain.global_equations, whole.dofs.num_equations);
+      for (const auto& b : c.batches) elements += b.count;
+      for (std::int32_t q = 0; q < c.dofs.num_equations; ++q) {
+        const auto gq = static_cast<std::size_t>(c.subdomain.global_equation[static_cast<std::size_t>(q)]);
+        ++held[gq];
+        owned[gq] += c.subdomain.owned_equation[static_cast<std::size_t>(q)];
+      }
+    }
+    EXPECT_EQ(elements, 512);
+    for (std::size_t q = 0; q < held.size(); ++q) {
+      EXPECT_GE(held[q], 1) << q;
+      EXPECT_EQ(owned[q], 1) << q;
+    }
+    // Shared lists: the same global equations, in the same order, on both sides.
+    for (int a = 0; a < p; ++a)
+      for (std::size_t na = 0; na < cs[static_cast<std::size_t>(a)].subdomain.neighbour.size(); ++na) {
+        const int b = cs[static_cast<std::size_t>(a)].subdomain.neighbour[na];
+        const auto& sb = cs[static_cast<std::size_t>(b)].subdomain;
+        const auto it = std::find(sb.neighbour.begin(), sb.neighbour.end(), a);
+        ASSERT_NE(it, sb.neighbour.end());
+        const auto& la = cs[static_cast<std::size_t>(a)].subdomain.shared[na];
+        const auto& lb = sb.shared[static_cast<std::size_t>(it - sb.neighbour.begin())];
+        ASSERT_EQ(la.size(), lb.size());
+        for (std::size_t i = 0; i < la.size(); ++i)
+          EXPECT_EQ(cs[static_cast<std::size_t>(a)].subdomain.global_equation[static_cast<std::size_t>(la[i])],
+                    sb.global_equation[static_cast<std::size_t>(lb[i])]);
+      }
+    const auto total = summed_mass(m, part);
+    ASSERT_EQ(total.size(), whole.lumped_mass.size());
+    for (std::size_t q = 0; q < total.size(); ++q) EXPECT_NEAR(total[q], whole.lumped_mass[q], 1e-12 * (1.0 + whole.lumped_mass[q])) << q;
+  }
+}
