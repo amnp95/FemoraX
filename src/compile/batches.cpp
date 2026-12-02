@@ -140,8 +140,47 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
     for (std::size_t e = 0; e < m.elements[g].size(); ++e)
       where.emplace_back(static_cast<std::int32_t>(g), static_cast<std::int32_t>(e));
 
-  // One batch per registered pair; elements in renumbered order.
-  std::map<int, std::vector<std::int32_t>> members;
+  // Activation and deactivation (docs/design.md, "Activation and deactivation"): each action's elements and each
+  // element's signature (the actions naming it, in process order). One batch per registered pair and signature, so
+  // elements that switch together share batches; without actions every element has signature 0 (the batches as
+  // always). Elements in renumbered order.
+  std::unordered_map<std::int32_t, std::vector<std::int32_t>> actions_of;  // element tag -> action ordinals
+  {
+    std::unordered_map<std::int32_t, char> exists;
+    for (const auto& g : m.elements)
+      for (const auto t : g.tags) exists[t] = 1;
+    for (std::size_t s = 0; s < m.process.size(); ++s) {
+      const auto* act = std::get_if<io::ActivationStep>(&m.process[s].step);
+      if (!act) continue;
+      const auto a = static_cast<std::int32_t>(c.action_process_step.size());
+      c.action_process_step.push_back(static_cast<std::int32_t>(s));
+      c.action_activates.push_back(act->activate ? 1 : 0);
+      std::vector<std::int32_t> tags = act->elements;
+      if (!act->region.empty()) {
+        const auto it = m.regions.find(act->region);
+        if (it == m.regions.end())
+          throw io::ModelError("process step " + m.process[s].id + ": unknown region \"" + act->region + "\"");
+        tags.insert(tags.end(), it->second.begin(), it->second.end());
+      }
+      std::sort(tags.begin(), tags.end());
+      tags.erase(std::unique(tags.begin(), tags.end()), tags.end());
+      if (tags.empty()) throw io::ModelError("process step " + m.process[s].id + ": the action names no element");
+      for (const auto t : tags) {
+        if (!exists.count(t))
+          throw io::ModelError("process step " + m.process[s].id + ": element " + std::to_string(t) + " does not exist");
+        actions_of[t].push_back(a);
+      }
+    }
+  }
+  std::map<std::vector<std::int32_t>, std::int32_t> signature_id{{{}, 0}};
+  auto signature_of = [&](std::int32_t tag) -> std::int32_t {
+    const auto it = actions_of.find(tag);
+    if (it == actions_of.end()) return 0;
+    const auto [sit, fresh] = signature_id.emplace(it->second, static_cast<std::int32_t>(c.signatures.size()));
+    if (fresh) c.signatures.push_back(it->second);
+    return sit->second;
+  };
+  std::map<std::pair<int, std::int32_t>, std::vector<std::int32_t>> members;
   for (const auto ge : c.ordering.element_order) {
     const auto& g = m.elements[where[ge].first];
     const auto& mat = m.materials[material_of(g)];
@@ -155,19 +194,17 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
                                      " has no kernel in this build. Run this model with the "
                                      "OpenSees backend.");
     }
-    members[pair].push_back(ge);
+    members[{pair, signature_of(g.tags[where[ge].second])}].push_back(ge);
   }
 
-  c.lumped_mass.assign(static_cast<std::size_t>(n.num_slots), 0.0);  // slots contracted below
-  c.lumped_alpha_mass.assign(static_cast<std::size_t>(n.num_slots), 0.0);  // slots contracted below
-  c.nodal_mass.assign(static_cast<std::size_t>(n.num_slots), 0.0);  // slots contracted below
-  c.nodal_alpha_mass.assign(static_cast<std::size_t>(n.num_slots), 0.0);  // slots contracted below
-  for (const auto& [pair, list] : members) {
+  for (const auto& [pair_signature, list] : members) {
+    const int pair = pair_signature.first;
     registry::for_each_pair([&]<class E, class M>(int index) {
       if (index != pair) return;
       using Elem = typename E::template Element<typename M::Material>;
       Batch b;
       b.pair = pair;
+      b.signature = pair_signature.second;
       b.element = E::type;
       b.nnode = Elem::NNODE;
       b.ndof = Elem::NDOF;
@@ -230,9 +267,8 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
         }
         b.param[e] = pit->second;
 
-        // Node indices, equations, coordinates (uniform NODE_NDF for the registered
-        // elements so far; the DOF offsets handle any layout).
-        double xe[Elem::NNODE][Elem::NDM];
+        // Node indices and equations (uniform NODE_NDF for the registered elements so far; the DOF offsets handle
+        // any layout). The masses: assemble_masses.
         int k = 0;
         for (int a = 0; a < b.nnode; ++a) {
           const std::int32_t node =
@@ -240,28 +276,6 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
           b.node[static_cast<std::size_t>(a) * P + e] = node;
           for (int d = 0; d < Elem::NODE_NDF[a]; ++d, ++k)
             b.eq[static_cast<std::size_t>(k) * P + e] = n.equation(node, d);
-          for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = c.coords[static_cast<std::size_t>(d) * N + node];
-        }
-        // Lumped mass of this element into its equations (fixed DOFs drop out, tied DOFs
-        // add to their shared equation), and alphaM-weighted for CentralDifference.
-        const ParamSet& ps = b.params[b.param[e]];
-        // Per DOF for elements whose DOFs at a node have different masses (beams: rotations),
-        // per node for the solids.
-        double mk[Elem::NDOF];
-        if constexpr (requires(double* x) { Elem::lumped_mass_dof(ps.template params<Elem>(), xe, x); }) {
-          Elem::lumped_mass_dof(ps.template params<Elem>(), xe, mk);
-        } else {
-          double mj[Elem::NNODE];
-          Elem::lumped_mass(ps.template params<Elem>(), xe, mj);
-          k = 0;
-          for (int a = 0; a < b.nnode; ++a)
-            for (int d = 0; d < Elem::NODE_NDF[a]; ++d, ++k) mk[k] = mj[a];
-        }
-        for (k = 0; k < Elem::NDOF; ++k) {
-          const std::int32_t q = b.eq[static_cast<std::size_t>(k) * P + e];
-          if (q < 0) continue;
-          c.lumped_mass[q] += mk[k];
-          c.lumped_alpha_mass[q] += ps.damping.alphaM * mk[k];
         }
       }
       if (opt.build_coloring) color(b, n.num_slots);
@@ -307,29 +321,157 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
     }
     c.plain_loads.push_back(std::move(P));
   }
+  // Each node's Rayleigh region (for its own mass), by internal node.
+  c.node_region.assign(static_cast<std::size_t>(n.num_nodes()), -1);
+  for (const auto& [tag, r] : node_region) {
+    const auto it = internal_of_tag.find(tag);
+    if (it != internal_of_tag.end()) c.node_region[static_cast<std::size_t>(it->second)] = r;
+  }
+  // The batches active at the start: a batch whose first action activates it starts inactive.
+  c.batch_active.assign(c.batches.size(), 1);
+  for (std::size_t i = 0; i < c.batches.size(); ++i) {
+    const auto& sig = c.signatures[static_cast<std::size_t>(c.batches[i].signature)];
+    if (!sig.empty() && c.action_activates[static_cast<std::size_t>(sig.front())]) c.batch_active[i] = 0;
+  }
+  assemble_masses(m, c, c.batch_active);
+  return c;
+}
+
+void assemble_masses(const io::Model& m, Compiled& c, const std::vector<std::int8_t>& active) {
+  const auto& n = c.dofs;
+  const std::int32_t N = n.num_nodes(), neq = n.num_equations, nk = n.num_constrained();
+  c.lumped_mass.assign(static_cast<std::size_t>(n.num_slots), 0.0);  // slots contracted below
+  c.lumped_alpha_mass.assign(static_cast<std::size_t>(n.num_slots), 0.0);  // slots contracted below
+  c.nodal_mass.assign(static_cast<std::size_t>(n.num_slots), 0.0);  // slots contracted below
+  c.nodal_alpha_mass.assign(static_cast<std::size_t>(n.num_slots), 0.0);  // slots contracted below
+  c.mass_blocks = Compiled::MassBlocks{};
+  c.ground_mass.clear();
+  c.lumped_slot_alpha.clear();
+  c.lumped_slot_damping.clear();
+
+  // Which equations and rows are active. A node is active when an active element uses it, or when no element uses it
+  // (a lone mass, a diaphragm's master: those take the activity of the rows that retain them). An equation is active
+  // when one of its DOFs is on an active node used by an element, or, for an equation of free nodes only, when it is
+  // retained by no row or by a row whose own node is active. A row is active when its node is active and every
+  // equation it retains is active; a held row passes no mass and (in the kernels) no force.
+  c.equation_active.assign(static_cast<std::size_t>(neq), 1);
+  c.slot_active.assign(static_cast<std::size_t>(nk), 1);
+  if (std::find(active.begin(), active.end(), std::int8_t{0}) != active.end()) {
+    std::vector<std::int8_t> used(static_cast<std::size_t>(N), 0), on(static_cast<std::size_t>(N), 0);
+    for (std::size_t bi = 0; bi < c.batches.size(); ++bi) {
+      const auto& b = c.batches[bi];
+      const auto P = static_cast<std::size_t>(b.padded);
+      for (std::int32_t e = 0; e < b.count; ++e)
+        for (int a = 0; a < b.nnode; ++a) {
+          const std::int32_t node = b.node[static_cast<std::size_t>(a) * P + static_cast<std::size_t>(e)];
+          if (node < 0) continue;
+          used[static_cast<std::size_t>(node)] = 1;
+          if (active[bi]) on[static_cast<std::size_t>(node)] = 1;
+        }
+    }
+    std::vector<std::int32_t> slot_node(static_cast<std::size_t>(nk), -1);
+    std::vector<std::int8_t> eq_on(static_cast<std::size_t>(neq), 0), eq_used(static_cast<std::size_t>(neq), 0);
+    for (std::int32_t i = 0; i < N; ++i)
+      for (std::int32_t d = 0; d < n.ndf[static_cast<std::size_t>(i)]; ++d) {
+        const std::int32_t q = n.equation(i, d);
+        if (q < 0) continue;
+        if (q >= neq) {
+          slot_node[static_cast<std::size_t>(q - neq)] = i;
+          continue;
+        }
+        if (used[static_cast<std::size_t>(i)]) eq_used[static_cast<std::size_t>(q)] = 1;
+        if (on[static_cast<std::size_t>(i)]) eq_on[static_cast<std::size_t>(q)] = 1;
+      }
+    auto node_on = [&](std::int32_t i) { return i >= 0 && (on[static_cast<std::size_t>(i)] || !used[static_cast<std::size_t>(i)]); };
+    std::vector<std::int8_t> retained(static_cast<std::size_t>(neq), 0), retained_on(static_cast<std::size_t>(neq), 0);
+    for (std::int32_t k = 0; k < nk; ++k)
+      for (auto t = n.con_start[static_cast<std::size_t>(k)]; t < n.con_start[static_cast<std::size_t>(k) + 1]; ++t) {
+        const auto q = static_cast<std::size_t>(n.con_eq[static_cast<std::size_t>(t)]);
+        retained[q] = 1;
+        if (node_on(slot_node[static_cast<std::size_t>(k)])) retained_on[q] = 1;
+      }
+    for (std::int32_t q = 0; q < neq; ++q) {
+      const auto u = static_cast<std::size_t>(q);
+      c.equation_active[u] = eq_on[u] ? 1 : (!eq_used[u] && (!retained[u] || retained_on[u])) ? 1 : 0;
+    }
+    for (std::int32_t k = 0; k < nk; ++k) {
+      bool ok = node_on(slot_node[static_cast<std::size_t>(k)]);
+      for (auto t = n.con_start[static_cast<std::size_t>(k)]; ok && t < n.con_start[static_cast<std::size_t>(k) + 1]; ++t)
+        ok = c.equation_active[static_cast<std::size_t>(n.con_eq[static_cast<std::size_t>(t)])] != 0;
+      c.slot_active[static_cast<std::size_t>(k)] = ok ? 1 : 0;
+    }
+  }
+  auto slot_on = [&](std::int32_t q) {
+    return q < neq ? c.equation_active[static_cast<std::size_t>(q)] != 0 : c.slot_active[static_cast<std::size_t>(q - neq)] != 0;
+  };
+
+  // Element masses of the active batches into their equations (fixed DOFs drop out, tied DOFs add to their shared
+  // equation), and alphaM-weighted for CentralDifference; per DOF for elements whose DOFs at a node have different
+  // masses (beams: rotations), per node for the solids.
+  for (std::size_t bi = 0; bi < c.batches.size(); ++bi) {
+    if (!active[bi]) continue;
+    const Batch& b = c.batches[bi];
+    registry::for_each_pair([&]<class E, class M>(int index) {
+      if (index != b.pair) return;
+      using Elem = typename E::template Element<typename M::Material>;
+      const auto P = static_cast<std::size_t>(b.padded);
+      for (std::int32_t e = 0; e < b.count; ++e) {
+        double xe[Elem::NNODE][Elem::NDM];
+        for (int a = 0; a < Elem::NNODE; ++a) {
+          const std::int32_t node = b.node[static_cast<std::size_t>(a) * P + static_cast<std::size_t>(e)];
+          for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = c.coords[static_cast<std::size_t>(d) * static_cast<std::size_t>(N) + static_cast<std::size_t>(node)];
+        }
+        const ParamSet& ps = b.params[static_cast<std::size_t>(b.param[static_cast<std::size_t>(e)])];
+        double mk[Elem::NDOF];
+        if constexpr (requires(double* x) { Elem::lumped_mass_dof(ps.template params<Elem>(), xe, x); }) {
+          Elem::lumped_mass_dof(ps.template params<Elem>(), xe, mk);
+        } else {
+          double mj[Elem::NNODE];
+          Elem::lumped_mass(ps.template params<Elem>(), xe, mj);
+          int k = 0;
+          for (int a = 0; a < Elem::NNODE; ++a)
+            for (int d = 0; d < Elem::NODE_NDF[a]; ++d, ++k) mk[k] = mj[a];
+        }
+        for (int k = 0; k < Elem::NDOF; ++k) {
+          const std::int32_t q = b.eq[static_cast<std::size_t>(k) * P + static_cast<std::size_t>(e)];
+          if (q < 0) continue;
+          c.lumped_mass[static_cast<std::size_t>(q)] += mk[k];
+          c.lumped_alpha_mass[static_cast<std::size_t>(q)] += ps.damping.alphaM * mk[k];
+        }
+      }
+    });
+  }
+
+  // Nodal masses, damped by the alphaM of their node's Rayleigh region; those on inactive equations or rows wait.
+  std::unordered_map<std::int32_t, std::int32_t> internal_of_tag;
+  for (std::int32_t i = 0; i < N; ++i) internal_of_tag[n.node_tag[static_cast<std::size_t>(i)]] = i;
   for (std::size_t r = 0; r < m.mass.node.size(); ++r) {
-    const std::int32_t q = n.equation(internal_of_tag.at(m.mass.node[r]), m.mass.dof[r] - 1);
-    if (q >= 0) {
+    const std::int32_t node = internal_of_tag.at(m.mass.node[r]);
+    const std::int32_t q = n.equation(node, m.mass.dof[r] - 1);
+    if (q >= 0 && slot_on(q)) {
       c.lumped_mass[q] += m.mass.value[r];
       c.nodal_mass[q] += m.mass.value[r];
-      const auto it = node_region.find(m.mass.node[r]);
-      if (it != node_region.end()) {
-        const double am = m.rayleigh[static_cast<std::size_t>(it->second)].alphaM * m.mass.value[r];
+      const std::int32_t region = c.node_region[static_cast<std::size_t>(node)];
+      if (region >= 0) {
+        const double am = m.rayleigh[static_cast<std::size_t>(region)].alphaM * m.mass.value[r];
         c.nodal_alpha_mass[q] += am;
         c.lumped_alpha_mass[q] += am;  // CentralDifference's damping diagonal
       }
     }
   }
-  // The nodal masses' shares: each equation's nodal mass over the element DOFs touching it.
+  // The nodal masses' shares: each equation's nodal mass over the active element DOFs touching it.
   c.nodal_mass_share.assign(c.nodal_mass.size(), 0.0);
   {
     std::vector<std::int32_t> touching(c.nodal_mass.size(), 0);
-    for (const auto& b : c.batches)
+    for (std::size_t bi = 0; bi < c.batches.size(); ++bi) {
+      if (!active[bi]) continue;
+      const auto& b = c.batches[bi];
       for (std::int32_t e = 0; e < b.count; ++e)
         for (int k = 0; k < b.ndof; ++k) {
           const std::int32_t q = b.eq[static_cast<std::size_t>(k) * static_cast<std::size_t>(b.padded) + static_cast<std::size_t>(e)];
           if (q >= 0) ++touching[static_cast<std::size_t>(q)];
         }
+    }
     for (std::size_t q = 0; q < touching.size(); ++q)
       if (touching[q] > 0) c.nodal_mass_share[q] = c.nodal_mass[q] / touching[q];
   }
@@ -340,7 +482,6 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
   // slots (the operator applies them exactly); so do the shares above (an element on a
   // constrained DOF sees only that DOF's own nodal mass in its stable step: conservative).
   if (n.num_constrained() > 0) {
-    const std::int32_t neq = n.num_equations;
     auto row = [&](std::int32_t k) {
       return std::pair{n.con_start[static_cast<std::size_t>(k)], n.con_start[static_cast<std::size_t>(k) + 1]};
     };
@@ -353,7 +494,7 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
     };
     std::vector<std::int32_t> coupled;  // equations in an exact row with two or more terms
     for (std::int32_t k = 0; k < n.num_constrained(); ++k) {
-      if (!n.con_exact[static_cast<std::size_t>(k)]) continue;
+      if (!n.con_exact[static_cast<std::size_t>(k)] || !c.slot_active[static_cast<std::size_t>(k)]) continue;
       const auto [a, b] = row(k);
       if (b - a > 1)
         for (auto t = a; t < b; ++t) coupled.push_back(n.con_eq[static_cast<std::size_t>(t)]);
@@ -403,6 +544,7 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
     // in its translational direction (a rotation's inertia takes no ground load).
     c.ground_mass.assign(c.lumped_mass.begin(), c.lumped_mass.begin() + neq);
     for (std::int32_t k = 0; k < n.num_constrained(); ++k) {
+      if (!c.slot_active[static_cast<std::size_t>(k)]) continue;  // held: no mass reaches its equations
       const auto s_ = static_cast<std::size_t>(neq + k);
       const double ms = c.lumped_mass[s_], cs = c.lumped_alpha_mass[s_];
       const auto [a, b] = row(k);
@@ -462,7 +604,15 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
     c.lumped_mass.resize(static_cast<std::size_t>(neq));
     c.lumped_alpha_mass.resize(static_cast<std::size_t>(neq));
   }
-  return c;
+}
+
+std::vector<std::int8_t> batch_activity_after(const Compiled& c, std::vector<std::int8_t> active, std::int32_t action) {
+  for (std::size_t i = 0; i < c.batches.size(); ++i) {
+    const auto& sig = c.signatures[static_cast<std::size_t>(c.batches[i].signature)];
+    if (std::find(sig.begin(), sig.end(), action) != sig.end())
+      active[i] = c.action_activates[static_cast<std::size_t>(action)];
+  }
+  return active;
 }
 
 std::int64_t memory_estimate_bytes(const Compiled& c) {

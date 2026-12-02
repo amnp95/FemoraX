@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <memory>
@@ -465,11 +466,20 @@ struct UpdateMaterialStageStep {
   std::int32_t stage = 0;  // 0 elastic, 1 plastic
 };
 
+// Staged construction (docs/design.md, "Activation and deactivation"; in memory until schema 1.16): the elements of
+// a region (Model::regions) and / or a tag list activated (stress-free: their current shape is their reference, their
+// material starts afresh) or deactivated (their forces released), between analysis stages.
+struct ActivationStep {
+  bool activate = true;                // false: deactivate
+  std::string region;                  // a Model::regions name, or empty
+  std::vector<std::int32_t> elements;  // element tags
+};
+
 struct ProcessStep {
   std::string id;     // group name in /process (order)
   std::string label;  // Femora's description, may be empty
   std::variant<AnalysisStep, PatternStep, RecorderStep, SetTimeStep, LoadConstStep,
-               WipeAnalysisStep, UpdateMaterialStageStep>
+               WipeAnalysisStep, UpdateMaterialStageStep, ActivationStep>
       step;
 };
 
@@ -502,6 +512,8 @@ struct Model {
   std::vector<H5DrmPattern> drm_patterns;  // schema 0.6
   std::vector<Recorder> recorders;
   std::vector<ProcessStep> process;
+  // Named element sets for process actions (staged construction; schema 1.16 when approved): name -> element tags.
+  std::map<std::string, std::vector<std::int32_t>> regions;
 
   // Non-fatal findings (for example overlapping damping regions), for the caller to print.
   std::vector<std::string> warnings;

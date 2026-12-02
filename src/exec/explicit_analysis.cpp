@@ -830,6 +830,11 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
           if (c.eq_dof[q] == dof) h(q) = vel0;
         Kokkos::deep_copy(v_rec, h);
       }
+    } else if (std::holds_alternative<io::ActivationStep>(step.step)) {
+      // docs/design.md, "Activation and deactivation": the compile step forms the batches and masses; the kernels'
+      // part (step 2 of its plan) is not built yet, so a run refuses the action rather than skip it.
+      throw io::UnsupportedComponent("unsupported component: process step " + step.id +
+                                     " activates or deactivates elements, which runs do not support yet");
     } else if (const auto* r = std::get_if<io::RecorderStep>(&step.step)) {
       if (!recorders.activate(r->name)) throw io::ModelError("process step names an unknown recorder " + r->name);
     } else if (const auto* s = std::get_if<io::SetTimeStep>(&step.step)) {

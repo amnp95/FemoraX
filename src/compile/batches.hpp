@@ -65,6 +65,9 @@ struct Batch {
   // an equation. color_start has num_colors + 1 entries; color_elements lists batch
   // positions of each color, in batch order. Batch order itself is never changed by it.
   std::vector<std::int32_t> color_start, color_elements;
+  // Activity signature (Compiled::signatures): the activation actions naming the batch's elements; 0: none. Elements
+  // that switch on and off together share batches, so a batch is wholly active or inactive.
+  std::int32_t signature = 0;
   std::int32_t num_colors() const {
     return color_start.empty() ? 0 : static_cast<std::int32_t>(color_start.size()) - 1;
   }
@@ -123,6 +126,18 @@ struct Compiled {
   // explicit stages' ground motion acts on, (T^T M R)_q, without the rotary inertia that the
   // embedded rotation tie lumps onto translations.
   std::vector<double> ground_mass;
+  // Activation and deactivation (docs/design.md, "Activation and deactivation"). signatures[s]: the actions (ordinals
+  // into action_process_step) naming the elements of signature s, in process order; signature 0 names none.
+  // batch_active: the batches active at the start (a batch whose first action activates it starts inactive).
+  std::vector<std::vector<std::int32_t>> signatures{{}};
+  std::vector<std::int32_t> action_process_step;  // [action] -> index into model.process
+  std::vector<std::int8_t> action_activates;      // [action]: 1 activate, 0 deactivate
+  std::vector<std::int8_t> batch_active;          // [batch], at the start
+  // Set by assemble_masses for its set of active batches: [num_equations] equations an active element touches
+  // (directly, or through a row whose node is active), [num_constrained] rows whose node and retained equations
+  // are active. All 1 when every batch is active.
+  std::vector<std::int8_t> equation_active, slot_active;
+  std::vector<std::int32_t> node_region;  // [N]: the Rayleigh region damping the node's own mass, or -1
   std::vector<std::string> warnings;
 };
 
@@ -135,6 +150,16 @@ struct CompileOptions {
 // Throws io::ModelError (constraint problems) or io::UnsupportedComponent (an element and
 // material pair with no registered kernel).
 Compiled compile_model(const io::Model& model, const CompileOptions& options);
+
+// The masses for a set of active batches (docs/design.md, "Activation and deactivation"): the lumped mass and its
+// alphaM part, the nodal masses and their shares, the constraint rows' masses (lumped rows and the exact mass blocks),
+// the ground mass, and the activity of the equations and rows. Inactive batches give no mass; nodal masses on inactive
+// equations and inactive rows are left out. compile_model calls it with its starting set; with every batch active
+// it adds in the order it always did (the same bits).
+void assemble_masses(const io::Model& model, Compiled& c, const std::vector<std::int8_t>& batch_active);
+
+// The batch activity after action number `action` (an ordinal into Compiled::action_process_step).
+std::vector<std::int8_t> batch_activity_after(const Compiled& c, std::vector<std::int8_t> active, std::int32_t action);
 
 // Bytes the device needs for the compiled model and an explicit stage: coordinates, maps,
 // parameters, state, colorings, and the u, v, a, f, mass and external-force vectors.
