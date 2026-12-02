@@ -45,6 +45,13 @@ inline Kokkos::View<T*, Space> upload(const char* label, const std::vector<T>& h
 // once per batch per call; the launch layer may use it, physics may not).
 struct InternalForce::Batch {
   virtual ~Batch() = default;
+  // Staged construction (docs/design.md, "Activation and deactivation"): an inactive batch is not launched.
+  bool active = true;
+  // Activation: the batch's reference displacement from u (its elements' DOFs, slots expanded) and a fresh
+  // material state; its elements' strain then starts at zero.
+  virtual void activate_from(const Vec& u) = 0;
+  // Deactivation: the batch's gather slots zeroed (they are not written while it is inactive).
+  virtual void zero_slots(const Vec& slots) const = 0;
   // Returns the number of points that took the plastic corrector (compacted path; 0 else).
   virtual std::int64_t run(const ForceSettings& s, Out out, const Vec& coords, Index N, const Vec& u,
                            const Vec& v, const Vec& f, const Vec& slots) = 0;
@@ -440,9 +447,13 @@ struct TypedBatch final : InternalForce::Batch {
   void element_output(int which, const Kokkos::View<Index*, Space>& elems, const Kokkos::View<Index*, Space>& rows,
                       const Vec& out, std::int64_t offset, const Vec& coords, Index N, const Vec& u) override {
     // which: 0 stress3D6, 1 strain3D6 (6 values, solid elements), 2 force3D, 3 localForce3D (12
-    // values, members); a response the element type does not have is zeros.
+    // values, members); a response the element type does not have is zeros, and so is an inactive element's.
     if (elems.extent(0) == 0) return;
     const bool member = which >= 2;
+    if (!active) {
+      kernels::launch_zero_output(member ? 12 : 6, rows, out, offset);
+      return;
+    }
     if constexpr (PointwiseElement<Elem>) {
       if (!member) {
         kernels::launch_element_output<Elem>(b, which, elems, rows, out, offset, coords, N, u);
@@ -482,6 +493,27 @@ struct TypedBatch final : InternalForce::Batch {
     }
   }
   void commit_state() override { b.current = 1 - b.current; }
+  void activate_from(const Vec& u) override {
+    constexpr int NDOF = Elem::NDOF;
+    b.u_ref = Vec("batch_u_ref", static_cast<std::size_t>(NDOF) * static_cast<std::size_t>(b.padded));
+    const Vec ur = b.u_ref;
+    const auto eq = b.eq;
+    const Index P = b.padded;
+    Kokkos::parallel_for(
+        "batch_activate", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count), KOKKOS_LAMBDA(const Index e) {
+          for (int k = 0; k < NDOF; ++k) {
+            const Index q = eq(k * P + e);
+            ur(k * P + e) = q >= 0 ? u(q) : 0.0;
+          }
+        });
+    kernels::init_state<Elem>(b);
+    b.current = 0;
+  }
+  void zero_slots(const Vec& slots) const override {
+    const auto first = static_cast<std::size_t>(b.slot_offset);
+    const auto n = static_cast<std::size_t>(Elem::NDOF) * static_cast<std::size_t>(b.padded);
+    if (slots.extent(0) >= first + n) Kokkos::deep_copy(Kokkos::subview(slots, std::pair{first, first + n}), 0.0);
+  }
   void set_nodal_share(const Vec& share) override { b.nodal_share = share; }
   void set_step(const StepContext& s) override { b.step = s; }
   bool set_material_stage(std::int32_t material, int stage) override {

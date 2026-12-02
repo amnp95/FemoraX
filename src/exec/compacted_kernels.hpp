@@ -87,6 +87,8 @@ void launch_predict(const DevBatch<Elem>& b, const DevCompact<Elem>& d, const Ve
   using R = Replay<Mat>;
   constexpr int NNODE = Elem::NNODE, NDOF = Elem::NDOF, NDM = Elem::NDM, NGP = Elem::NGP, NS = Mat::NSTRAIN;
   const auto node = b.node, eq = b.eq, param = b.param;
+  const Vec uref = b.u_ref;  // staged construction: the displacement at activation (empty: none)
+  const bool has_uref = uref.extent(0) > 0;
   const auto params = b.params;
   const auto geo = b.geometry;
   const auto sc = b.state[b.current], st = b.state[1 - b.current];
@@ -101,7 +103,7 @@ void launch_predict(const DevBatch<Elem>& b, const DevCompact<Elem>& d, const Ve
         double ue[NDOF];
         for (int k = 0; k < NDOF; ++k) {
           const Index q = eq(k * P + e);
-          ue[k] = q >= 0 ? u(q) : 0.0;
+          ue[k] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(k * P + e) : 0.0);
         }
         typename Elem::PointShape s;
         if (Cached) {  // a constant (template argument); nvcc cannot capture inside if constexpr

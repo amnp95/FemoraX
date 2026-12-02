@@ -210,6 +210,10 @@ InternalForce::InternalForce(const compile::Compiled& c, GeometryCache cache)
     eq_w_ = upload("eq_con_weight", ew);
     con_lanes_ = row_lanes(cs);
     eq_lanes_ = row_lanes(es);
+    host_con_w_ = d.con_weight;
+    host_eq_w_ = ew;
+    host_eslot_ = eslot;
+    host_con_start_ = cs;
     // Switchable rows (prototype): the weights with those rows zeroed, kept for hold_switchable_rows().
     if (!d.con_switch.empty()) {
       std::vector<double> sw(static_cast<std::size_t>(nslots_ - neq_), 0.0);
@@ -231,6 +235,11 @@ InternalForce::InternalForce(const compile::Compiled& c, GeometryCache cache)
       }
     }
   }
+  // Staged construction: the batches and rows inactive at the start (a model without actions has none).
+  for (std::size_t i = 0; i < batches_.size() && i < c.batch_active.size(); ++i) batches_[i]->active = c.batch_active[i] != 0;
+  if (nslots_ > neq_ && !c.slot_active.empty() &&
+      std::find(c.slot_active.begin(), c.slot_active.end(), std::int8_t{0}) != c.slot_active.end())
+    set_row_activity(c.slot_active);
   // The nodal masses' shares, for the stable step of elements that take them (beams).
   if (!c.nodal_mass_share.empty()) {
     bool any = false;
@@ -264,13 +273,16 @@ std::int64_t InternalForce::device_bytes() const {
 
 std::vector<std::vector<double>> InternalForce::element_critical_dts(ExplicitScheme scheme) const {
   std::vector<std::vector<double>> out;
-  for (const auto& b : batches_) out.push_back(b->element_critical_dts(coords_, nnodes_, scheme));
+  for (const auto& b : batches_)
+    out.push_back(b->active ? b->element_critical_dts(coords_, nnodes_, scheme)
+                            : std::vector<double>(static_cast<std::size_t>(b->count()), 1e300));
   return out;
 }
 
 double InternalForce::min_critical_dt(ExplicitScheme scheme, Batches which) const {
   double m = 1e300;
   for (const auto& b : batches_) {
+    if (!b->active) continue;
     if (which == Batches::Changing && !b->stability_may_change()) continue;
     if (which == Batches::Fixed && b->stability_may_change()) continue;
     m = std::min(m, b->min_critical_dt(coords_, nnodes_, scheme));
@@ -292,7 +304,7 @@ void InternalForce::prepare_stability_bounds() {
 double InternalForce::min_critical_dt_bound(ExplicitScheme scheme) const {
   double m = 1e300;
   for (const auto& b : batches_)
-    if (b->stability_may_change()) m = std::min(m, b->min_critical_dt_bound(coords_, nnodes_, scheme));
+    if (b->active && b->stability_may_change()) m = std::min(m, b->min_critical_dt_bound(coords_, nnodes_, scheme));
   return m;
 }
 
@@ -339,6 +351,63 @@ void InternalForce::add_slot_offset(const Vec& x) const {
   Kokkos::parallel_for(
       "slot_offset", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, nslots_ - neq_),
       KOKKOS_LAMBDA(const Index k) { x(n + k) += off(k); });
+}
+
+bool InternalForce::batch_active(std::size_t i) const { return batches_.at(i)->active; }
+
+void InternalForce::set_batch_activity(const std::vector<std::int8_t>& active) {
+  bool any_on = false;
+  for (std::size_t i = 0; i < batches_.size() && i < active.size(); ++i) any_on |= active[i] && !batches_[i]->active;
+  if (any_on) expand_displacement(u);  // the reference takes the slots' current values too
+  for (std::size_t i = 0; i < batches_.size() && i < active.size(); ++i) {
+    const bool on = active[i] != 0;
+    if (on && !batches_[i]->active) batches_[i]->activate_from(u);
+    if (!on && batches_[i]->active) batches_[i]->zero_slots(gather_.slots());
+    batches_[i]->active = on;
+  }
+  Kokkos::fence();
+}
+
+void InternalForce::set_row_activity(const std::vector<std::int8_t>& slot_active) {
+  if (nslots_ <= neq_) return;
+  const Index nk = nslots_ - neq_;
+  // The slots' current values (with the current weights and offsets).
+  copy_equations(ux_, u);
+  expand_displacement(ux_);
+  // The weights of the active rows; the held rows' zeroed.
+  std::vector<double> cw = host_con_w_, ew = host_eq_w_;
+  for (Index k = 0; k < nk; ++k)
+    if (!slot_active[static_cast<std::size_t>(k)])
+      for (auto t = host_con_start_[static_cast<std::size_t>(k)]; t < host_con_start_[static_cast<std::size_t>(k) + 1]; ++t)
+        cw[static_cast<std::size_t>(t)] = 0.0;
+  for (std::size_t t = 0; t < host_eslot_.size(); ++t)
+    if (!slot_active[static_cast<std::size_t>(host_eslot_[t] - neq_)]) ew[t] = 0.0;
+  Kokkos::deep_copy(con_w_, Kokkos::View<const double*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>>(cw.data(), cw.size()));
+  Kokkos::deep_copy(eq_w_, Kokkos::View<const double*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>>(ew.data(), ew.size()));
+  // Offsets that keep every slot where it is: off = s - W' u.
+  if (slot_offset_.extent(0) == 0) slot_offset_ = Vec("slot_offset", static_cast<std::size_t>(nk));
+  copy_equations(yy_, u);
+  expand_slots(yy_);
+  const Vec off = slot_offset_, x = ux_, y = yy_;
+  const Index n = neq_;
+  Kokkos::parallel_for(
+      "slot_activity", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, nk),
+      KOKKOS_LAMBDA(const Index k) { off(k) = x(n + k) - y(n + k); });
+  slot_offset_on_ = true;
+  Kokkos::fence();
+}
+
+void InternalForce::refresh_masses(const compile::Compiled& c) {
+  nodal_mass_ = upload("nodal_mass", c.nodal_mass.empty() ? std::vector<double>(static_cast<std::size_t>(nslots_), 0.0)
+                                                          : c.nodal_mass);
+  bool damping = false;
+  for (const double am : c.nodal_alpha_mass) damping |= am != 0.0;
+  nodal_damping_ = damping;
+  if (nodal_damping_) nodal_alpha_mass_ = upload("nodal_alpha_mass", c.nodal_alpha_mass);
+  if (!c.nodal_mass_share.empty()) {
+    const Vec share = upload("nodal_mass_share", c.nodal_mass_share);
+    for (auto& b : batches_) b->set_nodal_share(share);
+  }
 }
 
 void InternalForce::hold_switchable_rows() {
@@ -502,7 +571,8 @@ void InternalForce::compute(const ForceSettings& settings) {
                                                  : Out::Plain;
   if (out != Out::Slots) Kokkos::deep_copy(f, 0.0);
   last_plastic_points_ = 0;
-  for (auto& b : batches_) last_plastic_points_ += b->run(s, out, coords_, nnodes_, u, v, f, gather_.slots());
+  for (auto& b : batches_)
+    if (b->active) last_plastic_points_ += b->run(s, out, coords_, nnodes_, u, v, f, gather_.slots());
   if (out == Out::Slots) gather_.gather(f);
   if (nodal_damping_) {
     // The nodal masses' Rayleigh damping force alphaM M v, with the velocity the elements see
@@ -541,7 +611,7 @@ void InternalForce::compute_subset(const ForceSettings& settings, int subset) {
   const ForceSettings s = resolve(settings);
   const Subset& sub = subsets_[static_cast<std::size_t>(subset)];
   for (std::size_t bi = 0; bi < batches_.size(); ++bi)
-    batches_[bi]->run_list(s, coords_, nnodes_, u, v, gather_.slots(), sub.lists[bi], sub.count[bi]);
+    if (batches_[bi]->active) batches_[bi]->run_list(s, coords_, nnodes_, u, v, gather_.slots(), sub.lists[bi], sub.count[bi]);
   gather_.gather(f);
   if (nodal_damping_) {
     const Vec am = nodal_alpha_mass_, ff = f, vv = v;
@@ -631,7 +701,7 @@ void InternalForce::element_output(int selection, int which, const Vec& out, std
 
 std::int32_t InternalForce::failed_element(bool committed) const {
   for (std::size_t i = 0; i < batches_.size(); ++i) {
-    if (!batches_[i]->checks_convergence()) continue;
+    if (!batches_[i]->active || !batches_[i]->checks_convergence()) continue;
     const Index e = batches_[i]->first_failed(committed);
     if (e >= 0) return batch_tags_[i][static_cast<std::size_t>(e)];
   }
@@ -651,7 +721,8 @@ bool InternalForce::state_is_linear() const {
 }
 
 void InternalForce::commit_state() {
-  for (auto& b : batches_) b->commit_state();
+  for (auto& b : batches_)
+    if (b->active) b->commit_state();
 }
 
 bool InternalForce::set_material_stage(std::int32_t material, int stage) {
@@ -686,7 +757,8 @@ void InternalForce::store_tangents(const Vec& u_at, const OperatorSettings& sett
   for (auto& b : batches_) b->set_step(step);
   const OperatorSettings s = resolve(settings);
   if (!has_stored_tangents()) Kokkos::abort("InternalForce::store_tangents: call enable_stored_tangents() first");
-  for (auto& b : batches_) b->store_tangents(s, coords_, nnodes_, u_at);
+  for (auto& b : batches_)
+    if (b->active) b->store_tangents(s, coords_, nnodes_, u_at);
 }
 
 void InternalForce::apply_operator(const OperatorCoefficients& k, const OperatorSettings& settings, const Vec& u_at,
@@ -714,7 +786,8 @@ void InternalForce::apply_operator(const OperatorCoefficients& k, const Operator
   if (out != Out::Slots) Kokkos::deep_copy(y, 0.0);
   // The kernels read x through a non-const view type; they never write it.
   const Vec xv(const_cast<double*>(x.data()), x.extent(0));
-  for (auto& b : batches_) b->run_operator(s, false, k, out, coords_, nnodes_, u_at, xv, y, gather_.slots(), -1);
+  for (auto& b : batches_)
+    if (b->active) b->run_operator(s, false, k, out, coords_, nnodes_, u_at, xv, y, gather_.slots(), -1);
   if (out == Out::Slots) gather_.gather(y);
   add_nodal_mass(k.mass, nodal_mass_, x, y, false);
   if (nodal_damping_) add_nodal_mass(k.damping, nodal_alpha_mass_, x, y, false);
@@ -741,7 +814,8 @@ void InternalForce::operator_diagonal(const OperatorCoefficients& k, const Opera
     Kokkos::abort("InternalForce: colored scatter needs CompileOptions::build_coloring");
   const Out out = s.scatter == Scatter::Gather ? Out::Slots : s.scatter == Scatter::Atomic ? Out::Atomic : Out::Plain;
   if (out != Out::Slots) Kokkos::deep_copy(d, 0.0);
-  for (auto& b : batches_) b->run_operator(s, true, k, out, coords_, nnodes_, u_at, d, d, gather_.slots(), -1);
+  for (auto& b : batches_)
+    if (b->active) b->run_operator(s, true, k, out, coords_, nnodes_, u_at, d, d, gather_.slots(), -1);
   if (out == Out::Slots) gather_.gather(d);
   add_nodal_mass(k.mass, nodal_mass_, d, d, true);
   if (nodal_damping_) add_nodal_mass(k.damping, nodal_alpha_mass_, d, d, true);
@@ -765,7 +839,8 @@ void InternalForce::mass_times_ground(int direction, const OperatorSettings& set
     Kokkos::abort("InternalForce: colored scatter needs CompileOptions::build_coloring");
   if (out != Out::Slots) Kokkos::deep_copy(y, 0.0);
   const OperatorCoefficients m{0.0, 0.0, 1.0};
-  for (auto& b : batches_) b->run_operator(s, false, m, out, coords_, nnodes_, u_at, y, y, gather_.slots(), direction);
+  for (auto& b : batches_)
+    if (b->active) b->run_operator(s, false, m, out, coords_, nnodes_, u_at, y, y, gather_.slots(), direction);
   if (out == Out::Slots) gather_.gather(y);
   // Nodal masses: the free DOFs in this direction (a fixed node's mass carries no load).
   const Vec nm = nodal_mass_;

@@ -54,6 +54,9 @@ struct DevBatch {
   // without state.
   Vec state[2];
   int current = 0;
+  // Staged construction (docs/design.md, "Activation and deactivation"): a batch activated after the start reads its
+  // displacements relative to those at its activation, value[k * padded + e] (k < NDOF); empty otherwise.
+  Vec u_ref;
   // Slot of element e's k-th value: slot_offset + k * padded + e.
   std::int64_t slot_offset = 0;
   // The step of the next force evaluation or state determination (set by InternalForce
@@ -219,6 +222,8 @@ void launch_flat(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
                  const Vec& f, const Vec& slots, Out out, Index begin, Index end, bool by_color) {
   constexpr int NNODE = Elem::NNODE, NDOF = Elem::NDOF, NDM = Elem::NDM;
   const auto node = b.node, eq = b.eq, param = b.param, colors = b.color_elements;
+  const Vec uref = b.u_ref;  // staged construction: the displacement at activation (empty: none)
+  const bool has_uref = uref.extent(0) > 0;
   const auto params = b.params;
   const auto geo = b.geometry, cst = b.constants;
   const auto sc = b.state[b.current], st = b.state[1 - b.current];
@@ -232,7 +237,7 @@ void launch_flat(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
         double ue[NDOF], ve[NDOF], fe[NDOF];
         for (int k = 0; k < NDOF; ++k) {
           const Index q = eq(k * P + e);
-          ue[k] = q >= 0 ? u(q) : 0.0;
+          ue[k] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(k * P + e) : 0.0);
           ve[k] = q >= 0 ? v(q) : 0.0;
         }
         const DevParams<Elem>& pr = params(param(e));
@@ -271,6 +276,8 @@ void launch_lanes(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec
   const Index n = end - begin;
   if (n <= 0) return;
   const auto node = b.node, eq = b.eq, param = b.param, colors = b.color_elements;
+  const Vec uref = b.u_ref;  // staged construction: the displacement at activation (empty: none)
+  const bool has_uref = uref.extent(0) > 0;
   const auto params = b.params;
   const auto sc = b.state[b.current], st = b.state[1 - b.current];
   const Index P = b.padded;
@@ -288,7 +295,7 @@ void launch_lanes(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec
         double ue[NDOF], ve[NDOF], fe[NDOF], xe[NNODE][NDM];
         for (int k = 0; k < NDOF; ++k) {
           const Index q = eq(k * P + e);
-          ue[k] = q >= 0 ? u(q) : 0.0;
+          ue[k] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(k * P + e) : 0.0);
           ve[k] = q >= 0 ? v(q) : 0.0;
         }
         for (int a = 0; a < NNODE; ++a) {
@@ -336,6 +343,8 @@ void launch_element_operator(const DevBatch<Elem>& b, const Vec& coords, Index N
                              bool use_stored = false) {
   constexpr int NNODE = Elem::NNODE, NDOF = Elem::NDOF, NDM = Elem::NDM;
   const auto node = b.node, eq = b.eq, param = b.param, colors = b.color_elements;
+  const Vec uref = b.u_ref;  // staged construction: the displacement at activation (empty: none)
+  const bool has_uref = uref.extent(0) > 0;
   const auto params = b.params;
   const auto sc = b.state[b.current], st = b.state[1 - b.current];
   const Index P = b.padded;
@@ -356,7 +365,7 @@ void launch_element_operator(const DevBatch<Elem>& b, const Vec& coords, Index N
         for (int a = 0, kk = 0; a < NNODE; ++a)
           for (int d = 0; d < ndf[a]; ++d, ++kk) {
             const Index q = eq(kk * P + e);
-            ue[kk] = q >= 0 ? u(q) : 0.0;
+            ue[kk] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(kk * P + e) : 0.0);
             if (unit_dir >= 0) xv[kk] = d == unit_dir ? 1.0 : 0.0;
             else xv[kk] = q >= 0 ? x(q) : 0.0;
           }
@@ -382,6 +391,8 @@ void launch_element_store_tangent(const DevBatch<Elem>& b, const Vec& coords, In
                                   const Vec& stored) {
   constexpr int NNODE = Elem::NNODE, NDOF = Elem::NDOF, NDM = Elem::NDM;
   const auto node = b.node, eq = b.eq, param = b.param;
+  const Vec uref = b.u_ref;  // staged construction: the displacement at activation (empty: none)
+  const bool has_uref = uref.extent(0) > 0;
   const auto params = b.params;
   const auto sc = b.state[b.current], st = b.state[1 - b.current];
   const Index P = b.padded;
@@ -396,7 +407,7 @@ void launch_element_store_tangent(const DevBatch<Elem>& b, const Vec& coords, In
         for (int a = 0, kk = 0; a < NNODE; ++a)
           for (int d = 0; d < ndf[a]; ++d, ++kk) {
             const Index q = eq(kk * P + e);
-            ue[kk] = q >= 0 ? u(q) : 0.0;
+            ue[kk] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(kk * P + e) : 0.0);
           }
         for (int a = 0; a < NNODE; ++a) {
           const Index n = node(a * P + e);
@@ -424,6 +435,8 @@ void launch_team(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
   if (n <= 0) return;
   const int league = (n + ept - 1) / ept;
   const auto node = b.node, eq = b.eq, param = b.param, colors = b.color_elements;
+  const Vec uref = b.u_ref;  // staged construction: the displacement at activation (empty: none)
+  const bool has_uref = uref.extent(0) > 0;
   const auto params = b.params;
   const auto geo = b.geometry, cst = b.constants;
   const auto sc = b.state[b.current], st = b.state[1 - b.current];
@@ -460,7 +473,7 @@ void launch_team(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
           }
           for (int d = 0; d < NDFN; ++d) {
             const Index q = eq((NDFN * a + d) * P + e);
-            g[S::U + NDFN * a + d] = q >= 0 ? u(q) : 0.0;
+            g[S::U + NDFN * a + d] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref((NDFN * a + d) * P + e) : 0.0);
             g[S::V + NDFN * a + d] = q >= 0 ? v(q) : 0.0;
           }
         });
@@ -753,6 +766,8 @@ void launch_element_output(const DevBatch<Elem>& b, int which, const Kokkos::Vie
   using Mat = typename Elem::Material;
   constexpr int NNODE = Elem::NNODE, NDOF = Elem::NDOF, NDM = Elem::NDM, NS = Mat::NSTRAIN, NGP = Elem::NGP;
   const auto node = b.node, eq = b.eq, param = b.param;
+  const Vec uref = b.u_ref;  // staged construction: the displacement at activation (empty: none)
+  const bool has_uref = uref.extent(0) > 0;
   const auto params = b.params;
   const auto sc = b.state[b.current];
   const Index P = b.padded;
@@ -763,7 +778,7 @@ void launch_element_output(const DevBatch<Elem>& b, int which, const Kokkos::Vie
         double ue[NDOF], xel[NNODE][NDM], xl[3][8];
         for (int a = 0; a < NDOF; ++a) {
           const Index q = eq(a * P + e);
-          ue[a] = q >= 0 ? u(q) : 0.0;
+          ue[a] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(a * P + e) : 0.0);
         }
         for (int a = 0; a < NNODE; ++a) {
           const Index n = node(a * P + e);
@@ -796,6 +811,8 @@ void launch_member_output(const DevBatch<Elem>& b, int which, const Kokkos::View
                           const Vec& coords, Index N, const Vec& u) {
   constexpr int NNODE = Elem::NNODE, NDOF = Elem::NDOF, NDM = Elem::NDM;
   const auto node = b.node, eq = b.eq, param = b.param;
+  const Vec uref = b.u_ref;  // staged construction: the displacement at activation (empty: none)
+  const bool has_uref = uref.extent(0) > 0;
   const auto params = b.params;
   const auto sc = b.state[b.current];
   const Index P = b.padded;
@@ -807,7 +824,7 @@ void launch_member_output(const DevBatch<Elem>& b, int which, const Kokkos::View
         double ue[NDOF], xel[NNODE][NDM], vals[12];
         for (int a = 0; a < NDOF; ++a) {
           const Index q = eq(a * P + e);
-          ue[a] = q >= 0 ? u(q) : 0.0;
+          ue[a] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(a * P + e) : 0.0);
         }
         for (int a = 0; a < NNODE; ++a) {
           const Index n = node(a * P + e);

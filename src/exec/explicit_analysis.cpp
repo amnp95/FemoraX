@@ -194,7 +194,15 @@ MassBlocks upload_mass_blocks(const compile::Compiled& c) {
   MassBlocks b;
   const auto& mb = c.mass_blocks;
   b.count = static_cast<int>(mb.count());
-  if (b.count == 0) return b;
+  // The diagonal updates skip the blocks' equations and, with staged construction, the inactive ones (held).
+  std::vector<std::int8_t> in(static_cast<std::size_t>(c.dofs.num_equations), 0);
+  bool any = false;
+  for (std::size_t q = 0; q < c.equation_active.size() && q < in.size(); ++q)
+    if (!c.equation_active[q]) in[q] = 1, any = true;
+  if (b.count == 0) {
+    if (any) b.in_block = upload("in_block", in);
+    return b;
+  }
   b.start = upload("block_start", std::vector<int>(mb.start.begin(), mb.start.end()));
   b.eq = upload("block_eq", std::vector<int>(mb.eq.begin(), mb.eq.end()));
   b.offset = upload("block_offset", mb.offset);
@@ -202,7 +210,6 @@ MassBlocks upload_mass_blocks(const compile::Compiled& c) {
   b.inv = Vec("block_inverse", mb.M.size());
   b.R = Vec("block_R", mb.eq.size());
   b.U = Vec("block_U", mb.eq.size());
-  std::vector<std::int8_t> in(static_cast<std::size_t>(c.dofs.num_equations), 0);
   for (const auto q : mb.eq) in[static_cast<std::size_t>(q)] = 1;
   b.in_block = upload("in_block", in);
   if (simd_width() > 1 && static_cast<double>(mb.eq.size()) >= 32.0 * static_cast<double>(b.count)) {
@@ -593,7 +600,8 @@ void check_masses(const compile::Compiled& c, const io::AnalysisStep& an) {
     for (int d = 0; d < c.dofs.ndf[static_cast<std::size_t>(node)]; ++d) {
       const std::int32_t q = c.dofs.equation(node, d);
       // A constrained DOF's slot (embedded node): its mass is on its host's equations.
-      if (q >= 0 && q < c.dofs.num_equations && !(c.lumped_mass[static_cast<std::size_t>(q)] > 0.0))
+      if (q >= 0 && q < c.dofs.num_equations && !(c.lumped_mass[static_cast<std::size_t>(q)] > 0.0) &&
+          (c.equation_active.empty() || c.equation_active[static_cast<std::size_t>(q)]))
         throw io::ModelError("stage \"" + an.name + "\": node " + std::to_string(c.dofs.node_tag[static_cast<std::size_t>(node)]) +
                              " DOF " + std::to_string(d + 1) +
                              " has no mass: an explicit stage needs mass on every free DOF (give its elements a "
@@ -707,7 +715,8 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
   co.simd_width = simd_width();
   if (const char* o = std::getenv("FEMORAX_FORCE_SETTINGS"); o && std::string(o).find("colored") != std::string::npos)
     co.build_coloring = true;
-  const compile::Compiled c = compile::compile_model(model, co);
+  compile::Compiled c = compile::compile_model(model, co);  // its masses change with staged construction
+  std::vector<std::int8_t> batch_active = c.batch_active;
   rep.compile_seconds = now() - t_start;
   rep.equations = c.dofs.num_equations;
 
@@ -728,18 +737,18 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
   rep.force_settings_source = choice.source;
   rep.elements = force.num_elements();
 
-  const Vec m = upload("lumped_mass", c.lumped_mass);
-  const Vec cm = upload("lumped_alpha_mass", c.lumped_alpha_mass);
+  Vec m = upload("lumped_mass", c.lumped_mass);
+  Vec cm = upload("lumped_alpha_mass", c.lumped_alpha_mass);
   // The ground motion's mass: without the rotary inertia the embedded rotation tie lumps onto
   // translations (exact constraints); the lumped mass otherwise.
-  const Vec mg = c.ground_mass.empty() ? m : upload("ground_mass", c.ground_mass);
+  Vec mg = c.ground_mass.empty() ? m : upload("ground_mass", c.ground_mass);
   const CVec eq_dof = upload("eq_dof", c.eq_dof);
   MassBlocks blocks = upload_mass_blocks(c);
   // CentralDifference with damped lumped constraint rows (docs/todo.md item 23): the force takes their lumped damping.
-  const bool lumped_rows = !c.lumped_slot_alpha.empty();
-  const Vec lumped_slot_alpha = lumped_rows ? upload("lumped_slot_alpha", c.lumped_slot_alpha) : Vec();
-  const Vec lumped_slot_damping = lumped_rows ? upload("lumped_slot_damping", c.lumped_slot_damping) : Vec();
-  const Vec lumped_rows_work = lumped_rows ? Vec("lumped_rows_work", force.u.extent(0)) : Vec();
+  bool lumped_rows = !c.lumped_slot_alpha.empty();
+  Vec lumped_slot_alpha = lumped_rows ? upload("lumped_slot_alpha", c.lumped_slot_alpha) : Vec();
+  Vec lumped_slot_damping = lumped_rows ? upload("lumped_slot_damping", c.lumped_slot_damping) : Vec();
+  Vec lumped_rows_work = lumped_rows ? Vec("lumped_rows_work", force.u.extent(0)) : Vec();
   const Vec& u = force.u;       // displacement
   // Prototype: the piles held until the named stage ends, then connected from that state (RunOptions).
   if (!opt.pile_connect_after.empty()) {
@@ -830,11 +839,55 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
           if (c.eq_dof[q] == dof) h(q) = vel0;
         Kokkos::deep_copy(v_rec, h);
       }
-    } else if (std::holds_alternative<io::ActivationStep>(step.step)) {
-      // docs/design.md, "Activation and deactivation": the compile step forms the batches and masses; the kernels'
-      // part (step 2 of its plan) is not built yet, so a run refuses the action rather than skip it.
-      throw io::UnsupportedComponent("unsupported component: process step " + step.id +
-                                     " activates or deactivates elements, which runs do not support yet");
+    } else if (const auto* act = std::get_if<io::ActivationStep>(&step.step)) {
+      // Staged construction (docs/design.md, "Activation and deactivation"): the batches the action names switch, the
+      // masses and the activity of equations and rows follow, and every equation whose activity changed starts at rest.
+      if (implicit) implicit.reset();  // made again with the new masses at the next implicit stage
+      const auto at = std::find(c.action_process_step.begin(), c.action_process_step.end(),
+                                static_cast<std::int32_t>(&step - model.process.data()));
+      const auto action = static_cast<std::int32_t>(at - c.action_process_step.begin());
+      const std::vector<std::int8_t> old_eq = c.equation_active;
+      batch_active = compile::batch_activity_after(c, batch_active, action);
+      compile::assemble_masses(model, c, batch_active);
+      force.set_batch_activity(batch_active);
+      force.set_row_activity(c.slot_active);
+      force.refresh_masses(c);
+      m = upload("lumped_mass", c.lumped_mass);
+      cm = upload("lumped_alpha_mass", c.lumped_alpha_mass);
+      mg = c.ground_mass.empty() ? m : upload("ground_mass", c.ground_mass);
+      blocks = upload_mass_blocks(c);
+      lumped_rows = !c.lumped_slot_alpha.empty();
+      lumped_slot_alpha = lumped_rows ? upload("lumped_slot_alpha", c.lumped_slot_alpha) : Vec();
+      lumped_slot_damping = lumped_rows ? upload("lumped_slot_damping", c.lumped_slot_damping) : Vec();
+      lumped_rows_work = lumped_rows ? Vec("lumped_rows_work", force.u.extent(0)) : Vec();
+      {
+        std::vector<std::int8_t> changed(static_cast<std::size_t>(neq), 0);
+        int nchanged = 0;
+        for (std::size_t q = 0; q < changed.size(); ++q)
+          if (old_eq[q] != c.equation_active[q]) changed[q] = 1, ++nchanged;
+        const CVec ch = upload("activity_changed", changed);
+        const Vec vr = v_rec, ve = v_elem, aa = a, uu = u, ump = um;
+        Kokkos::parallel_for(
+            "activity_at_rest", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(neq)),
+            KOKKOS_LAMBDA(const Index q) {
+              if (!ch(q)) return;
+              vr(q) = 0.0;
+              ve(q) = 0.0;
+              aa(q) = 0.0;
+              ump(q) = uu(q);
+            });
+        Kokkos::fence();
+        if (opt.verbose) {
+          std::size_t n_on = 0;
+          for (const auto x : batch_active) n_on += x ? 1 : 0;
+          std::printf("femorax: process step %s: %s %s%s%zu elements named; %zu of %zu batches active; %d equations "
+                      "changed activity\n",
+                      step.id.c_str(), act->activate ? "activate" : "deactivate",
+                      act->region.empty() ? "" : ("region " + act->region + ", ").c_str(), "",
+                      act->elements.size() + (act->region.empty() ? 0 : model.regions.at(act->region).size()), n_on,
+                      batch_active.size(), nchanged);
+        }
+      }
     } else if (const auto* r = std::get_if<io::RecorderStep>(&step.step)) {
       if (!recorders.activate(r->name)) throw io::ModelError("process step names an unknown recorder " + r->name);
     } else if (const auto* s = std::get_if<io::SetTimeStep>(&step.step)) {
@@ -854,6 +907,10 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
     } else if (const auto* ia = std::get_if<io::AnalysisStep>(&step.step); ia && !io::is_explicit(ia->integrator)) {
       const auto* an = ia;
       check_beams(model, c, *an);
+      if (std::find(c.equation_active.begin(), c.equation_active.end(), std::int8_t{0}) != c.equation_active.end())
+        throw io::UnsupportedComponent("unsupported component: stage \"" + an->name +
+                                       "\" is implicit or static while parts of the model are inactive; staged "
+                                       "construction runs explicit stages so far");
       if (!implicit) implicit = std::make_unique<ImplicitStage>(force, c, u, v_rec, a, choice.settings);
       StageReport st;
       st.name = an->name;

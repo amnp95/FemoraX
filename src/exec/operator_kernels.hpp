@@ -80,6 +80,8 @@ void launch_operator(const DevBatch<Elem>& b, const DevTangents<Elem>& t, const 
   constexpr int NNODE = Elem::NNODE, NDOF = Elem::NDOF, NDM = Elem::NDM, NS = Mat::NSTRAIN;
   constexpr int kNodeNdf = Elem::NODE_NDF[0];  // a constant: no std::array call in device code
   const auto node = b.node, eq = b.eq, param = b.param, colors = b.color_elements;
+  const Vec uref = b.u_ref;  // staged construction: the displacement at activation (empty: none)
+  const bool has_uref = uref.extent(0) > 0;
   const auto params = b.params;
   const auto geo = b.geometry, cst = b.constants;
   const auto tc = t.constant, ts = t.stored;
@@ -100,7 +102,7 @@ void launch_operator(const DevBatch<Elem>& b, const DevTangents<Elem>& t, const 
           eqe[a] = q;
           if (unit_dir >= 0) xe_e[a] = (a % kNodeNdf) == unit_dir ? 1.0 : 0.0;
           else xe_e[a] = (!Diagonal && q >= 0) ? x(q) : 0.0;
-          ue[a] = (SourceI == static_cast<int>(Source::Recomputed) && q >= 0) ? u(q) : 0.0;
+          ue[a] = (SourceI == static_cast<int>(Source::Recomputed) && q >= 0) ? u(q) - (has_uref ? uref(a * P + e) : 0.0) : 0.0;
         }
         double xel[NNODE][NDM], xl[3][8] = {};
         if (!Cached) {
@@ -312,6 +314,8 @@ void launch_store_tangents(const DevBatch<Elem>& b, const DevTangents<Elem>& t, 
   using Mat = typename Elem::Material;
   constexpr int NNODE = Elem::NNODE, NDOF = Elem::NDOF, NDM = Elem::NDM, NS = Mat::NSTRAIN;
   const auto node = b.node, eq = b.eq, param = b.param;
+  const Vec uref = b.u_ref;  // staged construction: the displacement at activation (empty: none)
+  const bool has_uref = uref.extent(0) > 0;
   const auto params = b.params;
   const auto geo = b.geometry;
   const auto ts = t.stored;
@@ -325,7 +329,7 @@ void launch_store_tangents(const DevBatch<Elem>& b, const DevTangents<Elem>& t, 
         double ue[NDOF];
         for (int a = 0; a < NDOF; ++a) {
           const Index q = eq(a * P + e);
-          ue[a] = q >= 0 ? u(q) : 0.0;
+          ue[a] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(a * P + e) : 0.0);
         }
         double xel[NNODE][NDM], xl[3][8];
         if (!Cached) {

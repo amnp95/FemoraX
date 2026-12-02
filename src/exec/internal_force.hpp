@@ -215,6 +215,16 @@ class InternalForce {
   bool has_switchable_rows() const { return switch_rows_ > 0; }
   std::int32_t switchable_rows() const { return switch_rows_; }
   void hold_switchable_rows();
+  // Staged construction (docs/design.md, "Activation and deactivation"), set between stages. Each batch's activity
+  // (compile order): a batch switched on takes its reference displacement from the current u (its slots expanded)
+  // and a fresh material state; one switched off has its gather slots zeroed and is not launched.
+  void set_batch_activity(const std::vector<std::int8_t>& active);
+  // Each constraint row's activity: an inactive row passes no motion and no force (its slot held at its value),
+  // a row that turns active connects without force: every slot's offset keeps its current value continuous.
+  void set_row_activity(const std::vector<std::int8_t>& slot_active);
+  // The nodal masses and their shares after compile::assemble_masses changed them.
+  void refresh_masses(const compile::Compiled& c);
+  bool batch_active(std::size_t i) const;
   void connect_switchable_rows(const Vec& u_eq);
   void add_slot_offset(const Vec& x) const;  // public: nvcc refuses device lambdas in private members
   // expand_slots(u) plus the switchable rows' offset: for displacements (recorders).
@@ -251,6 +261,10 @@ class InternalForce {
   std::int32_t switch_rows_ = 0;
   Vec con_w_full_, eq_w_full_, con_w_held_, eq_w_held_, slot_switch_, slot_offset_;
   bool slot_offset_on_ = false;
+  // Host copies of the rows' weights (expand: per row; contract: per equation's slots), for set_row_activity.
+  std::vector<double> host_con_w_, host_eq_w_;
+  std::vector<std::int32_t> host_eslot_;
+  std::vector<std::int64_t> host_con_start_;
   // Vector lanes per row for the expand and the contract: 1 (one thread a row, the plain loop) on CPU
   // backends and for short rows; simd_width() on GPUs when the rows are long (OpenSees' exact pile tie:
   // rows of a few hundred weights), so a warp sums a row and many rows are in flight.

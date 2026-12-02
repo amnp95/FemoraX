@@ -7,7 +7,17 @@
 #include <cstdint>
 #include <vector>
 
+#include <Kokkos_Core.hpp>
+
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <unistd.h>
+
 #include "compile/batches.hpp"
+#include "exec/explicit_analysis.hpp"
+#include "exec/internal_force.hpp"
 #include "io/model.hpp"
 
 namespace {
@@ -214,4 +224,177 @@ TEST(Activation, AnActionNamingNothingOrAnUnknownElementIsAModelError) {
   EXPECT_THROW(femorax::compile::compile_model(m, CompileOptions{}), femorax::io::ModelError);
   m.process.back().step = femorax::io::ActivationStep{true, "", {424242}};
   EXPECT_THROW(femorax::compile::compile_model(m, CompileOptions{}), femorax::io::ModelError);
+}
+
+namespace {
+
+// u(q) from a smooth field of the node coordinates (x, y, z), scaled by s; slots untouched.
+void set_field(femorax::exec::InternalForce& f, const Compiled& c, double s, int which) {
+  auto h = Kokkos::create_mirror_view(f.u);
+  Kokkos::deep_copy(h, f.u);
+  const auto& n = c.dofs;
+  const auto N = static_cast<std::size_t>(n.num_nodes());
+  for (std::int32_t i = 0; i < n.num_nodes(); ++i) {
+    const double x = c.coords[static_cast<std::size_t>(i)], y = c.coords[N + static_cast<std::size_t>(i)],
+                 z = c.coords[2 * N + static_cast<std::size_t>(i)];
+    const double fx = which == 0 ? x + 0.5 * y + 0.3 * z * z : 0.2 * y - 0.7 * x * z;
+    const double fy = which == 0 ? 0.2 * x * z : 0.4 * z * z + 0.1 * x;
+    const double fz = which == 0 ? 0.1 + 0.4 * z + 0.1 * x * y : 0.3 * y * z - 0.2 * x;
+    const double vals[3] = {fx, fy, fz};
+    for (int d = 0; d < 3; ++d) {
+      const auto q = n.equation(i, d);
+      if (q >= 0 && q < n.num_equations) h(q) = s * vals[d];
+    }
+  }
+  Kokkos::deep_copy(f.u, h);
+  Kokkos::deep_copy(f.v, 0.0);
+}
+
+std::vector<double> force_of(femorax::exec::InternalForce& f, const Compiled& c) {
+  f.compute(femorax::exec::ForceSettings{});
+  auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), f.f);
+  return std::vector<double>(h.data(), h.data() + c.dofs.num_equations);
+}
+
+}  // namespace
+
+// Stress-free activation through the force kernels: at the moment of activation the force does not change (bit for
+// bit: the layer's strain is zero), and afterwards the layer resists only the motion since its activation.
+TEST(Activation, AnActivatedLayerStartsWithoutStrain) {
+  Model with = column(true), whole = column(false);
+  for (Model* m : {&with, &whole})
+    for (auto& g : m->elements) g.body_force = {0.0, 0.0, 0.0};
+  const Compiled ca = femorax::compile::compile_model(with, CompileOptions{});
+  const Compiled cw = femorax::compile::compile_model(whole, CompileOptions{});
+  const double s0 = 1e-3, s1 = 7e-4;
+  // A: activated at u0, then moved by delta: F_column(u0 + delta) + F_layer(delta).
+  femorax::exec::InternalForce fa(ca, femorax::exec::GeometryCache::Off);
+  set_field(fa, ca, s0, 0);
+  const auto f_before = force_of(fa, ca);
+  fa.set_batch_activity(femorax::compile::batch_activity_after(ca, ca.batch_active, 0));
+  const auto f_at = force_of(fa, ca);
+  for (std::size_t q = 0; q < f_at.size(); ++q) EXPECT_EQ(f_at[q], f_before[q]) << q;
+  {
+    auto h = Kokkos::create_mirror_view(fa.u);
+    Kokkos::deep_copy(h, fa.u);
+    femorax::exec::InternalForce tmp(ca, femorax::exec::GeometryCache::Off);
+    set_field(tmp, ca, s1, 1);
+    auto d = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), tmp.u);
+    for (std::int32_t q = 0; q < ca.dofs.num_equations; ++q) h(q) += d(q);
+    Kokkos::deep_copy(fa.u, h);
+  }
+  const auto fA = force_of(fa, ca);
+  // B: the column alone at u0 + delta; C: the whole model at delta; D: the column alone at delta.
+  femorax::exec::InternalForce fb(ca, femorax::exec::GeometryCache::Off);
+  Kokkos::deep_copy(fb.u, fa.u);
+  Kokkos::deep_copy(fb.v, 0.0);
+  const auto fB = force_of(fb, ca);
+  femorax::exec::InternalForce fc(cw, femorax::exec::GeometryCache::Off);
+  set_field(fc, cw, s1, 1);
+  const auto fC = force_of(fc, cw);
+  femorax::exec::InternalForce fd(ca, femorax::exec::GeometryCache::Off);
+  set_field(fd, ca, s1, 1);
+  const auto fD = force_of(fd, ca);
+  double peak = 0.0, err = 0.0;
+  for (std::size_t q = 0; q < fA.size(); ++q) {
+    peak = std::max(peak, std::abs(fC[q]));
+    err = std::max(err, std::abs((fA[q] - fB[q]) - (fC[q] - fD[q])));
+  }
+  EXPECT_GT(peak, 0.0);
+  EXPECT_LT(err, 1e-12 * peak);
+}
+
+namespace {
+
+// The column with rollers on its sides (1D compression), its weight on, Rayleigh mass damping to settle explicit
+// stages at rest: stage 1 the column alone, then the layer activated, stage 2. The vertical displacement of the
+// nodes on the line x = y = 0, recorded at the end.
+Model lifted_column(const std::string& file, double alphaM) {
+  Model m = column(true);
+  m.fix = {};
+  for (std::size_t i = 0; i < m.nodes.tags.size(); ++i) {
+    const double x = m.nodes.coords[3 * i], y = m.nodes.coords[3 * i + 1], z = m.nodes.coords[3 * i + 2];
+    const auto t = m.nodes.tags[i];
+    if (z == 0.0) {
+      for (int d = 1; d <= 3; ++d) m.fix.node.push_back(t), m.fix.dof.push_back(d);
+      continue;
+    }
+    if (x == 0.0 || x == nx) m.fix.node.push_back(t), m.fix.dof.push_back(1);
+    if (y == 0.0 || y == ny) m.fix.node.push_back(t), m.fix.dof.push_back(2);
+  }
+  m.mass = {};
+  m.elements[0].body_force = {0.0, 0.0, -9.81 * 2.0};
+  m.elements[1].body_force = {0.0, 0.0, -9.81 * 3.0};
+  femorax::io::RayleighRegion r;
+  r.id = "all";
+  r.alphaM = alphaM;
+  for (const auto& g : m.elements)
+    for (const auto t : g.tags) r.elements.push_back(t);
+  m.rayleigh.push_back(r);
+  femorax::io::NodeRecorder nr;
+  nr.file = file;
+  nr.response = femorax::io::NodeResponse::Disp;
+  nr.time = true;
+  nr.precision = 17;
+  for (int k = 0; k <= nz + 1; ++k) nr.nodes.push_back(nid(0, 0, k));
+  nr.dofs = {3};
+  m.recorders.push_back({"d", nr, {}});
+  femorax::io::AnalysisStep st;
+  st.type = femorax::io::AnalysisType::Transient;
+  st.integrator = femorax::io::Integrator::CentralDifference;
+  st.numberer = "Plain";
+  st.system = "Diagonal";
+  st.dt = 1.0e-3;
+  st.num_steps = 3000;
+  const auto action = m.process.front();  // the layer's activation
+  m.process.clear();
+  m.process.push_back({"r", "", femorax::io::RecorderStep{"d"}});
+  st.name = "column";
+  m.process.push_back({"s1", "", st});
+  m.process.push_back(action);
+  st.name = "with_layer";
+  m.process.push_back({"s2", "", st});
+  return m;
+}
+
+std::vector<double> last_row(const std::string& file) {
+  std::ifstream in(file);
+  std::vector<double> row;
+  for (std::string line; std::getline(in, line);) {
+    std::istringstream ss(line);
+    std::vector<double> r;
+    for (double v; ss >> v;) r.push_back(v);
+    if (!r.empty()) row = r;
+  }
+  return row;
+}
+
+}  // namespace
+
+// A column built in one lift, explicit stages damped to rest, against the closed form of staged 1D compression: the
+// column settles under its own weight, then the layer placed on it compresses the column by q z / M and itself by
+// gamma2 h^2 / (2 M) from the moment it exists; its own top node starts at zero.
+TEST(Activation, AColumnBuiltInALiftSettlesAsTheClosedForm) {
+  const auto dir = std::filesystem::temp_directory_path() / ("femorax_test_activation_" + std::to_string(::getpid()));
+  std::filesystem::create_directories(dir);
+  const std::string file = (dir / "line.txt").string();
+  femorax::exec::RunOptions o;
+  o.verbose = false;
+  femorax::exec::run_model(lifted_column(file, 200.0), o);
+  const auto row = last_row(file);
+  ASSERT_EQ(row.size(), static_cast<std::size_t>(nz + 3));
+  const double E = 1.0e5, nu = 0.3, M = E * (1 - nu) / ((1 + nu) * (1 - 2 * nu));
+  const double g1 = 9.81 * 2.0, g2 = 9.81 * 3.0, H = nz, h = 1.0, q = g2 * h;
+  double peak = 0.0, err = 0.0;
+  for (int k = 0; k <= nz + 1; ++k) {
+    const double z = k;
+    double exact;
+    if (k <= nz) exact = -(g1 / M) * (H * z - z * z / 2.0) - (q / M) * z;
+    else exact = -(q / M) * H - (g2 / M) * (h * h / 2.0);  // the layer's top: zero at its activation
+    peak = std::max(peak, std::abs(exact));
+    err = std::max(err, std::abs(row[static_cast<std::size_t>(k) + 1] - exact));
+    std::printf("[activation] z = %.0f: %.10e, closed form %.10e\n", z, row[static_cast<std::size_t>(k) + 1], exact);
+  }
+  EXPECT_LT(err, 1e-9 * peak);
+  std::filesystem::remove_all(dir);
 }
