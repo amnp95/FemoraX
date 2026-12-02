@@ -182,6 +182,10 @@ add_test(NAME io.make_fixtures
          COMMAND ${FEMORAX_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/io/make_fixtures.py
                  ${FEMORAX_IO_FIXTURES})
 set_tests_properties(io.make_fixtures PROPERTIES FIXTURES_SETUP io_fixtures)
+# The model-file comparison tool (schema/v0/compare_models.py: Femora's direct export against the converted Tcl).
+add_test(NAME io.compare_models
+         COMMAND ${FEMORAX_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/io/test_compare_models.py
+                 ${CMAKE_CURRENT_BINARY_DIR}/io_compare_models)
 
 add_executable(femorax_io_tests
   io/test_model_reader.cpp)
