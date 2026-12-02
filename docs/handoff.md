@@ -30,16 +30,21 @@ Progress (newest last):
   optional MPI build and src/parallel/ (OpenMPI 5.0.5 on Vista, tests on 2 and 4 processes), the cutter, each piece's
   compile step. Next: step 4, explicit stages across pieces (the force exchange of shared equations, summed masses,
   reductions, node recorders gathered; DRM, element output, implicit stages refused at first).
-- 2026-12-01, gg then gh node: multi-node steps 4 and 6-7 (13d1de7, 1fb6b45, and the next commit): explicit stages,
-  relaxation, Newton / ModifiedNewton / Linear with LoadControl and Newmark (CG and GMRES), staged construction, H5DRM,
-  element output, constraint rows with mass blocks (OpenSees' exact pile tie) and beams across pieces; recorders
-  gathered to the first process; `parallel.pieces_mpi_{2,3,4}` (CPU) within rounding of one process (the Krylov and
-  relaxation cases to their tolerances). Four hangs on two processes taught one rule: every decision before a
-  collective call must be the whole model's (`InternalForce::combine_over_pieces`, the Krylov limit, the ground mass);
-  an error on one process ends all (`Comm::abort`). Owed: the GPU run of the pieces test (CUDA + MPI build:
-  `build/vista-cuda-hopper90-mpi`, configured with the cuda12 OpenMPI, see `scripts/vista_two_node_check.sbatch`), a
-  run on two nodes (the script; a batch job on the allocation: the user's to submit), the scaling numbers
-  (`benchmarks/bench_pieces.cpp`), the milestone-4 close (full check, review, schema 1.16, todo 24).
+- 2026-12-01, gg then gh node: multi-node steps 4 and 6-8 (13d1de7, 1fb6b45, 89429c3): explicit stages, relaxation,
+  Newton / ModifiedNewton / Linear with LoadControl and Newmark (CG and GMRES), staged construction, H5DRM, element output,
+  constraint rows with mass blocks (OpenSees' exact pile tie) and beams across pieces; recorders gathered to the first
+  process. `parallel.pieces_mpi_{2,3,4}` within rounding of one process on the CPU and on the H200 (2-4 processes sharing
+  it, device-aware and host-staged exchange; the Krylov and relaxation cases to their tolerances; the explicit pile with
+  OpenSees' tie to 1.5e-6 on the H200, that case's own rounding sensitivity: docs/design.md). Four hangs on two processes
+  taught one rule: every decision before a collective call must be the whole model's (`combine_over_pieces`, the Krylov
+  limit, the ground mass); an error on one process ends all (`Comm::abort`). The Hercules mat model on four processes
+  (gravity by ModifiedNewton with GMRES, one explicit second) within its gravity stage's tolerance of one process. One node,
+  1-8 processes, 72 Grace cores: the pieces cost nothing measurable (`femorax_bench_pieces`, design.md step 8).
+  Step 4 of the path, FemoraX side: `schema/v0/compare_models.py` built (b77011a); the package / ModelFile proposal
+  written in design.md ("Femora's direct export: the FemoraX side"), **waiting for the user's approval**.
+  Owed, the user's: a run on two nodes (`scripts/vista_two_node_check.sbatch`: a batch job on the allocation), the
+  approval of schema 1.16 and of the direct-export proposal, the decision on todo 24. Owed, ours: the milestone-4 close
+  (full check, review), the exchange overlapped with the interior only if the two-node numbers ask for it.
 
 A note for a new Claude Code session (for example on TACC) that does not have the earlier
 conversation. `CLAUDE.md`, `docs/design.md` (Roadmap), `docs/todo.md` and the git log are the

@@ -20,17 +20,19 @@ REPO=${SLURM_SUBMIT_DIR:-$PWD}
 source "$REPO/scripts/vista_env.sh" > /dev/null 2>&1
 module load openmpi/5.0.5 > /dev/null 2>&1
 BIN=$REPO/build/vista-cuda-hopper90-mpi
+# The launcher of the MPI the build was configured with (the gh nodes' default mpiexec is another OpenMPI).
+MPIEXEC=$(grep -E '^MPIEXEC_EXECUTABLE' "$BIN/CMakeCache.txt" | cut -d= -f2)
 OUT=${SCRATCH:-/tmp}/femorax_two_node_$SLURM_JOB_ID
 mkdir -p "$OUT"
 export OMP_PROC_BIND=false OMP_NUM_THREADS=8
 echo "== the pieces test, one process per node"
-mpiexec -n 2 --map-by ppr:1:node "$BIN/tests/femorax_pieces_mpi_test" "$OUT/one_per_node"
+"$MPIEXEC" -n 2 --map-by ppr:1:node "$BIN/tests/femorax_pieces_mpi_test" "$OUT/one_per_node"
 echo "exit $?"
 echo "== the pieces test, two processes per node"
-mpiexec -n 4 --map-by ppr:2:node "$BIN/tests/femorax_pieces_mpi_test" "$OUT/two_per_node"
+"$MPIEXEC" -n 4 --map-by ppr:2:node "$BIN/tests/femorax_pieces_mpi_test" "$OUT/two_per_node"
 echo "exit $?"
 if [ -x "$BIN/benchmarks/femorax_bench_pieces" ]; then
   echo "== explicit timing, one node and two nodes"
-  mpiexec -n 1 "$BIN/benchmarks/femorax_bench_pieces" 80 400 5
-  mpiexec -n 2 --map-by ppr:1:node "$BIN/benchmarks/femorax_bench_pieces" 80 400 5
+  "$MPIEXEC" -n 1 "$BIN/benchmarks/femorax_bench_pieces" 80 400 5
+  "$MPIEXEC" -n 2 --map-by ppr:1:node "$BIN/benchmarks/femorax_bench_pieces" 80 400 5
 fi

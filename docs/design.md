@@ -4931,7 +4931,7 @@ summed once. Chebyshev's power iteration starts from a vector of the equations' 
 estimate is the same on any cut (by the local index it was not: lambda_max 4.177 / 4.185 / 4.23 on 2 / 3 / 4 pieces,
 4.225 on all of them now). Relaxation agrees across cuts within its tolerance, not to rounding: FLAC's local damping
 uses sign(v), so a rounding difference in a velocity near zero takes another pseudo path to the same equilibrium
-(tolerance 1e-9: 1.1e-9 of the peak; 1e-12: 1.4e-12 to 1.9e-12; `parallel.explicit_mpi_*` uses 1e-12, then shaking).
+(tolerance 1e-9: 1.1e-9 of the peak; 1e-12: 1.4e-12 to 1.9e-12; `parallel.pieces_mpi_*` (then `explicit_mpi_*`) uses 1e-12, then shaking).
 Newton, ModifiedNewton, Linear and Newmark stages stay refused on several processes (GMRES's block reductions, the
 stored tangents' Krylov solves: the rest of step 6).
 Element output across pieces (2026-12-01): each piece selects the elements it holds (`select_elements(tags, true)`),
@@ -4987,9 +4987,24 @@ basin, five storeys; 47,224 elements, 135,294 equations: PIMY bricks, fiber forc
 H5DRM), its two static gravity stages by ModifiedNewton with GMRES, then one second of ExplicitDifference. Against one
 process: the displacements within 2.5e-5 of the peak, the stresses 3.0e-5, the member forces 1.5e-5, which is the
 plastic stage's own test (EnergyIncr 1e-4: GMRES takes 3,333 / 4,404 iterations a step on pieces against 2,999 /
-4,410, its dot products summed in another order); the first second of the DRM record is still quiet. Four processes on
+4,410, its dot products summed in another order); the first second of the DRM record is still quiet. The same model
+without its gravity stages, shaken from rest for 5 s (the DRM motion arrives near 2 s and peaks by 5 s; 50,000
+ExplicitDifference steps): four processes against one, the displacements within 9.8e-15 of the peak, the velocities
+9.2e-12, the accelerations 2.2e-9, the stresses and strains 5.0e-15, the member forces 6.8e-13. Four processes on
 one GPU are slow (the explicit step 3.3 ms against 0.91 ms, the gravity stages 18 minutes against 76 s): a check of the
 pieces on a real model, not a timing; one GPU per process is the configuration (`scripts/vista_two_node_check.sbatch`).
+Step 8, on one node (2026-12-01, gh node's 72 Grace cores, `femorax_bench_pieces`, the elastic column, the cores split
+evenly among the processes, `--map-by slot:PE=T --bind-to core`; time per step, explicit / Newmark with Newton and CG):
+
+| column | 1 x 72 threads | 2 x 36 | 4 x 18 | 8 x 9 |
+|---|---|---|---|---|
+| 40^3 (64,000 bricks, 182,640 equations) | 610 us / 74.9 ms | 624 us / 75.8 ms | 589 us / 68.5 ms | 585 us / 68.1 ms |
+| 80^3 (512,000 bricks, 1,498,080 equations) | 6.02 ms / 703 ms | 6.34 ms / 736 ms | 6.13 ms / 688 ms | 5.79 ms / 663 ms |
+
+So the pieces cost nothing measurable where they share a node: the same CG iterations (43.3 a Newton iteration on every
+split), and the time per step within -5 % to +5 % of one process (the smaller pieces fit the caches a little better).
+What more nodes give is more memory bandwidth and devices; the scaling across nodes is the two-node job's to measure
+(`scripts/vista_two_node_check.sbatch`: the user's allocation, not submitted).
 
 ## Precision and hardware
 

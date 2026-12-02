@@ -277,7 +277,7 @@ Recorded 2026-11-09 from the review of milestone 2 so far. Not being worked on n
     explicit and lagged, where the stable-step check takes CentralDifference as unaffected by damping (design.md, "Stable
     time step": only the diagonal case, alphaM, was meant to be accepted). Seen on the synthetic soil column (4 x 3 x 16,
     alphaM 0.6 / 0.9, betaK 5.8e-4 / 3e-4, betaKinit 1e-4 on top): at dt = 0.28 of the reported stable step 9.44e-4 the
-    response grows from 1e-3 to 7,000 m in 300 steps, on one process as on several (tests/parallel/explicit_mpi_test.cpp
+    response grows from 1e-3 to 7,000 m in 300 steps, on one process as on several (tests/parallel/pieces_mpi_test.cpp
     now runs CentralDifference with alphaM only). Beams already refuse stiffness damping in explicit stages (`check_beams`);
     solids do not. Fix to decide: refuse it for CentralDifference with a message (as the design intended), or give the
     stable step the damping's limit (ExplicitDifference's formula). Check first which tests and system comparisons run
