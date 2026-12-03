@@ -70,8 +70,8 @@ Progress (newest last):
   2 and 4 processes within rounding of one; explicit 1.94x and implicit 1.59x faster on two nodes; design.md, multi-node
   step 8). The user chose option A for todo 24 (CentralDifference refuses stiffness damping in `run_model` too). The
   user asked for Femora's direct export on a new Femora branch (after `git pull`), clean, with Femora's docstring
-  standard, changing nothing else: `feat/femorax-export` from main 97a5dc91, **local, not committed or pushed until the
-  user has seen it** (design.md, "Femora's direct export"). Its run found that FemoraX wrote `$pid` literally in recorder
+  standard, changing nothing else: `feat/femorax-export` from main 97a5dc91, **committed locally (6a9c8d65), not pushed: for
+  the user's review** (design.md, "Femora's direct export"). Its run found that FemoraX wrote `$pid` literally in recorder
   file names (fixed). Femora's pytest suite on the branch: the same 4 failures as on main (pre-existing, unrelated) and
   10 new tests passing. Next: the user's review of the branch; then the remaining components (sections, beams, Uniform
   damping, Plain patterns, H5DRM, regions and activation steps, constraints of other kinds) one family at a time.
