@@ -370,6 +370,9 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
     vtk_recorders: list[dict] = []        # with separate_recorders: each VTKHDF recorder on its own
     region_elements: dict[int, list[int]] = {}  # every region's elements, by tag
     process: list[tuple[str, dict, dict]] = []
+    # Staged construction in OpenSees' form (schema 1.16): an element created after the first analysis stage is
+    # activated where it appears, `remove element tag` deactivates; (kind, tag, position in process).
+    staged: list[tuple[str, int, int]] = []
     node_recorders: dict[str, tuple] = {}
     skip_depth = 0
     i = 0
@@ -396,6 +399,13 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
             i += 1
             continue
         head = tok[0]
+        if (head == "element" and len(tok) > 2 and any(k == "analysis" for k, _a, _d in process)
+                and tok[1] in ("stdBrick", "dispBeamColumn", "nonlinearBeamColumn", "forceBeamColumn", "trussSection")):
+            staged.append(("activate", int(tok[2]), len(process)))
+        if head == "remove" and len(tok) == 3 and tok[1] == "element":
+            staged.append(("deactivate", int(tok[2]), len(process)))
+            i += 1
+            continue
         if head == "set" and len(tok) == 3 and not tok[2].startswith("["):
             var[tok[1]] = tok[2]
         elif head == "nDMaterial":
@@ -783,6 +793,18 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
         else:
             raise Unsupported(s)
         i += 1
+    # The staged steps where they appeared: consecutive commands of one kind become one step.
+    for pos in sorted({p for _k, _t, p in staged}, reverse=True):
+        here = [(k, t) for k, t, p in staged if p == pos]
+        steps, kind, tags = [], None, []
+        for k, t in here:
+            if k != kind and tags:
+                steps.append((kind, {}, {"elements": w.i32(tags)}))
+                tags = []
+            kind = k
+            tags.append(t)
+        steps.append((kind, {}, {"elements": w.i32(tags)}))
+        process[pos:pos] = steps
     return dict(materials=materials, nodes=[(t, *x) for t, x in nodes.items()], node_ndf=node_ndf, sections=sections, fiber_sections=fiber_sections, composite_sections=composite_sections, uniaxial=uniaxial,
                 transfs=transfs, beams=beams, trusses=trusses, masses=masses, elements=elements, ties=ties,
                 rigid_links=rigid_links, diaphragms=diaphragms, embedded=embedded,

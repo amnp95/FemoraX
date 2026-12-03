@@ -4818,8 +4818,9 @@ Step 4 done (2026-12-02, the text approved by the user as proposed): the reader 
 `--activate-after STAGE:GROUP,...` writes a region and an activate step (it replaces the app's developer switch
 FEMORAX_ACTIVATE_AFTER, removed: the same run bit for bit); `system.braced_frame_vs_stored_opensees` runs the braced
 frame with its braces activated after gravity, whose gravity deflection equals the frame without braces within 1.7e-16.
-Not yet: reading Femora's OpenSees form (`remove element`, elements created after a stage), removing
-`pile_connect_after` (the pile prototype).
+The converter reads OpenSees' form too: an element created after the first analysis stage is activated where it
+appears, `remove element tag` deactivates (the braced frame with its braces written after gravity: the same bits as
+`--activate-after`; `remove element` checked by hand). Not yet: removing `pile_connect_after` (the pile prototype).
 
 ## Femora's direct export: the FemoraX side (proposal, 2026-12-01; for the user's approval)
 

@@ -50,6 +50,18 @@ for d in staged nobrace; do
   (cd $d && OMP_NUM_THREADS=2 "$FX" run m.femorax.h5 > run.log 2>&1) || { cat $d/run.log; exit 1; }
 done
 grep -q "activate region activated_after_gravity, 8 elements named" staged/run.log || { cat staged/run.log; exit 1; }
+# OpenSees' form of the same: the brace elements written after the gravity stage become an activate step (the
+# converter), and the run gives the same bits as --activate-after.
+mkdir -p late
+awk '/^element trussSection/ {t = t $0 "\n"; next} {print} /^loadConst/ {printf "%s", t}' braced_gravity.tcl \
+  > late_gravity.tcl
+grep -c "^element trussSection" late_gravity.tcl | grep -qx 8 || { echo "late_gravity.tcl: braces not moved"; exit 1; }
+"$PY" "$HERE/../femora_example/tcl_to_femorax.py" late_gravity.tcl late/m.femorax.h5 --uniform-fit opensees
+(cd late && OMP_NUM_THREADS=2 "$FX" run m.femorax.h5 > run.log 2>&1) || { cat late/run.log; exit 1; }
+for f in femorax_bgr_floor1.txt femorax_bgr_floor2.txt; do
+  cmp -s staged/$f late/$f || { echo "braced frame: the late braces differ from --activate-after ($f)"; exit 1; }
+done
+echo "== braced frame: braces written after gravity, the same bits as --activate-after"
 "$PY" - <<'PY'
 import sys
 import numpy as np
