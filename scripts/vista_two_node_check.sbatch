@@ -21,7 +21,7 @@ source "$REPO/scripts/vista_env.sh" > /dev/null 2>&1
 module load openmpi/5.0.5 > /dev/null 2>&1
 BIN=$REPO/build/vista-cuda-hopper90-mpi
 # The launcher of the MPI the build was configured with (the gh nodes' default mpiexec is another OpenMPI).
-MPIEXEC=$(grep -E '^MPIEXEC_EXECUTABLE' "$BIN/CMakeCache.txt" | cut -d= -f2)
+MPIEXEC=$(grep -E '^MPIEXEC_EXECUTABLE:' "$BIN/CMakeCache.txt" | head -1 | cut -d= -f2)
 OUT=${SCRATCH:-/tmp}/femorax_two_node_$SLURM_JOB_ID
 mkdir -p "$OUT"
 export OMP_PROC_BIND=false OMP_NUM_THREADS=8
