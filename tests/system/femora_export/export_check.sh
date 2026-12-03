@@ -9,7 +9,10 @@
 #   - the laterally loaded pile (its pile-force recorder left out: FemoraX has no element
 #     recorder): the model files only, the pile interface the same and the nodes within the Tcl's
 #     rounding of the coordinates (not run: its static stage with OpenSees' exact tie converges
-#     too slowly for a test, docs/design.md, "The pile interface").
+#     too slowly for a test, docs/design.md, "The pile interface");
+#   - the elastic cantilever tutorial (elasticBeamColumn, written as a dispBeamColumn; the converter
+#     does not read it, and OpenSees 955ceb0 fails on its section form, docs/deviations.md): the
+#     direct export alone, its tip deflection against P L^3 / (3 E I) within 1e-10.
 #   tests/system/femora_export/export_check.sh <femorax> <python> <Femora clone> <work dir>
 # Exit 77 (skipped) when the femora package has no Model.export.
 set -euo pipefail
@@ -51,6 +54,35 @@ check_files() {  # <name> <example> [old=>new ...]: valid files, equal interface
   "$PY" "$HERE/../../../schema/v0/compare_models.py" "$d/direct.femorax.h5" "$d/converted.femorax.h5" \
     --group nodes --rtol 1e-6 || status=1
 }
+check_cantilever() {  # <name> <example>: the direct export runs and bends as Euler-Bernoulli says
+  local name=$1 example=$2
+  echo "== $name"
+  local rc=0 tcl
+  tcl=$("$PY" "$HERE/direct_export.py" "$example" "$W/$name") || rc=$?
+  [ $rc -eq 77 ] && exit 77
+  [ $rc -ne 0 ] && { echo "  FAIL the example did not export"; status=1; return; }
+  local d; d=$(dirname "$tcl")
+  "$FX" check "$d/direct.femorax.h5" || { echo "  FAIL direct.femorax.h5 is not a valid model"; status=1; return; }
+  (cd "$d" && OMP_NUM_THREADS=2 "$FX" run direct.femorax.h5 > run_direct.log 2>&1) ||
+    { tail -5 "$d/run_direct.log"; echo "  FAIL the run of direct.femorax.h5"; status=1; return; }
+  "$PY" - "$d" <<'PYEOF' || status=1
+import sys
+import h5py
+import numpy as np
+
+d = sys.argv[1]
+with h5py.File(f"{d}/direct.femorax.h5", "r") as f:
+    section = next(iter(f["sections"].values())).attrs
+    stiffness = section["E"] * section["Iy"]
+    length = np.ptp(f["nodes/coords"][:, 0])
+    load = np.abs(next(iter(f["patterns"].values()))["value"][()]).sum()
+    tip = np.loadtxt(next(iter(f["recorders"].values())).attrs["file"])[-1, 1]
+exact = load * length**3 / (3.0 * stiffness)
+error = abs(abs(tip) - exact) / exact
+print(f"tip deflection {tip:.12e}, P L^3 / (3 E I) {exact:.12e}: {error:.1e}{'  FAIL' if error > 1e-10 else ''}")
+sys.exit(int(error > 1e-10))
+PYEOF
+}
 check_case soil_column 0 "$FEMORA/examples/site_response/nonlinear_layered_soil_column.py" \
   "DYNAMIC_FINAL_TIME = 40.0=>DYNAMIC_FINAL_TIME = 2.0"
 check_case braced_frame 1e-8 "$FEMORA/examples/buildings/steel_concentrically_braced_frame_3d.py" \
@@ -58,4 +90,5 @@ check_case braced_frame 1e-8 "$FEMORA/examples/buildings/steel_concentrically_br
   '    model.process.add_step(model.actions.tcl(f"rayleigh {alpha_m} 0 0 0"))=>    building.building_region.damping = model.damping.rayleigh(alphaM=alpha_m)'
 check_files laterally_loaded_pile "$FEMORA/examples/soil_structure_interaction/laterally_loaded_pile.py" \
   'model.process.add_step(pile_force_recorder, "Record pile forces and moments")\n=>'
+check_cantilever elastic_cantilever "$FEMORA/examples/tutorials/elastic_cantilever.py"
 exit $status

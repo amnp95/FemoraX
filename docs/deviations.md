@@ -793,3 +793,21 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   the rows each gets alone); the stored OpenSees tangents (`EmbeddedBeamInterface.*`, two piles in one command)
   compare the generator itself, which is unchanged.
 
+
+### elasticBeamColumn — written by Femora's export as a displacement-based beam (decided with the user, 2026-12-02)
+- OpenSees: `SRC/element/elasticBeamColumn/ElasticBeam3d.cpp`, commit 955ceb0: an element of closed-form stiffness;
+  its lumped mass `rho L / 2` on the translations only.
+- Difference: FemoraX has no elastic beam-column element (decided earlier: an elastic section in a displacement- or
+  force-based beam). Femora's direct export writes `element elasticBeamColumn tag i j secTag transfTag [-mass m]
+  [-cMass]` as a `dispBeamColumn` with two Gauss points, the same Elastic section and transformation, `mass_per_length`
+  m and the consistent-mass flag. Another section, or a 2D element, is refused by the export.
+- Why: for a prismatic member the displacement beam's cubic deflection is exact under end forces and two points
+  integrate its stiffness exactly, so the stiffness is the elastic beam-column's; one element less to port and verify.
+- Effect on results: the same stiffness (Femora's elastic cantilever tutorial: the tip deflection equals OpenSees'
+  explicit-form `elasticBeamColumn` to every digit printed, 8.000000002e-4 = P L^3 / (3 E I)); the mass gains the
+  rotary inertia of `mass_per_length / A` (the DispBeamColumn3d entry above). Found on the way: OpenSees 955ceb0's
+  section form of the command (the form Femora writes) gives a non-finite stiffness, because that constructor leaves
+  `Avy` and `Avz` uninitialized (the explicit-property constructors set them), so Femora's tutorial fails in OpenSees
+  ("BandGenLinLapackSolver::solve() - non-finite value in matrix A"); to report to OpenSees.
+- Test: Femora's `test_elastic_beam_columns_are_written_as_displacement_beams` (the export);
+  `system.femora_direct_export` (the tutorial exported directly and run: the tip deflection against the closed form).

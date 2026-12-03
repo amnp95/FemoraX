@@ -85,6 +85,19 @@ Progress (newest last):
   cannot be exported. Waiting on the user: the branch's review; an activate/deactivate API in Femora; schema forms for
   the remaining actions. Then step 4 (10c77b07): embedded nodes as `/constraints/mp/embedded_node`; every Femora component
   with a schema form is exported (design.md lists the rest).
+- 2026-12-02, gh node (end of the session): the user's decisions on the export: Femora's actions without a schema form
+  stay refused; elasticBeamColumn is written as a dispBeamColumn with two points (Femora 61d03bbd; docs/deviations.md:
+  OpenSees 955ceb0 fails on Femora's elastic cantilever tutorial, uninitialized `Avy`, `Avz` in ElasticBeam3d's section
+  constructor); the Femora branch stays local (5 commits on main 97a5dc91: 6a9c8d65, 707fcb25, c3878444, 10c77b07,
+  61d03bbd); Femora's suite there: the 4 failures of main, 1041 passing. **Next session (the user, a 6-hour gh node):**
+  (1) write the plan for activation in Femora (`model.actions.activate` / `deactivate` by mesh parts or element tags; the
+  FemoraX export as schema 1.16's steps; the OpenSees Tcl: `remove element`, and activated elements created at their
+  step, which changes Femora's Tcl exporter, with a warning that OpenSees' late elements are not stress-free) and wait
+  for approval; (2) build it on `feat/femorax-export`; (3) the full `scripts/check.sh` at the end of the node; (4) a plan
+  for merging Femora and FemoraX (the user's idea: FemoraX as Femora's solver, Femora still alive; suggested: Femora
+  brought into FemoraX by `git subtree` with its history, Femora installable as pure Python, FemoraX an optional
+  backend; to settle first: FemoraX's license, since its OpenSees-derived code limits use while Femora is Apache-2.0;
+  the direction; CLAUDE.md rule 5 and the schema contract change). Still open: the milestone-4 review items.
 
 A note for a new Claude Code session (for example on TACC) that does not have the earlier
 conversation. `CLAUDE.md`, `docs/design.md` (Roadmap), `docs/todo.md` and the git log are the

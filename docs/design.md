@@ -4867,12 +4867,17 @@ soil column and the frame both ways and compares the runs, and compares the pile
 main, 1037 passing (17 export tests). Fourth step (10c77b07): embedded nodes (the `ASDEmbeddedNodeElement` cells of
 Femora's embedded-node interface) written as `/constraints/mp/embedded_node` rows (host -1, the four corners), the same
 rows as the converter's on Femora's embedded-foundation test model; `/process` written even without steps. With it every
-Femora component that has a form in the schema is exported. Refused by name, each needing a schema form or FemoraX
-support first: Femora's actions wipe, reset, exit, setParameter, removing patterns and Tcl; element recorders
+Femora component that has a form in the schema is exported. Decided with the user (2026-12-02): the actions below stay
+refused; elasticBeamColumn is written as a dispBeamColumn with two Gauss points and its Elastic section (61d03bbd; the
+same stiffness, the rotary inertia added; docs/deviations.md), which Femora's elastic cantilever tutorial checks against
+P L^3 / (3 E I) in `system.femora_direct_export` (OpenSees 955ceb0 fails on the tutorial's section form: uninitialized
+`Avy`, `Avz` in ElasticBeam3d); an activation API in Femora is planned first; the branch stays local. Refused
+by name, each needing a schema form or FemoraX support first: Femora's actions wipe, reset, exit, setParameter, removing
+patterns and Tcl; element recorders
 (beam_force, the interface's); algorithms other than Linear, Newton and ModifiedNewton, convergence tests other than
 NormUnbalance, NormDispIncr and EnergyIncr, integrators other than Newmark, the explicit ones and LoadControl; time series
-other than Path, Constant and Linear; multiple-support patterns and imposed displacements; elasticBeamColumn, PML3D,
-SSPquad, contact elements; DruckerPrager, J2CyclicBoundingSurface, LinearElasticGGmax; Uniaxial, shell and special
+other than Path, Constant and Linear; multiple-support patterns and imposed displacements; PML3D, SSPquad, contact
+elements; DruckerPrager, J2CyclicBoundingSurface, LinearElasticGGmax; Uniaxial, shell and special
 sections; modal and secant-stiffness damping; node regions. Activation and deactivation have no Femora API yet (the
 user's to design).
 
