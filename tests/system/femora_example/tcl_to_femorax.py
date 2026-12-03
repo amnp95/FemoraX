@@ -1026,6 +1026,15 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
     for ray in m["global_rayleigh"]:
         region_nodes[len(m["regions"])] = sorted(n[0] for n in m["nodes"])
         m["regions"].append((all_elements, ray))
+    # OpenSees ignores a region's element tags that do not exist (Femora's ghost-node cells, which own the
+    # floor-mass nodes, have tags but no element); FemoraX's reader refuses them.
+    existing = set(all_elements)
+    for k, (els, ray) in enumerate(m["regions"]):
+        missing = [e for e in els if e not in existing]
+        if missing:
+            print(f"tcl_to_femorax: Rayleigh region {k}: {len(missing)} element tags that do not exist are dropped "
+                  f"({missing[:5]})", file=sys.stderr)
+            m["regions"][k] = ([e for e in els if e in existing], ray)
     series_groups, patterns = {}, {}
     for stag, times, vals, factor in m["series"]:
         series_groups[str(stag)] = w.node(attrs={"type": "Path", "factor": w.f64(factor)},
