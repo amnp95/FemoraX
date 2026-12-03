@@ -204,7 +204,15 @@ void require_1_13(const Model& m, const std::string& what) {
   }
 }
 
-// An item schema 1.14 added (dynamic relaxation for static stages).
+// An item schema 1.16 added (/regions and the activate / deactivate process steps).
+void require_1_16(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 16)) {
+    invalid(what + " was added in schema 1.16, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
+// An item schema 1.15 added (the points of OpenSees' pile interface).
 void require_1_15(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 15)) {
     invalid(what + " was added in schema 1.15, but the file declares " + std::to_string(m.version.major) + "." +
@@ -212,6 +220,7 @@ void require_1_15(const Model& m, const std::string& what) {
   }
 }
 
+// An item schema 1.14 added (dynamic relaxation for static stages).
 void require_1_14(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 14)) {
     invalid(what + " was added in schema 1.14, but the file declares " + std::to_string(m.version.major) + "." +
@@ -1656,6 +1665,51 @@ AnalysisStep read_analysis(Group& g, const Model& m) {
   return a;
 }
 
+// /regions/<name> (schema 1.16): named element sets for the activate / deactivate process steps (staged construction,
+// docs/design.md, "Activation and deactivation"). Each tag must exist and appear once in its region.
+void read_regions(Group& root, Model& m) {
+  auto rs = root.optional_group("regions");
+  if (!rs) return;
+  require_1_16(m, rs->path());
+  std::unordered_set<std::int32_t> exists;
+  for (const auto& g : m.elements) exists.insert(g.tags.begin(), g.tags.end());
+  for (const auto& name : rs->children()) {
+    auto g = rs->group(name);
+    (void)g.opt_attr_string("label");
+    std::vector<std::int32_t> tags = g.dataset_int("elements").data;
+    g.finish();
+    std::unordered_set<std::int32_t> seen;
+    for (const auto t : tags) {
+      if (!exists.count(t)) invalid(g.path() + "/elements: element " + std::to_string(t) + " does not exist");
+      if (!seen.insert(t).second) invalid(g.path() + "/elements: element " + std::to_string(t) + " appears twice");
+    }
+    m.regions[name] = std::move(tags);
+  }
+  rs->finish();
+}
+
+// An activate / deactivate process step (schema 1.16): a region, element tags or both; the union names at least one
+// element, every one of which exists.
+ActivationStep read_activation(Group& g, const Model& m, bool activate) {
+  ActivationStep a;
+  a.activate = activate;
+  if (auto r = g.opt_attr_string("region")) {
+    if (r->empty()) invalid(g.attr_item("region") + " is empty");
+    if (!m.regions.count(*r)) invalid(g.attr_item("region") + ": no region " + quoted(*r) + " in /regions");
+    a.region = *r;
+  }
+  if (auto e = g.opt_dataset_int("elements")) a.elements = e->data;
+  if (!a.elements.empty()) {
+    std::unordered_set<std::int32_t> exists;
+    for (const auto& eg : m.elements) exists.insert(eg.tags.begin(), eg.tags.end());
+    for (const auto t : a.elements)
+      if (!exists.count(t)) invalid(g.path() + "/elements: element " + std::to_string(t) + " does not exist");
+  }
+  if (a.elements.empty() && (a.region.empty() || m.regions.at(a.region).empty()))
+    invalid(g.path() + ": the step names no element (give a region, elements or both)");
+  return a;
+}
+
 void read_process(Group& root, Model& m) {
   Group p = root.group("process");
   for (const auto& id : ordered_children(p)) {
@@ -1682,8 +1736,12 @@ void read_process(Group& root, Model& m) {
       }
       u.materials = g.dataset_int("materials").data;
       s.step = std::move(u);
+    } else if (kind == "activate" || kind == "deactivate") {
+      require_1_16(m, g.path() + " (kind " + quoted(kind) + ")");
+      s.step = read_activation(g, m, kind == "activate");
     } else unsupported("process step " + quoted(kind) + " in " + g.path(),
-                     "analysis, pattern, recorder, set_time, load_const, wipe_analysis, update_material_stage");
+                     "analysis, pattern, recorder, set_time, load_const, wipe_analysis, update_material_stage, "
+                     "activate, deactivate");
     g.finish();
     m.process.push_back(std::move(s));
   }
@@ -2083,7 +2141,7 @@ Model read_model(const std::string& filename) {
   // Root groups that a later schema may define: report them as unsupported, not as typos.
   static const std::set<std::string> known = {
       "nodes", "materials", "sections", "transformations", "elements", "mass", "constraints", "damping",
-      "time_series", "patterns", "recorders", "process", "interfaces"};
+      "time_series", "patterns", "recorders", "process", "interfaces", "regions"};
   for (const auto& c : root.children()) {
     if (!known.count(c)) unsupported("/" + c, "the groups of schema v0 (schema/v0/README.md)");
   }
@@ -2101,6 +2159,7 @@ Model read_model(const std::string& filename) {
   read_time_series(root, m);
   read_patterns(root, m, filename);
   read_recorders(root, m);
+  read_regions(root, m);
   read_process(root, m);
   root.finish();
 

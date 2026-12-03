@@ -24,7 +24,7 @@ struct SchemaVersion {
 // with a minor version up to this one, and the 0.x files (up to 0.7) except their H5DRM
 // patterns: 1.0 changed what an H5DRM pattern means (the DRM file is read in its own frame,
 // with no flip of z; schema/v0/README.md).
-inline constexpr SchemaVersion reader_schema_version{1, 15};
+inline constexpr SchemaVersion reader_schema_version{1, 16};
 inline constexpr int last_v0_minor = 7;
 
 // Femora's own identifiers, kept for messages only (never used to resolve references).
@@ -466,9 +466,10 @@ struct UpdateMaterialStageStep {
   std::int32_t stage = 0;  // 0 elastic, 1 plastic
 };
 
-// Staged construction (docs/design.md, "Activation and deactivation"; in memory until schema 1.16): the elements of
-// a region (Model::regions) and / or a tag list activated (stress-free: their current shape is their reference, their
-// material starts afresh) or deactivated (their forces released), between analysis stages.
+// Staged construction (docs/design.md, "Activation and deactivation"; schema 1.16, process kinds activate and
+// deactivate): the elements of a region (Model::regions) and / or a tag list activated (stress-free: their current
+// shape is their reference, their material starts afresh) or deactivated (their forces released), between analysis
+// stages.
 struct ActivationStep {
   bool activate = true;                // false: deactivate
   std::string region;                  // a Model::regions name, or empty
@@ -512,7 +513,7 @@ struct Model {
   std::vector<H5DrmPattern> drm_patterns;  // schema 0.6
   std::vector<Recorder> recorders;
   std::vector<ProcessStep> process;
-  // Named element sets for process actions (staged construction; schema 1.16 when approved): name -> element tags.
+  // Named element sets for process actions (staged construction; /regions, schema 1.16): name -> element tags.
   std::map<std::string, std::vector<std::int32_t>> regions;
 
   // Non-fatal findings (for example overlapping damping regions), for the caller to print.

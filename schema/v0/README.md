@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.15
+# FemoraX model file, schema version 1.16
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -71,6 +71,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.13 | per-group Uniform damping ratios: optional `ratio_volume`, `ratio_shear` in `/damping/uniform` (section 3.7.1) |
 | 1.14 | dynamic relaxation for static stages: optional `solution`, `relaxation_tolerance`, `relaxation_damping`, `relaxation_max_steps` in Static analysis steps (section 3.11) |
 | 1.15 | /interfaces/piles: optional n_peri, n_long (the interface's points, section 3.6.1) |
+| 1.16 | staged construction: optional `/regions/<name>` (section 3.12) and the process steps `activate`, `deactivate` (section 3.11) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -674,6 +675,7 @@ step has attrs `kind` (string) and `label` (string, *optional*, Femora's descrip
 | `load_const` | `time` float64 *(optional)* | `loadConst [-time t]` (1b) |
 | `wipe_analysis` | | `wipeAnalysis` (no effect on state) |
 | `update_material_stage` *(since 0.4)* | `stage` int32 (0 elastic, 1 plastic); dataset `materials` `[K]` int32 | `updateMaterialStage -material <tag> -stage <stage>` for each listed material, in order (Femora's `update_material_stage_to_elastic` / `_to_plastic` actions list every stage-capable material). Each tag must name a PressureDependMultiYield or PressureIndependMultiYield material, at most once |
+| `activate`, `deactivate` *(since 1.16)* | `region` string *(optional)*: a `/regions` name; dataset `elements` `[K]` int32 *(optional)*: element tags | Staged construction (section 3.12): the elements named, the union of the region and the tags, at least one, are activated or deactivated |
 
 `analysis` step attributes:
 
@@ -794,6 +796,33 @@ compiled: the node lies inside its host (or its tetrahedron); a DOF constrained 
 fixed or tied by equalDOF, and a cycle of constraints are refused with a message naming the
 constraints; `-K`, `-KP` (OpenSees' penalty) have no counterpart, and `-p` (the pressure tie) is
 not part of the schema.
+
+### 3.12 `/regions/<name>` *(optional, 1.16)*
+
+A named set of elements for the `activate` and `deactivate` process steps (and later for damping). The group's name is
+the region's name.
+
+| Name | Kind | Type | Meaning |
+|---|---|---|---|
+| `elements` | dataset | int32 `[N]` | element tags; each must exist, each at most once |
+| `label` | attr, optional | string | for messages |
+
+Meaning of the steps (docs/design.md, "Activation and deactivation"). An element named in an `activate` step is
+inactive from the start until that step (unless a `deactivate` step names it first); every other element starts
+active. Actions take effect between analysis stages, in process order.
+- `activate` is stress-free: the element's starting shape is the current deformed shape (its displacements at the step
+  are its reference), its material starts from its initial state, and its mass, weight and damping switch on.
+- `deactivate` releases the forces the element carried onto what remains; its mass, weight and damping switch off. Its
+  state is kept but unused; activated again, it starts afresh.
+- Nodes that no active element uses are frozen (their displacement held, zero velocity and acceleration, no load). A
+  node that becomes active starts at zero displacement in its own terms, with zero velocity.
+- Ties (constraint rows: embedded nodes, rigid links and diaphragms, the pile interface) are held while either side is
+  inactive and connect without force when both sides are active. `equalDOF` merges equations, so it always acts.
+
+Invalid (exit 4): an unknown region or element, a step that names no element, a region with a duplicate tag.
+Unsupported (exit 3): elements of an H5DRM pattern's DRM layer, FemoraX's pile spring elements. FemoraX-only
+(compatibility level 3): Femora's OpenSees export writes the closest equivalent (elements created after the earlier
+stages, `remove element`) and warns.
 
 ## 4. Unsupported components
 

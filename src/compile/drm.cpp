@@ -112,6 +112,12 @@ DrmSetup setup_drm(const io::H5DrmPattern& p, const io::DrmFile& f, const Compil
         }
       }
       if (matched != b.nnode) continue;
+      if (b.signature != 0)  // named by an activate / deactivate step (schema 1.16)
+        throw io::UnsupportedComponent(
+            "unsupported component: element " + std::to_string(b.tag[static_cast<std::size_t>(e)]) +
+            " of the DRM layer of H5DRM pattern " + std::to_string(p.tag) +
+            " is named by an activate or deactivate process step; the DRM layer cannot be activated or "
+            "deactivated (docs/design.md, \"Activation and deactivation\")");
       ++s.drm_elements;
       if (nb == 0 || nb == b.nnode) continue;
       if (b.nstate > 0) {

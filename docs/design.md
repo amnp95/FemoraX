@@ -4812,6 +4812,11 @@ mechanical assemblies, soil-structure systems): parts of the model are activated
 masses for a set of active batches; host tests. (2) the kernels and run_model's actions, in memory (`io::ProcessStep`
 gains the two actions before the reader does); the tests above. (3) the pile prototype replaced. (4) schema 1.16
 after its approval: reader, fixtures, writer, converter. (5) the H200, the support table, docs/deviations.md.
+Step 4 done (2026-12-02, the text approved by the user as proposed): the reader (1.16; 1.0 to 1.15 still read;
+`/regions/<name>`, the kinds `activate` and `deactivate`), ten fixtures, the writer's version, schema/v0/README.md
+(3.11, 3.12), the DRM setup refuses a DRM-layer element named by a step (UnsupportedComponent). Not yet: the Tcl
+converter (Femora's OpenSees export writes `remove element` and elements after a stage; to read later), step (3) (the
+developer switches FEMORAX_ACTIVATE_AFTER and pile_connect_after removed).
 
 ## Femora's direct export: the FemoraX side (proposal, 2026-12-01; for the user's approval)
 

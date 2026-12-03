@@ -704,6 +704,29 @@ def m_process_kind(kind):
     return m
 
 
+def m_activation(kind="activate", region="lift", elements=None, region_tags=None, version=None, label=True):
+    """Staged construction (schema 1.16): /regions/<region> with the first two tags of the first element group (or
+    `region_tags`), and an activate / deactivate step appended to /process naming `region` and / or `elements`
+    (None: no attribute or dataset)."""
+    def m(f):
+        tags = first_element_group(f)["tags"][...]
+        rg = f.require_group("regions").create_group("lift")
+        rg.create_dataset("elements", data=np.array(region_tags if region_tags is not None else tags[:2],
+                                                    dtype=np.int32))
+        if label:
+            rg.attrs["label"] = "the upper lift"
+        names = sorted(f["process"])
+        g = f["process"].create_group(f"{len(names):0{len(names[0])}d}")
+        g.attrs["kind"] = kind
+        if region is not None:
+            g.attrs["region"] = region
+        if elements is not None:
+            g.create_dataset("elements", data=np.array(elements, dtype=np.int32))
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+    return m
+
+
 def gravity_step(f: h5py.File) -> h5py.Group:
     """The first analysis step of the implicit example (the gravity stage)."""
     return explicit_step(f)
@@ -1025,7 +1048,7 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 16)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 17)),
     # schema 1.9: the nodes of a Rayleigh region
     ("rayleigh_nodes", "explicit", "valid", "", m_rayleigh_nodes()),
     ("rayleigh_nodes_in_1_8_file", "explicit", "invalid", "was added in schema 1.9", m_rayleigh_nodes(version=[1, 8])),
@@ -1065,6 +1088,18 @@ CASES = [
     ("piles_in_two_interfaces", "implicit", "invalid", "is in /interfaces/piles/000000 too", m_piles(second=(9002,), elements=(9001, 9002))),
     ("piles_beam_as_brick", "implicit", "invalid", "is not a stdBrick or SSPbrick element", m_piles(bricks=(9001,))),
     ("piles_other_interface_type", "implicit", "unsupported", "the interface type piles", m_piles(other_type=True)),
+    # schema 1.16: regions and the activate / deactivate process steps
+    ("activate_region", "explicit", "valid", "", m_activation()),
+    ("deactivate_region_and_elements", "explicit", "valid", "", m_activation(kind="deactivate", elements=(1, 2))),
+    ("activate_elements_only", "explicit", "valid", "", m_activation(region=None, elements=(1,))),
+    ("regions_in_1_15_file", "explicit", "invalid", "was added in schema 1.16", m_activation(version=[1, 15])),
+    ("region_unknown_element", "explicit", "invalid", "does not exist", m_activation(region_tags=(1, 777777))),
+    ("region_tag_twice", "explicit", "invalid", "appears twice", m_activation(region_tags=(1, 1))),
+    ("activate_unknown_region", "explicit", "invalid", 'no region "nowhere"', m_activation(region="nowhere")),
+    ("activate_unknown_element", "explicit", "invalid", "does not exist",
+     m_activation(region=None, elements=(777777,))),
+    ("activate_nothing", "explicit", "invalid", "names no element", m_activation(region=None)),
+    ("activate_empty_region", "explicit", "invalid", "names no element", m_activation(region_tags=())),
     # schema 1.15: the interface's point counts
     ("piles_points", "implicit", "valid", "", m_piles(attrs={"n_peri": np.int32(8), "n_long": np.int32(4)})),
     ("piles_points_in_1_14_file", "implicit", "invalid", "was added in schema 1.15",

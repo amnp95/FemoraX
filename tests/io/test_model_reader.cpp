@@ -59,7 +59,7 @@ class ReaderFixtures : public ::testing::Test {
 TEST_F(ReaderFixtures, ReadsExplicitSoilColumn) {
   const Model m = read_model(path("explicit.femorax.h5"));
   EXPECT_EQ(m.version.major, 1);
-  EXPECT_EQ(m.version.minor, 15);
+  EXPECT_EQ(m.version.minor, 16);
   EXPECT_EQ(m.ndm, 3);
   EXPECT_EQ(m.model_name, "layered_elastic_soil_column_explicit");
   EXPECT_TRUE(m.warnings.empty());
@@ -316,6 +316,29 @@ TEST_F(ReaderFixtures, PileInterfacesAreSupported) {
   ASSERT_EQ(m.pile_interfaces.size(), 1u);
   EXPECT_EQ(m.pile_interfaces[0].n_peri, 8);
   EXPECT_EQ(m.pile_interfaces[0].n_long, 4);
+}
+
+TEST_F(ReaderFixtures, RegionsAndActivationSteps) {
+  // schema 1.16: /regions/<name> and the activate / deactivate process steps (staged construction).
+  const Model a = read_model(path("activate_region.femorax.h5"));
+  ASSERT_EQ(a.regions.count("lift"), 1u);
+  EXPECT_EQ(a.regions.at("lift").size(), 2u);
+  const auto* act = std::get_if<ActivationStep>(&a.process.back().step);
+  ASSERT_NE(act, nullptr);
+  EXPECT_TRUE(act->activate);
+  EXPECT_EQ(act->region, "lift");
+  EXPECT_TRUE(act->elements.empty());
+  const Model d = read_model(path("deactivate_region_and_elements.femorax.h5"));
+  const auto* de = std::get_if<ActivationStep>(&d.process.back().step);
+  ASSERT_NE(de, nullptr);
+  EXPECT_FALSE(de->activate);
+  EXPECT_EQ(de->region, "lift");
+  EXPECT_EQ(de->elements, (std::vector<std::int32_t>{1, 2}));
+  const Model e = read_model(path("activate_elements_only.femorax.h5"));
+  const auto* ae = std::get_if<ActivationStep>(&e.process.back().step);
+  ASSERT_NE(ae, nullptr);
+  EXPECT_TRUE(ae->region.empty());
+  EXPECT_EQ(ae->elements, (std::vector<std::int32_t>{1}));
 }
 
 // ---------------------------------------------------------------------------
