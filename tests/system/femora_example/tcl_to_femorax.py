@@ -888,7 +888,8 @@ def uniform_group(m: dict) -> dict:
 
 
 def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", explicit_dt: float | None = None,
-                recorder_dt: float | None = None, responses: str | None = None) -> None:
+                recorder_dt: float | None = None, responses: str | None = None,
+                activate_after: str | None = None) -> None:
     nodes = sorted(m["nodes"])
     mats = {}
     for tag, p in sorted(m["materials"].items()):
@@ -1030,8 +1031,27 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
                    "do_coordinate_transformation": w.i32(d["do_coordinate_transformation"])},
             data={"transform": w.f64(np.reshape(d["transform"], (3, 3)).tolist()), "origin": w.f64(d["origin"])}
             if d["do_coordinate_transformation"] else {})
+    # --activate-after STAGE:GROUP,...: the named element groups of this file in a region, inactive until an activate
+    # step right after the analysis stage STAGE (schema 1.16, staged construction).
+    regions = {}
+    process = list(m["process"])
+    if activate_after:
+        stage, _, names = activate_after.partition(":")
+        wanted = [x for x in names.split(",") if x]
+        if not stage or not wanted:
+            raise Unsupported(f"--activate-after {activate_after!r}: expected STAGE:GROUP[,GROUP...]")
+        unknown = [g for g in wanted if g not in groups]
+        if unknown:
+            raise Unsupported(f"--activate-after: no element group {unknown} (groups: {sorted(groups)})")
+        tags = np.concatenate([np.asarray(groups[g]["data"]["tags"]) for g in wanted])
+        regions["activated_after_" + stage] = w.node(attrs={"label": "the groups " + ", ".join(wanted)},
+                                                     data={"elements": w.i32(tags)})
+        at = [i for i, (kind, a, _d) in enumerate(process) if kind == "analysis" and a.get("name") == stage]
+        if len(at) != 1:
+            raise Unsupported(f"--activate-after: {len(at)} analysis stages named {stage!r}")
+        process.insert(at[0] + 1, ("activate", {"region": "activated_after_" + stage}, {}))
     steps = {}
-    for i, (kind, a, d) in enumerate(m["process"]):
+    for i, (kind, a, d) in enumerate(process):
         if kind == "analysis":
             if explicit_dt is not None and a["analysis_type"] == "Transient":
                 a = {k: v for k, v in a.items() if k in ("name", "analysis_type", "final_time", "num_steps",
@@ -1065,6 +1085,7 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
         **({"sections": w.node(groups=sections)} if sections else {}),
         **({"transformations": w.node(groups=transfs)} if transfs else {}),
         "elements": w.node(groups=groups),
+        **({"regions": w.node(groups=regions)} if regions else {}),
         **({"mass": w.node(data={"node": w.i32([x[0] for x in m["masses"]]), "dof": w.i32([x[1] for x in m["masses"]]),
                                  "value": w.f64([x[2] for x in m["masses"]])})} if m["masses"] else {}),
         "constraints": w.node(groups={
@@ -1128,6 +1149,9 @@ def main() -> int:
                          "or as each pile node embedded with its rotations in the brick it stands in (rigid, a study)")
     ap.add_argument("--relaxation", action="store_true",
                     help="solve every Static stage by dynamic relaxation (schema 1.14's solution = \"relaxation\")")
+    ap.add_argument("--activate-after", default=None, metavar="STAGE:GROUP,...",
+                    help="the named element groups of the output file inactive until right after the analysis stage "
+                         "STAGE (schema 1.16's regions and activate step; staged construction)")
     ap.add_argument("--solver-max-iterations", type=int, default=None, metavar="N",
                     help="every analysis step's Krylov iteration limit (schema 0.3's solver_max_iterations)")
     o = ap.parse_args()
@@ -1146,7 +1170,7 @@ def main() -> int:
         model["uniform_fit"] = o.uniform_fit
         model["uniform_skip_truss"] = o.uniform_skip_truss
         write_model(model, o.out, femorax_vtkhdf=o.recorder, explicit_dt=o.explicit,
-                    recorder_dt=o.recorder_dt, responses=o.responses)
+                    recorder_dt=o.recorder_dt, responses=o.responses, activate_after=o.activate_after)
     except Unsupported as e:
         print(f"tcl_to_femorax: not in the recognised subset: {e}", file=sys.stderr)
         return 3

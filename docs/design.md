@@ -4814,9 +4814,12 @@ gains the two actions before the reader does); the tests above. (3) the pile pro
 after its approval: reader, fixtures, writer, converter. (5) the H200, the support table, docs/deviations.md.
 Step 4 done (2026-12-02, the text approved by the user as proposed): the reader (1.16; 1.0 to 1.15 still read;
 `/regions/<name>`, the kinds `activate` and `deactivate`), ten fixtures, the writer's version, schema/v0/README.md
-(3.11, 3.12), the DRM setup refuses a DRM-layer element named by a step (UnsupportedComponent). Not yet: the Tcl
-converter (Femora's OpenSees export writes `remove element` and elements after a stage; to read later), step (3) (the
-developer switches FEMORAX_ACTIVATE_AFTER and pile_connect_after removed).
+(3.11, 3.12), the DRM setup refuses a DRM-layer element named by a step (UnsupportedComponent). The converter's
+`--activate-after STAGE:GROUP,...` writes a region and an activate step (it replaces the app's developer switch
+FEMORAX_ACTIVATE_AFTER, removed: the same run bit for bit); `system.braced_frame_vs_stored_opensees` runs the braced
+frame with its braces activated after gravity, whose gravity deflection equals the frame without braces within 1.7e-16.
+Not yet: reading Femora's OpenSees form (`remove element`, elements created after a stage), removing
+`pile_connect_after` (the pile prototype).
 
 ## Femora's direct export: the FemoraX side (proposal, 2026-12-01; for the user's approval)
 

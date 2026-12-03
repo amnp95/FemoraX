@@ -38,4 +38,29 @@ for name in ("bel_floor1", "bel_floor2", "bst_floor1", "bst_floor2", "bgr_floor1
     ok &= d <= tol
 sys.exit(0 if ok else 1)
 PY
+# Staged construction through the file (schema 1.16; the converter's --activate-after): the braces inactive during the
+# gravity stage, activated stress-free before the shaking. While they are inactive the frame must deflect as the same
+# frame without braces (the gravity rows, to rounding); then the run goes on through the shaking with the braces.
+mkdir -p staged nobrace
+"$PY" "$HERE/../femora_example/tcl_to_femorax.py" braced_gravity.tcl staged/m.femorax.h5 --uniform-fit opensees \
+  --activate-after gravity:truss000000,truss000001
+grep -v "^element trussSection" braced_gravity.tcl > nobrace_gravity.tcl
+"$PY" "$HERE/../femora_example/tcl_to_femorax.py" nobrace_gravity.tcl nobrace/m.femorax.h5 --uniform-fit opensees
+for d in staged nobrace; do
+  (cd $d && OMP_NUM_THREADS=2 "$FX" run m.femorax.h5 > run.log 2>&1) || { cat $d/run.log; exit 1; }
+done
+grep -q "activate region activated_after_gravity, 8 elements named" staged/run.log || { cat staged/run.log; exit 1; }
+"$PY" - <<'PY'
+import sys
+import numpy as np
+ok = True
+for name in ("bgr_floor1", "bgr_floor2"):
+    s, n = np.loadtxt(f"staged/femorax_{name}.txt"), np.loadtxt(f"nobrace/femorax_{name}.txt")
+    g = 4  # the gravity stage's four LoadControl steps
+    d = np.abs(s[:g, 1:] - n[:g, 1:]).max() / np.abs(n[:g, 1:]).max()
+    print(f"== braced frame, staged braces {name}: gravity within {d:.2e} of the frame without braces; "
+          f"{len(s)} rows, peak {np.abs(s[:, 1:]).max():.3e}")
+    ok &= d <= 1e-12 and np.all(np.isfinite(s)) and len(s) == len(n)
+sys.exit(0 if ok else 1)
+PY
 echo "braced frame: ok"
