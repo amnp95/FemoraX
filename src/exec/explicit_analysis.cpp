@@ -683,7 +683,6 @@ void check_pieces(const io::Model& model, const RunOptions& opt) {
                                    "on one process)");
   };
   if (opt.local_time_stepping) refuse("local time stepping");
-  if (!opt.pile_connect_after.empty()) refuse("pile_connect_after");
   for (const auto& g : model.elements)
     if (g.type == io::ElementType::PileSpring) refuse("FemoraX's pile spring (a developer option)");
 }
@@ -819,22 +818,6 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
   Vec lumped_slot_damping = lumped_rows ? upload("lumped_slot_damping", c.lumped_slot_damping) : Vec();
   Vec lumped_rows_work = lumped_rows ? Vec("lumped_rows_work", force.u.extent(0)) : Vec();
   const Vec& u = force.u;       // displacement
-  // Prototype: the piles held until the named stage ends, then connected from that state (RunOptions).
-  if (!opt.pile_connect_after.empty()) {
-    if (!force.has_switchable_rows())
-      throw io::ModelError("pile_connect_after: the model has no pile interface rows to hold");
-    force.hold_switchable_rows();
-    if (opt.verbose)
-      std::printf("femorax: pile interfaces: %d beam DOFs held until stage \"%s\" ends (prototype)\n",
-                  force.switchable_rows(), opt.pile_connect_after.c_str());
-  }
-  const auto connect_after = [&](const std::string& stage) {
-    if (opt.pile_connect_after.empty() || stage != opt.pile_connect_after) return;
-    force.connect_switchable_rows(force.u);
-    if (opt.verbose)
-      std::printf("femorax: pile interfaces: connected after stage \"%s\" (the piles follow the soil's motion from "
-                  "here)\n", stage.c_str());
-  };
   const Vec& v_elem = force.v;  // velocity the elements see (ED: v(n+1/2); CD: garbage)
   Vec v_rec("velocity", static_cast<std::size_t>(neq));     // committed (recorded) velocity
   Vec a("acceleration", static_cast<std::size_t>(neq));     // committed acceleration
@@ -1046,7 +1029,6 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
       if (!finite())
         throw io::ModelError("stage \"" + an->name + "\": displacements are not finite at the end of the stage");
       rep.stages.push_back(st);
-      connect_after(st.name);
     } else if (const auto* an = std::get_if<io::AnalysisStep>(&step.step)) {
       StageReport st;
       st.name = an->name;
@@ -1376,7 +1358,6 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
       st.steps = k;
       st.seconds = now() - t0;
       rep.stages.push_back(st);
-      connect_after(st.name);
       if (opt.verbose) {
         char limit[96];
         if (st.min_critical_dt < st.critical_dt) {

@@ -150,7 +150,6 @@ DofNumbering restrict_to_piece(const io::Model& m, const DofNumbering& g, const 
     }
     l.con_start.push_back(static_cast<std::int64_t>(l.con_eq.size()));
     l.con_exact.push_back(g.con_exact[static_cast<std::size_t>(k)]);
-    if (!g.con_switch.empty()) l.con_switch.push_back(g.con_switch[static_cast<std::size_t>(k)]);
   }
   // The subdomain: equations' global numbers, ownership, the neighbours' shared lists.
   sd.id = piece;

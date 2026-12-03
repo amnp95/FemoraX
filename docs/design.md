@@ -4820,7 +4820,9 @@ FEMORAX_ACTIVATE_AFTER, removed: the same run bit for bit); `system.braced_frame
 frame with its braces activated after gravity, whose gravity deflection equals the frame without braces within 1.7e-16.
 The converter reads OpenSees' form too: an element created after the first analysis stage is activated where it
 appears, `remove element tag` deactivates (the braced frame with its braces written after gravity: the same bits as
-`--activate-after`; `remove element` checked by hand). Not yet: removing `pile_connect_after` (the pile prototype).
+`--activate-after`; `remove element` checked by hand). Step (3) done (2026-12-02): the prototype removed
+(`RunOptions::pile_connect_after`, FEMORAX_PILE_CONNECT_AFTER, the switchable rows); the piles are activated after the
+soil's gravity with an activate step instead (the rows' offsets are activation's own).
 
 ## Femora's direct export: the FemoraX side (proposal, 2026-12-01; for the user's approval)
 

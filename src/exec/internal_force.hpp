@@ -219,13 +219,6 @@ class InternalForce {
     expand_slots(dst);
   }
   bool has_constraints() const { return nslots_ > neq_; }
-  // Switchable rows (prototype; io::WeightedDof::switchable, OpenSees' pile interface): held at zero with their
-  // forces dropped (the piles held while the soil settles under its own weight), then connected from the state of
-  // that moment: u_slot = W u + c with c = -W u at the connection, so the piles start where they are and follow the
-  // soil's motion from then on. Only displacements carry the offset c (velocities and operator directions do not).
-  bool has_switchable_rows() const { return switch_rows_ > 0; }
-  std::int32_t switchable_rows() const { return switch_rows_; }
-  void hold_switchable_rows();
   // Staged construction (docs/design.md, "Activation and deactivation"), set between stages. Each batch's activity
   // (compile order): a batch switched on takes its reference displacement from the current u (its slots expanded)
   // and a fresh material state; one switched off has its gather slots zeroed and is not launched.
@@ -243,9 +236,8 @@ class InternalForce {
   // private member function.
   void add_identity(const Kokkos::View<const double*, Space>& x, const Vec& y) const;
   bool batch_active(std::size_t i) const;
-  void connect_switchable_rows(const Vec& u_eq);
   void add_slot_offset(const Vec& x) const;  // public: nvcc refuses device lambdas in private members
-  // expand_slots(u) plus the switchable rows' offset: for displacements (recorders).
+  // expand_slots(u) plus the rows' offsets (staged construction): for displacements (recorders).
   void expand_displacement(const Vec& x) const {
     expand_slots(x);
     add_slot_offset(x);
@@ -276,8 +268,7 @@ class InternalForce {
   Kokkos::View<std::int64_t*, Space> con_start_, eq_start_;
   Kokkos::View<std::int32_t*, Space> con_eq_, eq_slot_, eq_target_;
   Vec con_w_, eq_w_;
-  std::int32_t switch_rows_ = 0;
-  Vec con_w_full_, eq_w_full_, con_w_held_, eq_w_held_, slot_switch_, slot_offset_;
+  Vec slot_offset_;  // the rows' offsets (staged construction: rows connected without force)
   bool slot_offset_on_ = false;
   // Host copies of the rows' weights (expand: per row; contract: per equation's slots), for set_row_activity.
   std::vector<double> host_con_w_, host_eq_w_;

@@ -214,26 +214,6 @@ InternalForce::InternalForce(const compile::Compiled& c, GeometryCache cache)
     host_eq_w_ = ew;
     host_eslot_ = eslot;
     host_con_start_ = cs;
-    // Switchable rows (prototype): the weights with those rows zeroed, kept for hold_switchable_rows().
-    if (!d.con_switch.empty()) {
-      std::vector<double> sw(static_cast<std::size_t>(nslots_ - neq_), 0.0);
-      for (std::size_t k = 0; k < sw.size(); ++k) sw[k] = d.con_switch[k] ? 1.0 : 0.0;
-      for (const double x : sw) switch_rows_ += x > 0.0 ? 1 : 0;
-      if (switch_rows_ > 0) {
-        std::vector<double> cwh = d.con_weight, ewh = ew;
-        for (std::size_t k = 0; k < sw.size(); ++k)
-          if (sw[k] > 0.0)
-            for (auto t = d.con_start[k]; t < d.con_start[k + 1]; ++t) cwh[static_cast<std::size_t>(t)] = 0.0;
-        for (std::size_t t = 0; t < eslot.size(); ++t)
-          if (sw[static_cast<std::size_t>(eslot[t] - neq_)] > 0.0) ewh[t] = 0.0;
-        con_w_full_ = upload("con_weight_full", d.con_weight);
-        eq_w_full_ = upload("eq_con_weight_full", ew);
-        con_w_held_ = upload("con_weight_held", cwh);
-        eq_w_held_ = upload("eq_con_weight_held", ewh);
-        slot_switch_ = upload("slot_switch", sw);
-        slot_offset_ = Vec("slot_offset", sw.size());
-      }
-    }
   }
   // Staged construction: the batches and rows inactive at the start (a model without actions has none).
   for (std::size_t i = 0; i < batches_.size() && i < c.batch_active.size(); ++i) batches_[i]->active = c.batch_active[i] != 0;
@@ -452,28 +432,6 @@ void InternalForce::refresh_masses(const compile::Compiled& c) {
     const Vec share = upload("nodal_mass_share", c.nodal_mass_share);
     for (auto& b : batches_) b->set_nodal_share(share);
   }
-}
-
-void InternalForce::hold_switchable_rows() {
-  if (switch_rows_ == 0) return;
-  Kokkos::deep_copy(con_w_, con_w_held_);
-  Kokkos::deep_copy(eq_w_, eq_w_held_);
-  Kokkos::deep_copy(slot_offset_, 0.0);
-  slot_offset_on_ = false;
-}
-
-void InternalForce::connect_switchable_rows(const Vec& u_eq) {
-  if (switch_rows_ == 0) return;
-  Kokkos::deep_copy(con_w_, con_w_full_);
-  Kokkos::deep_copy(eq_w_, eq_w_full_);
-  copy_equations(ux_, u_eq);
-  expand_slots(ux_);
-  const Vec off = slot_offset_, sw = slot_switch_, x = ux_;
-  const Index n = neq_;
-  Kokkos::parallel_for(
-      "slot_connect", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, nslots_ - neq_),
-      KOKKOS_LAMBDA(const Index k) { off(k) = -sw(k) * x(n + k); });
-  slot_offset_on_ = true;
 }
 
 void InternalForce::expand_slots(const Vec& x) const {

@@ -448,12 +448,6 @@ DofNumbering number_dofs(const io::Model& model, const std::vector<std::int32_t>
       lin.push_back(std::move(c));
     }
   }
-  std::vector<char> switch_dof(static_cast<std::size_t>(ndof), 0);
-  for (const auto& w : model.weighted_dofs)
-    if (w.switchable) {
-      const auto it = internal_of_tag.find(w.node);
-      if (it != internal_of_tag.end()) switch_dof[static_cast<std::size_t>(out.dof_offset[static_cast<std::size_t>(it->second)] + w.dof)] = 1;
-    }
   const ResolvedConstraints rc = resolve_constraints(ndof, lin);
   std::vector<char> constrained(static_cast<std::size_t>(ndof), 0);
   {
@@ -501,7 +495,6 @@ DofNumbering number_dofs(const io::Model& model, const std::vector<std::int32_t>
     }
     out.con_start.push_back(static_cast<std::int64_t>(out.con_eq.size()));
     out.con_exact.push_back(rc.exact[r]);
-    out.con_switch.push_back(switch_dof[static_cast<std::size_t>(rc.dof[r])]);
   }
 
   if (check_opensees) check_against_transformation_handler(model, out);

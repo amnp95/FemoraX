@@ -129,7 +129,6 @@ int main(int argc, char* argv[]) {
     }
     femorax::exec::RunOptions opt;
     opt.pile_spring = pile_spring_requested();
-    if (const char* e = std::getenv("FEMORAX_PILE_CONNECT_AFTER"); e && *e) opt.pile_connect_after = e;
     for (int i = 3; i < argc; ++i) {
       const std::string_view a = argv[i];
       if (a == "--renumbering" && i + 1 < argc) {

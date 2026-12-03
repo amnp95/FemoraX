@@ -101,5 +101,5 @@ Status: **supported**, **in progress** (milestone named), or **planned**.
 | Static stages by dynamic relaxation; Newton, ModifiedNewton, Linear with LoadControl and Newmark (CG, GMRES) | supported | the operator, its diagonal and every reduction over the whole model |
 | Staged construction (`activate`, `deactivate`), constraints (equalDOF, rigid links and diaphragms, embedded nodes, OpenSees' exact pile tie), beams and braces | supported | |
 | Recorders (node, VTKHDF with element output) | supported | gathered to the first process, which writes the files |
-| Local time stepping, `pile_connect_after`, FemoraX's pile spring | refused on several processes | |
+| Local time stepping, FemoraX's pile spring | refused on several processes | |
 | Two or more nodes | not yet run | `scripts/vista_two_node_check.sbatch` (two gh nodes); one node with 2-4 processes is tested |

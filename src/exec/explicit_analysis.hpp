@@ -55,9 +55,6 @@ struct RunOptions {
   // developer option, hidden while OpenSees' EmbeddedBeamInterfaceP is ported (the app sets it from
   // FEMORAX_PILE_SPRING=1). Without it a model with /interfaces/piles is refused.
   bool pile_spring = false;
-  // Prototype: hold the pile interfaces' beam DOFs until this analysis stage ends, then connect them from that
-  // state (the piles installed into soil settled under its own weight). Empty: connected from the start.
-  std::string pile_connect_after;
   compile::LtsOptions lts{};
   double lts_nu = 0.05;
 };
