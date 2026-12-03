@@ -270,7 +270,8 @@ if(EXISTS "${FEMORAX_OPENSEES}" AND FEMORAX_HAVE_FEMORA
   set_tests_properties(system.femora_braced_frame_matrix_vs_opensees PROPERTIES TIMEOUT 900 PROCESSORS 24)
 endif()
 # Femora's direct export (model.export) against its Tcl export, converted: Femora's soil column and
-# braced frame run the same in FemoraX (tests/system/femora_export/export_check.sh). Skipped (exit 77)
+# braced frame run the same in FemoraX, the pile example writes the same pile interface
+# (tests/system/femora_export/export_check.sh). Skipped (exit 77)
 # while the femora package has no Model.export.
 if(FEMORAX_HAVE_FEMORA AND EXISTS "${PROJECT_SOURCE_DIR}/../Femora/examples/buildings/steel_concentrically_braced_frame_3d.py")
   add_test(NAME system.femora_direct_export

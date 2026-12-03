@@ -4851,6 +4851,23 @@ without one refused by name. Femora's nonlinear layered soil column exported dir
 file converted from its Tcl (only metadata and the recorder's name differ), and the two give identical VTKHDF output in
 FemoraX. Found with it: FemoraX wrote recorder files with a literal `$pid`, against the schema's path rule (`$pid` is 0);
 fixed (`resolve_pid` in `exec/recorders.cpp`, test `Implicit.PidInARecorderFileIsPartitionZero`).
+Second step (707fcb25, the same day): structures: uniaxial Elastic and Steel01; Elastic, Fiber, Aggregator and Parallel
+sections (a fiber section's patches and layers written as the fibers OpenSees cuts them into, `section/fiber/_cells.py`,
+bit for bit the converter's on every patch and layer type); 3D transformations with joint offsets; dispBeamColumn,
+nonlinearBeamColumn, trussSection; rigid links and diaphragms; Plain patterns with nodal and beam element loads;
+ghost-node cells (the floor-mass nodes) left out of element groups, damping regions and recorders. Femora's braced frame
+(its global Tcl `rayleigh` action given as Rayleigh damping on the building's region: a Tcl action cannot be exported)
+runs in FemoraX as the converted file within 1.1e-10 of the peak displacement, and bit for bit once the masses agree: the
+Tcl export writes nodal masses with 8 digits (and coordinates with about 6). Third step (c3878444): Uniform damping,
+H5DRM patterns, the embedded beam-solid interface as `/interfaces/piles` (the exporter no longer refuses every
+interface), Penalty and Lagrange handlers written as Transformation. Femora's laterally loaded pile exports the same
+interface as its converted Tcl. The system test `system.femora_direct_export` (tests/system/femora_export/) runs the
+soil column and the frame both ways and compares the runs, and compares the pile's interface and nodes
+(`compare_models.py --group`); skipped while femora has no `Model.export`. Femora's suite on the branch: the 4 failures of
+main, 1037 passing (17 export tests). Not exportable yet, each refused by name: Femora's actions without a schema form
+(wipe, reset, exit, setParameter, removing patterns, Tcl), element recorders (beam_force, the interface's), other
+interfaces (embedded nodes, absorbing layers of PML), other materials and elements. Activation and deactivation have no
+Femora API yet (the user's to design).
 
 ## Multi-node: the plan (design agreed with the user 2026-12-01; the goal set that day)
 

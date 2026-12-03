@@ -2,14 +2,15 @@
 """Compare two FemoraX model files (schema v0) entry by entry.
 
     .venv/bin/python schema/v0/compare_models.py A.femorax.h5 B.femorax.h5 [--rtol 1e-12] [--atol 0]
-        [--ignore generator --ignore model_name ...] [--max 50]
+        [--ignore generator --ignore model_name ...] [--group interfaces ...] [--max 50]
 
 For Femora's direct export (docs/design.md, "Stages, Femora's export and multi-GPU"): the file
 Femora writes itself and the file the Tcl converter makes from Femora's Tcl must describe the
 same model. Every group, attribute and dataset of one file must be in the other with the same
 type class (integer, float, string) and shape, strings equal, integers equal, floats within
 rtol x the dataset's largest magnitude + atol. Attributes named by --ignore are skipped
-anywhere (by default `generator`, which names the writer).
+anywhere (by default `generator`, which names the writer). With --group only the named groups
+are compared (each must exist in both files), the rest of the files ignored.
 
 Groups are compared by name, so the two writers must name element groups, materials and process
 steps alike (the schema's indices are `%06d`). Exit 0 when the files agree, 1 when they differ
@@ -119,6 +120,8 @@ def main(argv=None) -> int:
     p.add_argument("--rtol", type=float, default=1e-12)
     p.add_argument("--atol", type=float, default=0.0)
     p.add_argument("--ignore", action="append", default=None, help="an attribute name to skip (repeatable)")
+    p.add_argument("--group", action="append", default=None,
+                   help="compare only this group, a path such as interfaces/piles (repeatable)")
     p.add_argument("--max", type=int, default=50, help="the differences printed")
     args = p.parse_args(argv)
     ignore = set(args.ignore) if args.ignore is not None else {"generator"}
@@ -129,7 +132,14 @@ def main(argv=None) -> int:
         return 2
     c = Comparison(args.rtol, args.atol, ignore, args.max)
     with fa, fb:
-        c.groups("", fa, fb)
+        if args.group is None:
+            c.groups("", fa, fb)
+        for path in args.group or []:
+            path = "/" + path.strip("/")
+            if path not in fa or path not in fb:
+                c.report(path, "missing in " + ("the second" if path in fa else "the first") + " file")
+            else:
+                c.groups(path, fa[path], fb[path])
     if c.differences:
         print(f"{c.differences} differences")
         return 1

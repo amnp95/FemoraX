@@ -75,6 +75,15 @@ Progress (newest last):
   file names (fixed). Femora's pytest suite on the branch: the same 4 failures as on main (pre-existing, unrelated) and
   10 new tests passing. Next: the user's review of the branch; then the remaining components (sections, beams, Uniform
   damping, Plain patterns, H5DRM, regions and activation steps, constraints of other kinds) one family at a time.
+- 2026-12-02, gh node (later still): Femora's export, steps 2 and 3, **committed locally on `feat/femorax-export`
+  (707fcb25 structures, c3878444 soil-structure), not pushed: for the user's review** (design.md, "Femora's direct
+  export"). FemoraX: `system.femora_direct_export` (the soil column identical, the braced frame within 1.1e-10, the pile's
+  interface equal), `compare_models.py --group`, the converter drops nonexistent tags from Rayleigh regions. To tell the
+  user (Femora's side, not changed): the Tcl export rounds masses to 8 digits and coordinates to about 6; `EqualDOF` and
+  `RigidLink` `to_tcl` join several slaves without newlines; `eleLoad -beamUniform` without Wz and `-beamPoint` without Pz
+  are invalid in 3D OpenSees; GlobalRegion damping writes nothing in Tcl, so examples use a Tcl `rayleigh` action, which
+  cannot be exported. Waiting on the user: the branch's review; an activate/deactivate API in Femora; schema forms for
+  the remaining actions.
 
 A note for a new Claude Code session (for example on TACC) that does not have the earlier
 conversation. `CLAUDE.md`, `docs/design.md` (Roadmap), `docs/todo.md` and the git log are the
