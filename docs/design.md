@@ -4824,37 +4824,22 @@ appears, `remove element tag` deactivates (the braced frame with its braces writ
 (`RunOptions::pile_connect_after`, FEMORAX_PILE_CONNECT_AFTER, the switchable rows); the piles are activated after the
 soil's gravity with an activate step instead (the rows' offsets are activation's own).
 
-## Femora's direct export: the FemoraX side (proposal, 2026-12-01; for the user's approval)
+## Femora's direct export: Femora writes it (decided with the user, 2026-12-02)
 
-The decision ("Stages, Femora's export and multi-GPU"): Femora writes FemoraX's model file itself, `model.export(path)`
-calling `export(out)` on every component; the schema stays in FemoraX; the Tcl converter becomes the test reference. What
-FemoraX would provide, for approval before any of it is built (a new Python package is an architectural change):
+The first proposal (2026-12-01: a `femorax_schema` Python package in this repository holding a `ModelFile` writer that
+Femora would import) is dropped. The user: the export is Femora's to implement, not FemoraX's. That is the contract this
+document already states ("Model file": Femora owns the exporter, FemoraX owns the reader and the specification), and
+it keeps the dependency one way: FemoraX never imports Femora, and Femora needs nothing from FemoraX to write a file.
 
-1. **A small package `femorax_schema`** in this repository (`python/femorax_schema/`, pure Python, numpy and h5py, no
-   compiled code; installable with `pip install ./python/femorax_schema`, so Femora can depend on it optionally, for its
-   export only): today's `schema/v0/writer.py` (the typed tree, the HDF5 1.10 writer, the schema version) moved there,
-   and `schema/v0/writer.py` re-exporting it so the examples, the fixtures and the converter keep working.
-2. **The writer object Femora's components write into, `ModelFile`:** format-neutral (it collects the schema tree in
-   memory; `save(path)` writes HDF5, the only format for now), with one method per schema part, named after the schema's
-   groups, each checking its arguments' schema types and ranges at the call (so an export mistake names the Femora
-   component that made it, not a reader rule): `nodes(tags, coords, ndf)`, `element_group(id, type, tags, connectivity,
-   material, **attrs)`, `material(kind, tag, type, **params)`, `section(...)`, `transformation(...)`, `fix(...)`,
-   `equal_dof(...)`, `rigid_link(...)`, `rigid_diaphragm(...)`, `embedded_node(...)`, `pile_interface(...)`,
-   `mass(...)`, `rayleigh(...)`, `uniform_damping(...)`, `time_series(...)`, `pattern(...)`, `recorder(...)`,
-   `region(...)`, and `process(...)` for the ordered steps. Indices of indexed groups (`%06d`) are given by the writer in
-   call order, so two writers that call it in the same order give the same file.
-3. **The converter on the same writer:** `tcl_to_femorax.py` builds its file through `ModelFile` too, so a direct export
-   and a converted Tcl differ only where the model differs.
-4. **The check:** `schema/v0/compare_models.py` (built, 2026-12-01; `io.compare_models`) compares two model files entry by
-   entry (floats within a tolerance of each dataset's scale, the writer's `generator` attribute ignored). A system test
-   per Femora example: Femora's direct export against the converted Tcl, `compare_models` exit 0.
-5. **Femora's side** (after, in Femora's repository: the user's): `export(out)` on each component, `model.export(path)`
-   choosing the format from the extension, warnings where FemoraX and OpenSees differ (compatibility level 3).
-
-Steps (one commit each, after approval): (a) the package and the moved writer, everything that imports it unchanged;
-(b) `ModelFile` with its per-part methods and tests against the schema's examples (`make_example.py` rewritten on it, the
-same files by `compare_models`); (c) the converter on `ModelFile` (every converted system model the same file as before,
-by `compare_models`); (d) the per-example system tests, once Femora's export exists.
+- **Femora (the user's side; `../Femora` is read-only here):** `model.export(path)` and `export(out)` on each
+  component (the names decided 2026-12-01), with its own small HDF5 writer (h5py) following `schema/v0/README.md`.
+- **FemoraX (nothing new to build):** the specification and its version, the reader, `femorax check` (exit 0 valid,
+  3 unsupported, 4 invalid, with a message naming the item), the example files (`schema/v0/make_example.py`), the
+  comparison tool `schema/v0/compare_models.py` (built 2026-12-01: two model files entry by entry, floats within a
+  tolerance of each dataset's scale), and the Tcl converter as the test reference.
+- **Keeping the two in step without shared code:** Femora's tests run `femorax check` on what they export; FemoraX's
+  system tests compare Femora's direct export of each example with the file converted from Femora's Tcl
+  (`compare_models.py`, exit 0), once the export exists.
 
 ## Multi-node: the plan (design agreed with the user 2026-12-01; the goal set that day)
 
