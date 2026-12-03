@@ -102,4 +102,4 @@ Status: **supported**, **in progress** (milestone named), or **planned**.
 | Staged construction (`activate`, `deactivate`), constraints (equalDOF, rigid links and diaphragms, embedded nodes, OpenSees' exact pile tie), beams and braces | supported | |
 | Recorders (node, VTKHDF with element output) | supported | gathered to the first process, which writes the files |
 | Local time stepping, FemoraX's pile spring | refused on several processes | |
-| Two or more nodes | not yet run | `scripts/vista_two_node_check.sbatch` (two gh nodes); one node with 2-4 processes is tested |
+| Two or more nodes | supported (2026-12-02) | `scripts/vista_two_node_check.sbatch` on two gh nodes (job 1189824): every case of `parallel.pieces_mpi` on 2 nodes (one H200 each) and on 4 processes (two a node) within rounding of one process; a 512,000-brick column 1.94x faster explicit and 1.59x implicit on two nodes than on one |

@@ -282,3 +282,9 @@ Recorded 2026-11-09 from the review of milestone 2 so far. Not being worked on n
     solids do not. Fix to decide: refuse it for CentralDifference with a message (as the design intended), or give the
     stable step the damping's limit (ExplicitDifference's formula). Check first which tests and system comparisons run
     CentralDifference with betaK (OpenSees solves the full `c3 M + c2 C` there, a matrix FemoraX has no solver for).
+    **Done (2026-12-02, the user chose to refuse it):** `check_supported` already refused it for model files (so the app
+    and `femorax check` never ran it); `run_model` now refuses it too, for every element, at the start of a
+    CentralDifference stage (`check_stiffness_damping` in `explicit_analysis.cpp`, which also keeps the beams' refusal in
+    every explicit stage), naming the element group and the two ways out (ExplicitDifference, or alphaM only). No test or
+    system comparison ran the combination (the whole CPU release suite passed unchanged).
+    Test: `ExplicitStage.CentralDifferenceRefusesStiffnessDamping`.

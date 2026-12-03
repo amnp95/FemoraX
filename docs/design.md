@@ -4841,6 +4841,17 @@ it keeps the dependency one way: FemoraX never imports Femora, and Femora needs 
   system tests compare Femora's direct export of each example with the file converted from Femora's Tcl
   (`compare_models.py`, exit 0), once the export exists.
 
+**Built on Femora's side at the user's request (2026-12-02):** on a branch of Femora (`feat/femorax-export`, local, not
+pushed), first step: `femora/io/model_file.py` (`ModelFile` / `ModelFileGroup`: the file's types), `femora/io/
+export_model.py` (the layout: nodes, element groups, masses, constraints, damping, time series, the process with the
+patterns and recorders it names), `Model.export`, and `export(out)` on the components of the site-response examples
+(ElasticIsotropic, PressureDependMultiYield, PressureIndependMultiYield, stdBrick, SSPbrick, Rayleigh, Path, Constant,
+Linear, UniformExcitation, the Node and VTKHDF recorders, the analysis and its components, the actions), each component
+without one refused by name. Femora's nonlinear layered soil column exported directly is `compare_models.py`-equal to the
+file converted from its Tcl (only metadata and the recorder's name differ), and the two give identical VTKHDF output in
+FemoraX. Found with it: FemoraX wrote recorder files with a literal `$pid`, against the schema's path rule (`$pid` is 0);
+fixed (`resolve_pid` in `exec/recorders.cpp`, test `Implicit.PidInARecorderFileIsPartitionZero`).
+
 ## Multi-node: the plan (design agreed with the user 2026-12-01; the goal set that day)
 
 The decisions are in "Stages, Femora's export and multi-GPU". The plan in detail:
@@ -5000,7 +5011,23 @@ evenly among the processes, `--map-by slot:PE=T --bind-to core`; time per step, 
 So the pieces cost nothing measurable where they share a node: the same CG iterations (43.3 a Newton iteration on every
 split), and the time per step within -5 % to +5 % of one process (the smaller pieces fit the caches a little better).
 What more nodes give is more memory bandwidth and devices; the scaling across nodes is the two-node job's to measure
-(`scripts/vista_two_node_check.sbatch`: the user's allocation, not submitted).
+(`scripts/vista_two_node_check.sbatch`).
+**Two nodes (2026-12-02, job 1189824, two gh nodes, one H200 each; the CUDA + MPI build, device-aware exchange over the
+network; log in /work/08189/amnp95/femorax_logs/two_node_20261202/).** `parallel.pieces_mpi` on 2 processes (one a node) and on 4 (two a node, sharing each H200): every case passed,
+against the whole model on one process, worst of the peak (displacement / acceleration): CentralDifference 4.4e-14 /
+3.6e-13 (2 pieces) and 5.9e-14 / 5.0e-13 (4), ExplicitDifference 6.5e-16 / 5.2e-14, gravity by relaxation then shaking
+9.6e-13 / 4.0e-12, staged construction 1.8e-12 / 4.1e-12, Newmark with CG 2.2e-15 / 9.3e-14 and with GMRES 2.5e-15 /
+1.1e-13, H5DRM 6.7e-16 / 9.3e-14, the pile with OpenSees' exact tie 6.8e-10 / 1.5e-6 explicit (its own sensitivity, as on
+one node) and 6.0e-13 / 1.5e-10 with Newmark; the VTKHDF stresses likewise. The 80^3 column (512,000 bricks, 1,498,080
+equations), per step, one H200 against two on two nodes:
+
+| | 1 node | 2 nodes | speed-up |
+|---|---|---|---|
+| explicit (ExplicitDifference) | 1.68 ms | 0.865 ms | 1.94 |
+| implicit (Newmark, Newton, CG with Jacobi; 43.2 CG iterations a Newton iteration on both) | 131 ms | 82.1 ms | 1.59 |
+
+The explicit step scales almost perfectly; the implicit one less, as every CG iteration waits for two sums over the
+nodes. The exchange is not yet overlapped with the interior's work (step 5): not needed at this size for explicit stages.
 
 ## Precision and hardware
 
