@@ -576,22 +576,33 @@ void ed_lts_finish(const Vec& z, const Vec& un, const Vec& u, const Vec& vh, con
       });
 }
 
-// What beams cannot do in explicit stages (docs/design.md, "Beams", step 4): Rayleigh stiffness
-// damping (refused on beams by design: "Structures"). Implicit stages take it. Beams without a
-// mass of their own are fine: their share of the nodal masses enters their stable step.
-void check_beams(const io::Model& model, const compile::Compiled& c, const io::AnalysisStep& an) {
+// Rayleigh stiffness damping in explicit stages. Beams refuse it in every explicit stage (docs/design.md, "Beams",
+// step 4, and "Structures": it cuts the stable step and gives spurious damping forces in yielding frames). Every
+// element refuses it with CentralDifference (docs/todo.md item 24): its update solves the diagonal c3 M + c2 C with the
+// lumped alphaM part of C only, so stiffness damping would act on a lagged velocity and grow without bound at steps the
+// stable-step check accepts (OpenSees solves the full c3 M + c2 C there); check_supported refuses it for model files
+// too. ExplicitDifference takes it on solids: its stable step includes it. Implicit stages take it everywhere.
+void check_stiffness_damping(const io::Model& model, const compile::Compiled& c, const io::AnalysisStep& an) {
   if (!io::is_explicit(an.integrator)) return;
+  const bool cd = an.integrator == io::Integrator::CentralDifference;
   for (const auto& b : c.batches) {
-    if (!io::uses_section(b.element)) continue;
+    const bool beam = io::uses_section(b.element);
+    if (!beam && !cd) continue;
     for (const auto& ps : b.params) {
       const auto& g = model.elements[static_cast<std::size_t>(ps.group)];
       // A truss without -doRayleigh adds no damping force at all (OpenSees' default).
       if (b.element == io::ElementType::TrussSection && !g.truss.do_rayleigh) continue;
-      if (ps.damping.betaK != 0.0 || ps.damping.betaKinit != 0.0 || ps.damping.betaKcomm != 0.0)
-        throw io::ModelError("stage \"" + an.name + "\": element group \"" + g.id +
-                             "\" (" + io::to_string(g.type) + ") has Rayleigh stiffness damping, which FemoraX refuses on beams in "
-                             "explicit stages (it cuts the stable step and gives spurious damping forces in yielding "
-                             "frames); use mass-proportional damping (docs/design.md, \"Structures\")");
+      if (ps.damping.betaK == 0.0 && ps.damping.betaKinit == 0.0 && ps.damping.betaKcomm == 0.0) continue;
+      const std::string what = "stage \"" + an.name + "\": element group \"" + g.id + "\" (" + io::to_string(g.type) +
+                               ") has Rayleigh stiffness damping, ";
+      if (beam)
+        throw io::ModelError(what + "which FemoraX refuses on beams in explicit stages (it cuts the stable step and "
+                                    "gives spurious damping forces in yielding frames); use mass-proportional damping "
+                                    "(docs/design.md, \"Structures\")");
+      throw io::ModelError(what + "which CentralDifference cannot apply: its update solves the mass-proportional "
+                                  "damping only (OpenSees solves the full c3 M + c2 C), and the stiffness terms would "
+                                  "act on a lagged velocity and grow without bound; use ExplicitDifference, whose stable "
+                                  "step includes stiffness damping, or mass-proportional damping only");
     }
   }
 }
@@ -1007,7 +1018,7 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
       if (lc->time) time = *lc->time;
     } else if (const auto* ia = std::get_if<io::AnalysisStep>(&step.step); ia && !io::is_explicit(ia->integrator)) {
       const auto* an = ia;
-      check_beams(model, c, *an);
+      check_stiffness_damping(model, c, *an);
       if (!implicit) {
         implicit = std::make_unique<ImplicitStage>(force, c, u, v_rec, a, choice.settings);
         if (pieces) implicit->set_pieces(implicit_hooks);
@@ -1034,7 +1045,7 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
       st.name = an->name;
       st.integrator = io::to_string(an->integrator);
       st.dt = an->dt;
-      check_beams(model, c, *an);
+      check_stiffness_damping(model, c, *an);
       check_masses(c, *an);
       const bool ed = an->integrator == io::Integrator::ExplicitDifference;
       const ExplicitScheme scheme = ed ? ExplicitScheme::ExplicitDifference : ExplicitScheme::CentralDifference;

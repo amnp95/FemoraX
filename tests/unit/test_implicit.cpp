@@ -208,6 +208,49 @@ TEST(Implicit, StaticLoadControlGravityIsTheExactSolution) {
   }
 }
 
+// The schema's path rule (schema/v0/README.md, section 2): `$pid` in a recorder's file, as Femora writes it for
+// OpenSeesMP, is the partition id 0: FemoraX writes one file per recorder.
+TEST(Implicit, PidInARecorderFileIsPartitionZero) {
+  io::Model m = column(false);
+  m.process.push_back({"000000", "", static_step(io::Algorithm::Linear)});
+  const std::string file = temp_file("pid$pid.txt");
+  add_recorder(m, file);
+  m.process.insert(m.process.begin(), {"recorder", "", io::RecorderStep{"disp"}});
+  exec::RunOptions o;
+  o.verbose = false;
+  exec::run_model(m, o);
+  EXPECT_FALSE(fs::exists(file));
+  EXPECT_EQ(read_rows(temp_file("pid0.txt")).size(), 3u);
+}
+
+// CentralDifference solves the lumped mass-proportional damping only, so it refuses Rayleigh stiffness damping on
+// solids too (docs/todo.md item 24: unbounded growth at steps the stable-step check accepted); ExplicitDifference runs
+// the same column, whose regions hold every Rayleigh term, and CentralDifference runs it with alphaM only.
+TEST(ExplicitStage, CentralDifferenceRefusesStiffnessDamping) {
+  auto stage = [](io::Integrator integrator) {
+    io::AnalysisStep a;
+    a.name = "shake";
+    a.type = io::AnalysisType::Transient;
+    a.integrator = integrator;
+    a.algorithm = io::Algorithm::Linear;
+    a.numberer = "Plain";
+    a.system = "Diagonal";
+    a.dt = 1e-5;
+    a.num_steps = 1;
+    return a;
+  };
+  exec::RunOptions o;
+  o.verbose = false;
+  io::Model m = column(true);
+  m.process.push_back({"000000", "", stage(io::Integrator::ExplicitDifference)});
+  EXPECT_NO_THROW(exec::run_model(m, o));
+  m.process.clear();
+  m.process.push_back({"000000", "", stage(io::Integrator::CentralDifference)});
+  EXPECT_THROW(exec::run_model(m, o), io::ModelError);
+  for (auto& r : m.rayleigh) r.betaK = r.betaKinit = r.betaKcomm = 0.0;
+  EXPECT_NO_THROW(exec::run_model(m, o));
+}
+
 // Dynamic relaxation (docs/design.md, "Dynamic relaxation for static stages"): the same static stage solved by
 // relaxation instead of Newton reaches the exact solution, closer with a smaller tolerance; the model's Rayleigh
 // damping (every term is in this column) does not act; the later load steps (the body force is constant) converge at

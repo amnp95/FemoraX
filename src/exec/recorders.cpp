@@ -29,6 +29,15 @@ io::NodeResponse parse_response(const std::string& s) {
   return io::NodeResponse::Accel;  // the reader admits disp vel accel only
 }
 
+// The schema's path rule: `$pid` (the partition id of Femora's Tcl) is replaced by 0, since
+// FemoraX writes one file per recorder whatever the number of processes.
+std::string resolve_pid(std::string file) {
+  for (std::size_t at = file.find("$pid"); at != std::string::npos; at = file.find("$pid", at + 1)) {
+    file.replace(at, 4, "0");
+  }
+  return file;
+}
+
 void make_parent(const std::string& file) {
   const std::filesystem::path p(file);
   std::error_code ec;
@@ -134,7 +143,7 @@ Recorders::Recorders(const io::Model& m, const compile::Compiled& c, bool single
     std::vector<std::int32_t> eq;
     if (const auto* nr = std::get_if<io::NodeRecorder>(&rec.data)) {
       r.kind = Kind::Node;
-      r.file = nr->file;
+      r.file = resolve_pid(nr->file);
       r.responses = {nr->response};
       r.echo_time = nr->time;
       r.dT = nr->dT.value_or(0.0);
@@ -143,7 +152,7 @@ Recorders::Recorders(const io::Model& m, const compile::Compiled& c, bool single
         for (const auto d : nr->dofs) eq.push_back(c.dofs.equation(internal.at(tag), d - 1));
     } else if (const auto* vr = std::get_if<io::VtkhdfRecorder>(&rec.data)) {
       r.kind = Kind::Vtkhdf;
-      r.file = vr->file;
+      r.file = resolve_pid(vr->file);
       for (const auto& s : vr->responses) {
         if (const int which = cell_response_index(s); which >= 0) r.cell_responses.push_back(which);
         else r.responses.push_back(parse_response(s));
