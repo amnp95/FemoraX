@@ -286,9 +286,9 @@ Correctness before every commit; performance on TACC:
 
 ## Current milestone
 
-The multi-node goal (set by the user 2026-12-01; docs/handoff.md, "Goal"): activation and deactivation built
-(schema 1.16 waits for the text's approval); explicit, implicit and relaxation stages across processes built and
+The multi-node goal (set by the user 2026-12-01; docs/handoff.md, "Goal"): activation and deactivation done
+(schema 1.16, 2026-12-02); explicit, implicit and relaxation stages across processes built and
 checked on one node (CPU and H200; the run on two nodes is owed: `scripts/vista_two_node_check.sbatch`); Femora's
-direct export proposed (design.md). Milestone 4 (DRM basin, dynamic pile-soil interaction) closed 2026-12-02 with the
+direct export is Femora's to write (decided 2026-12-02; FemoraX keeps the spec, `femorax check` and the comparison tool). Milestone 4 (DRM basin, dynamic pile-soil interaction) closed 2026-12-02 with the
 full check on a2285bb; its review's findings wait for the user's choice (docs/review-milestone4.md). Milestone 2
 (nonlinear layered soil column) is done. Update this line when the milestone changes.
