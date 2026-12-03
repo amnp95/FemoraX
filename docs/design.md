@@ -4881,6 +4881,48 @@ elements; DruckerPrager, J2CyclicBoundingSurface, LinearElasticGGmax; Uniaxial, 
 sections; modal and secant-stiffness damping; node regions. Activation and deactivation have no Femora API yet (the
 user's to design).
 
+## Activation in Femora: the plan (for the user's approval, 2026-12-02)
+
+**What exists.** FemoraX runs staged construction (schema 1.16, "Activation and deactivation"): `activate` and
+`deactivate` process steps naming elements, stress-free activation, frozen nodes, ties held until both sides are active.
+Femora has no such action, so today only the Tcl converter reaches it (`--activate-after`, or OpenSees' form: elements
+created after the first analysis stage, `remove element`).
+
+**Femora's API (additions only).** `model.actions.activate(meshparts=None, elements=None)` and
+`model.actions.deactivate(meshparts=None, elements=None)`: mesh parts by object, name or tag (the unit users think in:
+"piles", "cap", "building") and element tags, their union, at least one element; added to the timeline with
+`model.process.add_step(action, "...")`. The actions are model-aware like `update_material_stage_to_plastic`, so the
+mesh parts are resolved when the model is exported: the cells of the parts (`MeshPartTag_celldata`) give element tags
+(start tag + cell index); ghost-node and embedded-node cells are left out (they are not elements); a tag that does not
+exist is refused.
+
+**The FemoraX export.** `export(out)` writes the step: `kind` `activate` or `deactivate` and the dataset `elements`
+(sorted tags). No `/regions` group (optional in the schema; a region per mesh part could be added later for messages).
+
+**The OpenSees Tcl: the hard part.** OpenSees has no stress-free activation; its elements compute strains from the
+nodes' total displacements. Option A (recommended): every element is written at the start as today, so every node,
+constraint, interface, mass and load stays where it is; right after the elements, Femora removes the elements that an
+`activate` step names before any `deactivate` (`remove element <tag>`), and fixes the DOFs of nodes that only those
+elements use (so static solves are not singular); at the `activate` step the action writes the elements again with their
+own `to_tcl` and frees those DOFs (`remove sp <node> <dof>`); `deactivate` writes `remove element`. This needs one added
+block in `femora/io/export_tcl.py` after the elements (the only change to existing code), and the action's `to_tcl` reads
+the mesh. Option B, creating the elements only at their step (OpenSees' own form, which the converter reads), would move
+nodes, constraints, masses and interfaces of those elements later in the Tcl: much more of the exporter changes.
+Differences OpenSees keeps, written as a warning by the Tcl export and recorded in docs/deviations.md: a re-created
+element starts from the nodes' current displacements (not stress-free: under gravity it carries load at once); the fixed
+nodes carry reactions until their elements are active; an interface (embedded beam or embedded node) that ties an
+element activated later is refused for OpenSees in this first version.
+
+**Tests.** Femora: the steps' export (tags; the union of mesh parts and tags; ghost cells left out; refusals); the Tcl
+text (the removal block, the re-creation, `remove sp`). FemoraX: `system.femora_direct_export` gains Femora's braced frame
+with its braces activated after gravity through the new API: the direct export equals the file the converter makes with
+`--activate-after` (and runs the same), and FemoraX's converter learns option A's Tcl (an element removed before the
+first analysis and created again later is activated there), so Femora's Tcl converts to the same file. An OpenSees run of
+the same Tcl checks that it runs, its difference (the braces' gravity load) reported, not compared.
+
+**Steps (one commit each):** (1) the actions, their export and Femora's tests; (2) the Tcl translation and its tests;
+(3) the converter and the system test; (4) docs/deviations.md, the support table, Femora's docstrings. About 2 to 4 hours.
+
 ## Multi-node: the plan (design agreed with the user 2026-12-01; the goal set that day)
 
 The decisions are in "Stages, Femora's export and multi-GPU". The plan in detail:
