@@ -93,7 +93,8 @@ Progress (newest last):
   (1) write the plan for activation in Femora (`model.actions.activate` / `deactivate` by mesh parts or element tags; the
   FemoraX export as schema 1.16's steps; the OpenSees Tcl: `remove element`, and activated elements created at their
   step, which changes Femora's Tcl exporter, with a warning that OpenSees' late elements are not stress-free) and wait
-  for approval; (2) build it on `feat/femorax-export`; (3) the full `scripts/check.sh` at the end of the node; (4) a plan
+  for approval (written: design.md, "Activation in Femora: the plan"; approved the same day with the API as written and
+  **FemoraX only for now**: `to_tcl` refuses, `export_tcl.py` unchanged); (2) build it on `feat/femorax-export`; (3) the full `scripts/check.sh` at the end of the node; (4) a plan
   for merging Femora and FemoraX (the user's idea: FemoraX as Femora's solver, Femora still alive; suggested: Femora
   brought into FemoraX by `git subtree` with its history, Femora installable as pure Python, FemoraX an optional
   backend; to settle first: FemoraX's license, since its OpenSees-derived code limits use while Femora is Apache-2.0;

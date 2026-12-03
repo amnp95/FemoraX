@@ -4922,6 +4922,11 @@ the same Tcl checks that it runs, its difference (the braces' gravity load) repo
 
 **Steps (one commit each):** (1) the actions, their export and Femora's tests; (2) the Tcl translation and its tests;
 (3) the converter and the system test; (4) docs/deviations.md, the support table, Femora's docstrings. About 2 to 4 hours.
+**Decided with the user (2026-12-02):** the API as written; **FemoraX only for now**: the actions' `to_tcl` raises
+NotImplementedError (naming the FemoraX export as the way to run them) until OpenSees' form is decided, so options A and B
+wait and `export_tcl.py` is not changed; built in the next session. The steps become: (1) the actions, their export and
+Femora's tests, `to_tcl` refusing; (2) the system test: the braced frame with its braces activated after gravity through
+the API, the direct export against the converter's `--activate-after` file (equal, and the same run); (3) the docs.
 
 ## Multi-node: the plan (design agreed with the user 2026-12-01; the goal set that day)
 
