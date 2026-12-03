@@ -5017,8 +5017,8 @@ network; log in /work/08189/amnp95/femorax_logs/two_node_20261202/).** `parallel
 against the whole model on one process, worst of the peak (displacement / acceleration): CentralDifference 4.4e-14 /
 3.6e-13 (2 pieces) and 5.9e-14 / 5.0e-13 (4), ExplicitDifference 6.5e-16 / 5.2e-14, gravity by relaxation then shaking
 9.6e-13 / 4.0e-12, staged construction 1.8e-12 / 4.1e-12, Newmark with CG 2.2e-15 / 9.3e-14 and with GMRES 2.5e-15 /
-1.1e-13, H5DRM 6.7e-16 / 9.3e-14, the pile with OpenSees' exact tie 6.8e-10 / 1.5e-6 explicit (its own sensitivity, as on
-one node) and 6.0e-13 / 1.5e-10 with Newmark; the VTKHDF stresses likewise. The 80^3 column (512,000 bricks, 1,498,080
+1.1e-13, H5DRM 7.7e-16 / 1.0e-13, the pile with OpenSees' exact tie explicit 2.1e-16 / 3.4e-14 on 2 pieces and 6.8e-10 /
+1.5e-6 on 4 (its own sensitivity, as on one node) and 6.5e-13 / 2.1e-10 with Newmark; the VTKHDF stresses likewise. The 80^3 column (512,000 bricks, 1,498,080
 equations), per step, one H200 against two on two nodes:
 
 | | 1 node | 2 nodes | speed-up |
