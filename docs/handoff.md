@@ -62,6 +62,10 @@ Progress (newest last):
   job 1189149 failed at once (the script took two lines from the CMake cache; fixed in d3cd865); **resubmit it from a
   login node** (`sbatch -A DesignSafe-SimCenter scripts/vista_two_node_check.sbatch`: sbatch is refused on compute
   nodes). Checks: vista-cpu-release and the affected tests (between milestones, the user's rule).
+  Later on the same node: the converter reads OpenSees' form of staged construction (elements created after a stage,
+  `remove element`; 96a5caf) and the pile prototype is removed (ae130c2: activation replaces pile_connect_after).
+  Activation is complete (steps 1-5). Left for the goal, all the user's: the two-node job (submit from a login node),
+  the direct-export discussion, todo 24.
 
 A note for a new Claude Code session (for example on TACC) that does not have the earlier
 conversation. `CLAUDE.md`, `docs/design.md` (Roadmap), `docs/todo.md` and the git log are the
