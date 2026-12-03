@@ -4864,10 +4864,17 @@ interface), Penalty and Lagrange handlers written as Transformation. Femora's la
 interface as its converted Tcl. The system test `system.femora_direct_export` (tests/system/femora_export/) runs the
 soil column and the frame both ways and compares the runs, and compares the pile's interface and nodes
 (`compare_models.py --group`); skipped while femora has no `Model.export`. Femora's suite on the branch: the 4 failures of
-main, 1037 passing (17 export tests). Not exportable yet, each refused by name: Femora's actions without a schema form
-(wipe, reset, exit, setParameter, removing patterns, Tcl), element recorders (beam_force, the interface's), other
-interfaces (embedded nodes, absorbing layers of PML), other materials and elements. Activation and deactivation have no
-Femora API yet (the user's to design).
+main, 1037 passing (17 export tests). Fourth step (10c77b07): embedded nodes (the `ASDEmbeddedNodeElement` cells of
+Femora's embedded-node interface) written as `/constraints/mp/embedded_node` rows (host -1, the four corners), the same
+rows as the converter's on Femora's embedded-foundation test model; `/process` written even without steps. With it every
+Femora component that has a form in the schema is exported. Refused by name, each needing a schema form or FemoraX
+support first: Femora's actions wipe, reset, exit, setParameter, removing patterns and Tcl; element recorders
+(beam_force, the interface's); algorithms other than Linear, Newton and ModifiedNewton, convergence tests other than
+NormUnbalance, NormDispIncr and EnergyIncr, integrators other than Newmark, the explicit ones and LoadControl; time series
+other than Path, Constant and Linear; multiple-support patterns and imposed displacements; elasticBeamColumn, PML3D,
+SSPquad, contact elements; DruckerPrager, J2CyclicBoundingSurface, LinearElasticGGmax; Uniaxial, shell and special
+sections; modal and secant-stiffness damping; node regions. Activation and deactivation have no Femora API yet (the
+user's to design).
 
 ## Multi-node: the plan (design agreed with the user 2026-12-01; the goal set that day)
 

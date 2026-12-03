@@ -83,7 +83,8 @@ Progress (newest last):
   `RigidLink` `to_tcl` join several slaves without newlines; `eleLoad -beamUniform` without Wz and `-beamPoint` without Pz
   are invalid in 3D OpenSees; GlobalRegion damping writes nothing in Tcl, so examples use a Tcl `rayleigh` action, which
   cannot be exported. Waiting on the user: the branch's review; an activate/deactivate API in Femora; schema forms for
-  the remaining actions.
+  the remaining actions. Then step 4 (10c77b07): embedded nodes as `/constraints/mp/embedded_node`; every Femora component
+  with a schema form is exported (design.md lists the rest).
 
 A note for a new Claude Code session (for example on TACC) that does not have the earlier
 conversation. `CLAUDE.md`, `docs/design.md` (Roadmap), `docs/todo.md` and the git log are the
