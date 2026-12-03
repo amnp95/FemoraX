@@ -54,6 +54,14 @@ Progress (newest last):
   the user's choice** (nothing changed). Report page (multi-node results and the review): artifact QjayGSNXtaA2bhT1rHpydy.
   Next, once the user answers: the two-node run, schema 1.16 (then the pile prototype's removal), the direct export's
   package, the review's cleanups in the order chosen; the stages by purpose (design.md) after the `run_model` split.
+- 2026-12-02, login node then gh node: the user approved schema 1.16 as proposed and the two-node job; asked to discuss
+  the direct-export plan ("not a good plan, discuss first") and to have todo 24 explained (both before any decision).
+  Schema 1.16 built (a09a207: reader, ten fixtures, README 3.11 / 3.12, the DRM layer refused in a step); the
+  converter's `--activate-after STAGE:GROUP,...` writes it, the app's FEMORAX_ACTIVATE_AFTER removed (62234c4; the
+  braced frame with braces activated after gravity, gravity within 1.7e-16 of the frame without braces). The two-node
+  job 1189149 failed at once (the script took two lines from the CMake cache; fixed in d3cd865); **resubmit it from a
+  login node** (`sbatch -A DesignSafe-SimCenter scripts/vista_two_node_check.sbatch`: sbatch is refused on compute
+  nodes). Checks: vista-cpu-release and the affected tests (between milestones, the user's rule).
 
 A note for a new Claude Code session (for example on TACC) that does not have the earlier
 conversation. `CLAUDE.md`, `docs/design.md` (Roadmap), `docs/todo.md` and the git log are the
