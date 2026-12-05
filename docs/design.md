@@ -4993,6 +4993,47 @@ jobs; a new dependency; changes to existing Femora behaviour beyond the approved
 stored OpenSees comparisons beyond rounding. **Later:** the partition count in a job description, activation's OpenSees
 form, the merge of Femora and FemoraX (a plan first).
 
+**Extensions (decided with the user, 2026-12-04).**
+- *Order: FemoraX first, then Femora's API in one pass,* so Femora writes against a schema that has stopped moving:
+  (A) the stages in FemoraX; (E) scale-out; (F1) the scaling jobs; (B) Femora's API, its branch first brought up to
+  Femora's main (`git pull`); (C) the verification tutorials; (F2) the benchmark page; (D) close. Until B, FemoraX's
+  tests build their models as today (the Tcl converter, models made in the tests).
+- *(E) Scale-out toward 10 to 15 billion elements* (the user's long-term size): each process reads, cuts and numbers
+  only its part (no whole-model structure on any process); global node, element and equation numbers in 64 bits, each
+  piece's local numbers 32-bit (performance rule 4); **each recorder stays one file** (the decision of 2026-12-01),
+  written by every process at once with parallel HDF5 (`phdf5/1.14.6` on Vista: the same HDF5, built with MPI)
+  instead of gathered to the first process; VTKHDF recorders of a region of the model (a few nodes, a surface, a
+  section), so a small node region replaces a station recorder; a generator that writes large layered boxes directly
+  in chunks (Femora builds meshes in memory). Schema additions it needs (region recorders, 64-bit tags) are drafted and
+  asked first; work that does not depend on them goes on meanwhile.
+- *(F1) Scaling jobs* on Vista, **fully plastic soil** (the worst case, the user: gravity, the switch to plastic, then
+  shaking that yields the soil everywhere; the stepping timed apart from the setup): 500 million SSPbrick elements with
+  PressureDependMultiYield (about 4.5 KB per element, 2.3 TB: about 28 gh or 12 gg nodes) on gh and on gg nodes, GPU
+  against CPU in time and node-hours (a gg node holds about 2.5 times a gh node's 96 GB); stdBrick fully plastic as large
+  as one job allows (about 27 KB per element: about 200 million on 64 gh nodes, 250 million on 32 gg nodes); 500 million
+  stdBrick (13.5 TB) needs a larger job than Vista's limits (gh 64 nodes, gg 32 nodes, 48 h per job: checked
+  2026-12-04), so later, by a request to TACC. Weak and strong scaling; OpenSees and OpenSeesMP on the same models where
+  they can run. The budget (set with the goal): jobs of up to 64 gh or 32 gg nodes and 2 hours each, 400 node-hours in
+  total, the OpenSeesMP runs included.
+- *Recorders: VTKHDF is the one output.* OpenSees has a VTKHDF recorder too, so both backends write the same files and
+  `femora.results` reads both. FemoraX keeps reading the Node recorder (removing it is a major schema version; the stored
+  OpenSees comparisons use it) with no new features; new work goes into VTKHDF only (regions, every response the solver
+  has, interval and single precision per recorder, parallel writing). In Femora the text and MPCO recorders are
+  deprecated, not removed (OpenSees users keep them): the new API, the FemoraX export and every new tutorial use VTKHDF,
+  and the FemoraX export refuses the others with a message naming VTKHDF.
+- *(C) Verification: OpenSees and FemoraX,* a tutorial gallery on Femora's branch, in the style of the existing learning
+  cards: the elastic cantilever (closed form), the layered elastic soil column (with the analytical transfer function),
+  the nonlinear layered soil column, the steel braced frame (gravity then shaking; gravity then a pushover), an RC fiber
+  column under cyclic push, the laterally loaded pile with the embedded beam interface (OpenSees converging to FemoraX
+  as its penalty grows), the DRM box (the free field), Uniform damping (a mode's decay, the two fits), construction in
+  stages (FemoraX against the closed form; not in OpenSees yet). Each page: the model in purpose stages, both runs
+  overlaid with the same procedure (rounding), each backend's own defaults beside it with the reason for their
+  difference, the largest difference, the deliberate deviations with their evidence; each page backed by a FemoraX
+  system test so it stays true.
+- *(F2) Performance and scaling,* a page on Femora's branch: one node (OpenSees on one core and OpenSeesMP on a node
+  against FemoraX on the Grace CPU and the H200, soil columns of 10 thousand to 30 million elements, the frames), weak
+  and strong scaling from the jobs, the hardware, versions, commands and raw CSV for every number.
+
 ## Multi-node: the plan (design agreed with the user 2026-12-01; the goal set that day)
 
 The decisions are in "Stages, Femora's export and multi-GPU". The plan in detail:

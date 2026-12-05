@@ -108,7 +108,14 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   `gravity` / `static` / `dynamic` in Femora with `to_tcl` defaults for OpenSees, schema 1.17 as proposed, `static()`'s
   components optional; activation's actions part of it. The next long goal: that milestone (A FemoraX, B Femora's
   branch, C both backends compared, D close). Asked by the user: a very large run (about 500 million elements) as a
-  Slurm job; what it needs is discussed with the user before any plan.
+  Slurm job. Then decided (docs/design.md, "Stages by purpose", extensions): FemoraX first (A, then scale-out E toward
+  10-15 billion elements: parallel read / cut / numbering, 64-bit global numbers, one VTKHDF file per recorder written
+  by every process with parallel HDF5, region recorders, a generator; F1 fully plastic scaling jobs on gh and gg),
+  then Femora's API in one pass (B), the verification tutorials (C), the benchmark page (F2), close (D). VTKHDF is the
+  one output (text and MPCO deprecated in Femora). The user sets the goal text (in this session's transcript; it mirrors
+  the extensions) at the start of the next session and pushes at the end. **The full check.sh is owed:** started at
+  19:2x, stopped at 19:45 when the node ended (the three CPU presets built, the CUDA build in internal_force.cpp, no test
+  run); run it first next session.
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
