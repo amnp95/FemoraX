@@ -4928,6 +4928,71 @@ wait and `export_tcl.py` is not changed; built in the next session. The steps be
 Femora's tests, `to_tcl` refusing; (2) the system test: the braced frame with its braces activated after gravity through
 the API, the direct export against the converter's `--activate-after` file (equal, and the same run); (3) the docs.
 
+## Stages by purpose: the plan (approved by the user, 2026-12-04)
+
+**The principle.** The model says what each stage is for; each backend decides how. Femora's process today holds the
+*how* (integrator, algorithm, test, system: OpenSees' vocabulary); it gains stages that state the *what* (bring the
+model to rest, push it, shake it to a final time), and each backend turns them into its own procedure. Nothing is
+removed: the detailed OpenSees components stay the expert path, and FemoraX keeps reading them.
+
+**Three layers in Femora's process.**
+1. *Purpose stages* (new): `model.analysis.gravity()`, `model.analysis.static(steps=...)`,
+   `model.analysis.dynamic(final_time=...)`. Each has `export(out)` (one step of the FemoraX file) and `to_tcl()` (the
+   default OpenSees procedure, written once and spelled out in its docstring), and an `opensees=` override (a detailed
+   `Analysis`) for users who want to tune the OpenSees side.
+2. *Actions between stages*: `activate` / `deactivate` (the approved plan, "Activation in Femora"), load patterns,
+   recorders, `set_time` (existing).
+3. *The detailed components* (unchanged): `Analysis(...)`, `model.analysis.transient(...)`, `static(...)` with its
+   components. `model.analysis.static()` takes its components as optional arguments: with them it is today's detailed
+   analysis (every existing call unchanged), without them the purpose stage (approved by the user, 2026-12-04).
+
+**Which parts are active** (schema 1.16's rule, unchanged): an element named in an `activate` step is inactive from the
+start until that step (unless a `deactivate` step names it first); every other element starts active. A construction
+sequence needs no special stage:
+
+```python
+model.process.add_step(model.analysis.gravity())                   # the soil at rest
+model.process.add_step(model.actions.activate(meshparts=["piles", "cap", "building"]))
+model.process.add_step(model.analysis.gravity())                   # balanced again with the structure's weight
+model.process.add_step(drm_pattern)
+model.process.add_step(model.analysis.dynamic(final_time=35.0))
+```
+
+**Decided with the user (2026-12-04).** The names `gravity`, `static`, `dynamic` under `model.analysis`; `gravity()`
+switches stage-capable materials to their own law by default (`plastic=False` keeps them elastic); OpenSees' `dynamic`
+takes the time step of the loads' records by default, or a `dt` given for OpenSees; Femora's partition count stays in
+the assembler for OpenSees (the FemoraX export ignores it, FemoraX cuts the model itself) and moves to a backend-neutral
+job description later.
+
+**Schema 1.17 (approved by the user, 2026-12-04, as proposed; a backward-compatible addition to `/process/<index>`):**
+
+| `kind` | Attributes | Meaning |
+|---|---|---|
+| `gravity` | `plastic` uint8 *(optional, 1)*; `tolerance` float64 *(optional, 1e-5)* | Brings the model to rest under the loads active at this point (element body forces and the active patterns), then holds them (`loadConst`) and sets the time to 0. With `plastic` = 1, materials with an elastic stage that are still elastic are balanced first, then switched to their own law and balanced again. FemoraX balances by dynamic relaxation; `tolerance` is the largest unbalanced force over the largest applied force |
+| `static` | `steps` int32 > 0; `solution` string *(optional: `"newton"` (default) or `"relaxation"`)* | Applies loads in `steps` equal steps: pseudo-time from t to t + 1, the patterns following their own time series (LoadControl at 1 / `steps`); loads held before stay; the loads are held after it |
+| `dynamic` | `final_time` float64; `scheme` string *(optional: `"explicit"` (default) or `"implicit"`)*; `dt` float64 *(required for implicit)*; `safety` float64 *(optional, 0.9)* | Runs from the current time to `final_time`. Explicit: ExplicitDifference at `safety` times the stable step FemoraX computes; implicit: Newmark (average acceleration) with Newton, at `dt` |
+
+**Steps (one commit each).**
+- *A. FemoraX.* (1) Schema 1.17: the reader, a fixture per rule, the writer's version, README 3.11. (2) `run_model`: each
+  new step on the existing machinery (relaxation, the material-stage switch, `loadConst`, `setTime`, LoadControl with
+  Newton, the explicit stage with its stable step, Newmark), on pieces too. (3) Tests: each new step against the
+  detailed steps it stands for; the construction sequence against the closed forms of staged construction; several
+  processes; the H200.
+- *B. Femora's branch `feat/femorax-export`* (additions only, Femora's docstring standard). (1) The activation actions
+  (their `to_tcl` refuses). (2) The three purpose stages with `export`, `to_tcl` and the `opensees=` override; the
+  optional components of `static()`. (3) Optional: `model.process.summary()` (which parts are active at each stage).
+  (4) Femora's tests.
+- *C. One model, both backends.* Purpose-based versions of the soil column, the braced frame (gravity then shaking;
+  gravity then a pushover) and the pile building built in stages (FemoraX only); each through OpenSees (`to_tcl`) and
+  FemoraX (`export`), compared and stored as system tests with their tolerances explained.
+- *D. Close.* Docs (this section, the support table, deviations, CLAUDE.md's milestone line); the full `check.sh` and
+  Femora's suite; the milestone review; a report page; the Femora branch ready for the user's review (not pushed).
+
+**Stop points** (the long run halts only for these): schema text not approved; pushing or opening a pull request; batch
+jobs; a new dependency; changes to existing Femora behaviour beyond the approved `static()`; results that move the
+stored OpenSees comparisons beyond rounding. **Later:** the partition count in a job description, activation's OpenSees
+form, the merge of Femora and FemoraX (a plan first).
+
 ## Multi-node: the plan (design agreed with the user 2026-12-01; the goal set that day)
 
 The decisions are in "Stages, Femora's export and multi-GPU". The plan in detail:

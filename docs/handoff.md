@@ -104,6 +104,12 @@ A note for a new Claude Code session (for example on TACC) that does not have th
 conversation. `CLAUDE.md`, `docs/design.md` (Roadmap), `docs/todo.md` and the git log are the
 full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
 
+- 2026-12-04, gh node (2 hours): the user approved the plan "Stages by purpose" (docs/design.md): purpose stages
+  `gravity` / `static` / `dynamic` in Femora with `to_tcl` defaults for OpenSees, schema 1.17 as proposed, `static()`'s
+  components optional; activation's actions part of it. The next long goal: that milestone (A FemoraX, B Femora's
+  branch, C both backends compared, D close). Asked by the user: a very large run (about 500 million elements) as a
+  Slurm job; what it needs is discussed with the user before any plan.
+
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
 - `../Femora` and `../OpenSees` are read-only. Femora reaches the venv through a `.pth` file.
