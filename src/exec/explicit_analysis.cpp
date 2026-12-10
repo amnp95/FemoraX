@@ -30,6 +30,7 @@
 #include "exec/tcl_time.hpp"
 #include "exec/implicit_stage.hpp"
 #include "io/h5.hpp"
+#include "io/purpose_stages.hpp"
 
 namespace femorax::exec {
 
@@ -64,10 +65,11 @@ KOKKOS_INLINE_FUNCTION double ground_load(double m, int dof_q, const Vec& accel,
 
 // --- ExplicitDifference ----------------------------------------------------------------
 // newStep: Utdot += dt * Utdotdot; Ut += dt * Utdot  (Vector::addVector(1.0, x, dt)).
-void ed_predict(const Vec& u, const Vec& vh, const Vec& a, double dt, Index neq) {
+// dtv: the step the velocity takes, dt except where the step changes (a dynamic purpose step: the mean of the two).
+void ed_predict(const Vec& u, const Vec& vh, const Vec& a, double dt, double dtv, Index neq) {
   Kokkos::parallel_for(
       "ed_predict", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, neq), KOKKOS_LAMBDA(const Index q) {
-        vh(q) += a(q) * dt;
+        vh(q) += a(q) * dtv;
         u(q) += vh(q) * dt;
       });
 }
@@ -664,6 +666,13 @@ std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compil
       implicit = true;
       // A static stage has no mass term: a semi-definite tangent gives a non-SPD operator.
       if (a->type == io::AnalysisType::Static) gmres = gmres || tangents > 0;
+    } else if (std::holds_alternative<io::GravityStep>(s.step)) {  // purpose stages: their detailed stages
+      implicit = true;
+    } else if (const auto* sl = std::get_if<io::StaticStep>(&s.step)) {
+      implicit = true;
+      if (sl->solution == io::StaticSolution::Krylov) gmres = gmres || tangents > 0;
+    } else if (const auto* d = std::get_if<io::DynamicStep>(&s.step); d && d->scheme == io::DynamicScheme::Implicit) {
+      implicit = true;
     }
   if (implicit) {
     bytes += 10 * neq * 8;  // Newmark predictor, increment, residual, M r (3), work
@@ -932,6 +941,456 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
 
   double time = 0.0;  // the domain time
   std::unique_ptr<ImplicitStage> implicit;  // created at the first implicit stage
+  // Each material's stage (updateMaterialStage): 0 elastic, 1 plastic; the multi-yield materials start elastic.
+  std::vector<int> material_stage(model.materials.size(), 0);
+  auto set_stage = [&](std::size_t i, int stage) {
+    force.set_material_stage(static_cast<std::int32_t>(i), stage);
+    material_stage[i] = stage;
+  };
+  // A stage's name: the step's label, or its kind and its place in /process.
+  auto stage_name = [](const io::ProcessStep& step, const char* kind) {
+    return step.label.empty() ? std::string(kind) + " " + step.id : step.label;
+  };
+  // The stage each process step runs as: an implicit (Newmark, LoadControl) or an explicit one. `purpose`: a dynamic
+  // purpose step (docs/design.md, "Stages by purpose"), whose explicit step FemoraX takes from the stable step.
+  auto run_implicit = [&](const io::AnalysisStep& stage) {
+    const auto* an = &stage;
+    check_stiffness_damping(model, c, *an);
+    if (!implicit) {
+      implicit = std::make_unique<ImplicitStage>(force, c, u, v_rec, a, choice.settings);
+      if (pieces) implicit->set_pieces(implicit_hooks);
+    }
+    StageReport st;
+    st.name = an->name;
+    st.integrator = io::to_string(an->integrator);
+    st.dt = an->dt;
+    const double t0 = now();
+    const ImplicitStageReport ir = implicit->run(*an, time, motions, recorders, opt.verbose);
+    st.steps = ir.steps;
+    st.seconds = now() - t0;
+    st.newton_iterations = ir.newton_iterations;
+    st.retries = ir.retries;
+    st.substepped = ir.substepped;
+    st.commits = ir.commits;
+    st.krylov_iterations = ir.krylov_iterations;
+    st.solver = ir.solver;
+    if (!finite())
+      throw io::ModelError("stage \"" + an->name + "\": displacements are not finite at the end of the stage");
+    rep.stages.push_back(st);
+  };
+  // A gravity step (docs/design.md, "Stages by purpose"): the model at rest under the loads active now (the patterns at
+  // pseudo-time t + 1), balanced by dynamic relaxation; with `plastic`, the materials with an elastic stage that are
+  // still elastic then switch to their own law and the model is balanced again at the same loads; then the loads are
+  // held and the time is 0.
+  auto run_gravity = [&](const io::GravityStep& g, const std::string& name) {
+    {  // at rest
+      const Vec vr = v_rec, ve = v_elem, aa = a;
+      Kokkos::parallel_for(
+          "gravity_at_rest", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(neq)),
+          KOKKOS_LAMBDA(const Index q) {
+            vr(q) = 0.0;
+            ve(q) = 0.0;
+            aa(q) = 0.0;
+          });
+      Kokkos::fence();
+    }
+    std::vector<std::size_t> switched;
+    if (g.plastic)
+      for (std::size_t i = 0; i < model.materials.size(); ++i)
+        if (io::has_material_stage(model.materials[i]) && material_stage[i] == 0) switched.push_back(i);
+    run_implicit(io::gravity_balance(g, switched.empty() ? name : name + " (elastic)", 1.0));
+    if (!switched.empty()) {
+      for (const auto i : switched) set_stage(i, 1);
+      if (opt.verbose)
+        std::printf("femorax: stage %s: %zu materials switched to their own law (updateMaterialStage 1)\n", name.c_str(),
+                    switched.size());
+      run_implicit(io::gravity_balance(g, name + " (plastic)", 0.0));
+    }
+    motions.load_const(time);
+    time = 0.0;
+  };
+  auto run_explicit = [&](const io::AnalysisStep& stage, const io::DynamicStep* purpose) {
+    const auto* an = &stage;
+    StageReport st;
+    st.name = an->name;
+    st.integrator = io::to_string(an->integrator);
+    st.dt = an->dt;
+    check_stiffness_damping(model, c, *an);
+    check_masses(c, *an);
+    const bool ed = an->integrator == io::Integrator::ExplicitDifference;
+    const ExplicitScheme scheme = ed ? ExplicitScheme::ExplicitDifference : ExplicitScheme::CentralDifference;
+    // Batches whose stable step cannot change keep it for the whole stage: computed once
+    // here; the periodic re-check below covers only the others, with the cheap bound.
+    const double fixed_dt = global_min(force.min_critical_dt(scheme, InternalForce::Batches::Fixed));
+    st.critical_dt = std::min(fixed_dt, global_min(force.min_critical_dt(scheme, InternalForce::Batches::Changing)));
+    // A dynamic purpose step (docs/design.md, "Stages by purpose"): equal steps of at most its safety factor times the
+    // stable step, to its final time.
+    io::AnalysisStep chosen;
+    if (purpose) {
+      if (opt.local_time_stepping)
+        throw io::ModelError("stage \"" + an->name + "\": local time stepping needs an analysis step with its own dt (a "
+                             "dynamic step takes its step from the stable step)");
+      chosen = io::dynamic_stage(*purpose, an->name, time, purpose->safety * st.critical_dt);
+      an = &chosen;
+      st.dt = an->dt;
+    }
+    // Local time stepping: the levels from every element's own stable step.
+    bool lts = false;
+    compile::LtsCoefficients lcoef;
+    int ring = -1;
+    bool lts_uniform = false;
+    CVec fine_d;
+    Vec un, z, zp, ext;
+    Vec lu_t0, lu_w, lu_d, lu_dp, lu_y, lu_yp, lu_ut, lu_fb, lu_f;  // Uniform damping under LTS
+    ForceSettings lts_settings = choice.settings;
+    if (opt.local_time_stepping) {
+      if (blocks.count > 0)
+        throw io::UnsupportedComponent("unsupported component: local time stepping with rigid links or diaphragms "
+                                       "(their block masses; embedded nodes are supported)");
+      if (!c.load_slot_pattern.empty())
+        throw io::ModelError("stage \"" + an->name + "\": local time stepping does not support element loads yet");
+      // State under LTS: Uniform damping on linear materials only (its own scheme, with
+      // CentralDifference); a material that can yield has no scheme yet.
+      if (force.has_state() && !force.state_is_linear())
+        throw io::ModelError("stage \"" + an->name + "\": local time stepping does not support materials with "
+                             "history state yet (Uniform damping on elastic materials is supported)");
+      if (force.has_state() && ed)
+        throw io::ModelError("stage \"" + an->name + "\": local time stepping with Uniform damping needs "
+                             "CentralDifference");
+      lts_uniform = force.has_state();
+      if (lts_uniform && motions.has_drm())
+        throw io::ModelError("stage \"" + an->name + "\": local time stepping with Uniform damping does not "
+                             "support H5DRM yet");
+      // Mass damping with CentralDifference only so far (the coarse update's diagonal factors).
+      for (const auto& rr : model.rayleigh) {
+        if (rr.betaK != 0.0 || rr.betaKinit != 0.0 || rr.betaKcomm != 0.0)
+          throw io::ModelError("stage \"" + an->name +
+                               "\": local time stepping does not support Rayleigh stiffness damping yet");
+        if (rr.alphaM != 0.0 && ed)
+          throw io::ModelError("stage \"" + an->name + "\": local time stepping supports mass damping with "
+                               "CentralDifference only so far (not ExplicitDifference)");
+        if (rr.alphaM != 0.0 && lts_uniform)
+          throw io::ModelError("stage \"" + an->name + "\": local time stepping does not support Rayleigh mass "
+                               "damping together with Uniform damping yet");
+      }
+      const compile::LtsLevels lv = compile::assign_lts_levels(c, force.element_critical_dts(scheme), an->dt, opt.lts);
+      if (lv.too_fine > 0) {
+        char msg[256];
+        std::snprintf(msg, sizeof(msg),
+                      "stage \"%s\": %lld elements need a step finer than %d local time stepping levels give "
+                      "(their smallest stable step %.6g, dt = %.6g)",
+                      an->name.c_str(), static_cast<long long>(lv.too_fine), opt.lts.max_levels, lv.min_element_dt,
+                      an->dt);
+        throw io::ModelError(msg);
+      }
+      st.lts_levels = lv.levels;
+      if (lv.levels > 1) {
+        lts = true;
+        int ratio_p = 1;
+        for (int l = 1; l < lv.levels; ++l) ratio_p *= opt.lts.ratio;
+        lcoef = compile::lts_coefficients(ratio_p, opt.lts_nu);
+        std::vector<std::int8_t> fine(lv.equation_level.size());
+        for (std::size_t q = 0; q < fine.size(); ++q) {
+          fine[q] = lv.equation_level[q] > 0 ? 1 : 0;
+          st.lts_fine_equations += fine[q];
+        }
+        fine_d = upload("lts_fine", fine);
+        std::vector<std::vector<std::uint8_t>> member(lv.touched_level.size());
+        for (std::size_t b = 0; b < member.size(); ++b)
+          for (const auto l : lv.touched_level[b]) member[b].push_back(l > 0 ? 1 : 0);
+        ring = force.add_element_subset(member);
+        st.lts_substeps = ratio_p;
+        st.lts_substep_elements = force.subset_elements(ring);
+        // Element evaluations per coarse step: a global step at dt / p runs every element p
+        // times; the two-level scheme runs the substep elements p times and the others once.
+        const double all = static_cast<double>(lv.elements), sub = static_cast<double>(st.lts_substep_elements);
+        st.lts_speedup = all * ratio_p / (all - sub + sub * ratio_p);
+        if (lts_uniform) {
+          // With Uniform damping: every element once and the substep elements 2 p + 4 times (two
+          // passes of the polynomial and five evaluations around them).
+          st.lts_speedup = all * ratio_p / (all + sub * (2.0 * ratio_p + 4.0));
+          const auto nf = force.f.extent(0);
+          lu_t0 = Vec("ltsu_t0", nf);
+          lu_fb = Vec("ltsu_fb", nf);
+          lu_f = Vec("ltsu_f", nf);
+          lu_w = Vec("ltsu_w", static_cast<std::size_t>(neq));
+          lu_d = Vec("ltsu_d", static_cast<std::size_t>(neq));
+          lu_dp = Vec("ltsu_d_prev", static_cast<std::size_t>(neq));
+          lu_y = Vec("ltsu_y", static_cast<std::size_t>(neq));
+          lu_yp = Vec("ltsu_y_prev", static_cast<std::size_t>(neq));
+          lu_ut = Vec("ltsu_utilde", static_cast<std::size_t>(neq));
+        }
+        un = Vec("lts_u", static_cast<std::size_t>(neq));
+        z = Vec("lts_z", static_cast<std::size_t>(neq));
+        zp = Vec("lts_z_prev", static_cast<std::size_t>(neq));
+        ext = Vec("lts_ext", static_cast<std::size_t>(neq));
+        // The substeps re-evaluate only some elements and keep the others' slots: the gather
+        // scatter, the fused material path.
+        lts_settings.scatter = Scatter::Gather;
+        lts_settings.material = MaterialPath::Fused;
+      }
+    }
+    if (an->dt > st.critical_dt && !lts) {
+      char msg[256];
+      std::snprintf(msg, sizeof(msg), "stage \"%s\": dt = %.6g exceeds the stable step %.6g of %s",
+                    an->name.c_str(), an->dt, st.critical_dt, st.integrator.c_str());
+      if (!an->allow_unstable_dt) throw io::ModelError(std::string(msg) + " (reduce dt, or set allow_unstable_dt)");
+      if (opt.verbose) std::printf("femorax: warning: %s\n", msg);
+    }
+    st.min_critical_dt = st.critical_dt;
+    // Under LTS the step is the coarse level's, far above the model's smallest stable step, and
+    // an LTS stage takes linear elements only, whose stable steps do not change: no re-check.
+    const bool recheck = !lts && opt.stable_step_check_interval > 0 && force.stability_may_change();
+    if (recheck) force.prepare_stability_bounds();
+    bool warned = false;
+    // domainChanged: the integrator starts from the committed state.
+    // A dynamic purpose step may shorten its step during the stage (the re-check below); the other stages keep theirs.
+    double dt = an->dt;
+    double dt_prev = dt;  // the step before: ExplicitDifference's velocity takes their mean when the step changes
+    std::int64_t n_steps = an->num_steps.value_or(0);
+    const Index n = static_cast<Index>(neq);
+    // The equations only: u and v_elem also span the embedded nodes' slots (InternalForce).
+    const std::pair<std::size_t, std::size_t> eqs{0, static_cast<std::size_t>(neq)};
+    if (ed) Kokkos::deep_copy(Kokkos::subview(v_elem, eqs), v_rec);  // Utdot = committed velocity
+    else Kokkos::deep_copy(um, Kokkos::subview(u, eqs));             // Utm1 = Ut ("assuming Ut-1 = Ut")
+    const double c2 = 0.5 / dt, c3 = 1.0 / (dt * dt);
+    if (ed) prepare_mass_blocks(c, blocks, 0.0, 0.0, an->name);
+    else prepare_mass_blocks(c, blocks, c3, c2, an->name);
+    const double t0 = now();
+    std::int64_t k = 0;
+    const double final_time = an->final_time ? as_tcl_time(*an->final_time) : 0.0;
+    auto more = [&] { return an->final_time ? as_tcl_time(time) < final_time : k < n_steps; };
+    // The LTS substeps from u = u_n at time t: z_p in z, u_n in un, u holds the last mixed
+    // field (the finish kernels restore it). The loads and the DRM forces are held at t.
+    const double tau2 = (dt / lcoef.p) * (dt / lcoef.p);
+    auto lts_substeps = [&](double t) {
+      Kokkos::deep_copy(un, Kokkos::subview(u, std::pair<std::size_t, std::size_t>{0, static_cast<std::size_t>(neq)}));
+      Kokkos::deep_copy(ext, 0.0);
+      motions.apply_drm(t, ext);
+      force.step = StepContext{t, dt, 1};
+      motions.load_factors(t, force.step);
+      for (int j = 0; j < lcoef.p; ++j) {
+        if (j == 0) force.compute(lts_settings);
+        else force.compute_subset(lts_settings, ring);
+        const bool first = j == 0;
+        const double bk = first ? 0.0 : lcoef.beta[static_cast<std::size_t>(j - 1)];
+        const double cc = first ? 0.5 * tau2 * lcoef.c_first : tau2 * lcoef.c_rest * lcoef.beta_half[static_cast<std::size_t>(j - 1)];
+        lts_substep(first, 1.0 + bk, bk, cc, force.f, ext, m, mg, eq_dof, motions.accel(), motions.dof(),
+                    motions.num_active(), fine_d, un, z, zp, u, n);
+      }
+    };
+    // One coarse step with Uniform damping (the kernels' comment above): z_p in z, u_n in un;
+    // the trial state left for the commit is the one of the damped evaluation at u~.
+    auto lts_uniform_substeps = [&](double t) {
+      Kokkos::deep_copy(un, Kokkos::subview(u, std::pair<std::size_t, std::size_t>{0, static_cast<std::size_t>(neq)}));
+      Kokkos::deep_copy(ext, 0.0);
+      motions.apply_drm(t, ext);
+      // The elastic context: dT so small that dT omegac vanishes beside 2 (the filters' stiffness
+      // multiplier at its limit, the unrelaxed stiffness), in a dynamic step at the same time.
+      StepContext elastic{t, dt * 1e-30, 1}, damped{t, dt, 1};
+      motions.load_factors(t, elastic);
+      motions.load_factors(t, damped);
+      const int np = lcoef.p;
+      auto coef = [&](int j, double& bk, double& cc) {
+        bk = j == 0 ? 0.0 : lcoef.beta[static_cast<std::size_t>(j - 1)];
+        cc = j == 0 ? 0.5 * tau2 * lcoef.c_first : tau2 * lcoef.c_rest * lcoef.beta_half[static_cast<std::size_t>(j - 1)];
+      };
+      double bk = 0.0, cc = 0.0;
+      // 1. u~ = Q* u_n: the elastic pass on the fine equations. Evaluations of the substep
+      //    elements only: the other elements' slots are whatever the last full evaluation
+      //    left, and cancel in every difference.
+      force.step = elastic;
+      force.compute_subset(lts_settings, ring);  // f0(u_n)
+      Kokkos::deep_copy(lu_t0, force.f);
+      ltsu_scale(un, 2.0, u, n);
+      force.compute_subset(lts_settings, ring);  // f0(2 u_n): the difference is K_u u_n
+      coef(0, bk, cc);
+      ltsu_first(cc, force.f, lu_t0, m, fine_d, un, lu_w, lu_d, lu_dp, lu_y, lu_yp, u, n);
+      for (int j = 1; j < np; ++j) {
+        force.compute_subset(lts_settings, ring);  // f0(u_n + d_j)
+        coef(j, bk, cc);
+        ltsu_next(1.0 + bk, bk, cc, force.f, lu_t0, m, fine_d, un, lu_w, lu_d, lu_dp, lu_y, lu_yp, u, n);
+      }
+      ltsu_utilde(2.0 / (dt * dt), lu_y, fine_d, un, lu_ut, u, n);
+      // 2. The force F = f(u~) - K_u (u~ - u_n): the damped evaluation at u~ (its filters are
+      //    driven by the strain of u~) with the elastic part taken back to u_n.
+      force.compute_subset(lts_settings, ring);  // f0(u~)
+      ltsu_diff(force.f, lu_t0, lu_fb, n);  // K_u (u~ - u_n), from the substep elements
+      force.step = damped;
+      force.compute(lts_settings);  // f(u~), every element: the trial state of the step
+      ltsu_diff(force.f, lu_fb, lu_fb, n);
+      // 3. The acceleration Q M^-1 (F + loads): the substeps with the unrelaxed operator.
+      force.step = elastic;
+      Kokkos::deep_copy(Kokkos::subview(u, std::pair<std::size_t, std::size_t>{0, static_cast<std::size_t>(neq)}), un);
+      force.compute_subset(lts_settings, ring);  // f0(u_n) again: its other slots are f(u~)'s now
+      Kokkos::deep_copy(lu_t0, force.f);
+      for (int j = 0; j < np; ++j) {
+        if (j == 0) Kokkos::deep_copy(lu_f, lu_fb);
+        else {
+          force.compute_subset(lts_settings, ring);  // f0 at the mixed field
+          ltsu_combine(lu_fb, 1.0, force.f, lu_t0, lu_f, n);
+        }
+        coef(j, bk, cc);
+        lts_substep(j == 0, 1.0 + bk, bk, cc, lu_f, ext, m, mg, eq_dof, motions.accel(), motions.dof(),
+                    motions.num_active(), fine_d, un, z, zp, u, n);
+      }
+      // 4. The substep elements' trial state back to the damped evaluation at u~.
+      force.step = damped;
+      Kokkos::deep_copy(Kokkos::subview(u, std::pair<std::size_t, std::size_t>{0, static_cast<std::size_t>(neq)}), lu_ut);
+      force.compute_subset(lts_settings, ring);
+    };
+    // OpenSees' `initialize` (after `analysis`) commits the domain once before the first step
+    // (DirectIntegrationAnalysis::initialize -> integrator commit -> Domain::commit), which records
+    // the starting state at the stage's time: the t = 0 sample of Femora's earthquake recorders.
+    if (an->initialize) {
+      if (force.has_constraints()) {
+        force.expand_displacement(u);
+        force.expanded_copy(v_rec, v_out);
+        force.expanded_copy(a, a_out);
+      }
+      record(time);
+    }
+    while (more()) {
+      if (lts && lts_uniform) {
+        motions.evaluate(time);
+        Kokkos::deep_copy(v_elem, 0.0);
+        lts_uniform_substeps(time);
+        cd_lts_finish(z, un, u, um, v_rec, a, m, cm, c2, dt, n);
+        time += dt;
+      } else if (lts && ed) {
+        ed_predict(u, v_elem, a, dt, dt, n);
+        time += dt;
+        motions.evaluate(time);
+        lts_substeps(time);
+        ed_lts_finish(z, un, u, v_elem, a, v_rec, dt, n);
+      } else if (lts) {
+        motions.evaluate(time);
+        // The substeps are undamped (the damping acts in the coarse update): no velocity for
+        // the elements' and the nodal masses' damping forces.
+        Kokkos::deep_copy(v_elem, 0.0);
+        lts_substeps(time);
+        cd_lts_finish(z, un, u, um, v_rec, a, m, cm, c2, dt, n);
+        time += dt;
+      } else if (ed) {
+        ed_predict(u, v_elem, a, dt, 0.5 * (dt_prev + dt), n);
+        dt_prev = dt;
+        time += dt;
+        motions.evaluate(time);
+        force.step = StepContext{time, dt, 1};
+        motions.load_factors(time, force.step);
+        force.compute(choice.settings);
+        motions.apply_drm(time, force.f);
+        if (exchange) exchange->sum(force.f);  // pieces: every holder's force on the shared equations
+        ed_correct(force.f, m, mg, eq_dof, motions.accel(), motions.dof(), motions.num_active(), v_elem, a,
+                   v_rec, dt, n, blocks.in_block);
+        ed_block(blocks, force.f, eq_dof, motions.accel(), motions.dof(), motions.num_active(), v_elem, a, v_rec,
+                 dt);
+      } else {
+        motions.evaluate(time);  // loads at t(n)
+        cd_garbage_velocity(v_elem, um, c2, n);
+        force.step = StepContext{time, dt, 1};
+        motions.load_factors(time, force.step);
+        force.compute(choice.settings);
+        motions.apply_drm(time, force.f);
+        if (lumped_rows) cd_lumped_rows(force, force.f, v_elem, lumped_rows_work, lumped_slot_alpha, lumped_slot_damping, n);
+        if (exchange) exchange->sum(force.f);  // pieces: every holder's force on the shared equations
+        cd_block(blocks, force.f, eq_dof, motions.accel(), motions.dof(), motions.num_active(), u, um, v_rec, a,
+                 c2, c3, dt);  // before cd_solve: it reads u and um of the block's equations only
+        cd_solve(force.f, m, mg, cm, eq_dof, motions.accel(), motions.dof(), motions.num_active(), u, um, v_rec,
+                 a, c2, c3, dt, n, blocks.in_block);
+        time += dt;  // CentralDifference::commit
+      }
+      ++k;
+      force.commit_state();  // Domain::commit: the materials' trial state becomes committed
+      motions.commit_drm();
+      // The constrained nodes' values (their slots) for the recorders: only when one is due (three expands a
+      // step otherwise, the largest cost of OpenSees' exact pile tie on GPUs), and at the stage's last step.
+      if (force.has_constraints() && (recorders.due(time) || !more())) {
+        force.expand_displacement(u);
+        force.expanded_copy(v_rec, v_out);
+        force.expanded_copy(a, a_out);
+      }
+      record(time);
+      if (recheck && k % opt.stable_step_check_interval == 0) {
+        // History materials change their stiffness during the stage (PressureDependMultiYield
+        // with confinement), so the stable step can fall below dt.
+        // The bound never overstates the step; when it falls below dt, the exact check
+        // decides, so a run stops only when the stable step itself is below dt.
+        // A dynamic purpose step keeps to its safety factor: the exact check when the bound is below dt / safety.
+        const double margin = purpose ? purpose->safety : 1.0;
+        double dtc = std::min(fixed_dt, global_min(force.min_critical_dt_bound(scheme)));
+        if (dt > margin * dtc)
+          dtc = std::min(fixed_dt, global_min(force.min_critical_dt(scheme, InternalForce::Batches::Changing)));
+        st.min_critical_dt = std::min(st.min_critical_dt, dtc);
+        if (purpose && dt > margin * dtc && purpose->final_time > time) {
+          // The rest of the stage in equal steps of at most safety times the new stable step (ExplicitDifference
+          // takes a new step at any step; its velocity bridges the two with their mean).
+          const std::int32_t rest = io::equal_steps(purpose->final_time - time, margin * dtc, an->name);
+          const double was = dt;
+          dt = (purpose->final_time - time) / static_cast<double>(rest);
+          n_steps = k + rest;
+          st.dt_changes += 1;
+          st.min_dt = std::min(st.min_dt > 0.0 ? st.min_dt : was, dt);
+          if (opt.verbose)
+            std::printf("femorax: stage %s: at step %lld (t = %.6g) the stable step fell to %.6g: the step goes from "
+                        "%.6g to %.6g for the remaining %d steps\n",
+                        an->name.c_str(), static_cast<long long>(k), time, dtc, was, dt, rest);
+        } else if (dt > dtc && !warned) {
+          char msg[384];
+          std::snprintf(msg, sizeof(msg),
+                        "stage \"%s\": at step %lld (t = %.6g) the stable step fell to %.6g (%.6g at the start of "
+                        "the stage), below dt = %.6g: the material stiffened",
+                        an->name.c_str(), static_cast<long long>(k), time, dtc, st.critical_dt, dt);
+          if (!an->allow_unstable_dt) throw io::ModelError(std::string(msg) + " (reduce dt, or set allow_unstable_dt)");
+          if (opt.verbose) std::printf("femorax: warning: %s\n", msg);
+          warned = true;
+        }
+      }
+      // A force-based beam whose element iteration failed stops the run (an explicit stage
+      // cannot retry), checked with the NaN check on the just-committed state.
+      if (opt.nan_check_interval > 0 && k % opt.nan_check_interval == 0) {
+        const std::int32_t bad = failed_element(true);
+        if (bad >= 0)
+          throw io::ModelError("stage \"" + an->name + "\": the element iteration of element " +
+                               std::to_string(bad) + " (force-based beam) did not converge at or before step " +
+                               std::to_string(k) + " (time " + std::to_string(time) + ")");
+      }
+      if (opt.nan_check_interval > 0 && k % opt.nan_check_interval == 0 && !finite()) {
+        throw io::ModelError("stage \"" + an->name + "\": displacements are not finite at step " +
+                             std::to_string(k) + " (t = " + std::to_string(time) +
+                             "): the analysis is unstable");
+      }
+    }
+    Kokkos::fence();
+    if (const std::int32_t bad = failed_element(true); bad >= 0)
+      throw io::ModelError("stage \"" + an->name + "\": the element iteration of element " + std::to_string(bad) +
+                           " (force-based beam) did not converge during the stage");
+    if (!finite())
+      throw io::ModelError("stage \"" + an->name + "\": displacements are not finite at the end of the stage");
+    st.steps = k;
+    st.seconds = now() - t0;
+    rep.stages.push_back(st);
+    if (opt.verbose) {
+      char limit[96];
+      if (st.min_critical_dt < st.critical_dt) {
+        std::snprintf(limit, sizeof(limit), "stable step %.6g, smallest %.6g", st.critical_dt, st.min_critical_dt);
+      } else {
+        std::snprintf(limit, sizeof(limit), "stable step %.6g", st.critical_dt);
+      }
+      std::printf("femorax: stage %s: %s, %lld steps of %.6g (%s), %.3f s (%.3f ms/step)\n", st.name.c_str(),
+                  st.integrator.c_str(), static_cast<long long>(st.steps), st.dt, limit, st.seconds,
+                  st.steps ? 1e3 * st.seconds / st.steps : 0.0);
+      if (st.dt_changes > 0)
+        std::printf("femorax: stage %s: the step was shortened %lld times as the stable step fell, to %.6g at the "
+                    "least (the safety factor %.3g kept)\n",
+                    st.name.c_str(), static_cast<long long>(st.dt_changes), st.min_dt, purpose ? purpose->safety : 1.0);
+      if (lts)
+        std::printf("femorax: stage %s: local time stepping, %d levels: %lld fine equations take %d substeps, "
+                    "%lld elements evaluated in each substep, estimated gain over a global step %.2fx\n",
+                    st.name.c_str(), st.lts_levels, static_cast<long long>(st.lts_fine_equations), st.lts_substeps,
+                    static_cast<long long>(st.lts_substep_elements), st.lts_speedup);
+    }
+  };
   for (const auto& step : model.process) {
     if (const auto* p = std::get_if<io::PatternStep>(&step.step)) {
       bool drm_pattern = false;
@@ -1009,382 +1468,26 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
       // switch to the plastic stage (elast2Plast) happens in the next state determination.
       for (const auto tag : ms->materials)
         for (std::size_t i = 0; i < model.materials.size(); ++i)
-          if (model.materials[i].tag == tag) force.set_material_stage(static_cast<std::int32_t>(i), ms->stage);
+          if (model.materials[i].tag == tag) set_stage(i, ms->stage);
     } else if (const auto* lc = std::get_if<io::LoadConstStep>(&step.step)) {
       // loadConst [-time t]: UniformExcitation has no load factor to freeze and the body force
       // is constant anyway; the Plain patterns' loads stay at their value of this moment (the
       // time before -time). Then the time changes.
       motions.load_const(time);
       if (lc->time) time = *lc->time;
-    } else if (const auto* ia = std::get_if<io::AnalysisStep>(&step.step); ia && !io::is_explicit(ia->integrator)) {
-      const auto* an = ia;
-      check_stiffness_damping(model, c, *an);
-      if (!implicit) {
-        implicit = std::make_unique<ImplicitStage>(force, c, u, v_rec, a, choice.settings);
-        if (pieces) implicit->set_pieces(implicit_hooks);
-      }
-      StageReport st;
-      st.name = an->name;
-      st.integrator = io::to_string(an->integrator);
-      st.dt = an->dt;
-      const double t0 = now();
-      const ImplicitStageReport ir = implicit->run(*an, time, motions, recorders, opt.verbose);
-      st.steps = ir.steps;
-      st.seconds = now() - t0;
-      st.newton_iterations = ir.newton_iterations;
-      st.retries = ir.retries;
-      st.substepped = ir.substepped;
-      st.commits = ir.commits;
-      st.krylov_iterations = ir.krylov_iterations;
-      st.solver = ir.solver;
-      if (!finite())
-        throw io::ModelError("stage \"" + an->name + "\": displacements are not finite at the end of the stage");
-      rep.stages.push_back(st);
     } else if (const auto* an = std::get_if<io::AnalysisStep>(&step.step)) {
-      StageReport st;
-      st.name = an->name;
-      st.integrator = io::to_string(an->integrator);
-      st.dt = an->dt;
-      check_stiffness_damping(model, c, *an);
-      check_masses(c, *an);
-      const bool ed = an->integrator == io::Integrator::ExplicitDifference;
-      const ExplicitScheme scheme = ed ? ExplicitScheme::ExplicitDifference : ExplicitScheme::CentralDifference;
-      // Batches whose stable step cannot change keep it for the whole stage: computed once
-      // here; the periodic re-check below covers only the others, with the cheap bound.
-      const double fixed_dt = global_min(force.min_critical_dt(scheme, InternalForce::Batches::Fixed));
-      st.critical_dt = std::min(fixed_dt, global_min(force.min_critical_dt(scheme, InternalForce::Batches::Changing)));
-      // Local time stepping: the levels from every element's own stable step.
-      bool lts = false;
-      compile::LtsCoefficients lcoef;
-      int ring = -1;
-      bool lts_uniform = false;
-      CVec fine_d;
-      Vec un, z, zp, ext;
-      Vec lu_t0, lu_w, lu_d, lu_dp, lu_y, lu_yp, lu_ut, lu_fb, lu_f;  // Uniform damping under LTS
-      ForceSettings lts_settings = choice.settings;
-      if (opt.local_time_stepping) {
-        if (blocks.count > 0)
-          throw io::UnsupportedComponent("unsupported component: local time stepping with rigid links or diaphragms "
-                                         "(their block masses; embedded nodes are supported)");
-        if (!c.load_slot_pattern.empty())
-          throw io::ModelError("stage \"" + an->name + "\": local time stepping does not support element loads yet");
-        // State under LTS: Uniform damping on linear materials only (its own scheme, with
-        // CentralDifference); a material that can yield has no scheme yet.
-        if (force.has_state() && !force.state_is_linear())
-          throw io::ModelError("stage \"" + an->name + "\": local time stepping does not support materials with "
-                               "history state yet (Uniform damping on elastic materials is supported)");
-        if (force.has_state() && ed)
-          throw io::ModelError("stage \"" + an->name + "\": local time stepping with Uniform damping needs "
-                               "CentralDifference");
-        lts_uniform = force.has_state();
-        if (lts_uniform && motions.has_drm())
-          throw io::ModelError("stage \"" + an->name + "\": local time stepping with Uniform damping does not "
-                               "support H5DRM yet");
-        // Mass damping with CentralDifference only so far (the coarse update's diagonal factors).
-        for (const auto& rr : model.rayleigh) {
-          if (rr.betaK != 0.0 || rr.betaKinit != 0.0 || rr.betaKcomm != 0.0)
-            throw io::ModelError("stage \"" + an->name +
-                                 "\": local time stepping does not support Rayleigh stiffness damping yet");
-          if (rr.alphaM != 0.0 && ed)
-            throw io::ModelError("stage \"" + an->name + "\": local time stepping supports mass damping with "
-                                 "CentralDifference only so far (not ExplicitDifference)");
-          if (rr.alphaM != 0.0 && lts_uniform)
-            throw io::ModelError("stage \"" + an->name + "\": local time stepping does not support Rayleigh mass "
-                                 "damping together with Uniform damping yet");
-        }
-        const compile::LtsLevels lv = compile::assign_lts_levels(c, force.element_critical_dts(scheme), an->dt, opt.lts);
-        if (lv.too_fine > 0) {
-          char msg[256];
-          std::snprintf(msg, sizeof(msg),
-                        "stage \"%s\": %lld elements need a step finer than %d local time stepping levels give "
-                        "(their smallest stable step %.6g, dt = %.6g)",
-                        an->name.c_str(), static_cast<long long>(lv.too_fine), opt.lts.max_levels, lv.min_element_dt,
-                        an->dt);
-          throw io::ModelError(msg);
-        }
-        st.lts_levels = lv.levels;
-        if (lv.levels > 1) {
-          lts = true;
-          int ratio_p = 1;
-          for (int l = 1; l < lv.levels; ++l) ratio_p *= opt.lts.ratio;
-          lcoef = compile::lts_coefficients(ratio_p, opt.lts_nu);
-          std::vector<std::int8_t> fine(lv.equation_level.size());
-          for (std::size_t q = 0; q < fine.size(); ++q) {
-            fine[q] = lv.equation_level[q] > 0 ? 1 : 0;
-            st.lts_fine_equations += fine[q];
-          }
-          fine_d = upload("lts_fine", fine);
-          std::vector<std::vector<std::uint8_t>> member(lv.touched_level.size());
-          for (std::size_t b = 0; b < member.size(); ++b)
-            for (const auto l : lv.touched_level[b]) member[b].push_back(l > 0 ? 1 : 0);
-          ring = force.add_element_subset(member);
-          st.lts_substeps = ratio_p;
-          st.lts_substep_elements = force.subset_elements(ring);
-          // Element evaluations per coarse step: a global step at dt / p runs every element p
-          // times; the two-level scheme runs the substep elements p times and the others once.
-          const double all = static_cast<double>(lv.elements), sub = static_cast<double>(st.lts_substep_elements);
-          st.lts_speedup = all * ratio_p / (all - sub + sub * ratio_p);
-          if (lts_uniform) {
-            // With Uniform damping: every element once and the substep elements 2 p + 4 times (two
-            // passes of the polynomial and five evaluations around them).
-            st.lts_speedup = all * ratio_p / (all + sub * (2.0 * ratio_p + 4.0));
-            const auto nf = force.f.extent(0);
-            lu_t0 = Vec("ltsu_t0", nf);
-            lu_fb = Vec("ltsu_fb", nf);
-            lu_f = Vec("ltsu_f", nf);
-            lu_w = Vec("ltsu_w", static_cast<std::size_t>(neq));
-            lu_d = Vec("ltsu_d", static_cast<std::size_t>(neq));
-            lu_dp = Vec("ltsu_d_prev", static_cast<std::size_t>(neq));
-            lu_y = Vec("ltsu_y", static_cast<std::size_t>(neq));
-            lu_yp = Vec("ltsu_y_prev", static_cast<std::size_t>(neq));
-            lu_ut = Vec("ltsu_utilde", static_cast<std::size_t>(neq));
-          }
-          un = Vec("lts_u", static_cast<std::size_t>(neq));
-          z = Vec("lts_z", static_cast<std::size_t>(neq));
-          zp = Vec("lts_z_prev", static_cast<std::size_t>(neq));
-          ext = Vec("lts_ext", static_cast<std::size_t>(neq));
-          // The substeps re-evaluate only some elements and keep the others' slots: the gather
-          // scatter, the fused material path.
-          lts_settings.scatter = Scatter::Gather;
-          lts_settings.material = MaterialPath::Fused;
-        }
-      }
-      if (an->dt > st.critical_dt && !lts) {
-        char msg[256];
-        std::snprintf(msg, sizeof(msg), "stage \"%s\": dt = %.6g exceeds the stable step %.6g of %s",
-                      an->name.c_str(), an->dt, st.critical_dt, st.integrator.c_str());
-        if (!an->allow_unstable_dt) throw io::ModelError(std::string(msg) + " (reduce dt, or set allow_unstable_dt)");
-        if (opt.verbose) std::printf("femorax: warning: %s\n", msg);
-      }
-      st.min_critical_dt = st.critical_dt;
-      // Under LTS the step is the coarse level's, far above the model's smallest stable step, and
-      // an LTS stage takes linear elements only, whose stable steps do not change: no re-check.
-      const bool recheck = !lts && opt.stable_step_check_interval > 0 && force.stability_may_change();
-      if (recheck) force.prepare_stability_bounds();
-      bool warned = false;
-      // domainChanged: the integrator starts from the committed state.
-      const double dt = an->dt;
-      const Index n = static_cast<Index>(neq);
-      // The equations only: u and v_elem also span the embedded nodes' slots (InternalForce).
-      const std::pair<std::size_t, std::size_t> eqs{0, static_cast<std::size_t>(neq)};
-      if (ed) Kokkos::deep_copy(Kokkos::subview(v_elem, eqs), v_rec);  // Utdot = committed velocity
-      else Kokkos::deep_copy(um, Kokkos::subview(u, eqs));             // Utm1 = Ut ("assuming Ut-1 = Ut")
-      const double c2 = 0.5 / dt, c3 = 1.0 / (dt * dt);
-      if (ed) prepare_mass_blocks(c, blocks, 0.0, 0.0, an->name);
-      else prepare_mass_blocks(c, blocks, c3, c2, an->name);
-      const double t0 = now();
-      std::int64_t k = 0;
-      const double final_time = an->final_time ? as_tcl_time(*an->final_time) : 0.0;
-      auto more = [&] { return an->final_time ? as_tcl_time(time) < final_time : k < *an->num_steps; };
-      // The LTS substeps from u = u_n at time t: z_p in z, u_n in un, u holds the last mixed
-      // field (the finish kernels restore it). The loads and the DRM forces are held at t.
-      const double tau2 = (dt / lcoef.p) * (dt / lcoef.p);
-      auto lts_substeps = [&](double t) {
-        Kokkos::deep_copy(un, Kokkos::subview(u, std::pair<std::size_t, std::size_t>{0, static_cast<std::size_t>(neq)}));
-        Kokkos::deep_copy(ext, 0.0);
-        motions.apply_drm(t, ext);
-        force.step = StepContext{t, dt, 1};
-        motions.load_factors(t, force.step);
-        for (int j = 0; j < lcoef.p; ++j) {
-          if (j == 0) force.compute(lts_settings);
-          else force.compute_subset(lts_settings, ring);
-          const bool first = j == 0;
-          const double bk = first ? 0.0 : lcoef.beta[static_cast<std::size_t>(j - 1)];
-          const double cc = first ? 0.5 * tau2 * lcoef.c_first : tau2 * lcoef.c_rest * lcoef.beta_half[static_cast<std::size_t>(j - 1)];
-          lts_substep(first, 1.0 + bk, bk, cc, force.f, ext, m, mg, eq_dof, motions.accel(), motions.dof(),
-                      motions.num_active(), fine_d, un, z, zp, u, n);
-        }
-      };
-      // One coarse step with Uniform damping (the kernels' comment above): z_p in z, u_n in un;
-      // the trial state left for the commit is the one of the damped evaluation at u~.
-      auto lts_uniform_substeps = [&](double t) {
-        Kokkos::deep_copy(un, Kokkos::subview(u, std::pair<std::size_t, std::size_t>{0, static_cast<std::size_t>(neq)}));
-        Kokkos::deep_copy(ext, 0.0);
-        motions.apply_drm(t, ext);
-        // The elastic context: dT so small that dT omegac vanishes beside 2 (the filters' stiffness
-        // multiplier at its limit, the unrelaxed stiffness), in a dynamic step at the same time.
-        StepContext elastic{t, dt * 1e-30, 1}, damped{t, dt, 1};
-        motions.load_factors(t, elastic);
-        motions.load_factors(t, damped);
-        const int np = lcoef.p;
-        auto coef = [&](int j, double& bk, double& cc) {
-          bk = j == 0 ? 0.0 : lcoef.beta[static_cast<std::size_t>(j - 1)];
-          cc = j == 0 ? 0.5 * tau2 * lcoef.c_first : tau2 * lcoef.c_rest * lcoef.beta_half[static_cast<std::size_t>(j - 1)];
-        };
-        double bk = 0.0, cc = 0.0;
-        // 1. u~ = Q* u_n: the elastic pass on the fine equations. Evaluations of the substep
-        //    elements only: the other elements' slots are whatever the last full evaluation
-        //    left, and cancel in every difference.
-        force.step = elastic;
-        force.compute_subset(lts_settings, ring);  // f0(u_n)
-        Kokkos::deep_copy(lu_t0, force.f);
-        ltsu_scale(un, 2.0, u, n);
-        force.compute_subset(lts_settings, ring);  // f0(2 u_n): the difference is K_u u_n
-        coef(0, bk, cc);
-        ltsu_first(cc, force.f, lu_t0, m, fine_d, un, lu_w, lu_d, lu_dp, lu_y, lu_yp, u, n);
-        for (int j = 1; j < np; ++j) {
-          force.compute_subset(lts_settings, ring);  // f0(u_n + d_j)
-          coef(j, bk, cc);
-          ltsu_next(1.0 + bk, bk, cc, force.f, lu_t0, m, fine_d, un, lu_w, lu_d, lu_dp, lu_y, lu_yp, u, n);
-        }
-        ltsu_utilde(2.0 / (dt * dt), lu_y, fine_d, un, lu_ut, u, n);
-        // 2. The force F = f(u~) - K_u (u~ - u_n): the damped evaluation at u~ (its filters are
-        //    driven by the strain of u~) with the elastic part taken back to u_n.
-        force.compute_subset(lts_settings, ring);  // f0(u~)
-        ltsu_diff(force.f, lu_t0, lu_fb, n);  // K_u (u~ - u_n), from the substep elements
-        force.step = damped;
-        force.compute(lts_settings);  // f(u~), every element: the trial state of the step
-        ltsu_diff(force.f, lu_fb, lu_fb, n);
-        // 3. The acceleration Q M^-1 (F + loads): the substeps with the unrelaxed operator.
-        force.step = elastic;
-        Kokkos::deep_copy(Kokkos::subview(u, std::pair<std::size_t, std::size_t>{0, static_cast<std::size_t>(neq)}), un);
-        force.compute_subset(lts_settings, ring);  // f0(u_n) again: its other slots are f(u~)'s now
-        Kokkos::deep_copy(lu_t0, force.f);
-        for (int j = 0; j < np; ++j) {
-          if (j == 0) Kokkos::deep_copy(lu_f, lu_fb);
-          else {
-            force.compute_subset(lts_settings, ring);  // f0 at the mixed field
-            ltsu_combine(lu_fb, 1.0, force.f, lu_t0, lu_f, n);
-          }
-          coef(j, bk, cc);
-          lts_substep(j == 0, 1.0 + bk, bk, cc, lu_f, ext, m, mg, eq_dof, motions.accel(), motions.dof(),
-                      motions.num_active(), fine_d, un, z, zp, u, n);
-        }
-        // 4. The substep elements' trial state back to the damped evaluation at u~.
-        force.step = damped;
-        Kokkos::deep_copy(Kokkos::subview(u, std::pair<std::size_t, std::size_t>{0, static_cast<std::size_t>(neq)}), lu_ut);
-        force.compute_subset(lts_settings, ring);
-      };
-      // OpenSees' `initialize` (after `analysis`) commits the domain once before the first step
-      // (DirectIntegrationAnalysis::initialize -> integrator commit -> Domain::commit), which records
-      // the starting state at the stage's time: the t = 0 sample of Femora's earthquake recorders.
-      if (an->initialize) {
-        if (force.has_constraints()) {
-          force.expand_displacement(u);
-          force.expanded_copy(v_rec, v_out);
-          force.expanded_copy(a, a_out);
-        }
-        record(time);
-      }
-      while (more()) {
-        if (lts && lts_uniform) {
-          motions.evaluate(time);
-          Kokkos::deep_copy(v_elem, 0.0);
-          lts_uniform_substeps(time);
-          cd_lts_finish(z, un, u, um, v_rec, a, m, cm, c2, dt, n);
-          time += dt;
-        } else if (lts && ed) {
-          ed_predict(u, v_elem, a, dt, n);
-          time += dt;
-          motions.evaluate(time);
-          lts_substeps(time);
-          ed_lts_finish(z, un, u, v_elem, a, v_rec, dt, n);
-        } else if (lts) {
-          motions.evaluate(time);
-          // The substeps are undamped (the damping acts in the coarse update): no velocity for
-          // the elements' and the nodal masses' damping forces.
-          Kokkos::deep_copy(v_elem, 0.0);
-          lts_substeps(time);
-          cd_lts_finish(z, un, u, um, v_rec, a, m, cm, c2, dt, n);
-          time += dt;
-        } else if (ed) {
-          ed_predict(u, v_elem, a, dt, n);
-          time += dt;
-          motions.evaluate(time);
-          force.step = StepContext{time, dt, 1};
-          motions.load_factors(time, force.step);
-          force.compute(choice.settings);
-          motions.apply_drm(time, force.f);
-          if (exchange) exchange->sum(force.f);  // pieces: every holder's force on the shared equations
-          ed_correct(force.f, m, mg, eq_dof, motions.accel(), motions.dof(), motions.num_active(), v_elem, a,
-                     v_rec, dt, n, blocks.in_block);
-          ed_block(blocks, force.f, eq_dof, motions.accel(), motions.dof(), motions.num_active(), v_elem, a, v_rec,
-                   dt);
-        } else {
-          motions.evaluate(time);  // loads at t(n)
-          cd_garbage_velocity(v_elem, um, c2, n);
-          force.step = StepContext{time, dt, 1};
-          motions.load_factors(time, force.step);
-          force.compute(choice.settings);
-          motions.apply_drm(time, force.f);
-          if (lumped_rows) cd_lumped_rows(force, force.f, v_elem, lumped_rows_work, lumped_slot_alpha, lumped_slot_damping, n);
-          if (exchange) exchange->sum(force.f);  // pieces: every holder's force on the shared equations
-          cd_block(blocks, force.f, eq_dof, motions.accel(), motions.dof(), motions.num_active(), u, um, v_rec, a,
-                   c2, c3, dt);  // before cd_solve: it reads u and um of the block's equations only
-          cd_solve(force.f, m, mg, cm, eq_dof, motions.accel(), motions.dof(), motions.num_active(), u, um, v_rec,
-                   a, c2, c3, dt, n, blocks.in_block);
-          time += dt;  // CentralDifference::commit
-        }
-        ++k;
-        force.commit_state();  // Domain::commit: the materials' trial state becomes committed
-        motions.commit_drm();
-        // The constrained nodes' values (their slots) for the recorders: only when one is due (three expands a
-        // step otherwise, the largest cost of OpenSees' exact pile tie on GPUs), and at the stage's last step.
-        if (force.has_constraints() && (recorders.due(time) || !more())) {
-          force.expand_displacement(u);
-          force.expanded_copy(v_rec, v_out);
-          force.expanded_copy(a, a_out);
-        }
-        record(time);
-        if (recheck && k % opt.stable_step_check_interval == 0) {
-          // History materials change their stiffness during the stage (PressureDependMultiYield
-          // with confinement), so the stable step can fall below dt.
-          // The bound never overstates the step; when it falls below dt, the exact check
-          // decides, so a run stops only when the stable step itself is below dt.
-          double dtc = std::min(fixed_dt, global_min(force.min_critical_dt_bound(scheme)));
-          if (dt > dtc) dtc = std::min(fixed_dt, global_min(force.min_critical_dt(scheme, InternalForce::Batches::Changing)));
-          st.min_critical_dt = std::min(st.min_critical_dt, dtc);
-          if (dt > dtc && !warned) {
-            char msg[384];
-            std::snprintf(msg, sizeof(msg),
-                          "stage \"%s\": at step %lld (t = %.6g) the stable step fell to %.6g (%.6g at the start of "
-                          "the stage), below dt = %.6g: the material stiffened",
-                          an->name.c_str(), static_cast<long long>(k), time, dtc, st.critical_dt, dt);
-            if (!an->allow_unstable_dt) throw io::ModelError(std::string(msg) + " (reduce dt, or set allow_unstable_dt)");
-            if (opt.verbose) std::printf("femorax: warning: %s\n", msg);
-            warned = true;
-          }
-        }
-        // A force-based beam whose element iteration failed stops the run (an explicit stage
-        // cannot retry), checked with the NaN check on the just-committed state.
-        if (opt.nan_check_interval > 0 && k % opt.nan_check_interval == 0) {
-          const std::int32_t bad = failed_element(true);
-          if (bad >= 0)
-            throw io::ModelError("stage \"" + an->name + "\": the element iteration of element " +
-                                 std::to_string(bad) + " (force-based beam) did not converge at or before step " +
-                                 std::to_string(k) + " (time " + std::to_string(time) + ")");
-        }
-        if (opt.nan_check_interval > 0 && k % opt.nan_check_interval == 0 && !finite()) {
-          throw io::ModelError("stage \"" + an->name + "\": displacements are not finite at step " +
-                               std::to_string(k) + " (t = " + std::to_string(time) +
-                               "): the analysis is unstable");
-        }
-      }
-      Kokkos::fence();
-      if (const std::int32_t bad = failed_element(true); bad >= 0)
-        throw io::ModelError("stage \"" + an->name + "\": the element iteration of element " + std::to_string(bad) +
-                             " (force-based beam) did not converge during the stage");
-      if (!finite())
-        throw io::ModelError("stage \"" + an->name + "\": displacements are not finite at the end of the stage");
-      st.steps = k;
-      st.seconds = now() - t0;
-      rep.stages.push_back(st);
-      if (opt.verbose) {
-        char limit[96];
-        if (st.min_critical_dt < st.critical_dt) {
-          std::snprintf(limit, sizeof(limit), "stable step %.6g, smallest %.6g", st.critical_dt, st.min_critical_dt);
-        } else {
-          std::snprintf(limit, sizeof(limit), "stable step %.6g", st.critical_dt);
-        }
-        std::printf("femorax: stage %s: %s, %lld steps of %.6g (%s), %.3f s (%.3f ms/step)\n", st.name.c_str(),
-                    st.integrator.c_str(), static_cast<long long>(st.steps), st.dt, limit, st.seconds,
-                    st.steps ? 1e3 * st.seconds / st.steps : 0.0);
-        if (lts)
-          std::printf("femorax: stage %s: local time stepping, %d levels: %lld fine equations take %d substeps, "
-                      "%lld elements evaluated in each substep, estimated gain over a global step %.2fx\n",
-                      st.name.c_str(), st.lts_levels, static_cast<long long>(st.lts_fine_equations), st.lts_substeps,
-                      static_cast<long long>(st.lts_substep_elements), st.lts_speedup);
-      }
+      if (io::is_explicit(an->integrator)) run_explicit(*an, nullptr);
+      else run_implicit(*an);
+    } else if (const auto* g = std::get_if<io::GravityStep>(&step.step)) {
+      run_gravity(*g, stage_name(step, "gravity"));
+    } else if (const auto* sl = std::get_if<io::StaticStep>(&step.step)) {
+      // The loads in equal steps of pseudo-time from t to t + 1, then held (docs/design.md, "Stages by purpose").
+      run_implicit(io::static_loading(*sl, stage_name(step, "static")));
+      motions.load_const(time);
+    } else if (const auto* d = std::get_if<io::DynamicStep>(&step.step)) {
+      const std::string name = stage_name(step, "dynamic");
+      if (d->scheme == io::DynamicScheme::Implicit) run_implicit(io::dynamic_stage(*d, name, time, d->dt));
+      else run_explicit(io::dynamic_stage(*d, name, time, d->final_time - time), d);  // the step: from the stable step
     }
   }
   recorders.finish();

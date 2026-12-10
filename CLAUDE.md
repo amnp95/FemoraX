@@ -286,7 +286,10 @@ Correctness before every commit; performance on TACC:
 
 ## Current milestone
 
-The multi-node goal (set by the user 2026-12-01; docs/handoff.md, "Goal"): activation and deactivation done
+Stages by purpose and scale (set by the user 2026-12-04; docs/design.md, "Stages by purpose: the plan", with its
+extensions A, E, F1, B, C, F2, D in that order): A, FemoraX's `gravity` / `static` / `dynamic` steps (schema 1.17),
+done on CPUs and on 2-4 processes (2026-12-10, Lonestar6), the H200 owed; E (scale-out) next. Before it, the
+multi-node goal (set 2026-12-01): activation and deactivation done
 (schema 1.16, 2026-12-02); explicit, implicit and relaxation stages across processes built and
 checked on one node (CPU and H200) and on two gh nodes (2026-12-02, `scripts/vista_two_node_check.sbatch`); Femora's
 direct export is Femora's (decided 2026-12-02; FemoraX keeps the spec, `femorax check` and the comparison tool); its first three steps (site response, structures, soil-structure) are written on Femora's local branch `feat/femorax-export` at the user's request, not pushed (`system.femora_direct_export` checks them). Milestone 4 (DRM basin, dynamic pile-soil interaction) closed 2026-12-02 with the

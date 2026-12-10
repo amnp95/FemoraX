@@ -33,9 +33,11 @@ namespace io = femorax::io;
 // constant load in y on its top nodes, two stages of one scheme. CentralDifference takes mass-proportional damping only
 // (docs/todo.md item 24). `implicit` (with relax_first): gravity by Newton with the Krylov solve, then Newmark with
 // Newton and ModifiedNewton; `pimy`: the upper layer PressureIndependMultiYield in its elastic stage, whose
-// semi-definite tangent makes the static solve GMRES.
+// semi-definite tangent makes the static solve GMRES. `purpose` (docs/design.md, "Stages by purpose"): 1 or 2, the
+// stages as purpose steps instead: gravity (its plastic switch), then a dynamic step to the same final time, explicit
+// (1: its step from the stable step) or implicit (2: Newmark with Newton at dt).
 io::Model column(const std::string& dir, double dt, int steps, io::Integrator integ, bool relax_first = false,
-                 bool staged = false, bool implicit = false, bool pimy = false) {
+                 bool staged = false, bool implicit = false, bool pimy = false, int purpose = 0) {
   femorax::testing::ColumnSpec s;
   s.nx = 4, s.ny = 3, s.nz = 16;
   io::Model m = femorax::testing::soil_column(s);
@@ -92,6 +94,20 @@ io::Model column(const std::string& dir, double dt, int steps, io::Integrator in
     m.process.push_back({"rv", "", io::RecorderStep{"v"}});
   }
   m.process.push_back({"p3", "", io::PatternStep{3}});
+  if (purpose > 0) {
+    io::GravityStep g;
+    g.tolerance = 1e-12;
+    m.process.push_back({"gravity", "", g});
+    m.process.push_back({"p2", "", io::PatternStep{2}});
+    io::DynamicStep d;
+    d.final_time = 2.0 * steps * dt;
+    if (purpose == 2) {
+      d.scheme = io::DynamicScheme::Implicit;
+      d.dt = dt;
+    }
+    m.process.push_back({"shake", "", d});
+    return m;
+  }
   if (relax_first) {  // the weight and the loads by dynamic relaxation first (a static stage)
     io::AnalysisStep st;
     st.name = "gravity";
@@ -446,6 +462,23 @@ int main(int argc, char** argv) {
     failures += compare(comm, base, pimy ? "newmark_gmres" : "newmark", steps / 2 + 3, [&](const std::string& dir) {
       return column(dir, 4.0 * dt, steps / 4, io::Integrator::Newmark, true, false, true, pimy);
     });
+  // The purpose stages (docs/design.md, "Stages by purpose"): gravity with the PIMY layer's switch to plastic, then a
+  // dynamic step, explicit (its step from the stable step, the same on every process) and implicit.
+  // Its gravity is two balances by relaxation (elastic, then with the PIMY layer plastic), each agreeing across cuts to
+  // relaxation's tolerance (1e-12, as "relax"), which the shaking of the plastic layer amplifies: 1.7e-10 of the peak
+  // acceleration on 3 pieces.
+  failures += compare(
+      comm, base, "purpose_explicit", 2 * steps / 2,
+      [&](const std::string& dir) { return column(dir, dt, steps, io::Integrator::ExplicitDifference, false, false, false, true, 1); },
+      1e-9);
+  // Its Newton test stops at an unbalanced force of 1e-8 of the largest one so far (gravity's): the pieces' Krylov
+  // solves sum in another order, so they agree to that tolerance, which Newmark's accelerations amplify (on 2 and 4
+  // pieces: 1.7e-8 of the peak displacement, 3.6e-6 of the peak acceleration), not to rounding.
+  failures += compare(
+      comm, base, "purpose_implicit", steps / 2, [&](const std::string& dir) {
+        return column(dir, 4.0 * dt, steps / 4, io::Integrator::Newmark, false, false, false, true, 2);
+      },
+      2e-5);
   // Constraints and beams (step 7): the pile tied to the soil, explicit and implicit.
   // OpenSees' exact tie (the tie's condition 4.7e4, rows of weights near 1e2 that cancel) amplifies rounding: on one
   // process the same run moves by 2e-6 of the peak acceleration (1e-8 of the displacement) between the H200's kernel

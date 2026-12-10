@@ -117,6 +117,15 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   19:2x, stopped at 19:45 when the node ended (the three CPU presets built, the CUDA build in internal_force.cpp, no test
   run); run it first next session.
 
+- 2026-12-10, Lonestar6 gpu-a100 node (job 3664882): the user set the goal of the stages milestone (A, E, F1, B, C, F2,
+  D; the goal text in this session's transcript). The owed full check.sh started first (43821eb; the A100 preset's
+  first test-suite run). **A done** (schema 1.17: the reader, 24 fixtures, `io/purpose_stages`, the adaptive explicit
+  step; `PurposeStages.*`; `parallel.pieces_mpi_*` on 2-4 processes with Intel MPI 21.19); the purpose steps' Newton
+  test tightened from 1e-6 to 1e-8 of the largest unbalanced force after the pieces showed 8e-4 of the peak
+  acceleration at 1e-6 (3.6e-6 at 1e-8, 2.8 Newton iterations a step). The H200 check of A is owed. E started: the plan
+  in design.md ("Scale-out: each process its part"); schema 1.18 (64-bit tags, region and station VTKHDF recorders)
+  drafted and asked; Lonestar6 has `phdf5/1.14.6` for gcc 13.2 + impi 21.19.
+
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
 - `../Femora` and `../OpenSees` are read-only. Femora reaches the venv through a `.pth` file.

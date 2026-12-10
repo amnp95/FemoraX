@@ -146,7 +146,7 @@ struct ImplicitStage::Impl {
   Vec relax_m, relax_v, relax_d;
   ImplicitStage::PieceHooks hooks;  // a multi-node run's piece; empty otherwise
   std::int64_t n_model = 0;         // the whole model's equations (a piece's own count, n, differs from piece to piece)
-  double relax_reference = 0.0;
+  double relax_reference = 0.0;  // the largest unbalanced force at a load step's start so far (relaxation, UnbalanceRatio)
   double relax_reference_sum = 0.0;  // sum |unbalanced| at a load step's start, the largest so far (measurement)
 
   Impl(InternalForce& f, const compile::Compiled& cc, Vec u_, Vec v_, Vec a_, const ForceSettings& s)
@@ -291,9 +291,10 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
   const io::TestType test = an.test_type.value_or(io::TestType::NormUnbalance);
   const double tol = an.test_tol.value_or(1e-6);
   const int max_iter = an.test_max_iter.value_or(25);
-  const char* test_name = test == io::TestType::NormUnbalance  ? "NormUnbalance"
-                          : test == io::TestType::NormDispIncr ? "NormDispIncr"
-                                                               : "EnergyIncr";
+  const char* test_name = test == io::TestType::NormUnbalance    ? "NormUnbalance"
+                          : test == io::TestType::NormDispIncr   ? "NormDispIncr"
+                          : test == io::TestType::UnbalanceRatio ? "the unbalanced force ratio"
+                                                                 : "EnergyIncr";
 
   // Velocities the elements see: the committed ones (Newmark), none (Static).
   if (is_static) Kokkos::deep_copy(v, 0.0);
@@ -339,6 +340,10 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     switch (test) {
       case io::TestType::NormUnbalance: return s.ops->norm2(s.b);
       case io::TestType::NormDispIncr: return s.ops->norm2(s.du);
+      case io::TestType::UnbalanceRatio: {  // the largest unbalanced force over the reference (relaxation's measure)
+        const double rmax = global_max(max_abs(s.b));
+        return s.relax_reference > 0.0 ? rmax / s.relax_reference : rmax;
+      }
       case io::TestType::EnergyIncr: break;
     }
     return 0.5 * std::abs(s.ops->dot(s.du, s.b));
@@ -507,6 +512,10 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
       iterations = 1;
     } else {
       form_unbalance();
+      // The purpose stages' test (io::TestType::UnbalanceRatio): the reference is the largest unbalanced force at the
+      // start of a step so far in the run, as dynamic relaxation's.
+      if (test == io::TestType::UnbalanceRatio && failed_element < 0)
+        s.relax_reference = std::max(s.relax_reference, global_max(max_abs(s.b)));
       auto element_failed = [&] {
         if (failed_element < 0) return false;
         failure = "the element iteration of element " + std::to_string(failed_element) +

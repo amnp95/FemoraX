@@ -4,6 +4,7 @@ add_library(femorax_io
   vtkhdf_writer.cpp
   model_reader.cpp
   support.cpp
+  purpose_stages.cpp
   drm_file.cpp)
 add_library(femorax::io ALIAS femorax_io)
 target_include_directories(femorax_io PUBLIC "${PROJECT_SOURCE_DIR}/src")

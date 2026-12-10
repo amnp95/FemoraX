@@ -727,6 +727,20 @@ def m_activation(kind="activate", region="lift", elements=None, region_tags=None
     return m
 
 
+def m_purpose(kind="gravity", attrs=None, version=None):
+    """A purpose stage (schema 1.17: gravity, static, dynamic) appended to /process with `attrs` (a dict; None: no
+    attribute besides `kind`)."""
+    def m(f):
+        names = sorted(f["process"])
+        g = f["process"].create_group(f"{len(names):0{len(names[0])}d}")
+        g.attrs["kind"] = kind
+        for k, v in (attrs or {}).items():
+            g.attrs[k] = v
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+    return m
+
+
 def gravity_step(f: h5py.File) -> h5py.Group:
     """The first analysis step of the implicit example (the gravity stage)."""
     return explicit_step(f)
@@ -1048,7 +1062,7 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 17)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 18)),
     # schema 1.9: the nodes of a Rayleigh region
     ("rayleigh_nodes", "explicit", "valid", "", m_rayleigh_nodes()),
     ("rayleigh_nodes_in_1_8_file", "explicit", "invalid", "was added in schema 1.9", m_rayleigh_nodes(version=[1, 8])),
@@ -1088,6 +1102,45 @@ CASES = [
     ("piles_in_two_interfaces", "implicit", "invalid", "is in /interfaces/piles/000000 too", m_piles(second=(9002,), elements=(9001, 9002))),
     ("piles_beam_as_brick", "implicit", "invalid", "is not a stdBrick or SSPbrick element", m_piles(bricks=(9001,))),
     ("piles_other_interface_type", "implicit", "unsupported", "the interface type piles", m_piles(other_type=True)),
+    # schema 1.17: the purpose stages gravity, static and dynamic
+    ("gravity_defaults", "implicit", "valid", "", m_purpose()),
+    ("gravity_settings", "implicit", "valid", "",
+     m_purpose(attrs={"plastic": np.uint8(0), "tolerance": np.float64(1e-6), "label": "gravity"})),
+    ("gravity_in_1_16_file", "implicit", "invalid", "was added in schema 1.17", m_purpose(version=[1, 16])),
+    ("gravity_tolerance_one", "implicit", "invalid", "'tolerance' must be in (0, 1)",
+     m_purpose(attrs={"tolerance": np.float64(1.0)})),
+    ("gravity_plastic_2", "implicit", "invalid", "plastic", m_purpose(attrs={"plastic": np.uint8(2)})),
+    ("gravity_unknown_attr", "implicit", "invalid", "steps", m_purpose(attrs={"steps": np.int32(3)})),
+    ("static_steps", "implicit", "valid", "", m_purpose("static", {"steps": np.int32(4)})),
+    ("static_relaxation", "implicit", "valid", "",
+     m_purpose("static", {"steps": np.int32(4), "solution": "relaxation"})),
+    ("static_without_steps", "implicit", "invalid", "steps", m_purpose("static")),
+    ("static_steps_zero", "implicit", "invalid", "'steps' must be positive", m_purpose("static", {"steps": np.int32(0)})),
+    ("static_unknown_solution", "implicit", "invalid", 'must be "newton" or "relaxation"',
+     m_purpose("static", {"steps": np.int32(4), "solution": "krylov"})),
+    ("dynamic_explicit", "explicit", "valid", "", m_purpose("dynamic", {"final_time": np.float64(2.0)})),
+    ("dynamic_explicit_safety", "explicit", "valid", "",
+     m_purpose("dynamic", {"final_time": np.float64(2.0), "scheme": "explicit", "safety": np.float64(0.5)})),
+    ("dynamic_implicit", "implicit", "valid", "",
+     m_purpose("dynamic", {"final_time": np.float64(2.0), "scheme": "implicit", "dt": np.float64(0.01)})),
+    ("dynamic_without_final_time", "explicit", "invalid", "final_time", m_purpose("dynamic")),
+    ("dynamic_final_time_nan", "explicit", "invalid", "must be finite",
+     m_purpose("dynamic", {"final_time": np.float64(np.nan)})),
+    ("dynamic_unknown_scheme", "explicit", "invalid", 'must be "explicit" or "implicit"',
+     m_purpose("dynamic", {"final_time": np.float64(2.0), "scheme": "central"})),
+    ("dynamic_implicit_without_dt", "implicit", "invalid", "dt",
+     m_purpose("dynamic", {"final_time": np.float64(2.0), "scheme": "implicit"})),
+    ("dynamic_implicit_dt_zero", "implicit", "invalid", "'dt' must be positive",
+     m_purpose("dynamic", {"final_time": np.float64(2.0), "scheme": "implicit", "dt": np.float64(0.0)})),
+    ("dynamic_implicit_safety", "implicit", "invalid", "applies only to the explicit scheme",
+     m_purpose("dynamic", {"final_time": np.float64(2.0), "scheme": "implicit", "dt": np.float64(0.01),
+                           "safety": np.float64(0.5)})),
+    ("dynamic_explicit_dt", "explicit", "invalid", "applies only to the implicit scheme",
+     m_purpose("dynamic", {"final_time": np.float64(2.0), "dt": np.float64(0.01)})),
+    ("dynamic_safety_above_one", "explicit", "invalid", "'safety' must be in (0, 1]",
+     m_purpose("dynamic", {"final_time": np.float64(2.0), "safety": np.float64(1.5)})),
+    ("dynamic_explicit_consistent_mass", "implicit", "unsupported", "an explicit dynamic step",
+     m_purpose("dynamic", {"final_time": np.float64(2.0)})),
     # schema 1.16: regions and the activate / deactivate process steps
     ("activate_region", "explicit", "valid", "", m_activation()),
     ("deactivate_region_and_elements", "explicit", "valid", "", m_activation(kind="deactivate", elements=(1, 2))),

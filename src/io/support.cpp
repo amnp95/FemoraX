@@ -269,8 +269,34 @@ void check_supported(const Model& m, const Capabilities& caps) {
     }
   }
 
+  // Explicit stages need every element's mass lumped (OpenSees would solve with the full mass matrix).
+  auto require_lumped = [&](const std::string& stage, const std::string& where, const std::string& advice) {
+    for (const auto& g : m.elements) {
+      const bool lumped = is_beam(g.type)                         ? !g.beam.consistent_mass
+                          : g.type == ElementType::TrussSection ? !g.truss.consistent_mass
+                                                                : g.lumped;
+      if (!lumped) {
+        unsupported(stage + " (" + where + ") with element group /elements/" + g.id +
+                    ", which uses a consistent mass matrix: explicit stages need lumped mass (stdBrick -lumped, or "
+                    "SSPbrick); " + advice);
+      }
+    }
+  };
   for (const auto& s : m.process) {
     const std::string where = "/process/" + s.id;
+    // The purpose stages (schema 1.17): gravity and static run as static stages, dynamic as an explicit or implicit
+    // one (io/purpose_stages.hpp).
+    if ((std::holds_alternative<GravityStep>(s.step) || std::holds_alternative<StaticStep>(s.step)) && !caps.implicit)
+      unsupported(std::string(std::holds_alternative<GravityStep>(s.step) ? "a gravity" : "a static") + " step (" +
+                  where + ") needs the static stages of milestone 1b");
+    if (const auto* d = std::get_if<DynamicStep>(&s.step)) {
+      if (d->scheme == DynamicScheme::Implicit) {
+        if (!caps.implicit) unsupported("an implicit dynamic step (" + where + ") is available from milestone 1b");
+      } else {
+        require_lumped("an explicit dynamic step", where, "use the implicit scheme (scheme = \"implicit\" with a dt)");
+      }
+      continue;
+    }
     if (std::holds_alternative<UpdateMaterialStageStep>(s.step) && !caps.material_stages) {
       unsupported("update_material_stage (" + where + ") is not available yet (milestone 2)");
     }
@@ -293,17 +319,7 @@ void check_supported(const Model& m, const Capabilities& caps) {
       throw ModelError(where + ": " + to_string(a->integrator) +
                        " requires the Linear algorithm, as in OpenSees");
     }
-    for (const auto& g : m.elements) {
-      const bool lumped = is_beam(g.type)                         ? !g.beam.consistent_mass
-                          : g.type == ElementType::TrussSection ? !g.truss.consistent_mass
-                                                                : g.lumped;
-      if (!lumped) {
-        unsupported(std::string(to_string(a->integrator)) + " (" + where + ") with element group /elements/" +
-                    g.id + ", which uses a consistent mass matrix: explicit stages need lumped "
-                    "mass (stdBrick -lumped, or SSPbrick); OpenSees would solve with the full "
-                    "mass matrix");
-      }
-    }
+    require_lumped(to_string(a->integrator), where, "OpenSees would solve with the full mass matrix");
     if (a->integrator == Integrator::CentralDifference) {
       for (const auto& r : m.rayleigh) {
         if (r.betaK != 0.0 || r.betaKinit != 0.0 || r.betaKcomm != 0.0) {

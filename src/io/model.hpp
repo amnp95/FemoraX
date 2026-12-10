@@ -24,7 +24,7 @@ struct SchemaVersion {
 // with a minor version up to this one, and the 0.x files (up to 0.7) except their H5DRM
 // patterns: 1.0 changed what an H5DRM pattern means (the DRM file is read in its own frame,
 // with no flip of z; schema/v0/README.md).
-inline constexpr SchemaVersion reader_schema_version{1, 16};
+inline constexpr SchemaVersion reader_schema_version{1, 17};
 inline constexpr int last_v0_minor = 7;
 
 // Femora's own identifiers, kept for messages only (never used to resolve references).
@@ -405,7 +405,10 @@ enum class Integrator { ExplicitDifference, CentralDifference, Newmark, LoadCont
 enum class Algorithm { Linear, Newton, ModifiedNewton };
 enum class Preconditioner { Auto, Jacobi };  // Auto: FemoraX chooses (Jacobi today)
 enum class ConstraintHandler { Transformation, Plain };
-enum class TestType { NormUnbalance, NormDispIncr, EnergyIncr };
+// The convergence tests. UnbalanceRatio is FemoraX's own and not in the schema: the purpose stages' Newton test, the
+// largest unbalanced force over the largest unbalanced force at the start of a step so far in the run (the measure
+// dynamic relaxation converges on, so both solutions of a purpose stage mean the same equilibrium).
+enum class TestType { NormUnbalance, NormDispIncr, EnergyIncr, UnbalanceRatio };
 // How a Static stage's load steps reach equilibrium (schema 1.14): Newton-type iterations with the matrix-free
 // Krylov solve, or dynamic relaxation (docs/design.md, "Dynamic relaxation for static stages").
 enum class StaticSolution { Krylov, Relaxation };
@@ -473,11 +476,37 @@ struct ActivationStep {
   std::vector<std::int32_t> elements;  // element tags
 };
 
+// Purpose stages (docs/design.md, "Stages by purpose"; schema 1.17, process kinds gravity, static and dynamic): what a
+// stage is for, FemoraX choosing how (the detailed stages each runs as: purpose_stages.hpp).
+// gravity: the model brought to rest under the loads active at this point (the elements' body forces and the active
+// patterns at pseudo-time t + 1), by dynamic relaxation; with `plastic`, the materials with an elastic stage that are
+// still elastic are balanced first, then switched to their own law and balanced again; then the loads are held
+// (loadConst) and the time is set to 0.
+struct GravityStep {
+  bool plastic = true;
+  double tolerance = 1e-5;  // the largest unbalanced force over the largest applied force
+};
+// static: the loads applied in `steps` equal steps of pseudo-time from t to t + 1 (LoadControl at 1 / steps), each
+// solved by Newton with the matrix-free Krylov solve or by dynamic relaxation; the loads are held after it.
+struct StaticStep {
+  std::int32_t steps = 1;
+  StaticSolution solution = StaticSolution::Krylov;
+};
+// dynamic: from the current time to final_time, explicit (ExplicitDifference at `safety` times the stable step FemoraX
+// computes) or implicit (Newmark, average acceleration, with Newton at about dt).
+enum class DynamicScheme { Explicit, Implicit };
+struct DynamicStep {
+  double final_time = 0.0;
+  DynamicScheme scheme = DynamicScheme::Explicit;
+  double dt = 0.0;      // implicit only
+  double safety = 0.9;  // explicit only
+};
+
 struct ProcessStep {
   std::string id;     // group name in /process (order)
   std::string label;  // Femora's description, may be empty
   std::variant<AnalysisStep, PatternStep, RecorderStep, SetTimeStep, LoadConstStep,
-               WipeAnalysisStep, UpdateMaterialStageStep, ActivationStep>
+               WipeAnalysisStep, UpdateMaterialStageStep, ActivationStep, GravityStep, StaticStep, DynamicStep>
       step;
 };
 

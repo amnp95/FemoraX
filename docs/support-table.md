@@ -80,6 +80,7 @@ Status: **supported**, **in progress** (milestone named), or **planned**.
 | ExplicitDifference | in progress (1a) | all four Rayleigh terms; stable-step check per stage; matches OpenSees within 4.8e-13 on every recorded value (`tests/system/soil_column`) |
 | Newmark | in progress (1b) | form D, matrix-free with CG or GMRES (chosen from the tangent symmetry) and Jacobi; Linear, Newton, ModifiedNewton; NormUnbalance, NormDispIncr, EnergyIncr; equals the OpenSees recurrence with exact solves to 1e-8 (`test_implicit`); against OpenSees within 5.6e-9 on the 10x10x40 column, CPU and GPU (`system.implicit_vs_opensees`, `make_implicit.py`) |
 | LoadControl (Static) | in progress (1b) | adaptive increment as OpenSees; static gravity equals the exact solution (`test_implicit`) |
+| Purpose steps `gravity`, `static`, `dynamic` (FemoraX's own; schema 1.17) | **supported** (2026-12-10; CPUs and 2-4 processes, the H200 owed) | each runs as the detailed stages it stands for (relaxation with the switch to plastic, loadConst, time 0; LoadControl with Newton or relaxation; ExplicitDifference at a safety factor of the stable step, shortened when the re-check finds it lower; Newmark with Newton and Femora's recovery), bit for bit (`PurposeStages.*`); a construction sequence within 1e-9 of the closed form; on pieces within relaxation's and Newton's tolerances (`parallel.pieces_mpi_*`) |
 
 ## Recorders
 

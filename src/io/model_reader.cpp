@@ -204,6 +204,14 @@ void require_1_13(const Model& m, const std::string& what) {
   }
 }
 
+// An item schema 1.17 added (the purpose stages gravity, static and dynamic).
+void require_1_17(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 17)) {
+    invalid(what + " was added in schema 1.17, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
 // An item schema 1.16 added (/regions and the activate / deactivate process steps).
 void require_1_16(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 16)) {
@@ -1710,6 +1718,55 @@ ActivationStep read_activation(Group& g, const Model& m, bool activate) {
   return a;
 }
 
+// The purpose stages (schema 1.17; docs/design.md, "Stages by purpose"): gravity, static and dynamic.
+GravityStep read_gravity(Group& g) {
+  GravityStep s;
+  s.plastic = g.opt_attr_bool("plastic").value_or(true);
+  if (auto t = g.opt_attr_double("tolerance")) {
+    if (!(std::isfinite(*t) && *t > 0.0 && *t < 1.0)) invalid(g.attr_item("tolerance") + " must be in (0, 1)");
+    s.tolerance = *t;
+  }
+  return s;
+}
+
+StaticStep read_static(Group& g) {
+  StaticStep s;
+  s.steps = g.attr_int("steps");
+  if (s.steps < 1) invalid(g.attr_item("steps") + " must be positive");
+  if (auto v = g.opt_attr_string("solution")) {
+    if (*v == "newton") s.solution = StaticSolution::Krylov;
+    else if (*v == "relaxation") s.solution = StaticSolution::Relaxation;
+    else invalid(g.attr_item("solution") + " must be \"newton\" or \"relaxation\"");
+  }
+  return s;
+}
+
+DynamicStep read_dynamic(Group& g) {
+  DynamicStep s;
+  s.final_time = g.attr_double("final_time");
+  require_finite(s.final_time, g.attr_item("final_time"));
+  if (auto v = g.opt_attr_string("scheme")) {
+    if (*v == "explicit") s.scheme = DynamicScheme::Explicit;
+    else if (*v == "implicit") s.scheme = DynamicScheme::Implicit;
+    else invalid(g.attr_item("scheme") + " must be \"explicit\" or \"implicit\"");
+  }
+  const bool implicit = s.scheme == DynamicScheme::Implicit;
+  if (implicit) {
+    s.dt = g.attr_double("dt");
+    if (!(std::isfinite(s.dt) && s.dt > 0.0)) invalid(g.attr_item("dt") + " must be positive");
+    if (g.has_attr("safety")) invalid(g.attr_item("safety") + " applies only to the explicit scheme");
+  } else {
+    if (g.has_attr("dt"))
+      invalid(g.attr_item("dt") + " applies only to the implicit scheme (an explicit stage takes its step from the "
+                                  "stable step)");
+    if (auto f = g.opt_attr_double("safety")) {
+      if (!(std::isfinite(*f) && *f > 0.0 && *f <= 1.0)) invalid(g.attr_item("safety") + " must be in (0, 1]");
+      s.safety = *f;
+    }
+  }
+  return s;
+}
+
 void read_process(Group& root, Model& m) {
   Group p = root.group("process");
   for (const auto& id : ordered_children(p)) {
@@ -1739,9 +1796,14 @@ void read_process(Group& root, Model& m) {
     } else if (kind == "activate" || kind == "deactivate") {
       require_1_16(m, g.path() + " (kind " + quoted(kind) + ")");
       s.step = read_activation(g, m, kind == "activate");
+    } else if (kind == "gravity" || kind == "static" || kind == "dynamic") {
+      require_1_17(m, g.path() + " (kind " + quoted(kind) + ")");
+      if (kind == "gravity") s.step = read_gravity(g);
+      else if (kind == "static") s.step = read_static(g);
+      else s.step = read_dynamic(g);
     } else unsupported("process step " + quoted(kind) + " in " + g.path(),
                      "analysis, pattern, recorder, set_time, load_const, wipe_analysis, update_material_stage, "
-                     "activate, deactivate");
+                     "activate, deactivate, gravity, static, dynamic");
     g.finish();
     m.process.push_back(std::move(s));
   }

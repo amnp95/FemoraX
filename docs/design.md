@@ -4988,6 +4988,25 @@ job description later.
 - *D. Close.* Docs (this section, the support table, deviations, CLAUDE.md's milestone line); the full `check.sh` and
   Femora's suite; the milestone review; a report page; the Femora branch ready for the user's review (not pushed).
 
+**A, steps 1-3 done (2026-12-10, Lonestar6).** Schema 1.17 is read (`/process` kinds `gravity`, `static`, `dynamic`;
+`schema/v0/README.md` 3.11.1; 24 fixtures). Each step runs as the detailed stages it stands for
+(`io/purpose_stages.hpp`), so it works wherever they do (pieces of a multi-node run included):
+- `gravity`: dynamic relaxation in one load step of the active patterns (pseudo-time t to t + 1); with `plastic` (the
+  default) the materials with an elastic stage that are still elastic are switched to their own law and balanced again
+  (relaxation in a load step without an increment); then `loadConst` and the time set to 0.
+- `static`: LoadControl in `steps` equal steps, each solved by Newton (an internal convergence test: the largest
+  unbalanced force over the largest force applied so far in the run, relaxation's measure, 1e-8 in at most 25
+  iterations) or by relaxation; the loads held after it.
+- `dynamic`, implicit: Newmark (average acceleration) with Newton and the same test, Femora's recovery (3 sublevels of 4
+  substeps), in equal steps of at most `dt` to `final_time`. Explicit: ExplicitDifference in equal steps of at most
+  `safety` times the stable step; when the periodic re-check finds the stable step lower (a soil that stiffens under
+  confinement), the rest of the stage goes in equal steps of at most `safety` times the new one, the velocity bridging
+  the two steps with their mean (OpenSees' explicit schemes keep a step: a FemoraX choice, reported in the summary).
+Tests (`PurposeStages.*`): each step against the detailed steps it stands for, bit for bit (gravity with elastic
+materials and with PressureDependMultiYield's switch; explicit and implicit dynamic steps); a construction sequence
+(gravity, a layer activated, gravity) against the closed form of staged construction within 1e-9; a static step's load
+path and its held loads; the explicit step shortening in a sand column under a growing surcharge.
+
 **Stop points** (the long run halts only for these): schema text not approved; pushing or opening a pull request; batch
 jobs; a new dependency; changes to existing Femora behaviour beyond the approved `static()`; results that move the
 stored OpenSees comparisons beyond rounding. **Later:** the partition count in a job description, activation's OpenSees
