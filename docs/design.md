@@ -5299,13 +5299,29 @@ the piece's model, its numbering; `CompileOptions::given` hands its order, numbe
 `compile_model`); `run_model(DistributedPiece)` and `femorax run --distributed`; the recorders resolve their columns
 per piece and gather the owned values only (`gather_global` and `Subdomain::global` removed). Refused in the
 distributed setup for now, with a message: embedded nodes, pile interfaces, rigid links and diaphragms on solid
-elements' nodes, VTKHDF recorders (part 6). The solvers' global equation numbers (`Pieces::global`,
+elements' nodes (VTKHDF recorders: part 6, below). The solvers' global equation numbers (`Pieces::global`,
 `Subdomain::global_equation`) are 64-bit. Tests (`parallel.distributed_box_{elastic,pdmy}_{2,3,4}`: a 6 x 5 x 8 layered
 box, gravity at tolerance 1e-12 then 0.3 s of explicit shaking, `--distributed` on 2-4 processes against one process
 reading the whole model): elastic within 1.5e-12 of the peak displacement and acceleration; sand
 (PressureDependMultiYield, yielding in the shaking) within 2.6e-5 and 4.4e-4. The sand's difference is its sensitivity
 to rounding, not the distributed setup's: on one process the same box with another node order (`--renumbering off`)
 differs by 3.2e-5 and 4.2e-4, and the whole model cut into two pieces without `--distributed` by 2.0e-5 and 3.5e-4.
+
+**Part 6 (2026-12-10, Lonestar6).** A VTKHDF recorder of a run on several processes is one file in one process's order
+(points in ascending node tag, cells in ascending element tag or the recorder's list order), made without a whole-model
+array anywhere (`exec::PieceVtkhdf`, `exec/vtkhdf_blocks.hpp`): each piece gives its cells and their nodes, their rows
+are their ranks over every piece (`parallel::distinct_ranks`, a parallel bucket sort), the rows are split into one
+contiguous block per writing process, and each record sends every value to the process writing its row. With a
+parallel HDF5 (`phdf5`, `FEMORAX_HAVE_PARALLEL_HDF5`, found by CMake's `HDF5_IS_PARALLEL`) every process writes its
+blocks in collective writes (`io::VtkhdfWriter`'s block mode: the index datasets int64, a chunk of at most 2^20 rows);
+otherwise the first process writes one process's file (int32 indices, refused past 2^31). A node's values come from the
+lowest piece holding it (`Subdomain::reports_node`, for every recorder): in the distributed setup a piece may hold a
+laminar side node whose equation another piece owns without holding the node, so equation ownership could not decide
+it (found by the box test on 3 pieces: 58 of 378 points zero). An element list's node owned by a piece holding none of
+the listed cells is found through the node's directory process. Tests: the distributed box records the whole box
+(displacement, acceleration, stress, strain every 0.05 s): the same mesh datasets bit for bit and the values within
+3e-12 (elastic) on 2-4 processes, with and without parallel HDF5; `parallel.pieces_mpi_*`'s VTKHDF cases (every case,
+2-4 pieces) within 2e-15 to 8e-12 of one process (Newton's own 1e-8 for `purpose_implicit`).
 
 **Limits kept for now.** Local time stepping and FemoraX's pile spring stay refused on several processes. A model whose
 node tags are not unique or whose elements name missing nodes is refused with the first offender found (the message

@@ -181,14 +181,14 @@ def main() -> int:
             r.attrs["type"] = "VTKHDF"
             r.attrs["file"] = "results/box$pid.vtkhdf"
             r.attrs["dT"] = w.f64(a.vtkhdf_dt)
-            r.attrs["responses"] = "disp accel" + (" stress3D6 strain3D6" if a.soil == "pdmy" else "")
+            r.attrs["responses"] = "disp accel stress3D6 strain3D6"
         steps = [("recorder", "the centre line", {"name": "line_disp"}),
                  ("recorder", "the centre line", {"name": "line_accel"})]
-        if a.vtkhdf_dt > 0.0:
-            steps.append(("recorder", "the whole box", {"name": "box"}))
         if not a.no_gravity:
             steps.append(("gravity", "the box at rest under its weight",
                           {"plastic": w.u8(a.soil == "pdmy"), "tolerance": w.f64(a.gravity_tolerance)}))
+        if a.vtkhdf_dt > 0.0:  # after gravity, which sets the time to 0: the shaking from t = 0
+            steps.append(("recorder", "the whole box", {"name": "box"}))
         steps += [("pattern", "the base motion", {"tag": w.i32(2)}),
                   ("dynamic", "shaking", {"final_time": w.f64(a.duration)})]
         proc = f.create_group("process")

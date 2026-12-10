@@ -19,6 +19,7 @@ add_library(femorax_exec
   ground_motion.cpp
   implicit_stage.cpp
   recorders.cpp
+  vtkhdf_blocks.cpp
   force_settings.cpp
   internal_force.cpp
   matrix_free_operator.cpp

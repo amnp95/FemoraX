@@ -97,6 +97,62 @@ io::VtkhdfMesh build_mesh(const io::Model& m, const std::vector<std::int32_t>& o
   return mesh;
 }
 
+// A multi-node run's VTKHDF recorder: this piece's part (exec/vtkhdf_blocks.hpp). Points: the piece's nodes for the
+// whole model (every node is in some piece), the nodes of its cells for an element list; the components of the nodes it
+// reports (the column rule of the constructor; the block recorder keeps those of the file's points); cells:
+// its own elements (the whole model) or its elements of the list, keyed by the element tag or by the position in the
+// list (the list's order; a tag listed twice is recorded once).
+PieceVtkhdf::Local piece_vtkhdf(const io::Model& m, const compile::Compiled& c, const std::vector<std::int32_t>& only) {
+  PieceVtkhdf::Local l;
+  std::unordered_map<std::int32_t, std::int64_t> position;
+  for (std::size_t i = 0; i < only.size(); ++i) position.emplace(only[i], static_cast<std::int64_t>(i));
+  std::set<std::int32_t> nodes;
+  for (const auto& b : c.batches) {
+    const auto padded = b.tag.size();
+    const std::uint8_t vtk = io::uses_section(b.element) ? io::kVtkLine : io::kVtkHexahedron;
+    for (std::size_t e = 0; e < padded; ++e) {
+      const std::int32_t tag = b.tag[e];
+      if (tag < 0) continue;
+      std::int64_t key = tag;
+      if (!only.empty()) {
+        const auto it = position.find(tag);
+        if (it == position.end()) continue;
+        key = it->second;
+      }
+      l.cell_keys.push_back(key);
+      l.cell_tags.push_back(tag);
+      l.cell_types.push_back(vtk);
+      l.cell_start.push_back(static_cast<std::int32_t>(l.cell_nodes.size()));
+      for (int a = 0; a < b.nnode; ++a) {
+        const std::int32_t n = c.dofs.node_tag[static_cast<std::size_t>(b.node[static_cast<std::size_t>(a) * padded + e])];
+        l.cell_nodes.push_back(n);
+        if (!only.empty()) nodes.insert(n);
+      }
+    }
+  }
+  l.cell_start.push_back(static_cast<std::int32_t>(l.cell_nodes.size()));
+  if (only.empty()) nodes.insert(c.dofs.node_tag.begin(), c.dofs.node_tag.end());
+  std::unordered_map<std::int32_t, std::size_t> row;
+  for (std::size_t i = 0; i < m.nodes.tags.size(); ++i) row[m.nodes.tags[i]] = i;
+  const std::size_t ndm = m.nodes.tags.empty() ? 3 : m.nodes.coords.size() / m.nodes.tags.size();
+  for (const auto n : nodes) {
+    l.point_tags.push_back(n);
+    const std::size_t r = row.at(n);
+    for (std::size_t k = 0; k < 3; ++k) l.point_xyz.push_back(k < ndm ? m.nodes.coords[r * ndm + k] : 0.0);
+  }
+  // Components 0..2 of the nodes this piece reports (the constructor's column rule).
+  const auto& sd = c.subdomain;
+  for (std::int32_t i = 0; i < c.dofs.num_nodes(); ++i) {
+    if (!sd.reports_node[static_cast<std::size_t>(i)]) continue;
+    for (int k = 0; k < 3 && k < c.dofs.ndf[static_cast<std::size_t>(i)]; ++k) {
+      if (c.dofs.equation(i, k) < 0) continue;
+      l.owned_tag.push_back(c.dofs.node_tag[static_cast<std::size_t>(i)]);
+      l.owned_comp.push_back(k);
+    }
+  }
+  return l;
+}
+
 }  // namespace
 
 std::int64_t Recorders::device_bytes_estimate(const io::Model& m, const compile::Compiled& c) {
@@ -130,8 +186,8 @@ Recorders::Recorders(const io::Model& m, const compile::Compiled& c, bool single
   std::unordered_map<std::int32_t, std::int32_t> internal;
   for (std::int32_t i = 0; i < c.dofs.num_nodes(); ++i) internal[c.dofs.node_tag[i]] = i;
   // A multi-node run's piece (docs/design.md, "Multi-node: the plan"): a column is this piece's when its node is here and
-  // its equation is one this piece owns, or one of this piece's slots (a constraint row is held by one piece); its
-  // other columns read 0 here and come from their owners (attach, record). A fixed DOF is 0 everywhere.
+  // this piece is the lowest one holding it (Subdomain::reports_node); its other columns read 0 here and come from that
+  // piece (attach, record). A fixed DOF is 0 everywhere.
   const auto& sd = c.subdomain;
   const bool piece = sd.count > 1;
   const auto column = [&](std::int32_t tag, int d) -> std::int32_t {
@@ -143,7 +199,7 @@ Recorders::Recorders(const io::Model& m, const compile::Compiled& c, bool single
     const std::int32_t n = it->second;
     if (d >= c.dofs.ndf[static_cast<std::size_t>(n)]) return -1;
     const std::int32_t q = c.dofs.equation(n, d);
-    if (!piece || q < 0 || q >= c.dofs.num_equations || sd.owned_equation[static_cast<std::size_t>(q)]) return q;
+    if (!piece || q < 0 || sd.reports_node[static_cast<std::size_t>(n)]) return q;
     return -1;
   };
   auto upload = [](const std::vector<std::int32_t>& h) {
@@ -176,6 +232,22 @@ Recorders::Recorders(const io::Model& m, const compile::Compiled& c, bool single
       }
       r.dT = vr->dT.value_or(0.0);
       r.rtol = std::max(0.0, vr->rTolDt.value_or(1e-5));
+      if (piece) {  // this piece's points and cells; the rows over every piece in attach()
+        PieceVtkhdf::Local local = piece_vtkhdf(m, c, vr->elements);
+        for (std::size_t j = 0; j < local.owned_tag.size(); ++j)
+          eq.push_back(column(static_cast<std::int32_t>(local.owned_tag[j]), local.owned_comp[j]));
+        r.local_cell_tags = local.cell_tags;
+        r.cells = static_cast<std::int64_t>(local.cell_tags.size());
+        std::vector<int> widths;
+        for (const int which : r.cell_responses) widths.push_back(cell_response_width(which));
+        r.blocks = std::make_shared<PieceVtkhdf>(std::move(local), std::move(widths));
+        r.columns = static_cast<std::int64_t>(eq.size());
+        r.eq = upload(eq);
+        r.stage_offset = offset;
+        offset += size_of(r);
+        recorders_.push_back(std::move(r));
+        continue;
+      }
       std::vector<std::int32_t> point_nodes;
       r.mesh = std::make_shared<io::VtkhdfMesh>(build_mesh(m, vr->elements, point_nodes));
       r.cells = static_cast<std::int64_t>(r.mesh->ele_tags.size());
@@ -212,6 +284,23 @@ Recorders::~Recorders() {
 void Recorders::attach(InternalForce& force) {
   force_ = &force;
   for (auto& r : recorders_) {
+    if (r.blocks) {  // every process: the rows over every piece, the exchange plan, the mesh's blocks
+      if (!comm_) throw io::ModelError("recorder " + r.name + ": a piece's VTKHDF recorder without its processes");
+      if (!r.cell_responses.empty()) r.selection = force.select_elements(r.local_cell_tags);
+      r.blocks->setup(*comm_);
+      // Only the components of the file's points are gathered (an element list's recorder: not every owned node).
+      const auto& kept = r.blocks->kept();
+      if (static_cast<std::int64_t>(kept.size()) != r.columns) {
+        auto all = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), r.eq);
+        Kokkos::View<std::int32_t*, Space> eq("recorder_eq", kept.size());
+        auto h = Kokkos::create_mirror_view(eq);
+        for (std::size_t j = 0; j < kept.size(); ++j) h(j) = all(static_cast<std::size_t>(kept[j]));
+        Kokkos::deep_copy(eq, h);
+        r.eq = eq;
+        r.columns = static_cast<std::int64_t>(kept.size());
+      }
+      continue;
+    }
     if (!r.cell_responses.empty()) r.selection = force.select_elements(r.mesh->ele_tags, comm_ != nullptr);
     if (!comm_) continue;
     // A multi-node run: the positions in the record this piece fills (its columns of every node response, its elements'
@@ -237,6 +326,15 @@ bool Recorders::activate(const std::string& name) {
     auto& r = recorders_[i];
     if (r.name != name) continue;
     r.active = true;
+    if (r.blocks) {  // every process, now (collective)
+      if (comm_->rank() == 0) make_parent(r.file);
+      comm_->barrier();
+      std::vector<std::string> fields, cells;
+      for (const auto resp : r.responses) fields.emplace_back(vtkhdf_field(resp));
+      for (const int c : r.cell_responses) cells.emplace_back(cell_response_name(c));
+      r.blocks->open(r.file, fields, cells, single_precision_);
+      return true;
+    }
     if (!writes_) return true;
     std::vector<Job> jobs(1);
     jobs[0].type = Job::Type::Open;
@@ -259,7 +357,7 @@ void Recorders::record(double time, const Vec& disp, const Vec& vel, const Vec& 
   for (std::size_t i = 0; i < recorders_.size(); ++i) {
     auto& r = recorders_[i];
     if (!r.active) continue;
-    if (r.kind == Kind::Vtkhdf && !r.mesh_sent) {  // VTKHDF_Recorder::record: writeMesh first
+    if (r.kind == Kind::Vtkhdf && !r.blocks && !r.mesh_sent) {  // VTKHDF_Recorder::record: writeMesh first
       r.mesh_sent = true;
       Job j;
       j.type = Job::Type::Mesh;
@@ -306,6 +404,13 @@ void Recorders::record(double time, const Vec& disp, const Vec& vel, const Vec& 
       const std::int64_t off = r.stage_offset + cell_offset(r, k);
       force_->element_output(r.selection, r.cell_responses[k], stage, off);
     }
+    if (r.blocks) {  // each value from the piece that owns it, to the process writing its row (collective, now)
+      const std::pair<std::int64_t, std::int64_t> all{r.stage_offset, r.stage_offset + size_of(r)};
+      auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), Kokkos::subview(stage_, all));
+      piece_values_.assign(h.data(), h.data() + h.extent(0));
+      if (r.blocks->record(t, r.responses.size(), piece_values_)) ++records_;
+      continue;
+    }
     if (comm_) {  // each value from the piece that owns it, to the first process
       const std::pair<std::int64_t, std::int64_t> all{r.stage_offset, r.stage_offset + size_of(r)};
       auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), Kokkos::subview(stage_, all));
@@ -322,7 +427,9 @@ void Recorders::record(double time, const Vec& disp, const Vec& vel, const Vec& 
     // Asynchronous on device backends: only this recorder's values cross to the host.
     Kokkos::deep_copy(Space(), Kokkos::subview(pinned_[slot], range), Kokkos::subview(stage_, range));
   }
-  if (writes_) pending_.push_back({slot, due});
+  // The recorders written by every process are done; the others go to the writer thread.
+  std::erase_if(due, [&](const std::pair<int, double>& d) { return static_cast<bool>(recorders_[static_cast<std::size_t>(d.first)].blocks); });
+  if (writes_ && !due.empty()) pending_.push_back({slot, due});
   else next_slot_ ^= 1;  // nothing pending: the slot stays free
 }
 
@@ -424,6 +531,8 @@ void Recorders::writer_loop() {
 }
 
 void Recorders::finish() {
+  for (auto& r : recorders_)
+    if (r.blocks) r.blocks->close();  // every process (collective)
   if (!writer_.joinable()) return;
   if (!pending_.empty()) flush_pending();
   {

@@ -87,6 +87,9 @@ struct Subdomain {
   std::vector<std::int8_t> owned_equation;    // [local equations]
   std::vector<std::int32_t> neighbour;        // the pieces sharing equations, ascending
   std::vector<std::vector<std::int32_t>> shared;  // [neighbour]: local equations, in global order
+  // [local nodes]: this piece is the lowest one holding the node, and gives its values to the recorders (every holder
+  // has them: a shared equation has the same value on every holder). Empty: one piece.
+  std::vector<std::int8_t> reports_node;
 };
 
 struct Compiled {

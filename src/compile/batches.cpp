@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <map>
 #include <tuple>
 #include <unordered_map>
@@ -170,6 +171,19 @@ DofNumbering restrict_to_piece(const io::Model& m, const DofNumbering& g, const 
   for (auto& [r, list] : shared) {
     sd.neighbour.push_back(r);
     sd.shared.push_back(std::move(list));
+  }
+  // The lowest piece holding a node: the lowest holder of its equations and slots (each of them holds the node); a node
+  // whose DOFs are all fixed has no values to give.
+  sd.reports_node.assign(static_cast<std::size_t>(l.num_nodes()), 0);
+  for (std::int32_t li = 0, i = 0; i < N; ++i) {
+    if (!node_here[static_cast<std::size_t>(i)]) continue;
+    std::int32_t lowest = std::numeric_limits<std::int32_t>::max();
+    for (std::int32_t d = 0; d < g.ndf[static_cast<std::size_t>(i)]; ++d) {
+      const std::int32_t q = g.equation(i, d);
+      if (q >= 0 && q < neq) lowest = std::min(lowest, holders[static_cast<std::size_t>(q)].front());
+      else if (q >= neq) lowest = std::min(lowest, row_piece[static_cast<std::size_t>(q - neq)]);
+    }
+    sd.reports_node[static_cast<std::size_t>(li++)] = lowest == piece ? 1 : 0;
   }
   return l;
 }

@@ -36,6 +36,7 @@
 #include "exec/internal_force.hpp"
 #include "io/model.hpp"
 #include "io/vtkhdf_writer.hpp"
+#include "exec/vtkhdf_blocks.hpp"
 #include "parallel/comm.hpp"
 
 namespace femorax::exec {
@@ -113,6 +114,10 @@ class Recorders {
     // value: its columns of each node response, its elements' rows of each cell response), and on the first process
     // every piece's positions, in rank order.
     std::vector<std::int64_t> piece_columns, piece_positions, first_positions;
+    // A VTKHDF recorder of a multi-node run: its piece's own points and cells, the file written by every process
+    // (exec/vtkhdf_blocks.hpp); its columns are this piece's owned components, its cells this piece's.
+    std::shared_ptr<PieceVtkhdf> blocks;
+    std::vector<std::int32_t> local_cell_tags;
   };
   struct Job {
     enum class Type { Open, Mesh, Frame } type = Type::Frame;

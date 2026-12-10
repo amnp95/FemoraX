@@ -234,8 +234,6 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
   io::Model& mb = block.model;
   if (!mb.embedded_nodes.empty()) unsupported("embedded nodes (/constraints/mp/embedded_node)");
   if (!mb.pile_interfaces.empty() || !mb.weighted_dofs.empty()) unsupported("pile interfaces");
-  for (const auto& r : mb.recorders)
-    if (std::holds_alternative<io::VtkhdfRecorder>(r.data)) unsupported("a VTKHDF recorder (" + r.name + ")");
   const int ndm = mb.ndm;
   const std::size_t G = mb.elements.size();
   std::vector<char> member(G);
@@ -753,6 +751,29 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
   }
   sd.owned_nodes.resize(static_cast<std::size_t>(n.num_nodes()));
   std::iota(sd.owned_nodes.begin(), sd.owned_nodes.end(), 0);
+  // The lowest piece holding each node gives its values to the recorders (Subdomain::reports_node): found at the node's
+  // directory process. A piece may hold a node whose equation another piece owns without holding it (a laminar side
+  // node: the equation's owner holds the retained node), so equation ownership does not decide this.
+  {
+    Rows tags(static_cast<std::size_t>(P)), got, reply(static_cast<std::size_t>(P)), back;
+    for (std::int32_t i = 0; i < n.num_nodes(); ++i) {
+      const auto tag = n.node_tag[static_cast<std::size_t>(i)];
+      tags[static_cast<std::size_t>(dir_of(tag, P))].push_back(tag);
+    }
+    comm.all_to_all(tags, got);
+    std::unordered_map<I64, std::int32_t> lowest;
+    for (int r = 0; r < P; ++r)
+      for (const auto t : got[static_cast<std::size_t>(r)]) lowest.emplace(t, r);  // r ascending: the first is the lowest
+    for (int r = 0; r < P; ++r)
+      for (const auto t : got[static_cast<std::size_t>(r)]) reply[static_cast<std::size_t>(r)].push_back(lowest.at(t));
+    comm.all_to_all(reply, back);
+    sd.reports_node.assign(static_cast<std::size_t>(n.num_nodes()), 0);
+    std::vector<std::size_t> at(static_cast<std::size_t>(P), 0);
+    for (std::int32_t i = 0; i < n.num_nodes(); ++i) {
+      const auto r = static_cast<std::size_t>(dir_of(n.node_tag[static_cast<std::size_t>(i)], P));
+      sd.reports_node[static_cast<std::size_t>(i)] = back[r][at[r]++] == R ? 1 : 0;
+    }
+  }
 
   // 9. The report.
   Partition part;

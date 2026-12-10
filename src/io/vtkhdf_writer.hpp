@@ -26,8 +26,16 @@
 // above. Computation is FP64 either way. The mesh is written by
 // write_mesh() (OpenSees: on the recorder's first record() call), each recorded step by
 // write_step(). Host code; not thread-safe: one thread owns a writer.
+//
+// Block mode (a run on several processes with parallel HDF5; docs/design.md, "Scale-out: each process its part"): one
+// file written by every process at once, the same datasets in the same order as one process's file, each process
+// writing its block of the rows of the points, the cells and the connectivity, and the first process the rows of each
+// step's counts and offsets. The index datasets (Connectivity, Offsets, the steps' counts and offsets) are int64 (a
+// whole model of a billion elements passes int32) and the chunks are a block's rows; the values are those of one
+// process's file. Every call of a writer in block mode is collective.
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -40,6 +48,27 @@ struct VtkhdfMesh {
   std::vector<std::uint8_t> types;          // [m], VTK cell types
   std::vector<std::int32_t> node_tags;      // [n]
   std::vector<std::int32_t> ele_tags;       // [m]
+};
+
+// The blocks of a file written by every process (block mode): the file's sizes and this process's rows.
+struct VtkhdfBlocks {
+  std::int64_t points = 0, point_begin = 0, point_count = 0;  // the points; this process's rows of them
+  std::int64_t cells = 0, cell_begin = 0, cell_count = 0;     // the cells
+  std::int64_t conn = 0, conn_begin = 0, conn_count = 0;      // the connectivity ids
+  bool first = false;                                         // this process writes each step's counts and offsets
+  // Set MPI-IO on the file access property list and collective transfers on a transfer property list
+  // (parallel::hdf5_access, parallel::hdf5_collective): HDF5 identifiers, as int64.
+  std::function<void(std::int64_t)> access, transfer;
+};
+
+// This process's rows of the mesh in block mode.
+struct VtkhdfMeshBlock {
+  std::vector<double> points;              // [point_count * 3]
+  std::vector<std::int32_t> node_tags;     // [point_count]
+  std::vector<std::int64_t> connectivity;  // [conn_count]: rows of the file's points
+  std::vector<std::int64_t> offsets;       // [cell_count, and one more on the process of the last cell]: the file's
+  std::vector<std::uint8_t> types;         // [cell_count]
+  std::vector<std::int32_t> ele_tags;      // [cell_count]
 };
 
 // VTK cell type of an 8-node hexahedron (VTK_HEXAHEDRON).
@@ -55,6 +84,9 @@ class VtkhdfWriter {
   // "stress3D6", "strain3D6". Throws ModelError if the file cannot be created.
   VtkhdfWriter(const std::string& file, const std::vector<std::string>& fields,
                const std::vector<std::string>& cell_fields = {}, bool single_precision = false);
+  // Block mode: every process creates the file with the same arguments.
+  VtkhdfWriter(const std::string& file, const std::vector<std::string>& fields, const std::vector<std::string>& cell_fields,
+               bool single_precision, const VtkhdfBlocks& blocks);
   ~VtkhdfWriter();
   VtkhdfWriter(const VtkhdfWriter&) = delete;
   VtkhdfWriter& operator=(const VtkhdfWriter&) = delete;
@@ -63,6 +95,10 @@ class VtkhdfWriter {
   // One recorded step: values[f] holds n * 3 doubles of field f (point-major), then one
   // pointer per cell field with m * 6 (or m * 12: force3D, localForce3D) doubles (cell-major).
   void write_step(double time, const std::vector<const double*>& values);
+  // Block mode: this process's rows of the mesh; of each step (point fields: point_count * 3 values, then cell fields:
+  // cell_count * 6 or 12).
+  void write_mesh(const VtkhdfMeshBlock& mesh);
+  void write_step_block(double time, const std::vector<const double*>& values);
   void close();
 
  private:

@@ -12,7 +12,7 @@ root=$(cd "$here/../.." && pwd)
 rm -rf "${dir:?}"
 mkdir -p "$dir/one" "$dir/many"
 "$python" "$root/benchmarks/scaling/make_box.py" "$dir/box.femorax.h5" --n 6 5 8 --h 2.0 --soil "$soil" --layers 3 \
-  --duration 0.3 --frequency 5 --cycles 1 --gravity-tolerance 1e-12 > /dev/null
+  --duration 0.3 --frequency 5 --cycles 1 --gravity-tolerance 1e-12 --vtkhdf-dt 0.05 > /dev/null
 (cd "$dir/one" && OMP_NUM_THREADS=2 "$femorax" run ../box.femorax.h5 --quiet)
 (cd "$dir/many" && OMP_NUM_THREADS=2 "$mpiexec" -n "$np" "$femorax" run ../box.femorax.h5 --quiet --distributed)
 "$python" - "$dir" "$tol" <<'EOF'
@@ -29,5 +29,21 @@ for name in ("line_disp", "line_accel"):
     rel = np.abs(a - b).max() / peak
     print(f"{name}: {a.shape[0]} records, peak {peak:.4g}, largest difference {rel:.2e} of the peak")
     worst = max(worst, rel)
+# The VTKHDF recorder of the whole box: one file whatever the number of processes, its mesh equal (points in tag order,
+# cells in tag order) and its values within the tolerance.
+import h5py
+with h5py.File(f"{d}/one/results/box0.vtkhdf") as f1, h5py.File(f"{d}/many/results/box0.vtkhdf") as f2:
+    a, b = f1["VTKHDF"], f2["VTKHDF"]
+    for name in ("Points", "Connectivity", "Offsets", "Types", "PointData/nodeTags", "CellData/eleTags",
+                 "NumberOfPoints", "NumberOfCells", "NumberOfConnectivityIds", "Steps/Values"):
+        x, y = a[name][()], b[name][()]
+        assert x.shape == y.shape and np.array_equal(x, y), f"VTKHDF {name} differs"
+    assert a["Steps"].attrs["NSteps"] == b["Steps"].attrs["NSteps"]
+    for name in ("PointData/displacement", "PointData/acceleration", "CellData/stress3D6", "CellData/strain3D6"):
+        x, y = a[name][()], b[name][()]
+        assert x.shape == y.shape, (name, x.shape, y.shape)
+        rel = np.abs(x - y).max() / np.abs(x).max()
+        print(f"VTKHDF {name}: {x.shape[0]} rows, largest difference {rel:.2e} of the peak")
+        worst = max(worst, rel)
 assert worst <= tol, f"the distributed run differs by {worst:.2e} of the peak (tolerance {tol})"
 EOF
