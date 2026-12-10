@@ -14,6 +14,7 @@
 #include "exec/runtime.hpp"
 #include "femorax_version.hpp"
 #include "exec/explicit_analysis.hpp"
+#include "compile/distributed.hpp"
 #include "parallel/comm.hpp"
 #include "io/model_reader.hpp"
 #include "io/support.hpp"
@@ -124,11 +125,15 @@ int main(int argc, char* argv[]) {
   if (cmd == "info") return cmd_info();
   if (cmd == "run") {
     if (argc < 3) {
-      std::fprintf(stderr, "usage: femorax run <model.h5> [--renumbering off|on] [--quiet] [--vtkhdf-precision single|double]\n");
+      std::fprintf(stderr, "usage: femorax run <model.h5> [--renumbering off|on] [--quiet] [--vtkhdf-precision single|double] "
+                           "[--distributed]\n");
       return 1;
     }
     femorax::exec::RunOptions opt;
     opt.pile_spring = pile_spring_requested();
+    // Several processes: each reads its own block of the file, and the processes cut and number the model together
+    // (docs/design.md, "Scale-out: each process its part"); otherwise every process reads the whole model.
+    bool distributed = false;
     for (int i = 3; i < argc; ++i) {
       const std::string_view a = argv[i];
       if (a == "--renumbering" && i + 1 < argc) {
@@ -136,6 +141,8 @@ int main(int argc, char* argv[]) {
         opt.renumbering = v == "off" ? femorax::compile::Renumbering::Off : femorax::compile::Renumbering::RCM;
       } else if (a == "--quiet") {
         opt.verbose = false;
+      } else if (a == "--distributed") {
+        distributed = true;
       } else if (a == "--vtkhdf-precision" && i + 1 < argc) {
         const std::string_view v = argv[++i];
         if (v != "single" && v != "double") {
@@ -149,23 +156,32 @@ int main(int argc, char* argv[]) {
       }
     }
     try {
-      femorax::io::Model m = femorax::io::read_model(argv[2]);
-      // Developer switch until schema 1.14 is read (docs/design.md, "Dynamic relaxation for static stages"): every
-      // Static stage solved by dynamic relaxation, FEMORAX_STATIC_RELAXATION's value its tolerance (1 or empty: the
-      // default).
-      if (const char* e = std::getenv("FEMORAX_STATIC_RELAXATION"); e && *e && std::string(e) != "0")
-        for (auto& step : m.process)
-          if (auto* a = std::get_if<femorax::io::AnalysisStep>(&step.step); a && a->type == femorax::io::AnalysisType::Static) {
-            a->solution = femorax::io::StaticSolution::Relaxation;
-            const double tol = std::atof(e);
-            if (tol > 0.0 && tol < 1.0) a->relaxation_tolerance = tol;
-          }
-      // Several processes (docs/design.md, "Multi-node: the plan"): one prints.
       const bool first = femorax::parallel::Comm::world().rank() == 0;
-      if (first)
-        for (const auto& w : m.warnings) std::fprintf(stderr, "warning: %s\n", w.c_str());
-      femorax::io::check_supported(m, build_capabilities());
-      const auto r = femorax::exec::run_model(m, opt);
+      femorax::exec::RunReport r;
+      if (distributed) {
+        const auto piece = femorax::compile::distributed_setup(argv[2], femorax::parallel::Comm::world(), opt.renumbering);
+        if (first)
+          for (const auto& w : piece.model.warnings) std::fprintf(stderr, "warning: %s\n", w.c_str());
+        femorax::io::check_supported(piece.model, build_capabilities());
+        r = femorax::exec::run_model(piece, opt);
+      } else {
+        femorax::io::Model m = femorax::io::read_model(argv[2]);
+        // Developer switch until schema 1.14 is read (docs/design.md, "Dynamic relaxation for static stages"): every
+        // Static stage solved by dynamic relaxation, FEMORAX_STATIC_RELAXATION's value its tolerance (1 or empty: the
+        // default).
+        if (const char* e = std::getenv("FEMORAX_STATIC_RELAXATION"); e && *e && std::string(e) != "0")
+          for (auto& step : m.process)
+            if (auto* a = std::get_if<femorax::io::AnalysisStep>(&step.step); a && a->type == femorax::io::AnalysisType::Static) {
+              a->solution = femorax::io::StaticSolution::Relaxation;
+              const double tol = std::atof(e);
+              if (tol > 0.0 && tol < 1.0) a->relaxation_tolerance = tol;
+            }
+        // Several processes (docs/design.md, "Multi-node: the plan"): one prints.
+        if (first)
+          for (const auto& w : m.warnings) std::fprintf(stderr, "warning: %s\n", w.c_str());
+        femorax::io::check_supported(m, build_capabilities());
+        r = femorax::exec::run_model(m, opt);
+      }
       if (opt.verbose && first) {
         std::printf("femorax: done in %.3f s (compile %.3f s, setup %.3f s), %lld records written\n",
                     r.total_seconds, r.compile_seconds, r.setup_seconds, static_cast<long long>(r.records));

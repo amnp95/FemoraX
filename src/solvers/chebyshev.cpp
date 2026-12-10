@@ -40,7 +40,7 @@ void Chebyshev::setup(const LinearOperator& a) {
   // Power iteration on D^-1 A from a fixed start vector.
   // On a multi-node run's piece, by the equation's number in the whole model: the same start on any cut.
   const auto x = d_;
-  const auto global = a.pieces() ? a.pieces()->global : Kokkos::View<const std::int32_t*, Space>();
+  const auto global = a.pieces() ? a.pieces()->global : Kokkos::View<const std::int64_t*, Space>();
   const bool by_global = global.extent(0) > 0;
   Kokkos::parallel_for(
       "chebyshev_start", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, x.extent(0)),

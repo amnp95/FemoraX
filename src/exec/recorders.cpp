@@ -129,6 +129,23 @@ Recorders::Recorders(const io::Model& m, const compile::Compiled& c, bool single
     : single_precision_(single_precision) {
   std::unordered_map<std::int32_t, std::int32_t> internal;
   for (std::int32_t i = 0; i < c.dofs.num_nodes(); ++i) internal[c.dofs.node_tag[i]] = i;
+  // A multi-node run's piece (docs/design.md, "Multi-node: the plan"): a column is this piece's when its node is here and
+  // its equation is one this piece owns, or one of this piece's slots (a constraint row is held by one piece); its
+  // other columns read 0 here and come from their owners (attach, record). A fixed DOF is 0 everywhere.
+  const auto& sd = c.subdomain;
+  const bool piece = sd.count > 1;
+  const auto column = [&](std::int32_t tag, int d) -> std::int32_t {
+    const auto it = internal.find(tag);
+    if (it == internal.end()) {
+      if (piece) return -1;
+      throw io::ModelError("recorder: node " + std::to_string(tag) + " is not in the model");
+    }
+    const std::int32_t n = it->second;
+    if (d >= c.dofs.ndf[static_cast<std::size_t>(n)]) return -1;
+    const std::int32_t q = c.dofs.equation(n, d);
+    if (!piece || q < 0 || q >= c.dofs.num_equations || sd.owned_equation[static_cast<std::size_t>(q)]) return q;
+    return -1;
+  };
   auto upload = [](const std::vector<std::int32_t>& h) {
     Kokkos::View<std::int32_t*, Space> d("recorder_eq", h.size());
     auto hm = Kokkos::create_mirror_view(d);
@@ -149,7 +166,7 @@ Recorders::Recorders(const io::Model& m, const compile::Compiled& c, bool single
       r.dT = nr->dT.value_or(0.0);
       r.precision = nr->precision;
       for (const auto tag : nr->nodes)
-        for (const auto d : nr->dofs) eq.push_back(c.dofs.equation(internal.at(tag), d - 1));
+        for (const auto d : nr->dofs) eq.push_back(column(tag, d - 1));
     } else if (const auto* vr = std::get_if<io::VtkhdfRecorder>(&rec.data)) {
       r.kind = Kind::Vtkhdf;
       r.file = resolve_pid(vr->file);
@@ -163,14 +180,15 @@ Recorders::Recorders(const io::Model& m, const compile::Compiled& c, bool single
       r.mesh = std::make_shared<io::VtkhdfMesh>(build_mesh(m, vr->elements, point_nodes));
       r.cells = static_cast<std::int64_t>(r.mesh->ele_tags.size());
       // Node::getDisp() components 0..2 of each point (OpenSees reads up to the node's ndm).
-      for (const auto tag : point_nodes) {
-        const std::int32_t n = internal.at(tag);
-        for (int k = 0; k < 3; ++k) eq.push_back(k < c.dofs.ndf[static_cast<std::size_t>(n)] ? c.dofs.equation(n, k) : -1);
-      }
+      for (const auto tag : point_nodes)
+        for (int k = 0; k < 3; ++k) eq.push_back(column(tag, k));
     } else {
       continue;
     }
     r.columns = static_cast<std::int64_t>(eq.size());
+    if (piece)
+      for (std::int64_t j = 0; j < r.columns; ++j)
+        if (eq[static_cast<std::size_t>(j)] >= 0) r.piece_columns.push_back(j);
     r.eq = upload(eq);
     r.stage_offset = offset;
     offset += size_of(r);
@@ -194,19 +212,23 @@ Recorders::~Recorders() {
 void Recorders::attach(InternalForce& force) {
   force_ = &force;
   for (auto& r : recorders_) {
-    if (r.cell_responses.empty()) continue;
-    r.selection = force.select_elements(r.mesh->ele_tags, comm_ != nullptr);
+    if (!r.cell_responses.empty()) r.selection = force.select_elements(r.mesh->ele_tags, comm_ != nullptr);
     if (!comm_) continue;
-    // A multi-node run: each piece's elements' values go to the first process (each element is in one piece).
-    const auto& rows = force.selected_rows(r.selection);
-    r.piece_cells.clear();
-    for (std::size_t k = 0; k < r.cell_responses.size(); ++k) {
-      const std::int64_t w = cell_response_width(r.cell_responses[k]);
-      const std::int64_t base = cell_offset(r, k) - cell_offset(r, 0);
-      for (const auto row : rows)
-        for (std::int64_t c = 0; c < w; ++c) r.piece_cells.push_back(base + row * w + c);
+    // A multi-node run: the positions in the record this piece fills (its columns of every node response, its elements'
+    // rows of every cell response), to the first process once; each value comes from one piece.
+    r.piece_positions.clear();
+    for (std::size_t k = 0; k < r.responses.size(); ++k)
+      for (const auto j : r.piece_columns) r.piece_positions.push_back(static_cast<std::int64_t>(k) * r.columns + j);
+    if (!r.cell_responses.empty()) {
+      const auto& rows = force.selected_rows(r.selection);
+      for (std::size_t k = 0; k < r.cell_responses.size(); ++k) {
+        const std::int64_t w = cell_response_width(r.cell_responses[k]);
+        const std::int64_t base = cell_offset(r, k);
+        for (const auto row : rows)
+          for (std::int64_t c = 0; c < w; ++c) r.piece_positions.push_back(base + row * w + c);
+      }
     }
-    comm_->gather_to_first(r.piece_cells, r.first_cells);
+    comm_->gather_to_first(r.piece_positions, r.first_positions);
   }
 }
 
@@ -284,14 +306,15 @@ void Recorders::record(double time, const Vec& disp, const Vec& vel, const Vec& 
       const std::int64_t off = r.stage_offset + cell_offset(r, k);
       force_->element_output(r.selection, r.cell_responses[k], stage, off);
     }
-    if (comm_ && cells.second > cells.first) {  // each element's values from its own piece, to the first process
-      auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), Kokkos::subview(stage_, cells));
+    if (comm_) {  // each value from the piece that owns it, to the first process
+      const std::pair<std::int64_t, std::int64_t> all{r.stage_offset, r.stage_offset + size_of(r)};
+      auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), Kokkos::subview(stage_, all));
       piece_values_.clear();
-      for (const auto p : r.piece_cells) piece_values_.push_back(h(static_cast<std::size_t>(p)));
+      for (const auto p : r.piece_positions) piece_values_.push_back(h(static_cast<std::size_t>(p)));
       comm_->gather_to_first(piece_values_, first_values_);
       if (writes_) {
-        for (std::size_t j = 0; j < first_values_.size(); ++j) h(static_cast<std::size_t>(r.first_cells[j])) = first_values_[j];
-        Kokkos::deep_copy(Kokkos::subview(stage_, cells), h);
+        for (std::size_t j = 0; j < first_values_.size(); ++j) h(static_cast<std::size_t>(r.first_positions[j])) = first_values_[j];
+        Kokkos::deep_copy(Kokkos::subview(stage_, all), h);
       }
     }
     if (!writes_) continue;

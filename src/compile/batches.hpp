@@ -82,13 +82,11 @@ struct Subdomain {
   // A piece of a multi-node run (docs/design.md, "Multi-node: the plan"; count > 1): its equations in the whole model's
   // numbering, which it owns (the lowest piece touching an equation owns it: dot products, nodal masses, output), and
   // for each neighbouring piece the local equations they share, in global order (the same order on both sides).
-  std::vector<std::int32_t> global_equation;  // [local equations] -> the whole model's equation
-  std::int32_t global_equations = 0;
+  std::vector<std::int64_t> global_equation;  // [local equations] -> the whole model's equation
+  std::int64_t global_equations = 0;
   std::vector<std::int8_t> owned_equation;    // [local equations]
   std::vector<std::int32_t> neighbour;        // the pieces sharing equations, ascending
   std::vector<std::vector<std::int32_t>> shared;  // [neighbour]: local equations, in global order
-  std::vector<std::int32_t> global_slot;      // [local slots] -> the whole model's slot (its constraint row)
-  DofNumbering global;                        // the whole model's numbering (recorders, output)
 };
 
 struct Compiled {
@@ -153,6 +151,7 @@ struct Compiled {
 };
 
 struct Partition;
+struct DistributedPiece;
 // A multi-node run: a per-equation flag OR'ed over the pieces holding each equation, on every process at once (staged
 // construction's activity; docs/design.md, "Multi-node: the plan"). Empty with one process.
 using CombineActivity = std::function<void(const Subdomain&, std::vector<std::int8_t>&)>;
@@ -164,6 +163,9 @@ struct CompileOptions {
   // Compiled::subdomain describes the piece). Null: the whole model.
   const Partition* partition = nullptr;
   int piece = 0;
+  // A piece from the distributed setup (compile/distributed.hpp): its own model's order, numbering and subdomain, taken
+  // as they are. Null otherwise.
+  const DistributedPiece* given = nullptr;
   CombineActivity combine_activity = {};
 };
 

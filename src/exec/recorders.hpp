@@ -88,8 +88,8 @@ class Recorders {
   // Several processes (docs/design.md, "Multi-node: the plan"): every process keeps the recorders' schedule (due()), one
   // writes the files.
   void set_writes(bool writes) { writes_ = writes; }
-  // A multi-node run's pieces: each process gives its own elements' output (the others' rows zero) and the element
-  // output is summed over the processes. Before attach().
+  // A multi-node run's pieces: each process gives the values it owns (its owned equations' columns, its elements'
+  // output), gathered to the first process at each record; no process holds the whole model's vectors. Before attach().
   void set_pieces(const parallel::Comm* comm) { comm_ = comm; }
 
  private:
@@ -109,9 +109,10 @@ class Recorders {
     std::vector<int> cell_responses;        // VTKHDF element output (cell_response_index)
     std::int64_t cells = 0;                 // elements of the mesh
     int selection = -1;                     // InternalForce::select_elements
-    // A multi-node run: the positions in the element output (from its first cell value) this piece's elements fill, and
-    // on the first process every piece's, in rank order.
-    std::vector<std::int64_t> piece_cells, first_cells;
+    // A multi-node run: the columns this piece owns, the positions in the record it fills (from the recorder's first
+    // value: its columns of each node response, its elements' rows of each cell response), and on the first process
+    // every piece's positions, in rank order.
+    std::vector<std::int64_t> piece_columns, piece_positions, first_positions;
   };
   struct Job {
     enum class Type { Open, Mesh, Frame } type = Type::Frame;

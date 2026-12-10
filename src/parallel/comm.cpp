@@ -154,11 +154,84 @@ void Comm::sum(std::vector<double>& x) const {
 #endif
 }
 
+void Comm::min(std::vector<double>& x) const {
+#ifdef FEMORAX_HAVE_MPI
+  if (size_ > 1 && !x.empty()) MPI_Allreduce(MPI_IN_PLACE, x.data(), static_cast<int>(x.size()), MPI_DOUBLE, MPI_MIN, MPI_COMM_WORLD);
+#else
+  (void)x;
+#endif
+}
+
+void Comm::max(std::vector<double>& x) const {
+#ifdef FEMORAX_HAVE_MPI
+  if (size_ > 1 && !x.empty()) MPI_Allreduce(MPI_IN_PLACE, x.data(), static_cast<int>(x.size()), MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+#else
+  (void)x;
+#endif
+}
+
 void Comm::abort(int code) const {
 #ifdef FEMORAX_HAVE_MPI
   if (size_ > 1) MPI_Abort(MPI_COMM_WORLD, code);
 #endif
   std::exit(code);
+}
+
+namespace {
+#ifdef FEMORAX_HAVE_MPI
+template <class T>
+void all_to_all_rows(const std::vector<std::vector<T>>& send, std::vector<std::vector<T>>& recv, MPI_Datatype type,
+                     int rank, int size) {
+  std::vector<std::int64_t> out(static_cast<std::size_t>(size)), in(static_cast<std::size_t>(size));
+  for (int r = 0; r < size; ++r) out[static_cast<std::size_t>(r)] = static_cast<std::int64_t>(send[static_cast<std::size_t>(r)].size());
+  MPI_Alltoall(out.data(), 1, MPI_INT64_T, in.data(), 1, MPI_INT64_T, MPI_COMM_WORLD);
+  recv.assign(static_cast<std::size_t>(size), {});
+  constexpr std::int64_t chunk = std::int64_t{1} << 26;  // values per message
+  std::vector<MPI_Request> req;
+  for (int r = 0; r < size; ++r) {
+    if (r == rank) continue;
+    auto& buf = recv[static_cast<std::size_t>(r)];
+    buf.resize(static_cast<std::size_t>(in[static_cast<std::size_t>(r)]));
+    for (std::int64_t at = 0; at < in[static_cast<std::size_t>(r)]; at += chunk) {
+      req.emplace_back();
+      MPI_Irecv(buf.data() + at, static_cast<int>(std::min(chunk, in[static_cast<std::size_t>(r)] - at)), type, r, 1,
+                MPI_COMM_WORLD, &req.back());
+    }
+  }
+  for (int r = 0; r < size; ++r) {
+    if (r == rank) continue;
+    const auto& buf = send[static_cast<std::size_t>(r)];
+    for (std::int64_t at = 0; at < out[static_cast<std::size_t>(r)]; at += chunk) {
+      req.emplace_back();
+      MPI_Isend(buf.data() + at, static_cast<int>(std::min(chunk, out[static_cast<std::size_t>(r)] - at)), type, r, 1,
+                MPI_COMM_WORLD, &req.back());
+    }
+  }
+  recv[static_cast<std::size_t>(rank)] = send[static_cast<std::size_t>(rank)];
+  if (!req.empty()) MPI_Waitall(static_cast<int>(req.size()), req.data(), MPI_STATUSES_IGNORE);
+}
+#endif
+template <class T>
+void check_rows(const std::vector<std::vector<T>>& send, int size) {
+  if (static_cast<int>(send.size()) != size) throw std::invalid_argument("Comm::all_to_all: one row per process");
+}
+}  // namespace
+
+void Comm::all_to_all(const std::vector<std::vector<std::int64_t>>& send,
+                      std::vector<std::vector<std::int64_t>>& recv) const {
+  check_rows(send, size_);
+#ifdef FEMORAX_HAVE_MPI
+  if (size_ > 1) return all_to_all_rows(send, recv, MPI_INT64_T, rank_, size_);
+#endif
+  recv = send;
+}
+
+void Comm::all_to_all(const std::vector<std::vector<double>>& send, std::vector<std::vector<double>>& recv) const {
+  check_rows(send, size_);
+#ifdef FEMORAX_HAVE_MPI
+  if (size_ > 1) return all_to_all_rows(send, recv, MPI_DOUBLE, rank_, size_);
+#endif
+  recv = send;
 }
 
 void Comm::barrier() const {

@@ -31,11 +31,17 @@ class Comm {
   double sum(double x) const;                 // in rank order
   std::int64_t sum(std::int64_t x) const;
   void sum(std::vector<double>& x) const;     // element by element, in rank order
+  void min(std::vector<double>& x) const;     // element by element (exact in any order)
+  void max(std::vector<double>& x) const;
   std::vector<double> gather_all(double x) const;  // every process's value, by rank
   // Every process's values concatenated in rank order, on the first process (empty on the others): the recorders' data,
   // each value from the one process that holds it, without a whole-model vector on every process.
   void gather_to_first(const std::vector<double>& mine, std::vector<double>& all) const;
   void gather_to_first(const std::vector<std::int64_t>& mine, std::vector<std::int64_t>& all) const;
+  // Every process sends send[r] to process r and receives recv[r] from process r (recv[rank] = send[rank]), any sizes:
+  // the rows of the distributed setup (node directory, elements moving to their piece). Long messages go in chunks.
+  void all_to_all(const std::vector<std::vector<std::int64_t>>& send, std::vector<std::vector<std::int64_t>>& recv) const;
+  void all_to_all(const std::vector<std::vector<double>>& send, std::vector<std::vector<double>>& recv) const;
   void barrier() const;
   // Ends every process with this exit code (MPI_Abort): an error seen by one process would otherwise leave the others
   // waiting in their next collective call. Without MPI: std::exit.

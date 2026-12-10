@@ -225,11 +225,8 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
   // force, operator product and diagonal (summed over the holders in piece order) and every reduction is over the whole
   // model, so the holders take the same Newton and Krylov steps on it, bit for bit.
   const bool pieces = static_cast<bool>(s.hooks.sum);
-  // The recorders: in a multi-node run the whole model's vectors (the hook gathers them).
-  const auto record = [&](double t, const Vec& U, const Vec& V, const Vec& A) {
-    if (pieces) s.hooks.record(t, U, V, A);
-    else recorders.record(t, U, V, A);
-  };
+  // The recorders (in a multi-node run each gathers its values from the pieces that own them).
+  const auto record = [&](double t, const Vec& U, const Vec& V, const Vec& A) { recorders.record(t, U, V, A); };
   const auto global_max = [&](double x) { return pieces ? s.hooks.max(x) : x; };
   if (linear && !relax && force.has_state())
     throw io::UnsupportedComponent("unsupported component: the Linear algorithm in stage \"" + an.name +

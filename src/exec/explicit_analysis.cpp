@@ -1,5 +1,6 @@
 #include "exec/explicit_analysis.hpp"
 #include "exec/pieces.hpp"
+#include "compile/distributed.hpp"
 #include "compile/partition.hpp"
 #include "parallel/comm.hpp"
 
@@ -644,7 +645,7 @@ std::string gb(std::int64_t b) {
 
 }  // namespace
 
-std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compiled& c, const compile::Compiled* rc) {
+std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compiled& c) {
   const std::int64_t neq = c.dofs.num_equations;
   std::int64_t nslots = 0, geometry = 0, tangents = 0;
   bool non_spd = false;
@@ -680,8 +681,7 @@ std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compil
     bytes += tangents;      // stored Gauss-point tangents
     if (gmres) bytes += (2 * 30 + 3) * neq * 8;  // GMRES(30): basis V, Z, w, r
   }
-  bytes += Recorders::device_bytes_estimate(model, rc ? *rc : c);
-  if (rc) bytes += 3 * static_cast<std::int64_t>(rc->dofs.num_slots) * 8;  // the whole model's vectors for the recorders
+  bytes += Recorders::device_bytes_estimate(model, c);
   for (const auto& p : model.drm_patterns) {  // host work only: the header and the matching
     const io::DrmFile f = io::read_drm_header(p.path);
     const compile::DrmSetup s = compile::setup_drm(p, f, c);
@@ -707,13 +707,22 @@ void check_pieces(const io::Model& model, const RunOptions& opt) {
     if (g.type == io::ElementType::PileSpring) refuse("FemoraX's pile spring (a developer option)");
 }
 
-RunReport run_model(const io::Model& model, const RunOptions& opt) {
+namespace {
+RunReport run(const io::Model& model, const RunOptions& opt, const compile::DistributedPiece* given);
+}  // namespace
+
+RunReport run_model(const io::Model& model, const RunOptions& opt) { return run(model, opt, nullptr); }
+
+RunReport run_model(const compile::DistributedPiece& piece, const RunOptions& opt) { return run(piece.model, opt, &piece); }
+
+namespace {
+RunReport run(const io::Model& model, const RunOptions& opt, const compile::DistributedPiece* given) {
   // Several processes (docs/design.md, "Multi-node: the plan"): one prints.
   const parallel::Comm& comm = parallel::Comm::world();
   if (opt.verbose && comm.size() > 1 && comm.rank() != 0) {
     RunOptions quiet = opt;
     quiet.verbose = false;
-    return run_model(model, quiet);
+    return run(model, quiet, given);
   }
   // Pile-soil interfaces: OpenSees' EmbeddedBeamInterfaceP in exact form (docs/design.md, "The pile interface"):
   // the setup ties the piles' beam DOFs to the soil in a copy of the model, which then runs as any other.
@@ -758,7 +767,7 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
   if (const char* o = std::getenv("FEMORAX_FORCE_SETTINGS"); o && std::string(o).find("colored") != std::string::npos)
     co.build_coloring = true;
   // Several processes: each compiles its piece of the cut (docs/design.md, "Multi-node: the plan").
-  const bool pieces = opt.pieces_from_processes && comm.size() > 1;
+  const bool pieces = given || (opt.pieces_from_processes && comm.size() > 1);
   compile::Partition part;
   // Staged construction on pieces: a shared equation's activity flags OR'ed over its holders.
   std::unique_ptr<PieceExchange> activity_exchange;
@@ -766,12 +775,17 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
   if (pieces)
     combine_activity = [&](const compile::Subdomain& sd, std::vector<std::int8_t>& flag) {
       if (!activity_exchange)
-        activity_exchange = std::make_unique<PieceExchange>(comm, sd, static_cast<std::int32_t>(flag.size()));
+        activity_exchange = std::make_unique<PieceExchange>(comm, sd);
       std::vector<double> x(flag.begin(), flag.end());
       activity_exchange->sum(x);
       for (std::size_t i = 0; i < flag.size(); ++i) flag[i] = x[i] > 0.0 ? 1 : 0;
     };
-  if (pieces) {
+  if (given) {  // the distributed setup cut and numbered the model (compile/distributed.hpp)
+    check_pieces(model, opt);
+    co.given = given;
+    co.combine_activity = combine_activity;
+    if (opt.verbose) std::printf("femorax: pieces (distributed setup): %s\n", given->report.c_str());
+  } else if (pieces) {
     check_pieces(model, opt);
     part = compile::cut_into_pieces(model, compile::number_dofs(model, compile::file_order(model), false), comm.size());
     co.partition = &part;
@@ -791,9 +805,8 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
     exchange->sum(cc.lumped_alpha_mass);
     if (!cc.ground_mass.empty()) exchange->sum(cc.ground_mass);
   };
-  compile::Compiled rc;  // the recorders' numbering: the whole model's
   if (pieces) {
-    exchange = std::make_unique<PieceExchange>(comm, c.subdomain, c.dofs.num_equations);
+    exchange = std::make_unique<PieceExchange>(comm, c.subdomain);
     sum_piece_masses(c);
     std::vector<std::int8_t> shared(static_cast<std::size_t>(c.dofs.num_equations), 0);
     for (const auto& l : c.subdomain.shared)
@@ -801,14 +814,13 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
     for (const auto q : c.mass_blocks.eq)
       if (shared[static_cast<std::size_t>(q)])
         throw io::UnsupportedComponent("unsupported component: a mass block of exact constraints cut between pieces");
-    rc.dofs = c.subdomain.global;
   }
   rep.compile_seconds = now() - t_start;
   rep.equations = pieces ? c.subdomain.global_equations : c.dofs.num_equations;
 
   // Memory check before allocating anything on the device.
   const std::int64_t neq = c.dofs.num_equations;
-  rep.device_bytes_estimate = estimate_device_bytes(model, c, pieces ? &rc : nullptr);
+  rep.device_bytes_estimate = estimate_device_bytes(model, c);
   rep.device_bytes_free = device_free_memory_bytes();
   if (rep.device_bytes_free > 0 && rep.device_bytes_estimate > rep.device_bytes_free / 10 * 9) {
     throw io::ModelError("the model needs about " + gb(rep.device_bytes_estimate) + " of device memory, but " +
@@ -856,25 +868,12 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
   std::vector<std::unique_ptr<DrmLoad>> drm;
   for (const auto& p : model.drm_patterns)
     drm.push_back(std::make_unique<DrmLoad>(p, c, force, opt.drm_window_samples));
-  Recorders recorders(model, pieces ? rc : c, opt.vtkhdf_single_precision);
+  Recorders recorders(model, c, opt.vtkhdf_single_precision);
   if (pieces) recorders.set_pieces(&comm);
   recorders.attach(force);
   if (comm.size() > 1) recorders.set_writes(comm.rank() == 0);
-  // Pieces: the recorders read the whole model's vectors, gathered when one is due.
-  Vec gu, gv, ga;
-  if (pieces) {
-    gu = Vec("global_displacement", static_cast<std::size_t>(exchange->global_size()));
-    gv = Vec("global_velocity", static_cast<std::size_t>(exchange->global_size()));
-    ga = Vec("global_acceleration", static_cast<std::size_t>(exchange->global_size()));
-  }
-  const auto record = [&](double t) {
-    if (!pieces) return recorders.record(t, u, v_out, a_out);
-    if (!recorders.due(t)) return;
-    exchange->gather_global(u, gu);
-    exchange->gather_global(v_out, gv);
-    exchange->gather_global(a_out, ga);
-    recorders.record(t, gu, gv, ga);
-  };
+  // Pieces: each recorder's values from the pieces that own them, gathered to the first process when it is due.
+  const auto record = [&](double t) { recorders.record(t, u, v_out, a_out); };
   // Collective checks (one value from every piece).
   const auto global_min = [&](double x) { return pieces ? comm.min(x) : x; };
   const auto failed_element = [&](bool committed) {
@@ -897,13 +896,6 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
     implicit_hooks.sum = [&exchange](const Vec& x) { exchange->sum(x); };
     implicit_hooks.pieces = &solver_pieces;
     implicit_hooks.max = [&comm](double x) { return comm.max(x); };
-    implicit_hooks.record = [&](double t, const Vec& U, const Vec& V, const Vec& A) {
-      if (!recorders.due(t)) return;
-      exchange->gather_global(U, gu);
-      exchange->gather_global(V, gv);
-      exchange->gather_global(A, ga);
-      recorders.record(t, gu, gv, ga);
-    };
   }
   rep.setup_seconds = now() - t_setup;
   if (opt.verbose) {
@@ -1495,5 +1487,6 @@ RunReport run_model(const io::Model& model, const RunOptions& opt) {
   rep.total_seconds = now() - t_start;
   return rep;
 }
+}  // namespace
 
 }  // namespace femorax::exec

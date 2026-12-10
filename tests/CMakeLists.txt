@@ -444,4 +444,24 @@ if(FEMORAX_ENABLE_MPI)
                      $<TARGET_FILE:femorax_pieces_mpi_test> ${CMAKE_CURRENT_BINARY_DIR}/parallel_pieces_${np})
     set_tests_properties(parallel.pieces_mpi_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
   endforeach()
+  # The distributed setup (each process reads its block of the file; docs/design.md, "Scale-out: each process its
+  # part") against the whole model on one process: a layered box, elastic and of sand, gravity then shaking. Elastic: to
+  # rounding (1.5e-12 of the peak). The sand yields in the shaking, and its yield surfaces amplify rounding: on one
+  # process a run with another node order (--renumbering off) differs by 3.2e-5 of the peak displacement and 4.2e-4 of
+  # the peak acceleration; the distributed runs (and the whole model cut into pieces) by as much.
+  if(EXISTS "${FEMORAX_VENV_PYTHON}")
+    foreach(np 2 3 4)
+      foreach(soil elastic pdmy)
+        if(soil STREQUAL "elastic")
+          set(_tol 1e-9)
+        else()
+          set(_tol 1e-3)
+        endif()
+        add_test(NAME parallel.distributed_box_${soil}_${np}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/parallel/distributed_box.sh $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON}
+                         ${MPIEXEC_EXECUTABLE} ${np} ${CMAKE_CURRENT_BINARY_DIR}/parallel_distributed_${soil}_${np} ${soil} ${_tol})
+        set_tests_properties(parallel.distributed_box_${soil}_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_PROC_BIND=false")
+      endforeach()
+    endforeach()
+  endif()
 endif()

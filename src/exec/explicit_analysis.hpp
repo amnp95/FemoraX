@@ -93,14 +93,15 @@ struct RunReport {
 
 // Throws io::ModelError (instability, NaN, memory) and io::UnsupportedComponent.
 RunReport run_model(const io::Model& model, const RunOptions& options);
+// A run on several processes whose model was read and cut by the distributed setup (compile/distributed.hpp): this
+// process's piece, already numbered; the rest as run_model.
+RunReport run_model(const compile::DistributedPiece& piece, const RunOptions& options);
 
 // Device bytes a run of `model` allocates (checked against free memory before allocating):
 // the compile step's data, the force object's vectors and gather, the geometry cache and
 // element constants (assumed built), the implicit stages' vectors, stored tangents and
 // Krylov work vectors (GMRES's basis when a stage's operator may be non-SPD), and the
 // recorders. test_memory_estimate checks it against the allocated peak.
-// rc: with pieces, the whole model's numbering (the recorders'); null otherwise.
-std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compiled& c,
-                                   const compile::Compiled* rc = nullptr);
+std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compiled& c);
 
 }  // namespace femorax::exec

@@ -1,6 +1,10 @@
 #pragma once
 
+#include <algorithm>
+#include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "io/h5.hpp"
 #include "io/model.hpp"
@@ -17,5 +21,25 @@ namespace femorax::io {
 // This checks the file against the schema only. Whether the current build can run it
 // (milestone limits, explicit-stage rules) is check_supported() in io/support.hpp.
 Model read_model(const std::string& filename);
+
+// A process's block of a model file, for the distributed setup of a multi-node run (docs/design.md, "Scale-out: each
+// process its part"): the file read as read_model reads it, except that /nodes and the solid element groups' tags and
+// connectivity hold only block `part` of `parts` (equal blocks of rows, the first ones one row longer), and the checks
+// that need every node or element are left to the setup (compile/distributed.hpp): unique node and element tags, the
+// elements' nodes and their DOFs. Member groups (beams, trusses) are read whole: structures are small. The checks of
+// references to nodes and elements by constraints, masses, damping regions, recorders and steps run in `femorax check`.
+struct ModelBlock {
+  Model model;
+  std::int64_t node_begin = 0, nodes = 0;              // the block's first row of /nodes, and the file's rows
+  std::vector<std::int64_t> element_begin, elements;   // per element group: the block's first row, the group's rows
+};
+ModelBlock read_model_block(const std::string& filename, int part, int parts);
+
+// The rows [begin, end) of block `part` of `parts` over `rows` rows.
+inline std::pair<std::int64_t, std::int64_t> block_rows(std::int64_t rows, int part, int parts) {
+  const std::int64_t q = rows / parts, r = rows % parts;
+  const std::int64_t begin = part * q + std::min<std::int64_t>(part, r);
+  return {begin, begin + q + (part < r ? 1 : 0)};
+}
 
 }  // namespace femorax::io

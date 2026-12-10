@@ -322,6 +322,52 @@ Array<double> Group::dataset_double(const std::string& name, int cols) {
   return a;
 }
 
+namespace {
+// Rows [begin, end) of an open dataset of `shape` into `out`.
+template <class T>
+void read_rows(hid d, hid mem_type, const std::vector<std::int64_t>& shape, std::int64_t begin, std::int64_t end,
+               std::vector<T>& out, const std::string& what) {
+  if (begin < 0 || end < begin || end > (shape.empty() ? 0 : shape[0]))
+    throw ModelError("cannot read rows " + std::to_string(begin) + " to " + std::to_string(end) + " of " + what);
+  const std::int64_t cols = shape.size() == 2 ? shape[1] : 1;
+  out.resize(static_cast<std::size_t>((end - begin) * cols));
+  if (out.empty()) return;
+  Handle file_space(H5Dget_space(d));
+  hsize_t start[2] = {static_cast<hsize_t>(begin), 0}, count[2] = {static_cast<hsize_t>(end - begin), static_cast<hsize_t>(cols)};
+  if (H5Sselect_hyperslab(file_space.get(), H5S_SELECT_SET, start, nullptr, count, nullptr) < 0)
+    throw ModelError("cannot select rows of " + what);
+  Handle mem_space(H5Screate_simple(static_cast<int>(shape.size()), count, nullptr));
+  if (H5Dread(d, mem_type, mem_space.get(), file_space.get(), H5P_DEFAULT, out.data()) < 0)
+    throw ModelError("cannot read " + what);
+}
+}  // namespace
+
+Array<std::int32_t> Group::dataset_int_rows(const std::string& name, int cols, std::int64_t begin, std::int64_t end) {
+  Array<std::int32_t> a;
+  Handle d = open_dataset(name, cols, a.shape);
+  Handle type(H5Dget_type(d.get()));
+  check_type(type.get(), Kind::Int32, item(name));
+  read_rows(d.get(), H5T_NATIVE_INT32, a.shape, begin, end, a.data, item(name));
+  a.shape[0] = end - begin;
+  return a;
+}
+
+Array<double> Group::dataset_double_rows(const std::string& name, int cols, std::int64_t begin, std::int64_t end) {
+  Array<double> a;
+  Handle d = open_dataset(name, cols, a.shape);
+  Handle type(H5Dget_type(d.get()));
+  check_type(type.get(), Kind::Float64, item(name));
+  read_rows(d.get(), H5T_NATIVE_DOUBLE, a.shape, begin, end, a.data, item(name));
+  a.shape[0] = end - begin;
+  return a;
+}
+
+std::int64_t Group::dataset_rows(const std::string& name, int cols) {
+  std::vector<std::int64_t> shape;
+  Handle d = open_dataset(name, cols, shape);
+  return shape.empty() ? 0 : shape[0];
+}
+
 std::optional<Array<std::int32_t>> Group::opt_dataset_int(const std::string& name, int cols) {
   if (!has_child(name)) return std::nullopt;
   return dataset_int(name, cols);

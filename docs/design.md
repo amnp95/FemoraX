@@ -5230,6 +5230,87 @@ equations), per step, one H200 against two on two nodes:
 The explicit step scales almost perfectly; the implicit one less, as every CG iteration waits for two sums over the
 nodes. The exchange is not yet overlapped with the interior's work (step 5): not needed at this size for explicit stages.
 
+## Scale-out: each process its part (plan, 2026-12-10; the goal of 2026-12-04, extension E)
+
+**Why.** Today every process reads the whole model file, numbers the whole model's DOFs (`number_dofs` over every node),
+cuts it, then compiles its piece; the recorders keep the whole model's numbering on every process
+(`Subdomain::global`) and gather every record to the first process, which writes. For 500 million elements the
+io::Model alone is about 35 GB on every process (coordinates 12 GB, connectivity 16 GB), the whole numbering as much
+again, and a whole-domain record of 1.5 billion values passes through one process; at 10-15 billion elements none of it
+fits. Each of the four parts below removes one whole-model structure.
+
+**What stays.** The physics, the kernels, the batches, the exchange of shared equations (`PieceExchange`: lists of
+local equations shared with each neighbour, summed in piece order), the solvers' `Pieces` hooks, the stages. A piece is
+still compiled by `compile_model` from an io::Model, but from *its own* io::Model (its elements and the nodes they
+touch) and a map to the whole model, made without any process holding the whole model.
+
+**The parts (one commit each, tests each).**
+1. **The generator** (`benchmarks/scaling/make_box.py`): a layered box written in chunks (h5py, a z-layer of elements at
+   a time; no whole-model array): SSPbrick or stdBrick, ElasticIsotropic or PressureDependMultiYield per layer, the
+   laminar boundary or fixed sides, gravity then shaking (`gravity`, `dynamic` steps, schema 1.17), a base motion that
+   yields the soil everywhere, Node recorders on the centre line (region recorders when approved). Node tags 1..N in
+   file order, element tags 1..E.
+2. **Reading by blocks** (`io::read_model_block(path, rank, size)`): the small groups whole (materials, sections,
+   damping, series, patterns, recorders, process, regions, constraints: the boundary is O(N^(2/3)): 1.5 GB of equalDOF
+   rows at 15 billion elements), the large datasets (`/nodes`, each element group's tags and connectivity) as one
+   contiguous block per process (HDF5 hyperslabs). The reader's whole-model checks become distributed ones (unique
+   tags, nodes that exist, DOF counts) through a node directory (below). Whole-model reading stays the default; `femorax
+   run --distributed` asks for the blocks.
+3. **The node directory and the cut** (`compile/distributed.hpp`; `parallel::Comm` gains all-to-all exchanges of
+   int64 and double rows): node tag -> its directory process by a hash (tag mod processes), which holds the node's
+   coordinates and DOF count; a process asks only for the nodes its elements use. The weighted recursive coordinate
+   bisection in parallel, every part of a level at once: the axis from the parts' bounding boxes (min / max
+   reductions), the cut found by bisection, first on the coordinate value (the ordered bit pattern of the double: at
+   most 64 iterations), then among units with that value on the unit's number (at most 32), each iteration one sum
+   of the weights below the trial cut (a vector, one entry per part, summed in rank order): the first unit whose
+   cumulative weight reaches the part's share closes the first side, as the serial cutter's rule up to half a unit;
+   deterministic for a given number of processes. The tie groups (constraint rows, connected members) are few (the
+   structures, not the soil): their elements are gathered to every process, joined as today and cut as units (a
+   unit's centroid and weight). Then the elements move to their piece (all-to-all).
+4. **Numbering in pieces**: each piece numbers its own model's DOFs as today (`number_dofs`, its RCM order); a piece
+   holds the nodes of its elements and, for every node tied by `equalDOF` (the laminar boundary), the retained node's
+   whole chain, so a merged group has the same root in every piece. Each equation is named by its root DOF (node tag
+   and DOF), its holders are found at the root's directory process, the lowest holder owns it and numbers its owned
+   equations in its local order after the lower pieces' (an exclusive scan): global equation numbers 64-bit, local ones
+   32-bit (performance rule 4). Constraint rows (rigid links, diaphragms, embedded nodes, the
+   pile tie): built by the piece that holds the constrained node's units, which the cut keeps whole. The piece's
+   io::Model plus its map (local node -> global node and tag, local equation -> global equation, owned flags, shared
+   lists per neighbour, found through the directory) feed `compile_model` as today's `Subdomain` does.
+   `Subdomain::global` (the whole numbering) goes.
+5. **Recorders without whole-model vectors.** Today a piece's recorders read the whole model's displacement, velocity
+   and acceleration (`gather_global` into three device vectors of every equation on every process: 36 GB at 1.5
+   billion equations). Each recorder's columns are resolved per piece instead (its owned columns' local equations and
+   their positions in the record, sent to the first process once, as the element output already is); a record packs
+   the owned columns and gathers them to the first process (Node recorders, small VTKHDF recorders).
+6. **Recorders written by every process** (parallel HDF5: `phdf5/1.14.6`, the same HDF5 built with MPI, in the MPI
+   presets): a VTKHDF recorder is one file whatever the number of processes, its points and cells in the model's order
+   (the same file from any cut); each process sends its owned rows to the process that writes that block of rows,
+   and the blocks are written in collective writes. The Node recorder (text) gathers its few nodes to the first
+   process as today.
+7. **Region recorders** (schema text asked first): a VTKHDF recorder of a set of elements or nodes (a surface, a
+   section, a few stations), so a station recorder of a 10-billion-element model is small.
+8. **Tests and the first large runs**: the same models through the block reader and the serial one give the same
+   answer to rounding on 1-4 processes (`parallel.pieces_mpi_*` gains the block path); a 100-million-element box on
+   one and two gg nodes (memory per process reported); then F1's jobs.
+
+**Status (2026-12-10, Lonestar6).** Parts 1-5 written: the generator; `io::read_model_block`; `parallel::Comm`'s
+`all_to_all`, `min`, `max`; `compile::distributed_setup` (the directory, the parallel bisection, the elements moved,
+the piece's model, its numbering; `CompileOptions::given` hands its order, numbering and subdomain to
+`compile_model`); `run_model(DistributedPiece)` and `femorax run --distributed`; the recorders resolve their columns
+per piece and gather the owned values only (`gather_global` and `Subdomain::global` removed). Refused in the
+distributed setup for now, with a message: embedded nodes, pile interfaces, rigid links and diaphragms on solid
+elements' nodes, VTKHDF recorders (part 6). The solvers' global equation numbers (`Pieces::global`,
+`Subdomain::global_equation`) are 64-bit. Tests (`parallel.distributed_box_{elastic,pdmy}_{2,3,4}`: a 6 x 5 x 8 layered
+box, gravity at tolerance 1e-12 then 0.3 s of explicit shaking, `--distributed` on 2-4 processes against one process
+reading the whole model): elastic within 1.5e-12 of the peak displacement and acceleration; sand
+(PressureDependMultiYield, yielding in the shaking) within 2.6e-5 and 4.4e-4. The sand's difference is its sensitivity
+to rounding, not the distributed setup's: on one process the same box with another node order (`--renumbering off`)
+differs by 3.2e-5 and 4.2e-4, and the whole model cut into two pieces without `--distributed` by 2.0e-5 and 3.5e-4.
+
+**Limits kept for now.** Local time stepping and FemoraX's pile spring stay refused on several processes. A model whose
+node tags are not unique or whose elements name missing nodes is refused with the first offender found (the message
+names the process's block).
+
 ## Precision and hardware
 
 - FP64 throughout (one exception: the internals of machine-learned materials, see

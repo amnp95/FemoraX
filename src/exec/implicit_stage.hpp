@@ -89,7 +89,6 @@ class ImplicitStage {
     std::function<void(const Vec&)> sum;     // each shared equation summed over its holders, in piece order
     const solvers::Pieces* pieces = nullptr;  // the reductions' weights and the processes' sum
     std::function<double(double)> max;       // the largest value over the processes
-    std::function<void(double, const Vec&, const Vec&, const Vec&)> record;  // in place of Recorders::record
   };
   void set_pieces(PieceHooks hooks);
 

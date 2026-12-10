@@ -14,10 +14,11 @@ add_library(femorax_compile
   embedded_beam_interface.cpp
   sparsity.cpp
   drm.cpp
-  partition.cpp)
+  partition.cpp
+  distributed.cpp)
 add_library(femorax::compile ALIAS femorax_compile)
 target_include_directories(femorax_compile PUBLIC "${PROJECT_SOURCE_DIR}/src")
-target_link_libraries(femorax_compile PUBLIC femorax::io femorax::physics)
+target_link_libraries(femorax_compile PUBLIC femorax::io femorax::physics femorax::parallel)
 find_package(Threads REQUIRED)  # the pile interface's setup solves its patch problems in parallel
 target_link_libraries(femorax_compile PRIVATE Threads::Threads)
 # Eigen: only for the setup of the pile-soil interface (pile_table.cpp: small patch problems on the host;

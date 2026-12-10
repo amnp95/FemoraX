@@ -1,6 +1,6 @@
 #pragma once
 // The pieces of a multi-node run (docs/design.md, "Multi-node: the plan"): this process's exchange of shared equations
-// with the neighbouring pieces, and the whole model's vectors for the recorders.
+// with the neighbouring pieces.
 //
 // Every piece holding a shared equation adds the values of all its holders in piece order (its own included), so the
 // holders get the same bits and update the equation the same way: no values are sent back after the update.
@@ -21,17 +21,12 @@ class PieceExchange {
   using Vec = Kokkos::View<double*, Space>;
   using IVec = Kokkos::View<std::int32_t*, Space>;
 
-  PieceExchange(const parallel::Comm& comm, const compile::Subdomain& sd, std::int32_t local_equations);
+  PieceExchange(const parallel::Comm& comm, const compile::Subdomain& sd);
 
   // Each shared equation's value replaced by the sum of every holder's value, in piece order: a device vector of at
   // least the local equations (force, mass), or a host one.
   void sum(const Vec& x);
   void sum(std::vector<double>& x) const;
-  // The whole model's vector (its equations, then its slots) from every piece's owned equations and slots, on the first
-  // process (the recorders' writer; the others' `global` is left as it is): `local` spans the local equations and, when
-  // it is longer, the local slots.
-  void gather_global(const Vec& local, const Vec& global);
-  std::int64_t global_size() const { return global_size_; }
   std::int64_t shared_equations() const { return static_cast<std::int64_t>(host_comb_eq_.size()); }
 
  private:
@@ -46,12 +41,6 @@ class PieceExchange {
   Kokkos::View<std::int64_t*, Space> comb_src_;
   Vec send_buf_, recv_buf_;
   Vec::host_mirror_type host_send_, host_recv_;
-  // Recorders: owned equations and local slots with their global positions.
-  std::int32_t local_equations_ = 0;
-  std::vector<std::int32_t> owned_local_, slot_global_;
-  std::int64_t global_equations_ = 0, global_size_ = 0;
-  std::vector<std::int64_t> first_positions_;  // the first process: every piece's owned positions, in rank order
-  std::vector<double> mine_, first_values_, host_global_;
   void exchange_buffers();
 };
 

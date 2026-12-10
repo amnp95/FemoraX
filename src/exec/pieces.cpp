@@ -19,8 +19,8 @@ constexpr bool kHostAccessible =
     Kokkos::SpaceAccessibility<Kokkos::HostSpace, PieceExchange::Space::memory_space>::accessible;
 }  // namespace
 
-PieceExchange::PieceExchange(const parallel::Comm& comm, const compile::Subdomain& sd, std::int32_t local_equations)
-    : comm_(comm), local_equations_(local_equations) {
+PieceExchange::PieceExchange(const parallel::Comm& comm, const compile::Subdomain& sd)
+    : comm_(comm) {
   // The concatenated lists, peer by peer; each shared equation's sources in piece order.
   offset_.push_back(0);
   std::map<std::int32_t, std::vector<std::pair<int, std::int64_t>>> sources;  // local equation -> (piece, source)
@@ -50,21 +50,6 @@ PieceExchange::PieceExchange(const parallel::Comm& comm, const compile::Subdomai
   recv_buf_ = Vec("piece_recv", host_send_idx_.size());
   host_send_ = Kokkos::create_mirror_view(send_buf_);
   host_recv_ = Kokkos::create_mirror_view(recv_buf_);
-  // The recorders' gather.
-  // Each value comes from one piece: an equation from its owner, a slot from the piece that holds its row (the cutter
-  // keeps a row and its constrained node in one piece). The positions go to the first process once.
-  global_equations_ = sd.global.num_equations;
-  global_size_ = sd.global.num_slots;
-  std::vector<std::int64_t> positions;
-  for (std::int32_t q = 0; q < local_equations; ++q)
-    if (sd.owned_equation[static_cast<std::size_t>(q)]) {
-      owned_local_.push_back(q);
-      positions.push_back(sd.global_equation[static_cast<std::size_t>(q)]);
-    }
-  slot_global_ = sd.global_slot;
-  for (const auto k : slot_global_) positions.push_back(global_equations_ + k);
-  comm_.gather_to_first(positions, first_positions_);
-  if (comm_.rank() == 0) host_global_.assign(static_cast<std::size_t>(global_size_), 0.0);
 }
 
 void PieceExchange::exchange_buffers() {
@@ -122,22 +107,6 @@ void PieceExchange::sum(std::vector<double>& x) const {
       s += host_comb_src_[static_cast<std::size_t>(t)] < 0 ? x[q] : rb[static_cast<std::size_t>(host_comb_src_[static_cast<std::size_t>(t)])];
     x[q] = s;
   }
-}
-
-void PieceExchange::gather_global(const Vec& local, const Vec& global) {
-  auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), local);
-  mine_.clear();
-  for (const auto q : owned_local_) mine_.push_back(h(static_cast<std::size_t>(q)));
-  const bool slots = static_cast<std::int64_t>(h.extent(0)) > local_equations_;
-  for (std::size_t k = 0; k < slot_global_.size(); ++k)
-    mine_.push_back(slots ? h(static_cast<std::size_t>(local_equations_) + k) : 0.0);
-  comm_.gather_to_first(mine_, first_values_);
-  if (comm_.rank() != 0) return;
-  for (std::size_t i = 0; i < first_values_.size(); ++i)
-    host_global_[static_cast<std::size_t>(first_positions_[i])] = first_values_[i];
-  auto g = Kokkos::create_mirror_view(global);
-  for (std::size_t i = 0; i < host_global_.size(); ++i) g(i) = host_global_[i];
-  Kokkos::deep_copy(global, g);
 }
 
 }  // namespace femorax::exec

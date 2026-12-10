@@ -310,18 +310,26 @@ void read_root_attrs(Group& root, Model& m) {
   m.units = root.opt_attr_string("units").value_or("");
 }
 
-void read_nodes(Group& root, Model& m) {
+// A block of a large model (read_model_block): which part, and where the rows of /nodes and of each group start.
+struct Block {
+  int part = 0, parts = 1;
+  ModelBlock* out = nullptr;
+};
+
+void read_nodes(Group& root, Model& m, const Block* block = nullptr) {
   Group g = root.group("nodes");
-  auto tags = g.dataset_int("tags");
-  auto coords = g.dataset_double("coords", m.ndm);
-  auto ndf = g.dataset_int("ndf");
-  g.finish();
-  if (coords.rows() != tags.rows() || ndf.rows() != tags.rows()) {
-    invalid("/nodes: tags, coords and ndf must have the same number of rows (" +
-            std::to_string(tags.rows()) + ", " + std::to_string(coords.rows()) + ", " +
-            std::to_string(ndf.rows()) + ")");
+  const std::int64_t rows = g.dataset_rows("tags");
+  if (g.dataset_rows("coords", m.ndm) != rows || g.dataset_rows("ndf") != rows) {
+    invalid("/nodes: tags, coords and ndf must have the same number of rows (" + std::to_string(rows) + ", " +
+            std::to_string(g.dataset_rows("coords", m.ndm)) + ", " + std::to_string(g.dataset_rows("ndf")) + ")");
   }
-  if (tags.rows() == 0) invalid("/nodes: the model has no nodes");
+  if (rows == 0) invalid("/nodes: the model has no nodes");
+  const auto [begin, end] = block ? block_rows(rows, block->part, block->parts) : std::pair<std::int64_t, std::int64_t>{0, rows};
+  if (block) block->out->node_begin = begin, block->out->nodes = rows;
+  auto tags = g.dataset_int_rows("tags", 0, begin, end);
+  auto coords = g.dataset_double_rows("coords", m.ndm, begin, end);
+  auto ndf = g.dataset_int_rows("ndf", 0, begin, end);
+  g.finish();
   require_finite(coords.data, "/nodes/coords");
   for (std::size_t i = 0; i < ndf.data.size(); ++i) {
     if (ndf.data[i] <= 0) {
@@ -847,7 +855,8 @@ void read_transformations(Group& root, Model& m,
   ts->finish();
 }
 
-void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGroup::Beam>& transformations) {
+void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGroup::Beam>& transformations,
+                   const Block* block = nullptr) {
   Group els = root.group("elements");
   for (const auto& id : els.children()) {
     Group g = els.group(id);
@@ -886,6 +895,7 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
       }
       eg.meta = read_meta(g);
       g.finish();
+      if (block) block->out->element_begin.push_back(0), block->out->elements.push_back(static_cast<std::int64_t>(eg.size()));
       m.elements.push_back(std::move(eg));
       continue;
     }
@@ -931,6 +941,7 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
       eg.connectivity = std::move(conn.data);
       eg.meta = read_meta(g);
       g.finish();
+      if (block) block->out->element_begin.push_back(0), block->out->elements.push_back(static_cast<std::int64_t>(eg.size()));
       m.elements.push_back(std::move(eg));
       continue;
     }
@@ -948,13 +959,14 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
       eg.lumped = true;
     }
     const int nn = node_count(eg);
-    auto tags = g.dataset_int("tags");
-    auto conn = g.dataset_int("connectivity", nn);
-    if (conn.rows() != tags.rows()) {
+    const std::int64_t rows = g.dataset_rows("tags");
+    if (g.dataset_rows("connectivity", nn) != rows) {
       invalid(g.path() + ": tags and connectivity must have the same number of rows");
     }
-    eg.tags = std::move(tags.data);
-    eg.connectivity = std::move(conn.data);
+    const auto [begin, end] = block ? block_rows(rows, block->part, block->parts) : std::pair<std::int64_t, std::int64_t>{0, rows};
+    if (block) block->out->element_begin.push_back(begin), block->out->elements.push_back(rows);
+    eg.tags = g.dataset_int_rows("tags", 0, begin, end).data;
+    eg.connectivity = g.dataset_int_rows("connectivity", nn, begin, end).data;
     eg.meta = read_meta(g);
     g.finish();
     m.elements.push_back(std::move(eg));
@@ -964,7 +976,7 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
 }
 
 // /interfaces/piles/<index> (schema 1.12; n_peri, n_long 1.15): pile-soil interfaces, set up by the run.
-void read_interfaces(Group& root, Model& m) {
+void read_interfaces(Group& root, Model& m, const Block* block = nullptr) {
   auto ifs = root.optional_group("interfaces");
   if (!ifs) return;
   require_1_12(m, ifs->path());
@@ -973,6 +985,8 @@ void read_interfaces(Group& root, Model& m) {
   auto piles = ifs->optional_group("piles");
   ifs->finish();
   if (!piles) return;
+  if (block) unsupported(piles->path() + " in a model read in blocks (the distributed setup of a run on several processes)",
+                         "the whole-model reading (`femorax run --whole-model`)");
   std::map<std::int32_t, ElementType> type_of;
   for (const auto& g : m.elements)
     for (const auto t : g.tags) type_of[t] = g.type;
@@ -1675,7 +1689,7 @@ AnalysisStep read_analysis(Group& g, const Model& m) {
 
 // /regions/<name> (schema 1.16): named element sets for the activate / deactivate process steps (staged construction,
 // docs/design.md, "Activation and deactivation"). Each tag must exist and appear once in its region.
-void read_regions(Group& root, Model& m) {
+void read_regions(Group& root, Model& m, const Block* block = nullptr) {
   auto rs = root.optional_group("regions");
   if (!rs) return;
   require_1_16(m, rs->path());
@@ -1688,7 +1702,7 @@ void read_regions(Group& root, Model& m) {
     g.finish();
     std::unordered_set<std::int32_t> seen;
     for (const auto t : tags) {
-      if (!exists.count(t)) invalid(g.path() + "/elements: element " + std::to_string(t) + " does not exist");
+      if (!block && !exists.count(t)) invalid(g.path() + "/elements: element " + std::to_string(t) + " does not exist");
       if (!seen.insert(t).second) invalid(g.path() + "/elements: element " + std::to_string(t) + " appears twice");
     }
     m.regions[name] = std::move(tags);
@@ -1698,7 +1712,7 @@ void read_regions(Group& root, Model& m) {
 
 // An activate / deactivate process step (schema 1.16): a region, element tags or both; the union names at least one
 // element, every one of which exists.
-ActivationStep read_activation(Group& g, const Model& m, bool activate) {
+ActivationStep read_activation(Group& g, const Model& m, bool activate, bool whole) {
   ActivationStep a;
   a.activate = activate;
   if (auto r = g.opt_attr_string("region")) {
@@ -1707,7 +1721,7 @@ ActivationStep read_activation(Group& g, const Model& m, bool activate) {
     a.region = *r;
   }
   if (auto e = g.opt_dataset_int("elements")) a.elements = e->data;
-  if (!a.elements.empty()) {
+  if (whole && !a.elements.empty()) {
     std::unordered_set<std::int32_t> exists;
     for (const auto& eg : m.elements) exists.insert(eg.tags.begin(), eg.tags.end());
     for (const auto t : a.elements)
@@ -1767,7 +1781,7 @@ DynamicStep read_dynamic(Group& g) {
   return s;
 }
 
-void read_process(Group& root, Model& m) {
+void read_process(Group& root, Model& m, const Block* block = nullptr) {
   Group p = root.group("process");
   for (const auto& id : ordered_children(p)) {
     Group g = p.group(id);
@@ -1795,7 +1809,7 @@ void read_process(Group& root, Model& m) {
       s.step = std::move(u);
     } else if (kind == "activate" || kind == "deactivate") {
       require_1_16(m, g.path() + " (kind " + quoted(kind) + ")");
-      s.step = read_activation(g, m, kind == "activate");
+      s.step = read_activation(g, m, kind == "activate", block == nullptr);
     } else if (kind == "gravity" || kind == "static" || kind == "dynamic") {
       require_1_17(m, g.path() + " (kind " + quoted(kind) + ")");
       if (kind == "gravity") s.step = read_gravity(g);
@@ -2194,10 +2208,10 @@ void validate(Model& m) {
 
 }  // namespace
 
-Model read_model(const std::string& filename) {
+namespace {
+void read_file(const std::string& filename, Model& m, const Block* block) {
   h5::File file(filename);
   Group root = file.root();
-  Model m;
   read_root_attrs(root, m);
 
   // Root groups that a later schema may define: report them as unsupported, not as typos.
@@ -2208,25 +2222,45 @@ Model read_model(const std::string& filename) {
     if (!known.count(c)) unsupported("/" + c, "the groups of schema v0 (schema/v0/README.md)");
   }
 
-  read_nodes(root, m);
+  read_nodes(root, m, block);
   read_materials(root, m);
   read_sections(root, m);
   std::map<std::int32_t, ElementGroup::Beam> transformations;
   read_transformations(root, m, transformations);
-  read_elements(root, m, transformations);
-  read_interfaces(root, m);
+  read_elements(root, m, transformations, block);
+  read_interfaces(root, m, block);
   read_mass(root, m);
   read_constraints(root, m);
   read_damping(root, m);
   read_time_series(root, m);
   read_patterns(root, m, filename);
   read_recorders(root, m);
-  read_regions(root, m);
-  read_process(root, m);
+  read_regions(root, m, block);
+  read_process(root, m, block);
   root.finish();
 
-  validate(m);
+  if (!block) validate(m);
+}
+}  // namespace
+
+Model read_model(const std::string& filename) {
+  Model m;
+  read_file(filename, m, nullptr);
   return m;
+}
+
+ModelBlock read_model_block(const std::string& filename, int part, int parts) {
+  if (parts < 1 || part < 0 || part >= parts) throw std::invalid_argument("read_model_block: no such part");
+  ModelBlock b;
+  Block block{part, parts, &b};
+  read_file(filename, b.model, &block);
+  // The checks a block can make by itself: node tags positive, element tags positive, each group's material.
+  for (const auto t : b.model.nodes.tags)
+    if (t <= 0) invalid("/nodes/tags: node tag " + std::to_string(t) + " is not positive");
+  for (const auto& g : b.model.elements)
+    for (const auto t : g.tags)
+      if (t <= 0) invalid("/elements/" + g.id + "/tags: element tag " + std::to_string(t) + " is not positive");
+  return b;
 }
 
 }  // namespace femorax::io

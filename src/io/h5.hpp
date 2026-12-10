@@ -93,6 +93,11 @@ class Group {
   // Datasets, 1-D ([n]) or 2-D ([n, cols]); cols = 0 means 1-D. Mark as read.
   Array<std::int32_t> dataset_int(const std::string& name, int cols = 0);
   Array<double> dataset_double(const std::string& name, int cols = 0);
+  // A block of rows [begin, end) of a dataset (a process's part of a large one), and a dataset's number of rows without
+  // reading it.
+  Array<std::int32_t> dataset_int_rows(const std::string& name, int cols, std::int64_t begin, std::int64_t end);
+  Array<double> dataset_double_rows(const std::string& name, int cols, std::int64_t begin, std::int64_t end);
+  std::int64_t dataset_rows(const std::string& name, int cols = 0);
   std::optional<Array<std::int32_t>> opt_dataset_int(const std::string& name, int cols = 0);
   std::optional<Array<double>> opt_dataset_double(const std::string& name, int cols = 0);
 

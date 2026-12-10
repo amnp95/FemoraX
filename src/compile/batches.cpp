@@ -1,4 +1,5 @@
 #include "compile/batches.hpp"
+#include "compile/distributed.hpp"
 #include "compile/partition.hpp"
 
 #include <algorithm>
@@ -141,7 +142,6 @@ DofNumbering restrict_to_piece(const io::Model& m, const DofNumbering& g, const 
   l.num_slots = nl + sl;
   for (std::int32_t k = 0; k < nk; ++k) {
     if (local_slot[static_cast<std::size_t>(k)] < 0) continue;
-    sd.global_slot.push_back(k);
     for (auto t = g.con_start[static_cast<std::size_t>(k)]; t < g.con_start[static_cast<std::size_t>(k) + 1]; ++t) {
       const std::int32_t lq = local_eq[static_cast<std::size_t>(g.con_eq[static_cast<std::size_t>(t)])];
       if (lq < 0) throw io::ModelError("piece " + std::to_string(piece) + ": a constraint row retains an equation it does not hold");
@@ -154,7 +154,6 @@ DofNumbering restrict_to_piece(const io::Model& m, const DofNumbering& g, const 
   // The subdomain: equations' global numbers, ownership, the neighbours' shared lists.
   sd.id = piece;
   sd.count = part.pieces;
-  sd.global = g;
   sd.global_equations = neq;
   sd.global_equation.assign(static_cast<std::size_t>(nl), 0);
   sd.owned_equation.assign(static_cast<std::size_t>(nl), 0);
@@ -179,9 +178,15 @@ DofNumbering restrict_to_piece(const io::Model& m, const DofNumbering& g, const 
 
 Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
   Compiled c;
-  c.ordering = compute_ordering(m, opt.renumbering);
-  c.dofs = number_dofs(m, c.ordering.node_order);
-  if (opt.partition && opt.partition->pieces > 1) c.dofs = restrict_to_piece(m, c.dofs, *opt.partition, opt.piece, c.subdomain);
+  if (opt.given) {
+    c.ordering = opt.given->ordering;
+    c.dofs = opt.given->dofs;
+    c.subdomain = opt.given->subdomain;
+  } else {
+    c.ordering = compute_ordering(m, opt.renumbering);
+    c.dofs = number_dofs(m, c.ordering.node_order);
+    if (opt.partition && opt.partition->pieces > 1) c.dofs = restrict_to_piece(m, c.dofs, *opt.partition, opt.piece, c.subdomain);
+  }
   const auto& n = c.dofs;
   const std::int32_t N = n.num_nodes();
 

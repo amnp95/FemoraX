@@ -62,7 +62,7 @@ struct Pieces {
   std::function<double(double)> sum;
   // Several sums at once (GMRES's block of dot products), element by element, in the same order as sum.
   std::function<void(std::vector<double>&)> sums;
-  Kokkos::View<const std::int32_t*, Space> global;  // each equation's number in the whole model (start vectors)
+  Kokkos::View<const std::int64_t*, Space> global;  // each equation's number in the whole model (start vectors)
 };
 
 class LinearOperator {
