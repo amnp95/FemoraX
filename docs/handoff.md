@@ -254,6 +254,15 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   1.17 (fixed in the commit); the tests that need the Femora clone beside the tree (the direct export, the braced-frame
   matrix) passed on the merge into dynamic-relaxation on the three CPU presets and the H200. The MPI build:
   `parallel.distributed_box_*` (elastic, pdmy, ties, big), `pieces_mpi_*`, `comm_mpi_*` on 2-4 processes passed.
+  One node measured with the jobs' own builds (design.md, "One node measured on Vista"): every limit holds; the stdBrick
+  limits lowered (the plan 305.5 node-hours); an nsys profile names the start of an explicit stage (the stable step's
+  reference eigenvalues, 25 s per million SSPbrick on the H200). Femora's suite on the branch (6936a315) on Vista: 1,076
+  passed, 24 skipped, 4 failed: the three of the branch head before this work and `test_aisc_examples_execute` (from
+  Femora's main, 7fed3a49: two fiber-section areas compared with `==`, which differ by 1.2e-16 on aarch64 and agree on
+  Lonestar6's x86; Femora's to fix, not changed here). Report page updated (artifact LsK5w8Gwt37Q29xp83WtRN). **Next:**
+  the user submits the jobs from a Vista login node (`benchmarks/scaling/vista_submit.sh DesignSafe-SimCenter`; both MPI
+  builds are made at 7363e22 with `femorax-commit.txt`); then `benchmarks/scaling/collect.py` on the outputs and F2's
+  Vista section on Femora's branch; the Node-recorder question stays open.
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
