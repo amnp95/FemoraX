@@ -263,6 +263,20 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   the user submits the jobs from a Vista login node (`benchmarks/scaling/vista_submit.sh DesignSafe-SimCenter`; both MPI
   builds are made at 7363e22 with `femorax-commit.txt`); then `benchmarks/scaling/collect.py` on the outputs and F2's
   Vista section on Femora's branch; the Node-recorder question stays open.
+  Later the same day: Femora's branch gained F2's one-node Vista section (898942c5: the four runs above, with their CSV,
+  `performance-vista-onenode.csv`); the Femora branch is not behind Femora's main (97a5dc91). A review of 04c7f1b by a
+  separate agent found two faults, fixed in 3abe0d0 (design.md, end of "Part 7 and 64-bit tags"): a station on a fully
+  fixed node was written by no piece when several processes cut the whole model (without `--distributed`), and a piece's
+  region / list / station recorder staged every node it reports; also tags of 2^53 or more refused (exit 3), a
+  non-negative `dir_of`, the writer's int64 limited to tag names. Each fix's test was seen failing without it. The full
+  check on 3abe0d0 (this is the milestone's final check, point D): vista-cpu-debug 445, release 457 (the gallery's nine
+  cases, the direct export, the frame matrix), ubsan 442, the H200 443, all passed; the CPU MPI build
+  (`build/vista-cpu-release-mpi-dev`, made for this: the jobs' builds stay at 7363e22, whose `--distributed` runs with
+  Node recorders these fixes do not touch) passed pieces_mpi 2-4, distributed_box_*, the fixtures. Found on the way: the
+  MPI tests run together under `ctest -j` slowed each other 30-100 times and timed out; `parallel.pieces_mpi_*` now share
+  a RESOURCE_LOCK, and run the MPI build's tests with `OMPI_MCA_hwloc_base_binding_policy=none` (without it every
+  `mpiexec` binds its ranks from core 0). Job submission from compute nodes is refused ("Job submission is not allowed
+  from this host"), so **next** is unchanged: the user submits from a login node.
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
