@@ -302,6 +302,13 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   of `system.femora_verification.*`), FemoraX branch `macos` from `dynamic-relaxation` (a macOS CPU preset). Ours
   meanwhile: only `performance-and-scaling.md` and its files in Femora; `docs/`, `benchmarks/scaling/` in FemoraX.
   On handback: fetch, the full check for FemoraX (src changes), the nine verification cases for Femora, then merge.
+  Later the same day (17:20): gg weak 8 nodes (200 million, 630 ms, 49 min) and 16 nodes (400 million, 586 ms, 44 min)
+  finished, so both weak series are complete (gh 1-16: efficiency 0.94 at 16; gg 1-16: 0.97 at 16, the runs within
+  +-6 %); 52.5 node-hours used by the eleven finished jobs. Running at 17:20: gg 20 (500 million, strong) and gg 32
+  stdBrick; queued: gh 32, 50, 64, 64 stdBrick. Both branches pushed to GitHub at the user's request (FemoraX
+  `dynamic-relaxation` 2eeaf80 to origin; Femora `feat/femorax-export` 44d5a270 to the user's fork `fork`); later
+  local commits are not pushed (Femora abcb5b3e: the weak panel of `scaling_plot.py` on a linear axis from zero, the
+  log axis exaggerated the gg spread). The report artifact shows the interim results (version 1797030918-7ca7).
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
