@@ -5422,6 +5422,14 @@ settings: every process times every variant on its own piece at start-up unless 
 auto-tune's cache is per host), so the one-node job of each node type tunes and the larger jobs take its choice
 (`FORCE_SETTINGS`).
 
+**One node measured (2026-12-10, Lonestar6 `gpu-a100`, the F2 page's first section).** The box above, 10 thousand to
+10 million SSPbrick elements of sand, 2 s of shaking (2,279 steps): a step of FemoraX on the node's 128 EPYC cores 0.75 /
+5.38 / 46.8 / 286 / 423 ms (10k / 102k / 1M / 5M / 10M), on its A100 0.66 / 3.90 / 36.7 / 179 ms (to 5M: 6.3 GB per
+million elements), OpenSees on one core 107 / 938 ms (10k / 102k; its gravity by ProfileSPD took 33 minutes at 102k,
+UmfPack failed). FemoraX's gravity by relaxation (about 3,900 pseudo steps) costs about as much as the shaking.
+Measurements: Femora's `website/docs/assets/verification/performance-lonestar6.csv`; runs in
+`$SCRATCH/femorax_scale/onenode/`.
+
 ## Precision and hardware
 
 - FP64 throughout (one exception: the internals of machine-learned materials, see
