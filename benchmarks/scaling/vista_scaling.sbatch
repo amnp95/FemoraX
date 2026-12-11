@@ -26,9 +26,11 @@
 #       cmake --build build/vista-cpu-release-mpi -j 64
 # Check that `grep FEMORAX_HAVE_PARALLEL_HDF5 build/<dir>/build.ninja` finds it.
 #
-# Submit from a Vista login node, in the repository, for example the weak-scaling case on 8 gh nodes:
-#   sbatch -A <allocation> -p gh -N 8 -t 00:20:00 \
-#          --export=ALL,ELEMENTS=120000000,BUILD=vista-cuda-hopper90-mpi benchmarks/scaling/vista_scaling.sbatch
+# Submit from a Vista login node, in the repository: every job of the plan with benchmarks/scaling/vista_submit.sh, or
+# one by hand, for example the weak-scaling case on 8 gh nodes (10 million elements per H200 keep the geometry cache;
+# its box written first by a one-node job with GENERATE_ONLY=1):
+#   sbatch -A <allocation> -p gh -N 8 -t 00:30:00 \
+#          --export=ALL,ELEMENTS=80000000,BUILD=vista-cuda-hopper90-mpi benchmarks/scaling/vista_scaling.sbatch
 #SBATCH -J femorax-scaling
 #SBATCH --ntasks-per-node=1
 #SBATCH -o femorax-scaling.%j.out

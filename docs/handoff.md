@@ -223,12 +223,14 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   The milestone's report page: artifact LsK5w8Gwt37Q29xp83WtRN ("Purpose stages milestone").
   **What is left of the goal, and where:** (1) on a Vista gh node: the H200 check of A (`scripts/check.sh` there, with
   `FEMORAX_MODULES` as CLAUDE.md says) and of everything since; (2) F1 from a Vista login node, within the budget
-  (64 gh / 32 gg nodes and 2 hours a job, 400 node-hours): `benchmarks/scaling/vista_scaling.sbatch` (its header: the
-  phdf5 builds, the variables), the box written once per size in `$SCRATCH`; OpenSees and OpenSeesMP on the smallest
-  weak case's share with `benchmarks/scaling/make_box_tcl.py` (the reference builds: `scripts/vista_opensees.sh`); scale-out
-  part 8's 100-million-element box on gg nodes; (3) F2: the performance page on Femora's branch
-  (`website/docs/verification/`), its Lonestar6 one-node section measured here; (4) part 7 (region recorders) when
-  schema 1.18 is answered; (5) D: the full check, Femora's suite, the review's findings for the user, a report page.
+  (64 gh / 32 gg nodes and 2 hours a job, 400 node-hours): build the two phdf5 builds of
+  `benchmarks/scaling/vista_scaling.sbatch`'s header (on a gh and a gg node), then from a login node
+  `benchmarks/scaling/vista_submit.sh <allocation> --dry-run` and, if right, without `--dry-run`: the corrected plan of
+  design.md (10 million SSPbrick per H200 and 25 million per gg node, which keep the geometry cache; 15 million per
+  H200, the first plan, would have been refused by the memory check), 344.5 node-hours of time limits; its gg weak
+  series includes scale-out part 8's 100-million-element box on 4 gg nodes; (3) F2: the Vista section of
+  `website/docs/verification/performance-and-scaling.md` on Femora's branch from the jobs' outputs (the Lonestar6
+  section is done); (4) part 7 (region recorders) when schema 1.18 is answered. D was done on Lonestar6.
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 

@@ -5401,22 +5401,33 @@ cache included; 5.2 KB without), stdBrick 34 KB. So 500 million SSPbrick take ab
 190 million on 32 gg nodes (the goal's estimates were 200 and 250 million). A 2,000 x 2,500 x 100 box of 1 m bricks is
 500 million elements, 505 million nodes, 1.5 billion equations: within int32 (no 64-bit tags needed).
 
-**Jobs** (each at most 2 hours and 64 gh or 32 gg nodes; 400 node-hours in all; submitted from a Vista login node):
+**Jobs** (each at most 2 hours and 64 gh or 32 gg nodes; 400 node-hours in all; submitted from a Vista login node).
+Corrected 2026-12-10 after the Lonestar6 measurements: a run refuses a model above 90 % of the device's free memory and
+keeps the geometry cache only within 80 % (`internal_force.cpp`), and the box takes 6.31 GB of device memory per
+million SSPbrick elements, so 15 million per H200 (95 GB) would have been refused and 500 million on 40 gh or 16 gg nodes
+would have run without the cache. The sizes below keep the cache; the time limits come from the Lonestar6 runs (the 5
+million box on an A100: 14 minutes for gravity and 1 s of shaking; 10 million on 128 EPYC cores: 35 minutes), scaled to
+the H200's and the Grace node's memory bandwidth with a margin, and the one-node jobs check them:
 
-| case | nodes | per job | node-hours |
+| case | nodes | time limit | node-hours (limits) |
 |---|---|---|---|
-| weak, SSPbrick, 15 million elements per gh node | 1, 2, 4, 8, 16, 32 gh | 20 min | 21 |
-| weak, SSPbrick, 30 million elements per gg node | 1, 2, 4, 8, 16 gg | 20 min | 10 |
-| strong, 500 million SSPbrick | 40, 64 gh | 1 h | 104 |
-| strong, 500 million SSPbrick | 16, 32 gg | 1 h | 48 |
-| stdBrick, 150 million | 64 gh | 1 h | 64 |
-| stdBrick, 180 million | 32 gg | 1 h | 32 |
-| OpenSees (one core) and OpenSeesMP (one gg node) on the smallest weak case's per-core share | 1 gg | 1 h | 6 |
-| total | | | 285 |
+| weak, SSPbrick, 10 million elements per gh node | 1, 2, 4, 8, 16, 32 gh | 30 min | 31.5 |
+| weak, SSPbrick, 25 million elements per gg node | 1, 2, 4, 8, 16 gg | 1 h 30 | 46.5 |
+| strong, 500 million SSPbrick | 50, 64 gh | 45 min | 85.5 |
+| strong, 500 million SSPbrick | 20, 32 gg | 1 h 30, 1 h | 62 |
+| stdBrick, 128 million (2 million per H200) | 64 gh | 45 min | 48 |
+| stdBrick, 160 million (5 million per gg node) | 32 gg | 2 h | 64 |
+| writing the 14 boxes, one gg node each | 14 x 1 gg | 30 min | 7 |
+| total | | | 344.5 |
+
+OpenSees and OpenSeesMP are not in the jobs: on Lonestar6 OpenSees' direct solvers already failed or took 33 minutes for
+the gravity of 102,400 elements (UmfPack, SparseSYM, ProfileSPD), and its one-core times are measured there (F2's
+first section). `benchmarks/scaling/vista_submit.sh <allocation>` submits the whole table (each box written once by a
+one-node job, every run of it after that job: `--dependency=afterok`), adds up the limits' node-hours first and refuses
+more than 400; `--dry-run` prints the commands, `--only <group>` submits one group.
 
 The job script is `benchmarks/scaling/vista_scaling.sbatch` (its header: the builds with `phdf5`, the variables, an
-example). The model files are written on the nodes of the first job of each size (about 4 minutes for 500 million) to
-`$SCRATCH`. Each job's output: the run summary (setup, gravity and step times, the pieces' imbalance and border sizes),
+example). The model files are written to `$SCRATCH` by one-node jobs before the runs (about 4 minutes for 500 million). Each job's output: the run summary (setup, gravity and step times, the pieces' imbalance and border sizes),
 `nvidia-smi` memory and the Slurm accounting, collected as CSV for the performance page (F2). The force kernels'
 settings: every process times every variant on its own piece at start-up unless given (FEMORAX_FORCE_SETTINGS; the
 auto-tune's cache is per host), so the one-node job of each node type tunes and the larger jobs take its choice
