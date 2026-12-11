@@ -309,6 +309,13 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   `dynamic-relaxation` 2eeaf80 to origin; Femora `feat/femorax-export` 44d5a270 to the user's fork `fork`); later
   local commits are not pushed (Femora abcb5b3e: the weak panel of `scaling_plot.py` on a linear axis from zero, the
   log axis exaggerated the gg spread). The report artifact shows the interim results (version 1797030918-7ca7).
+  Asked by the user at the end of the session: more plots for the page, all from data at hand (efficiency beside the
+  times; throughput, element-steps per second per node or GPU, against model size from the one-node sweeps; cost and
+  energy per simulated second, GPU nodes against CPU nodes; each run's time breakdown), and a roofline of the main
+  kernels on the H200 and Grace from one `benchmarks/run_all.sh` run on each node type (an interactive node, about an
+  hour each; not decided). `collect.py` now reads each job's energy from sacct (`energy_mj`; the average power per
+  node varies from 307 to 571 W between similar jobs: understand that before the page uses it). At 17:40 the gg 20
+  and gg 32 stdBrick jobs were still shaking; the four gh jobs still queued.
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
