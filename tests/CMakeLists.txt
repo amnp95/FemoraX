@@ -281,6 +281,23 @@ if(FEMORAX_HAVE_FEMORA AND EXISTS "${PROJECT_SOURCE_DIR}/../Femora/examples/buil
                    ${CMAKE_CURRENT_BINARY_DIR}/system_femora_direct_export)
   set_tests_properties(system.femora_direct_export PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
 endif()
+# Femora's verification gallery (examples/verification in the Femora clone): each case writes one model
+# for OpenSees and FemoraX, runs both and checks them against each other and a closed form
+# (tests/system/femora_verification/verification_check.sh). Skipped (exit 77) while the Femora clone
+# has no purpose stages or no such case.
+if(EXISTS "${FEMORAX_OPENSEES}" AND FEMORAX_HAVE_FEMORA AND EXISTS "${PROJECT_SOURCE_DIR}/../Femora/examples")
+  foreach(case_timeout IN ITEMS "elastic_cantilever:120" "layered_elastic_soil_column:900")
+    string(REPLACE ":" ";" case_timeout "${case_timeout}")
+    list(GET case_timeout 0 verification_case)
+    list(GET case_timeout 1 verification_timeout)
+    add_test(NAME system.femora_verification.${verification_case}
+             COMMAND ${PROJECT_SOURCE_DIR}/tests/system/femora_verification/verification_check.sh
+                     $<TARGET_FILE:femorax> ${FEMORAX_OPENSEES} ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/../Femora
+                     ${CMAKE_CURRENT_BINARY_DIR}/system_femora_verification_${verification_case} ${verification_case})
+    set_tests_properties(system.femora_verification.${verification_case}
+                         PROPERTIES TIMEOUT ${verification_timeout} SKIP_RETURN_CODE 77)
+  endforeach()
+endif()
 # Single-precision VTKHDF output against the double output of the same run (no OpenSees).
 if(FEMORAX_HAVE_FEMORA)
   add_test(NAME system.vtkhdf_single_precision
