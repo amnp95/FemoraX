@@ -276,7 +276,11 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   MPI tests run together under `ctest -j` slowed each other 30-100 times and timed out; `parallel.pieces_mpi_*` now share
   a RESOURCE_LOCK, and run the MPI build's tests with `OMPI_MCA_hwloc_base_binding_policy=none` (without it every
   `mpiexec` binds its ranks from core 0). Job submission from compute nodes is refused ("Job submission is not allowed
-  from this host"), so **next** is unchanged: the user submits from a login node.
+  from this host"), so **next** is unchanged: the user submits from a login node. Ready for the outputs:
+  `collect.py` checked on the four real one-node logs wrapped in the job script's header (every field parsed), and
+  Femora's `examples/verification/scaling_plot.py` (5a5e4094: weak and strong scaling figure, the page's table with
+  node-hours per simulated second), checked on synthetic rows: collect the outputs into
+  `website/docs/assets/verification/performance-vista-scaling.csv`, run the script from Femora's root, write the section.
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
