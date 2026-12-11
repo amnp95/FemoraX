@@ -646,6 +646,14 @@ def m_tags64(shift=0, version=None):
     return m
 
 
+def m_element_tags_from(shift):
+    """The explicit example's element tags (only) moved up by `shift`, as int64."""
+    def m(f):
+        for g in f["elements"].values():
+            replace(g, "tags", g["tags"][...].astype(np.int64) + shift)
+    return m
+
+
 def m_vtkhdf_select(region=None, elements=None, nodes=None, responses=None, version=None, region_tags=(1, 2)):
     """The site recorder of a /regions entry ("lift": `region_tags`), and / or an element list, or of nodes."""
     def m(f):
@@ -1202,6 +1210,9 @@ CASES = [
     ("tags_int64", "explicit", "valid", "", m_tags64()),
     ("tags_past_int32", "explicit", "valid", "", m_tags64(shift=BIG)),
     ("tags_int64_in_1_17_file", "explicit", "invalid", "/nodes/tags must be int32, found int64", m_tags64(version=[1, 17])),
+    # FemoraX's limit (not the schema's): node and element tags below 2^53
+    ("tags_from_2p53", "explicit", "unsupported", "node and element tags below 2^53", m_tags64(shift=2**53)),
+    ("element_tags_from_2p53", "explicit", "unsupported", "/tags: element tag 90071992547409", m_element_tags_from(2**53)),
     ("diaphragm_master_int64", "explicit", "valid", "", m_diaphragm_master64()),
     ("diaphragm_master_int64_in_1_17_file", "explicit", "invalid", "'master' must be int32, found int64",
      m_diaphragm_master64(version=[1, 17])),

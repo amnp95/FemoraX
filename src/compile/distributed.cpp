@@ -33,7 +33,8 @@ using DRows = std::vector<std::vector<double>>;
 }
 
 // The directory process of a node tag (and of a DOF key, tag * 16 + DOF).
-int dir_of(I64 tag, int processes) { return static_cast<int>(tag % processes); }
+// Non-negative for any tag, so an invalid (negative) reference is reported as missing, not used as an index.
+int dir_of(I64 tag, int processes) { return static_cast<int>(((tag % processes) + processes) % processes); }
 constexpr I64 kDofKey = 16;
 
 // Doubles in an order-preserving unsigned form, so a bisection on a coordinate is a bisection on integers.

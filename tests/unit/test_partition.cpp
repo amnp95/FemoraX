@@ -2,8 +2,10 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <set>
+#include <utility>
 #include <vector>
 
 #include "compile/dof_numbering.hpp"
@@ -194,5 +196,50 @@ TEST(Partition, PiecesHoldEveryEquationAndTheirMassesAddUp) {
     const auto total = summed_mass(m, part);
     ASSERT_EQ(total.size(), whole.lumped_mass.size());
     for (std::size_t q = 0; q < total.size(); ++q) EXPECT_NEAR(total[q], whole.lumped_mass[q], 1e-12 * (1.0 + whole.lumped_mass[q])) << q;
+  }
+}
+
+// A piece's VTKHDF recorder of an element list or a region stages only the components of its file's points, and a
+// station recorder (schema 1.18) only those of its stations, not every node the piece reports: the staging is laid out
+// in attach(), once the file's points are known (before 2026-12-11 a list's or region's staging held every reported
+// node's components on the device and in pinned host memory).
+#include "exec/internal_force.hpp"
+#include "exec/recorders.hpp"
+#include "parallel/comm.hpp"
+TEST(Partition, SelectionRecordersStageOnlyTheirPoints) {
+  const int n = 8;
+  Model m = grid(n);
+  const auto id = [&](int i, int j, int k) { return femorax::io::Tag{1 + i + (n + 1) * (j + (n + 1) * k)}; };
+  femorax::io::VtkhdfRecorder stations, list;
+  stations.file = list.file = "never_written.vtkhdf";  // never activated: nothing is written
+  stations.responses = list.responses = {"disp", "accel"};
+  stations.nodes = {id(n, n, n), id(0, 0, 0), id(1, 2, n / 2)};  // the base node is fixed: no component to stage
+  list.elements = {1 + 3 + n * (3 + n * (n / 2))};               // one brick, its eight nodes free
+  // A named array, not a braced list in the range-for: nvcc cannot deduce the latter's type.
+  const std::array<std::pair<const char*, femorax::io::VtkhdfRecorder>, 2> selections{{{"s", stations}, {"l", list}}};
+  for (const auto& [name, r] : selections) {
+    Model mr = m;
+    mr.recorders.push_back({name, r, {}});
+    const auto part = cut(mr, 2);
+    std::int64_t staged = 0;
+    for (int piece = 0; piece < part.pieces; ++piece) {
+      femorax::compile::CompileOptions o;
+      o.partition = &part;
+      o.piece = piece;
+      const auto c = femorax::compile::compile_model(mr, o);
+      std::int64_t reported = 0;
+      for (const auto x : c.subdomain.reports_node) reported += x;
+      EXPECT_GT(reported, 8) << name << piece;  // the old staging of a list: 2 x 3 x the free components of all of them
+      femorax::exec::InternalForce force(c);
+      femorax::exec::Recorders recorders(mr, c, false);
+      recorders.set_pieces(&femorax::parallel::Comm::world());
+      recorders.attach(force);
+      // At most two responses x three components x the recorder's free points (one process here: a list's node
+      // reported by the other piece is found only in a real multi-process run, so a piece may stage fewer).
+      EXPECT_LE(recorders.staged_values(), 2 * 3 * (name[0] == 's' ? 2 : 8)) << name << piece;
+      staged += recorders.staged_values();
+    }
+    if (name[0] == 's') EXPECT_EQ(staged, 2 * 3 * 2);  // the two free stations, each from one piece
+    else EXPECT_GT(staged, 0);
   }
 }

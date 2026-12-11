@@ -5385,6 +5385,18 @@ unless a tag passes int32 (decided over every process). Tests: `system.vtkhdf_re
 (one process) and `parallel.distributed_box_*` (2-4 processes, the variant `big` with tags from 3e9): each recorder
 holds the whole-model recorder's values at its nodes and cells bit for bit, and the same file on every number of
 processes; 18 reader fixtures.
+A review of the commit (2026-12-11) found two faults the tests had missed, both fixed: (i) with several processes
+cutting the whole model (without `--distributed`) a station on a node whose DOFs are all fixed was written by no piece
+(the piece reporting a node was the lowest holder of its equations, and such a node has none): it is now the lowest
+piece whose elements touch it, as `--distributed` already did (`parallel.pieces_mpi_*`: a station recorder with fixed
+base nodes, against one process); (ii) a piece's region, list or station recorder staged every node the piece reports
+on the device and in pinned host memory (about 1.2 GB and 2.4 GB for a 25-million-node piece with two responses),
+where the memory estimate counted the file's points: the staging is now laid out when the file's points are known, and
+a station recorder gathers only its stations' components (`Partition.SelectionRecordersStageOnlyTheirPoints`: a piece's
+recorder of one brick stages at most 48 values, 2,160 before). Each fix was checked by its test failing without it. And
+FemoraX refuses node and element tags of 2^53 or more
+(unsupported, exit 3; two fixtures): the setup's keys (tag x 64 + DOF) and the reduction of a failed element's tag
+through a double are exact below it; the schema allows any positive int64.
 
 **Limits kept for now.** Local time stepping and FemoraX's pile spring stay refused on several processes. A model whose
 node tags are not unique or whose elements name missing nodes is refused with the first offender found (the message

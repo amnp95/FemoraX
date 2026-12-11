@@ -19,7 +19,12 @@ import numpy as np
 
 SCHEMA_VERSION = (1, 18)
 
-_ALLOWED = (np.int32, np.int64, np.uint8, np.float64)  # int64: node and element tags only (1.18)
+_ALLOWED = (np.int32, np.int64, np.uint8, np.float64)
+# The names of the datasets and attributes that hold node or element tags, the only ones that may be int64 (schema 1.18,
+# README section 2): /nodes/tags, the element groups' tags and connectivity, the node and element columns of /mass,
+# /constraints, /damping, /regions, /patterns, /recorders, /process and /interfaces/piles.
+_TAG_NAMES = frozenset({"tags", "connectivity", "node", "nodes", "elements", "retained", "constrained", "master",
+                        "slave", "slaves", "host", "corners", "bricks"})
 
 
 def i32(x):
@@ -49,21 +54,23 @@ def node(attrs=None, data=None, groups=None) -> dict:
     return {"attrs": dict(attrs or {}), "data": dict(data or {}), "groups": dict(groups or {})}
 
 
-def _check_value(where: str, value) -> None:
+def _check_value(where: str, name: str, value) -> None:
     if isinstance(value, str):
         return
     dtype = getattr(value, "dtype", None)
     if dtype is None or dtype.type not in _ALLOWED:
         raise TypeError(f"{where}: {type(value).__name__} {getattr(value, 'dtype', '')} is not "
                         "a schema type (int32, int64 for tags, uint8, float64 or str)")
+    if dtype.type is np.int64 and name not in _TAG_NAMES:
+        raise TypeError(f"{where}: int64 is a schema type for node and element tags only; use int32")
 
 
 def _write_node(h: h5py.Group, tree: dict, path: str) -> None:
     for name, value in tree.get("attrs", {}).items():
-        _check_value(f"{path} attribute {name}", value)
+        _check_value(f"{path} attribute {name}", name, value)
         h.attrs[name] = value
     for name, value in tree.get("data", {}).items():
-        _check_value(f"{path}/{name}", value)
+        _check_value(f"{path}/{name}", name, value)
         h.create_dataset(name, data=value)
     for name, child in tree.get("groups", {}).items():
         _write_node(h.create_group(name), child, f"{path}/{name}")

@@ -217,9 +217,11 @@ PieceVtkhdf::Local piece_vtkhdf(const io::Model& m, const compile::Compiled& c, 
     const std::size_t r = row.at(n);
     for (std::size_t k = 0; k < 3; ++k) l.point_xyz.push_back(k < ndm ? m.nodes.coords[r * ndm + k] : 0.0);
   }
-  // Components 0..2 of the nodes this piece reports (the constructor's column rule).
+  // Components 0..2 of the nodes this piece reports (the constructor's column rule); stations: of its own stations only
+  // (a station's cell is written by the piece reporting its node, so no other piece needs its row).
   for (std::int32_t i = 0; i < c.dofs.num_nodes(); ++i) {
     if (!sd.reports_node[static_cast<std::size_t>(i)]) continue;
+    if (sel.kind == Kind::Nodes && !nodes.count(c.dofs.node_tag[static_cast<std::size_t>(i)])) continue;
     for (int k = 0; k < 3 && k < c.dofs.ndf[static_cast<std::size_t>(i)]; ++k) {
       if (c.dofs.equation(i, k) < 0) continue;
       l.owned_tag.push_back(c.dofs.node_tag[static_cast<std::size_t>(i)]);
@@ -342,9 +344,9 @@ Recorders::Recorders(const io::Model& m, const compile::Compiled& c, bool single
     offset += size_of(r);
     recorders_.push_back(std::move(r));
   }
-  stage_ = Vec("recorder_stage", static_cast<std::size_t>(offset));
-  for (auto& p : pinned_)
-    p = Kokkos::View<double*, Kokkos::SharedHostPinnedSpace>("recorder_pinned", static_cast<std::size_t>(offset));
+  // A piece's VTKHDF recorder knows its file's points only in attach(): the staging is laid out there.
+  if (std::none_of(recorders_.begin(), recorders_.end(), [](const Recorder& r) { return r.blocks != nullptr; }))
+    allocate_stage();
   files_.resize(recorders_.size());
   vtkhdf_.resize(recorders_.size());
   writer_ = std::thread([this] { writer_loop(); });
@@ -357,8 +359,20 @@ Recorders::~Recorders() {
   }
 }
 
+void Recorders::allocate_stage() {
+  std::int64_t offset = 0;
+  for (auto& r : recorders_) {
+    r.stage_offset = offset;
+    offset += size_of(r);
+  }
+  stage_ = Vec("recorder_stage", static_cast<std::size_t>(offset));
+  for (auto& p : pinned_)
+    p = Kokkos::View<double*, Kokkos::SharedHostPinnedSpace>("recorder_pinned", static_cast<std::size_t>(offset));
+}
+
 void Recorders::attach(InternalForce& force) {
   force_ = &force;
+  bool blocks = false;
   for (auto& r : recorders_) {
     if (r.blocks) {  // every process: the rows over every piece, the exchange plan, the mesh's blocks
       if (!comm_) throw io::ModelError("recorder " + r.name + ": a piece's VTKHDF recorder without its processes");
@@ -375,6 +389,7 @@ void Recorders::attach(InternalForce& force) {
         r.eq = eq;
         r.columns = static_cast<std::int64_t>(kept.size());
       }
+      blocks = true;
       continue;
     }
     if (!r.cell_responses.empty()) r.selection = force.select_elements(r.mesh->ele_tags, comm_ != nullptr);
@@ -395,6 +410,9 @@ void Recorders::attach(InternalForce& force) {
     }
     comm_->gather_to_first(r.piece_positions, r.first_positions);
   }
+  // The staging for the columns each piece's VTKHDF recorder keeps (a region, a list or stations: its file's points
+  // only, not every node the piece reports), before anything is recorded.
+  if (blocks) allocate_stage();
 }
 
 bool Recorders::activate(const std::string& name) {

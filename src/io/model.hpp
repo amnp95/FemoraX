@@ -37,6 +37,10 @@ struct Metadata {
 // pass 2^31 nodes or elements). The compile step numbers nodes, elements and equations with 32-bit indices per piece
 // (performance rule 4); a tag never indexes an array.
 using Tag = std::int64_t;
+// Node and element tags FemoraX supports are below 2^53: a tag then passes exactly through a double (the reductions of
+// a failed element's tag over the processes) and through the setup's keys (tag x 64 + DOF). The schema allows any
+// positive int64; a larger tag is an unsupported component.
+inline constexpr Tag kMaxTag = Tag{1} << 53;
 
 struct Nodes {
   std::vector<Tag> tags;            // [N]

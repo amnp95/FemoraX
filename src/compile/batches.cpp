@@ -65,6 +65,8 @@ DofNumbering restrict_to_piece(const io::Model& m, const DofNumbering& g, const 
   std::vector<std::vector<std::int32_t>> holders(static_cast<std::size_t>(neq));
   std::vector<std::vector<std::int32_t>> slot_pieces(static_cast<std::size_t>(nk));
   std::vector<std::int8_t> node_here(static_cast<std::size_t>(N), 0);
+  // The lowest piece whose elements touch each node: it reports a node whose DOFs are all fixed (below).
+  std::vector<std::int32_t> node_piece(static_cast<std::size_t>(N), std::numeric_limits<std::int32_t>::max());
   auto add = [](std::vector<std::int32_t>& v, std::int32_t x) {
     if (std::find(v.begin(), v.end(), x) == v.end()) v.push_back(x);
   };
@@ -76,6 +78,7 @@ DofNumbering restrict_to_piece(const io::Model& m, const DofNumbering& g, const 
       for (int a = 0; a < nn; ++a) {
         const std::int32_t i = internal_of_tag.at(grp.connectivity[e * static_cast<std::size_t>(nn) + static_cast<std::size_t>(a)]);
         if (pe == piece) node_here[static_cast<std::size_t>(i)] = 1;
+        node_piece[static_cast<std::size_t>(i)] = std::min(node_piece[static_cast<std::size_t>(i)], pe);
         for (std::int32_t d = 0; d < g.ndf[static_cast<std::size_t>(i)]; ++d) {
           const std::int32_t q = g.equation(i, d);
           if (q < 0) continue;
@@ -172,8 +175,9 @@ DofNumbering restrict_to_piece(const io::Model& m, const DofNumbering& g, const 
     sd.neighbour.push_back(r);
     sd.shared.push_back(std::move(list));
   }
-  // The lowest piece holding a node: the lowest holder of its equations and slots (each of them holds the node); a node
-  // whose DOFs are all fixed has no values to give.
+  // The lowest piece holding a node: the lowest holder of its equations and slots (each of them holds the node). A node
+  // whose DOFs are all fixed has no values to give (they are zeros), but a station recorder still needs one piece to
+  // write its cell: the lowest piece whose elements touch it.
   sd.reports_node.assign(static_cast<std::size_t>(l.num_nodes()), 0);
   for (std::int32_t li = 0, i = 0; i < N; ++i) {
     if (!node_here[static_cast<std::size_t>(i)]) continue;
@@ -183,6 +187,7 @@ DofNumbering restrict_to_piece(const io::Model& m, const DofNumbering& g, const 
       if (q >= 0 && q < neq) lowest = std::min(lowest, holders[static_cast<std::size_t>(q)].front());
       else if (q >= neq) lowest = std::min(lowest, row_piece[static_cast<std::size_t>(q - neq)]);
     }
+    if (lowest == std::numeric_limits<std::int32_t>::max()) lowest = node_piece[static_cast<std::size_t>(i)];
     sd.reports_node[static_cast<std::size_t>(li++)] = lowest == piece ? 1 : 0;
   }
   return l;

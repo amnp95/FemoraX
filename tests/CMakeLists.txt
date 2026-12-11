@@ -493,7 +493,10 @@ if(FEMORAX_ENABLE_MPI)
     add_test(NAME parallel.pieces_mpi_${np}
              COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
                      $<TARGET_FILE:femorax_pieces_mpi_test> ${CMAKE_CURRENT_BINARY_DIR}/parallel_pieces_${np})
-    set_tests_properties(parallel.pieces_mpi_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
+    # One at a time: run together (ctest -j) they slowed each other 30-100 times (650-3,800 ms a step against 7 ms alone,
+    # 2026-12-11, Vista gh) and timed out.
+    set_tests_properties(parallel.pieces_mpi_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false"
+                         RESOURCE_LOCK femorax_pieces_mpi)
   endforeach()
   # The distributed setup (each process reads its block of the file; docs/design.md, "Scale-out: each process its
   # part") against the whole model on one process: a layered box, elastic and of sand, gravity then shaking. Elastic: to

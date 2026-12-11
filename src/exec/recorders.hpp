@@ -86,6 +86,8 @@ class Recorders {
   void finish();
 
   std::int64_t records_written() const { return records_; }
+  // Doubles staged on the device per record, every recorder together (the pinned host buffers hold as many).
+  std::int64_t staged_values() const { return static_cast<std::int64_t>(stage_.extent(0)); }
   // Several processes (docs/design.md, "Multi-node: the plan"): every process keeps the recorders' schedule (due()), one
   // writes the files.
   void set_writes(bool writes) { writes_ = writes; }
@@ -141,6 +143,8 @@ class Recorders {
   void enqueue(std::vector<Job> jobs);
   void flush_pending();
   void writer_loop();
+  // Each recorder's place in the staging (stage_offset) and the staging buffers, for the recorders' sizes now.
+  void allocate_stage();
   void write(Job& job);
 
   std::vector<Recorder> recorders_;

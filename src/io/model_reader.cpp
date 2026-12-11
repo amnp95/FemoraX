@@ -97,6 +97,10 @@ constexpr const char* kOpenSeesHint = " Run this model with the OpenSees backend
 
 [[noreturn]] void invalid(const std::string& msg) { throw ModelError(msg); }
 
+[[noreturn]] void unsupported_tag(const std::string& what, Tag tag) {
+  unsupported(what + " tag " + std::to_string(tag), "node and element tags below 2^53 = " + std::to_string(kMaxTag));
+}
+
 std::string quoted(const std::string& s) { return "\"" + s + "\""; }
 
 // A group name that is a tag: a canonical positive decimal int32 ("12", not "012" or "+1").
@@ -1875,6 +1879,7 @@ void validate(Model& m, bool whole = true) {
   for (std::size_t i = 0; i < m.nodes.size(); ++i) {
     const auto tag = m.nodes.tags[i];
     if (tag <= 0) invalid("/nodes/tags: node tag " + std::to_string(tag) + " is not positive");
+    if (tag >= kMaxTag) unsupported_tag("/nodes/tags: node", tag);
     if (!node_ndf.emplace(tag, m.nodes.ndf[i]).second) invalid(dup_message("/nodes/tags: node", tag));
   }
   // In a block: -1, the node's DOFs unknown here (callers skip their DOF checks).
@@ -1910,6 +1915,7 @@ void validate(Model& m, bool whole = true) {
     for (std::size_t e = 0; e < g.size(); ++e) {
       const auto tag = g.tags[e];
       if (tag <= 0) invalid(where + "/tags: element tag " + std::to_string(tag) + " is not positive");
+      if (tag >= kMaxTag) unsupported_tag(where + "/tags: element", tag);
       if (!element_tags.insert(tag).second) invalid(dup_message(where + ": element", tag));
       for (int k = 0; k < nn; ++k) {
         const auto node = g.connectivity[e * nn + k];
@@ -2301,11 +2307,15 @@ ModelBlock read_model_block(const std::string& filename, int part, int parts) {
   Block block{part, parts, &b};
   read_file(filename, b.model, &block);
   // The checks a block can make by itself: node tags positive, element tags positive, each group's material.
-  for (const auto t : b.model.nodes.tags)
+  for (const auto t : b.model.nodes.tags) {
     if (t <= 0) invalid("/nodes/tags: node tag " + std::to_string(t) + " is not positive");
+    if (t >= kMaxTag) unsupported_tag("/nodes/tags: node", t);
+  }
   for (const auto& g : b.model.elements)
-    for (const auto t : g.tags)
+    for (const auto t : g.tags) {
       if (t <= 0) invalid("/elements/" + g.id + "/tags: element tag " + std::to_string(t) + " is not positive");
+      if (t >= kMaxTag) unsupported_tag("/elements/" + g.id + "/tags: element", t);
+    }
   return b;
 }
 

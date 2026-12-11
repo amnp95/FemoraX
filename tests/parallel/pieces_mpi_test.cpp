@@ -93,6 +93,16 @@ io::Model column(const std::string& dir, double dt, int steps, io::Integrator in
     m.recorders.push_back({"v", vr, {}});
     m.process.push_back({"rv", "", io::RecorderStep{"v"}});
   }
+  {  // stations (schema 1.18), not in tag order: the top, a fixed base node (reported by no equation), mid-height, a base
+     // corner
+    io::VtkhdfRecorder sr;
+    sr.file = dir + "/s.vtkhdf";
+    sr.responses = {"disp", "accel"};
+    const auto tag = [&](int i, int j, int k) { return io::Tag{1 + i + NX * (j + NY * k)}; };
+    sr.nodes = {tag(2, 1, s.nz), tag(0, 0, 0), tag(1, 2, s.nz / 2), tag(s.nx, s.ny, 0)};
+    m.recorders.push_back({"s", sr, {}});
+    m.process.push_back({"rs", "", io::RecorderStep{"s"}});
+  }
   m.process.push_back({"p3", "", io::PatternStep{3}});
   if (purpose > 0) {
     io::GravityStep g;
@@ -405,12 +415,19 @@ int compare(const femorax::parallel::Comm& comm, const std::string& base, const 
                   comm.size(), A.size(), diff / peak, peak);
       if (!(peak > 0.0) || diff > tol * peak) ++failures;
     }
-    // The VTKHDF recorder's node and element output, when the model has one.
-    for (const char* ds : {"/VTKHDF/PointData/displacement", "/VTKHDF/CellData/stress3D6"}) {
-      const auto A = dataset(pieces + "/v.vtkhdf", ds), B = dataset(whole + "/v.vtkhdf", ds);
+    // The VTKHDF recorders' node and element output and their points' and cells' tags, when the model has them: the
+    // whole mesh (v) and the stations (s).
+    const std::array<std::pair<const char*, const char*>, 7> datasets{
+        {{"v", "/VTKHDF/PointData/displacement"}, {"v", "/VTKHDF/CellData/stress3D6"}, {"s", "/VTKHDF/PointData/displacement"},
+         {"s", "/VTKHDF/PointData/acceleration"}, {"s", "/VTKHDF/PointData/nodeTags"}, {"s", "/VTKHDF/CellData/eleTags"},
+         {"s", "/VTKHDF/NumberOfPoints"}}};
+    for (const auto& [file, ds] : datasets) {
+      const std::string f = std::string("/") + file + ".vtkhdf";
+      const auto A = dataset(pieces + f, ds), B = dataset(whole + f, ds);
       if (A.empty() && B.empty()) continue;
       if (A.size() != B.size() || A.empty()) {
-        std::fprintf(stderr, "%s %s: %zu values on %d pieces, %zu whole\n", name.c_str(), ds, A.size(), comm.size(), B.size());
+        std::fprintf(stderr, "%s %s%s: %zu values on %d pieces, %zu whole\n", name.c_str(), file, ds, A.size(), comm.size(),
+                     B.size());
         ++failures;
         continue;
       }
@@ -419,8 +436,8 @@ int compare(const femorax::parallel::Comm& comm, const std::string& base, const 
         peak = std::max(peak, std::abs(B[k]));
         diff = std::max(diff, std::abs(A[k] - B[k]));
       }
-      std::printf("%s %s on %d pieces: %zu values, the largest difference %.3e of the peak %.4e\n", name.c_str(), ds,
-                  comm.size(), A.size(), diff / peak, peak);
+      std::printf("%s %s%s on %d pieces: %zu values, the largest difference %.3e of the peak %.4e\n", name.c_str(), file,
+                  ds, comm.size(), A.size(), diff / peak, peak);
       if (!(peak > 0.0) || diff > tol * peak) ++failures;
     }
   }
