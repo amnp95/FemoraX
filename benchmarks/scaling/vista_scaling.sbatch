@@ -74,6 +74,7 @@ else
   export OMP_NUM_THREADS=8 OMP_PROC_BIND=false
 fi
 [ -n "${FORCE_SETTINGS:-}" ] && export FEMORAX_FORCE_SETTINGS=$FORCE_SETTINGS
+echo "femorax-commit: $(git -C "$REPO" rev-parse --short HEAD)"
 echo "== $(date): femorax run --distributed on ${SLURM_JOB_NUM_NODES} processes"
 "$MPIEXEC" -n "${SLURM_JOB_NUM_NODES}" --map-by ppr:1:node --bind-to none "$BIN/src/app/femorax" run "$MODEL" --distributed
 echo "exit $?"

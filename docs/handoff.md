@@ -229,7 +229,8 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   design.md (10 million SSPbrick per H200 and 25 million per gg node, which keep the geometry cache; 15 million per
   H200, the first plan, would have been refused by the memory check), 344.5 node-hours of time limits; its gg weak
   series includes scale-out part 8's 100-million-element box on 4 gg nodes; (3) F2: the Vista section of
-  `website/docs/verification/performance-and-scaling.md` on Femora's branch from the jobs' outputs (the Lonestar6
+  `website/docs/verification/performance-and-scaling.md` on Femora's branch from the jobs' outputs, collected by
+  `benchmarks/scaling/collect.py` (the Lonestar6
   section is done); (4) part 7 (region recorders) when schema 1.18 is answered. D was done on Lonestar6.
 
 ## Working rules agreed with the user (beyond CLAUDE.md)

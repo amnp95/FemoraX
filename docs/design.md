@@ -5428,7 +5428,7 @@ more than 400; `--dry-run` prints the commands, `--only <group>` submits one gro
 
 The job script is `benchmarks/scaling/vista_scaling.sbatch` (its header: the builds with `phdf5`, the variables, an
 example). The model files are written to `$SCRATCH` by one-node jobs before the runs (about 4 minutes for 500 million). Each job's output: the run summary (setup, gravity and step times, the pieces' imbalance and border sizes),
-`nvidia-smi` memory and the Slurm accounting, collected as CSV for the performance page (F2). The force kernels'
+`nvidia-smi` memory and the Slurm accounting, collected as CSV for the performance page (F2) by `benchmarks/scaling/collect.py out.csv femorax-scaling.*.out` (one row per run, the columns of the page's Lonestar6 CSV first, then the nodes, the pieces' heaviest weight over the mean, the job's elapsed time and node-hours). The force kernels'
 settings: every process times every variant on its own piece at start-up unless given (FEMORAX_FORCE_SETTINGS; the
 auto-tune's cache is per host), so the one-node job of each node type tunes and the larger jobs take its choice
 (`FORCE_SETTINGS`).
