@@ -6,19 +6,22 @@
 Each output of benchmarks/scaling/vista_scaling.sbatch that ran the box (not the box-writing jobs) gives one row: the
 partition and nodes, the box, FemoraX's run summary (the gravity stage's time, the shaking's steps and time per step,
 the whole run, the device-memory estimate of a process, the pieces' heaviest weight over the mean) and the job's
-elapsed time from Slurm, with its node-hours. The columns begin with those of Femora's
+elapsed time from Slurm, with its node-hours, and the job's energy from Slurm's accounting (`sacct`'s
+ConsumedEnergyRaw: the batch step and the run's steps added, the `.extern` step left out, which would count the nodes
+twice; empty where sacct has none). The columns begin with those of Femora's
 website/docs/assets/verification/performance-lonestar6.csv, so the performance page's figure script reads both.
 """
 import argparse
 import csv
 import re
+import subprocess
 import sys
 
 HARDWARE = {"gh": "NVIDIA GH200 (one H200 a node)", "gg": "NVIDIA Grace-Grace (144 cores a node)"}
 SERIES = {"gh": "FemoraX, gh nodes (H200)", "gg": "FemoraX, gg nodes (144 Grace cores)"}
 COLUMNS = ["series", "program", "hardware", "elements", "equations", "gravity_s", "shaking_steps",
            "shaking_ms_per_step", "total_s", "memory_gb", "notes", "partition", "nodes", "element",
-           "heaviest_over_mean", "job_elapsed_s", "node_hours", "job"]
+           "heaviest_over_mean", "job_elapsed_s", "node_hours", "energy_mj", "job"]
 
 
 def seconds(hms):
@@ -31,6 +34,23 @@ def seconds(hms):
     while len(parts) < 3:
         parts.insert(0, 0)
     return days * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
+
+
+def energy_mj(job):
+    """The job's energy in megajoules from Slurm's accounting, or None."""
+    try:
+        out = subprocess.run(["sacct", "-j", str(job), "--noheader", "--parsable2", "--format=JobID,ConsumedEnergyRaw"],
+                             capture_output=True, text=True, timeout=60, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    total, found = 0.0, False
+    for line in out.splitlines():
+        step, _, joules = line.partition("|")
+        if "." not in step or step.endswith(".extern") or not joules.strip():
+            continue
+        total += float(joules)
+        found = True
+    return round(total / 1e6, 3) if found else None
 
 
 def parse(path):
@@ -65,6 +85,9 @@ def parse(path):
         row["job"] = job.group(1)
         row["job_elapsed_s"] = seconds(job.group(2))
         row["node_hours"] = round(row["job_elapsed_s"] * nodes / 3600, 2)
+        energy = energy_mj(row["job"])
+        if energy is not None:
+            row["energy_mj"] = energy
     if re.search(r"^exit [1-9]", text, re.M):
         row["notes"] = "the run exited with an error"
     return row
