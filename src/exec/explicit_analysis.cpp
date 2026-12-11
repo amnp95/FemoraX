@@ -1023,6 +1023,13 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
         throw io::ModelError("stage \"" + an->name + "\": local time stepping needs an analysis step with its own dt (a "
                              "dynamic step takes its step from the stable step)");
       chosen = io::dynamic_stage(*purpose, an->name, time, purpose->safety * st.critical_dt);
+      // Equal steps take a span within rounding of a multiple of the bound in that multiple; the stable step is a
+      // hard bound, so a step a rounding above it (a safety factor of 1) takes one more.
+      if (chosen.dt > st.critical_dt) {
+        const std::int32_t n = *chosen.num_steps + 1;
+        chosen.dt = (purpose->final_time - time) / static_cast<double>(n);
+        chosen.num_steps = n;
+      }
       an = &chosen;
       st.dt = an->dt;
     }
@@ -1317,7 +1324,8 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
         if (purpose && dt > margin * dtc && k < n_steps) {  // not after the last step: its time may be a residue short
           // The rest of the stage in equal steps of at most safety times the new stable step (ExplicitDifference
           // takes a new step at any step; its velocity bridges the two with their mean).
-          const std::int32_t rest = io::equal_steps(purpose->final_time - time, margin * dtc, an->name);
+          std::int32_t rest = io::equal_steps(purpose->final_time - time, margin * dtc, an->name);
+          if ((purpose->final_time - time) / static_cast<double>(rest) > dtc) ++rest;  // never above the stable step
           const double was = dt;
           dt = (purpose->final_time - time) / static_cast<double>(rest);
           n_steps = k + rest;

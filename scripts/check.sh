@@ -64,9 +64,24 @@ gpu_suite() {  # <preset> <jobs>: the suite split over the GPUs; the logs build/
   g=${#gpus[@]}
   per=$(( jobs_ / g )); per=$(( per > 6 ? 6 : (per < 1 ? 1 : per) ))
   local -a chunk
+  # The fixture setups (io.make_fixtures) once, first: ctest adds a selected test's setup to every share, and three
+  # shares writing the same fixture files at once corrupted them (2026-12-10). The shares then leave them out.
+  local setups
+  setups=$(ctest --preset "${preset}" --show-only=json-v1 2>/dev/null | python3 -c '
+import json, sys
+names = [t["name"] for t in json.load(sys.stdin)["tests"]
+         if any(p["name"] == "FIXTURES_SETUP" for p in t.get("properties", []))]
+print("|".join(n.replace(".", "[.]") for n in names))')
+  rm -f "build/${preset}".gpu*.test.log
+  local -a skip=()
+  if [ -n "${setups}" ]; then
+    skip=(-FS ".*" -E "^(${setups})\$")
+    CUDA_VISIBLE_DEVICES=${gpus[0]} ctest --preset "${preset}" -R "^(${setups})\$" > "build/${preset}.gpu-setup.test.log" 2>&1 \
+      || rc=1
+  fi
   for k in $(seq 0 $(( g - 1 ))); do
     CUDA_VISIBLE_DEVICES=${gpus[$k]} ctest --preset "${preset}" -I "$(( k + 1 )),,${g}" -j"${per}" \
-      > "build/${preset}.gpu${k}.test.log" 2>&1 &
+      "${skip[@]}" > "build/${preset}.gpu${k}.test.log" 2>&1 &
     chunk[$k]=$!
   done
   for k in $(seq 0 $(( g - 1 ))); do wait "${chunk[$k]}" || rc=1; done
@@ -90,6 +105,6 @@ failed=0
 for preset in ${presets}; do
   if wait "${pids[${preset}]}"; then status=passed; else status=FAILED; failed=1; fi
   echo "== ${preset}: tests ${status}: $(grep -E "tests passed|tests failed" "build/${preset}.test.log" | tail -1)"
-  [ "${status}" = passed ] || grep -E "Failed|\*\*\*" "build/${preset}.test.log" | head -20
+  [ "${status}" = passed ] || grep -m 20 -E "\*\*\*(Failed|Timeout|Exception)" "build/${preset}.test.log" || true
 done
 exit ${failed}

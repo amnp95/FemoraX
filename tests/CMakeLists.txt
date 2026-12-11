@@ -288,15 +288,23 @@ if(FEMORAX_HAVE_FEMORA AND EXISTS "${PROJECT_SOURCE_DIR}/../Femora/examples/buil
            COMMAND ${PROJECT_SOURCE_DIR}/tests/system/femora_export/export_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/../Femora
                    ${CMAKE_CURRENT_BINARY_DIR}/system_femora_direct_export)
-  set_tests_properties(system.femora_direct_export PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
+  # On a GPU the frame's thousands of small launches share the card with other tests (as the frame matrix's below).
+  if(Kokkos_ENABLE_CUDA OR Kokkos_ENABLE_HIP OR Kokkos_ENABLE_SYCL)
+    set(export_timeout 1800)
+  else()
+    set(export_timeout 600)
+  endif()
+  set_tests_properties(system.femora_direct_export PROPERTIES TIMEOUT ${export_timeout} SKIP_RETURN_CODE 77)
 endif()
 # Femora's verification gallery (examples/verification in the Femora clone): each case writes one model
 # for OpenSees and FemoraX, runs both and checks them against each other and a closed form
 # (tests/system/femora_verification/verification_check.sh). Skipped (exit 77) while the Femora clone
-# has no purpose stages or no such case. Host builds only: the cases' tolerances are a host build's, and
-# device builds are checked against host results by the other system tests.
+# has no purpose stages or no such case. Release host builds only: the cases' tolerances are a host build's, and
+# device builds are checked against host results by the other system tests; the cases run thousands of
+# steps in both programs, past their timeouts in Debug and sanitizer builds (2026-12-10: the pile, the
+# braced frame and the nonlinear column), whose code paths the unit tests cover.
 if(EXISTS "${FEMORAX_OPENSEES}" AND FEMORAX_HAVE_FEMORA AND EXISTS "${PROJECT_SOURCE_DIR}/../Femora/examples"
-   AND NOT (Kokkos_ENABLE_CUDA OR Kokkos_ENABLE_HIP OR Kokkos_ENABLE_SYCL))
+   AND NOT (Kokkos_ENABLE_CUDA OR Kokkos_ENABLE_HIP OR Kokkos_ENABLE_SYCL) AND CMAKE_BUILD_TYPE STREQUAL "Release")
   foreach(case_timeout IN ITEMS "elastic_cantilever:120" "layered_elastic_soil_column:900"
                                 "nonlinear_layered_soil_column:1200" "braced_frame:1500" "rc_fiber_column:600"
                                 "staged_construction:300" "uniform_damping:300" "laterally_loaded_pile:600"

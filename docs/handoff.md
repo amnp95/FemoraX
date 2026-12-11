@@ -206,8 +206,18 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   (5) a nodal mass on a piece border took the damping region of its owner's elements only (4.6 % of the peak on 3
   processes with the old binary, reproduced), now resolved over every piece holding the node; (6) equal steps could
   exceed the stable step by 1e-12 at a safety factor of 1; (7) the scaling job kept a failed generator's partial file
-  as the model. Tests: `parallel.distributed_box_ties_{2,3,4}` (tests/parallel/add_ties.py), the refusal test,
-  `PurposeStages.EqualStepsNeverExceedTheBound`.
+  as the model. Tests: `parallel.distributed_box_ties_{2,3,4}` (tests/parallel/add_ties.py), the refusal test.
+  The fix of (6) first made equal steps strict, which broke the DRM gallery case on every preset: its record step,
+  a difference of two times, sits a rounding below 0.4 / 400, so the implicit stage took 401 steps where OpenSees
+  takes 400 (2.4e-3 apart instead of 2e-12). Equal steps keep their rule (a span within rounding of a multiple takes
+  the multiple; `PurposeStages.EqualStepsTakeTheMultipleWithinRounding`), and only the explicit stage, whose bound is
+  the stable step, takes one more step when its step would exceed the stable step itself.
+  The full check on 08e1c88 (2026-12-10) also showed: the GPU suite's three shares each ran the fixture setup
+  (`io.make_fixtures`) at once and corrupted the fixtures (check.sh now runs the setups once, then the shares
+  without them: each test once, 483 + 1); the gallery's cases past their timeouts in Debug and UBSan builds (now
+  registered on Release host builds only); `system.femora_direct_export` past 600 s on a shared A100 (1,800 s on
+  device builds); check.sh ended with 141 in its own `grep | head` listing of failures (now `grep -m`). UBSan found
+  no runtime error.
   **What is left of the goal, and where:** (1) on a Vista gh node: the H200 check of A (`scripts/check.sh` there, with
   `FEMORAX_MODULES` as CLAUDE.md says) and of everything since; (2) F1 from a Vista login node, within the budget
   (64 gh / 32 gg nodes and 2 hours a job, 400 node-hours): `benchmarks/scaling/vista_scaling.sbatch` (its header: the

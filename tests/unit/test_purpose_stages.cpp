@@ -232,21 +232,19 @@ double settled(int k, double q) {
 }
 
 // gravity = a relaxation load step from t to t + 1, loadConst, the time 0 (no material with stages: one balance).
-// Equal steps of at most the bound: an exact quotient takes no extra step through rounding, and a quotient a hair above
-// an integer (here 1000 (1 + 5e-13), within the rounding tolerance) takes one more step, so a stage at a safety factor
-// of 1 never starts above its stable step.
-TEST(PurposeStages, EqualStepsNeverExceedTheBound) {
+// Equal steps of at most the bound, a span within rounding of a multiple of the bound taking that multiple: a record's
+// step read as a difference of two times (0.4 / 400 a rounding below or above) must give the record's 400 steps, as
+// OpenSees takes them (the DRM box of Femora's verification gallery took 401 when this rule was made strict).
+TEST(PurposeStages, EqualStepsTakeTheMultipleWithinRounding) {
   EXPECT_EQ(io::equal_steps(1.0, 1e-3, "s"), 1000);
   EXPECT_EQ(io::equal_steps(0.3, 0.1, "s"), 3);
-  const double tight = 1e-3 * (1.0 - 5e-13);
-  const std::int32_t n = io::equal_steps(1.0, tight, "s");
-  EXPECT_EQ(n, 1001);
-  EXPECT_LE(1.0 / n, tight);
+  EXPECT_EQ(io::equal_steps(0.4, std::nextafter(0.4 / 400, 0.0), "s"), 400);
+  EXPECT_EQ(io::equal_steps(0.4, std::nextafter(0.4 / 400, 1.0), "s"), 400);
   for (double span : {0.7, 1.0, 2.3, 35.0})
     for (double bound : {1e-4, 3.3e-4, 9.2e-4, 0.0123}) {
       const std::int32_t k = io::equal_steps(span, bound, "s");
-      EXPECT_LE(span / k, bound) << span << " " << bound;
-      EXPECT_GT(span / (k - 1), bound * (1.0 - 1e-12)) << span << " " << bound;
+      EXPECT_LE(span / k, bound * (1.0 + 1e-12)) << span << " " << bound;
+      EXPECT_GT(span / (k - 1), bound) << span << " " << bound;
     }
   EXPECT_EQ(io::equal_steps(1e-9, 1.0, "s"), 1);
 }
