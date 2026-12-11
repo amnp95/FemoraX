@@ -293,13 +293,15 @@ Correctness before every commit; performance on TACC:
 
 Stages by purpose and scale (set by the user 2026-12-04; docs/design.md, "Stages by purpose: the plan", with its
 extensions A, E, F1, B, C, F2, D in that order): A, FemoraX's `gravity` / `static` / `dynamic` steps (schema 1.17),
-done on CPUs and on 2-4 processes (2026-12-10, Lonestar6), the H200 owed; E (scale-out, docs/design.md "Scale-out:
-each process its part"): parts 1-6 done (2026-12-10: `femorax run --distributed`, one VTKHDF file written by every
-process with phdf5), part 7 (region recorders) waits for schema 1.18 (asked), part 8 started; F1's job script ready
-(`benchmarks/scaling/vista_scaling.sbatch`, submitted from a Vista login node); B and C done on Femora's local branch
-`feat/femorax-export` (the API, nine gallery cases, each a system test here); F2's Lonestar6 section written; D done on
-Lonestar6 (2026-12-10: the full check, Femora's suite, the milestone review's seven findings fixed). Left, on Vista: the
-H200 check, F1's jobs, F2's Vista section; and part 7 once schema 1.18 is answered. Before it, the
+done on CPUs, on 2-4 processes (2026-12-10, Lonestar6) and on the H200 (2026-12-11, the full check on b51024d); E
+(scale-out, docs/design.md "Scale-out: each process its part"): parts 1-7 done (2026-12-10: `femorax run
+--distributed`, one VTKHDF file written by every process with phdf5; 2026-12-11: schema 1.18, 64-bit tags and VTKHDF
+recorders of a region or of stations), part 8 started; F1: the 14 boxes written in $SCRATCH, the jobs approved by the
+user on DesignSafe-SimCenter (337.5 node-hours of time limits), submitted by the user from a Vista login node
+(`benchmarks/scaling/vista_submit.sh DesignSafe-SimCenter`); B and C done on Femora's local branch
+`feat/femorax-export` (the API, nine gallery cases, each a system test here; VTKHDF stations since 2026-12-11); F2's
+Lonestar6 section written; D done on Lonestar6 (2026-12-10: the full check, Femora's suite, the milestone review's seven
+findings fixed). Left: F1's jobs and F2's Vista section from their outputs. Before it, the
 multi-node goal (set 2026-12-01): activation and deactivation done
 (schema 1.16, 2026-12-02); explicit, implicit and relaxation stages across processes built and
 checked on one node (CPU and H200) and on two gh nodes (2026-12-02, `scripts/vista_two_node_check.sbatch`); Femora's

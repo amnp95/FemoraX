@@ -245,6 +245,15 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   `to_tcl` refuses, naming `model.export`), the exporter writes 1.18; its export, signature and stage tests pass (361).
   Not done, for the user: whether the FemoraX export should now refuse Node recorders (the plan of 2026-12-10) or keep
   writing them (the gallery's cantilever and the export tests use them).
+  The checks: the owed full check.sh on b51024d (`/work/08189/amnp95/femorax_logs/gh_check_20261211/`): vista-cpu-release
+  454 of 454, the H200 440 of 440 (A's H200 check), vista-cpu-debug 442 of 442 and vista-cpu-ubsan 439 of 439 once
+  `system.femora_direct_export` was run again: it had failed on both because Femora's exporter had been raised to 1.18
+  while the check ran a FemoraX that reads 1.17 (Femora's working copy was set back to 1.17 until the check ended; never
+  change Femora's exporter version while a check of an older FemoraX runs). Then check.sh on the schema 1.18 commit
+  (04c7f1b, in its worktree): the H200 443 of 443, the CPU presets all but the two Tcl conversion tests, which asserted
+  1.17 (fixed in the commit); the tests that need the Femora clone beside the tree (the direct export, the braced-frame
+  matrix) passed on the merge into dynamic-relaxation on the three CPU presets and the H200. The MPI build:
+  `parallel.distributed_box_*` (elastic, pdmy, ties, big), `pieces_mpi_*`, `comm_mpi_*` on 2-4 processes passed.
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
