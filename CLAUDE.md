@@ -296,12 +296,14 @@ extensions A, E, F1, B, C, F2, D in that order): A, FemoraX's `gravity` / `stati
 done on CPUs, on 2-4 processes (2026-12-10, Lonestar6) and on the H200 (2026-12-11, the full check on b51024d); E
 (scale-out, docs/design.md "Scale-out: each process its part"): parts 1-7 done (2026-12-10: `femorax run
 --distributed`, one VTKHDF file written by every process with phdf5; 2026-12-11: schema 1.18, 64-bit tags and VTKHDF
-recorders of a region or of stations), part 8 started; F1: the 14 boxes written in $SCRATCH, the jobs approved by the
-user on DesignSafe-SimCenter (337.5 node-hours of time limits), submitted by the user from a Vista login node
-(`benchmarks/scaling/vista_submit.sh DesignSafe-SimCenter`); B and C done on Femora's local branch
+recorders of a region or of stations), part 8 started; F1: the 17 jobs submitted by the user on 2026-12-11 (DesignSafe-SimCenter, 305.5 node-hours of
+limits), 13 finished that day, all exit 0 (weak scaling 1-16 gh and gg nodes, efficiency 0.94 / 0.97 at 16; 500
+million SSPbrick on 20 and 32 gg nodes; stdBrick on 32 gg), the gh 32, 50, 64 and 64 stdBrick jobs queued; OpenSees
+and OpenSeesMP measured on one gh node; B and C done on Femora's local branch
 `feat/femorax-export` (the API, nine gallery cases, each a system test here; VTKHDF stations since 2026-12-11); F2's
 Lonestar6 section written; D done on Lonestar6 (2026-12-10: the full check, Femora's suite, the milestone review's seven
-findings fixed). Left: F1's jobs and F2's Vista section from their outputs. Before it, the
+findings fixed) and on Vista (the final full check on 3abe0d0). Left: the four gh jobs, then F2's many-node section
+(drafted from 13 jobs, Femora 82d3513e, marked interim) and the report artifact (docs/handoff.md, "Next"). Before it, the
 multi-node goal (set 2026-12-01): activation and deactivation done
 (schema 1.16, 2026-12-02); explicit, implicit and relaxation stages across processes built and
 checked on one node (CPU and H200) and on two gh nodes (2026-12-02, `scripts/vista_two_node_check.sbatch`); Femora's
