@@ -299,11 +299,11 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
 
   // A force-based beam whose element iteration did not converge fails the attempt (OpenSees: update()
   // returns -1 and the step fails), so recovery can retry or substep it.
-  std::int32_t failed_element = -1;
+  io::Tag failed_element = -1;
   auto form_unbalance = [&] {
     force.compute(s.fs);  // f_int(u) + Rayleigh damping forces at v (v = 0 in static stages)
     failed_element = force.failed_element();
-    if (pieces) failed_element = static_cast<std::int32_t>(s.hooks.max(static_cast<double>(failed_element)));
+    if (pieces) failed_element = static_cast<io::Tag>(s.hooks.max(static_cast<double>(failed_element)));
     motions.apply_drm(time, force.f);  // H5DRM forces (external loads) at the load time
     if (pieces) s.hooks.sum(force.f);  // a multi-node run: every holder's force on the shared equations
     if (!is_static) {

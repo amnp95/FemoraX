@@ -135,7 +135,7 @@ void PieceVtkhdf::setup(const parallel::Comm& comm) {
   // This writer's rows of the mesh.
   const auto np = static_cast<std::size_t>(blocks_.point_count), nc = static_cast<std::size_t>(blocks_.cell_count);
   std::vector<double> xyz(3 * np, 0.0);
-  std::vector<std::int32_t> node_tags(np, 0), ele_tags(nc, 0);
+  std::vector<std::int64_t> node_tags(np, 0), ele_tags(nc, 0);
   std::vector<std::uint8_t> types(nc, 0);
   std::vector<std::int64_t> count(nc + 1, 0);
   for (int r = 0; r < P; ++r) {
@@ -143,7 +143,7 @@ void PieceVtkhdf::setup(const parallel::Comm& comm) {
     const auto& d = gd[static_cast<std::size_t>(r)];
     for (std::size_t t = 0; 2 * t < a.size(); ++t) {
       const auto row = static_cast<std::size_t>(a[2 * t]);
-      node_tags[row] = static_cast<std::int32_t>(a[2 * t + 1]);
+      node_tags[row] = a[2 * t + 1];
       for (int k = 0; k < 3; ++k) xyz[3 * row + static_cast<std::size_t>(k)] = d[3 * t + static_cast<std::size_t>(k)];
     }
     const auto& c = gc[static_cast<std::size_t>(r)];
@@ -156,7 +156,7 @@ void PieceVtkhdf::setup(const parallel::Comm& comm) {
     for (std::size_t t = 0; t < c.size();) {
       const auto row = static_cast<std::size_t>(c[t]);
       const auto n = static_cast<std::size_t>(c[t + 3]);
-      ele_tags[row] = static_cast<std::int32_t>(c[t + 1]);
+      ele_tags[row] = c[t + 1];
       types[row] = static_cast<std::uint8_t>(c[t + 2]);
       for (std::size_t k = 0; k < n; ++k) conn[static_cast<std::size_t>(count[row]) + k] = c[t + 4 + k];
       t += 4 + n;
@@ -176,6 +176,8 @@ void PieceVtkhdf::setup(const parallel::Comm& comm) {
   const bool last = writes_ && me == writers_ - 1;
   std::vector<std::int64_t> offsets(nc + (last ? 1 : 0));
   for (std::size_t i = 0; i < offsets.size(); ++i) offsets[i] = conn_begin + count[i];
+  // The tags' type in the file: int64 when any tag passes int32 (the same on every process: a collective create).
+  int64_tags_ = comm.max(io::vtkhdf_tags_need_int64(node_tags, ele_tags) ? 1.0 : 0.0) > 0.0;
   if (block_mode_) {
     mesh_block_.points = std::move(xyz);
     mesh_block_.node_tags = std::move(node_tags);
@@ -207,9 +209,9 @@ void PieceVtkhdf::open(const std::string& file, const std::vector<std::string>& 
     b.first = comm.rank() == 0;
     b.access = [&comm](std::int64_t fapl) { parallel::hdf5_access(comm, fapl); };
     b.transfer = [](std::int64_t dxpl) { parallel::hdf5_collective(dxpl); };
-    writer_ = std::make_unique<io::VtkhdfWriter>(file, fields, cell_fields, single_precision, b);
+    writer_ = std::make_unique<io::VtkhdfWriter>(file, fields, cell_fields, single_precision, b, int64_tags_);
   } else if (writes_) {
-    writer_ = std::make_unique<io::VtkhdfWriter>(file, fields, cell_fields, single_precision);
+    writer_ = std::make_unique<io::VtkhdfWriter>(file, fields, cell_fields, single_precision, int64_tags_);
   }
   fields_.assign(fields.size() + cell_fields.size(), {});
 }

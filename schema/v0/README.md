@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.17
+# FemoraX model file, schema version 1.18
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04; 1.18 approved 2026-12-11**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -73,6 +73,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.15 | /interfaces/piles: optional n_peri, n_long (the interface's points, section 3.6.1) |
 | 1.16 | staged construction: optional `/regions/<name>` (section 3.12) and the process steps `activate`, `deactivate` (section 3.11) |
 | 1.17 | stages by purpose: the process steps `gravity`, `static`, `dynamic` (section 3.11.1) |
+| 1.18 | 64-bit node and element tags: every dataset of node or element tags, and a rigid diaphragm's `master`, may be `int32` or `int64` (section 2); VTKHDF recorders of a region (attr `region`, a `/regions` name) or of nodes (`nodes`: stations; section 3.10) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -84,11 +85,18 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
   reader never opens other files (time series values are stored inline).
 - **Strings:** UTF-8 attributes, fixed or variable length (h5py's default `str` is fine).
 - **Booleans:** `uint8`, 0 or 1.
-- **Integers:** tags and indices are `int32` (OpenSees tags are `int`); counts are `int64`.
+- **Integers:** tags and indices are `int32` (OpenSees tags are `int`); counts are `int64`. Since 1.18 node and
+  element tags may be `int32` or `int64`, chosen per dataset (an exporter writes `int32` when every tag of the
+  dataset fits): `/nodes/tags`, the element groups' `tags` and `connectivity`, and every dataset or attribute that
+  names nodes or elements (`/mass/node`, the `/constraints` node columns and a rigid diaphragm's `master` and
+  `slaves`, `/constraints/mp/embedded_node`'s `node`, `host` and `corners`, damping regions' `elements` and `nodes`,
+  `/regions/<name>/elements`, the `Plain` patterns' `node` and element loads' `elements`, the recorders' `nodes` and
+  `elements`, the process steps' `elements`, `/interfaces/piles`' `elements` and `bricks`). Tags of materials,
+  sections, transformations, time series and patterns stay `int32`.
 - **Reals:** `float64` everywhere (rule 4).
 - **Arrays:** row-major, as h5py/numpy write them. `coords[N,3]` means N rows of 3. The
   reader converts to FemoraX's structure-of-arrays layout; the file does not need to.
-- **Tags:** positive `int32`, unique within their kind (node, element, material, time
+- **Tags:** positive `int32` (node and element tags `int64` too since 1.18), unique within their kind (node, element, material, time
   series, pattern), exactly as in the OpenSees Tcl file Femora would write, so results can
   be compared tag by tag. FemoraX renumbers internally and maps results back to these
   tags. Groups that are only containers (element groups, damping regions) are named by the
@@ -647,8 +655,9 @@ it. `<name>` is any unique string chosen by the exporter.
 | attr `dT` | float64 *(optional)* | `-dT` |
 | attr `rTolDt` | float64 *(optional)* | `-rTolDt` |
 | attr `responses` | string | space-separated; any of `disp vel accel` (node data) and, since 0.4, `stress3D6 strain3D6` (element data: each element's stress or strain averaged over its integration points, as OpenSees' `stress3D6` / `strain3D6` element responses) and, since 1.10, `force3D localForce3D` (element data, 12 values per element: the end forces and moments of `dispBeamColumn`, `forceBeamColumn` and `trussSection` elements, as OpenSees' `force` and `localForce` responses; see below) |
-| `elements` | `[M]` int32 *(optional, since 0.1)* | record only these elements (and their nodes); the exporter expands Femora's `-region` into its element tags. Absent: the whole model |
-| attr `region` | int32 *(optional)* | not supported: the file has no region tags to refer to (element groups and damping regions are exporter-named). The reader rejects it; use `elements` |
+| `elements` | `[M]` int32 *(optional, since 0.1)* | record only these elements (and their nodes), in this order; no tag twice |
+| attr `region` | string *(optional, since 1.18)* | the name of a `/regions/<name>` group: record its elements and their nodes; with `elements`, the union of the two. Before 1.18 an (int32) `region` is rejected as unsupported |
+| `nodes` | `[K]` int32 *(optional, since 1.18)* | stations: record only these nodes, as points, each with a single-point cell (`VTK_VERTEX`). Node responses only (`disp vel accel`); not together with `elements` or `region`; no tag twice |
 
 **Member forces (since 1.10).** `force3D`: the element's 12 end forces in global axes, node i
 then node j, each `Fx Fy Fz Mx My Mz` (OpenSees' `force`: the resisting force, without damping
@@ -658,6 +667,15 @@ each end and leaves the moments zero, on 3-DOF and 6-DOF nodes alike (its local 
 `P` in the first slot of each end). Written as `CellData/force3D` and `CellData/localForce3D`,
 `[steps * elements, 12]`. An element type without the response has zeros: solid elements in
 `force3D` / `localForce3D`, members in `stress3D6` / `strain3D6`.
+
+**What a VTKHDF recorder records (1.18).** None of `elements`, `region`, `nodes`: the whole model, its cells in
+ascending tag order. `elements` alone: those elements, their cells in the list's order (OpenSees' `-ele`). `region`
+(with or without `elements`): the region's elements and the listed ones, their cells in ascending tag order. `nodes`:
+the listed nodes; the cells are one `VTK_VERTEX` a node, in the list's order, and each cell's `eleTags` entry is its
+node's tag. In every case the points are the recorded cells' nodes (every node for the whole model) in ascending tag
+order, with their tags in `nodeTags`; `nodeTags` and `eleTags` are `int32`, or `int64` when a tag passes `int32`.
+Invalid (exit 4): an unknown region, a node or element that does not exist, a tag listed twice, an element response
+with `nodes`, `nodes` together with `elements` or `region`.
 
 The output layout follows OpenSees' `VTKHDF_Recorder.cpp`, so `femora.results` reads it
 unchanged.
@@ -808,7 +826,7 @@ translations and the rotation about `perp` of each slave follow the master rigid
 | Item | Kind, type | Meaning |
 |---|---|---|
 | `perp` | attr int32 | 1, 2 or 3: the axis normal to the diaphragm's plane |
-| `master` | attr int32 | retained node |
+| `master` | attr int32 (or int64, since 1.18) | retained node |
 | `slaves` | dataset `[S]` int32 | constrained nodes, at least one |
 
 `/constraints/mp/embedded_node` *(optional, 1.2)*: a node tied exactly to the solid it sits in

@@ -213,6 +213,15 @@ void require_1_17(const Model& m, const std::string& what) {
 }
 
 // An item schema 1.16 added (/regions and the activate / deactivate process steps).
+// An item schema 1.18 added (VTKHDF recorders of a region or of nodes; int64 tags are checked by the HDF5 reader).
+bool at_least_1_18(const Model& m) { return m.version.major == 1 && m.version.minor >= 18; }
+void require_1_18(const Model& m, const std::string& what) {
+  if (!at_least_1_18(m)) {
+    invalid(what + " was added in schema 1.18, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
 void require_1_16(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 16)) {
     invalid(what + " was added in schema 1.16, but the file declares " + std::to_string(m.version.major) + "." +
@@ -303,6 +312,8 @@ void read_root_attrs(Group& root, Model& m) {
             std::to_string(r.major) + "." + std::to_string(r.minor) +
             "); update FemoraX");
   }
+  // Node and element tags may be int64 from schema 1.18 on (every group opened after this inherits it).
+  root.allow_int64_tags(m.version.major == 1 && m.version.minor >= 18);
   m.ndm = root.attr_int("ndm");
   if (m.ndm != 3) unsupported("ndm = " + std::to_string(m.ndm), "ndm = 3");
   m.generator = root.attr_string("generator");
@@ -326,7 +337,7 @@ void read_nodes(Group& root, Model& m, const Block* block = nullptr) {
   if (rows == 0) invalid("/nodes: the model has no nodes");
   const auto [begin, end] = block ? block_rows(rows, block->part, block->parts) : std::pair<std::int64_t, std::int64_t>{0, rows};
   if (block) block->out->node_begin = begin, block->out->nodes = rows;
-  auto tags = g.dataset_int_rows("tags", 0, begin, end);
+  auto tags = g.dataset_tags_rows("tags", 0, begin, end);
   auto coords = g.dataset_double_rows("coords", m.ndm, begin, end);
   auto ndf = g.dataset_int_rows("ndf", 0, begin, end);
   g.finish();
@@ -881,8 +892,8 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
       }
       eg.truss.consistent_mass = g.opt_attr_bool("consistent_mass").value_or(false);
       eg.truss.do_rayleigh = g.opt_attr_bool("do_rayleigh").value_or(false);
-      auto tags = g.dataset_int("tags");
-      auto conn = g.dataset_int("connectivity", 2);
+      auto tags = g.dataset_tags("tags");
+      auto conn = g.dataset_tags("connectivity", 2);
       if (conn.rows() != tags.rows()) invalid(g.path() + ": tags and connectivity must have the same number of rows");
       eg.tags = std::move(tags.data);
       eg.connectivity = std::move(conn.data);
@@ -934,8 +945,8 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
         }
       }
       const int nn = node_count(eg);
-      auto tags = g.dataset_int("tags");
-      auto conn = g.dataset_int("connectivity", nn);
+      auto tags = g.dataset_tags("tags");
+      auto conn = g.dataset_tags("connectivity", nn);
       if (conn.rows() != tags.rows()) invalid(g.path() + ": tags and connectivity must have the same number of rows");
       eg.tags = std::move(tags.data);
       eg.connectivity = std::move(conn.data);
@@ -965,8 +976,8 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
     }
     const auto [begin, end] = block ? block_rows(rows, block->part, block->parts) : std::pair<std::int64_t, std::int64_t>{0, rows};
     if (block) block->out->element_begin.push_back(begin), block->out->elements.push_back(rows);
-    eg.tags = g.dataset_int_rows("tags", 0, begin, end).data;
-    eg.connectivity = g.dataset_int_rows("connectivity", nn, begin, end).data;
+    eg.tags = g.dataset_tags_rows("tags", 0, begin, end).data;
+    eg.connectivity = g.dataset_tags_rows("connectivity", nn, begin, end).data;
     eg.meta = read_meta(g);
     g.finish();
     m.elements.push_back(std::move(eg));
@@ -987,17 +998,17 @@ void read_interfaces(Group& root, Model& m, const Block* block = nullptr) {
   if (!piles) return;
   if (block) unsupported(piles->path() + " in a model read in blocks (the distributed setup of a run on several processes)",
                          "the whole-model reading (`femorax run --whole-model`)");
-  std::map<std::int32_t, ElementType> type_of;
+  std::map<Tag, ElementType> type_of;
   for (const auto& g : m.elements)
     for (const auto t : g.tags) type_of[t] = g.type;
-  std::map<std::int32_t, std::string> owner;  // a beam's interface
+  std::map<Tag, std::string> owner;  // a beam's interface
   for (const auto& idx : piles->children()) {
     auto g = piles->group(idx);
     PileInterface pi;
     pi.name = g.opt_attr_string("name").value_or(idx);
     pi.radius = g.attr_double("radius");
-    pi.elements = g.dataset_int("elements").data;
-    if (auto b = g.opt_dataset_int("bricks")) pi.bricks = b->data;
+    pi.elements = g.dataset_tags("elements").data;
+    if (auto b = g.opt_dataset_tags("bricks")) pi.bricks = b->data;
     if (auto v = g.opt_attr_int("n_peri")) {
       require_1_15(m, g.attr_item("n_peri"));
       if (*v < 3) invalid(g.attr_item("n_peri") + ": " + std::to_string(*v) + " must be at least 3");
@@ -1011,7 +1022,7 @@ void read_interfaces(Group& root, Model& m, const Block* block = nullptr) {
     g.finish();
     if (!(pi.radius > 0.0)) invalid(g.path() + "/radius: " + std::to_string(pi.radius) + " must be positive");
     if (pi.elements.empty()) invalid(g.path() + "/elements: no element");
-    std::set<std::int32_t> seen;
+    std::set<Tag> seen;
     for (const auto t : pi.elements) {
       const auto it = type_of.find(t);
       if (it == type_of.end()) invalid(g.path() + "/elements: element " + std::to_string(t) + " does not exist");
@@ -1021,7 +1032,7 @@ void read_interfaces(Group& root, Model& m, const Block* block = nullptr) {
       const auto [o, fresh] = owner.emplace(t, g.path());
       if (!fresh) invalid(g.path() + "/elements: element " + std::to_string(t) + " is in " + o->second + " too");
     }
-    std::set<std::int32_t> seen_b;
+    std::set<Tag> seen_b;
     for (const auto t : pi.bricks) {
       const auto it = type_of.find(t);
       if (it == type_of.end()) invalid(g.path() + "/bricks: element " + std::to_string(t) + " does not exist");
@@ -1037,7 +1048,7 @@ void read_interfaces(Group& root, Model& m, const Block* block = nullptr) {
 void read_mass(Group& root, Model& m) {
   auto g = root.optional_group("mass");
   if (!g) return;
-  auto node = g->dataset_int("node");
+  auto node = g->dataset_tags("node");
   auto dof = g->dataset_int("dof");
   auto value = g->dataset_double("value");
   g->finish();
@@ -1059,7 +1070,7 @@ void read_constraints(Group& root, Model& m) {
       if (t != "fix") unsupported("SP constraint " + quoted(t) + " (" + sp->item(t) + ")", "fix");
     }
     if (auto fix = sp->optional_group("fix")) {
-      auto node = fix->dataset_int("node");
+      auto node = fix->dataset_tags("node");
       auto dof = fix->dataset_int("dof");
       fix->finish();
       if (dof.rows() != node.rows()) invalid("/constraints/sp/fix: node and dof differ in length");
@@ -1076,8 +1087,8 @@ void read_constraints(Group& root, Model& m) {
     }
     if (auto rl = mp->optional_group("rigid_link")) {
       require_1_2(m, rl->path());
-      auto master = rl->dataset_int("master");
-      auto slave = rl->dataset_int("slave");
+      auto master = rl->dataset_tags("master");
+      auto slave = rl->dataset_tags("slave");
       auto type = rl->dataset_int("type");
       rl->finish();
       if (slave.rows() != master.rows() || type.rows() != master.rows())
@@ -1095,8 +1106,8 @@ void read_constraints(Group& root, Model& m) {
         auto g = rd->group(name);
         RigidDiaphragm dg;
         dg.perp = g.attr_int("perp");
-        dg.master = g.attr_int("master");
-        dg.slaves = g.dataset_int("slaves").data;
+        dg.master = g.attr_tag("master");
+        dg.slaves = g.dataset_tags("slaves").data;
         g.finish();
         if (dg.perp < 1 || dg.perp > 3)
           invalid(g.path() + ": perp must be 1, 2 or 3 (the axis normal to the plane), not " + std::to_string(dg.perp));
@@ -1107,11 +1118,11 @@ void read_constraints(Group& root, Model& m) {
     }
     if (auto en = mp->optional_group("embedded_node")) {
       require_1_2(m, en->path());
-      auto node = en->dataset_int("node");
-      auto host = en->dataset_int("host");
+      auto node = en->dataset_tags("node");
+      auto host = en->dataset_tags("host");
       auto rot = en->dataset_int("rot");
-      std::vector<std::int32_t> corners;
-      if (en->has_child("corners")) corners = en->dataset_int("corners", 4).data;
+      std::vector<Tag> corners;
+      if (en->has_child("corners")) corners = en->dataset_tags("corners", 4).data;
       en->finish();
       if (host.rows() != node.rows() || rot.rows() != node.rows() ||
           (!corners.empty() && static_cast<std::int64_t>(corners.size()) != 4 * node.rows()))
@@ -1136,8 +1147,8 @@ void read_constraints(Group& root, Model& m) {
       }
     }
     if (auto eq = mp->optional_group("equal_dof")) {
-      auto retained = eq->dataset_int("retained");
-      auto constrained = eq->dataset_int("constrained");
+      auto retained = eq->dataset_tags("retained");
+      auto constrained = eq->dataset_tags("constrained");
       auto dof = eq->dataset_int("dof");
       std::vector<std::int32_t> command;
       if (eq->has_child("command")) {
@@ -1180,8 +1191,8 @@ void read_damping(Group& root, Model& m) {
       for (double v : {reg.alphaM, reg.betaK, reg.betaKinit, reg.betaKcomm}) {
         require_finite(v, g.path() + " coefficients");
       }
-      reg.elements = g.dataset_int("elements").data;
-      if (auto nodes = g.opt_dataset_int("nodes")) {
+      reg.elements = g.dataset_tags("elements").data;
+      if (auto nodes = g.opt_dataset_tags("nodes")) {
         require_1_9(m, g.item("nodes"));
         reg.nodes = std::move(nodes->data);
       }
@@ -1227,7 +1238,7 @@ void read_damping(Group& root, Model& m) {
       if (reg.fit != "femorax" && reg.fit != "opensees") {
         invalid(where + ": attribute 'fit' must be \"femorax\" or \"opensees\", found " + quoted(reg.fit));
       }
-      reg.elements = g.dataset_int("elements").data;
+      reg.elements = g.dataset_tags("elements").data;
       reg.meta = read_meta(g);
       g.finish();
       m.uniform.push_back(std::move(reg));
@@ -1394,7 +1405,7 @@ void read_patterns(Group& root, Model& m, const std::string& model_file) {
           } else {
             unsupported("element load type " + quoted(kind) + " in " + lg.path(), "beamUniform, beamPoint");
           }
-          el.elements = lg.dataset_int("elements").data;
+          el.elements = lg.dataset_tags("elements").data;
           if (el.elements.empty()) invalid(lg.item("elements") + " is empty");
           lg.finish();
           pl.element_loads.push_back(std::move(el));
@@ -1403,11 +1414,11 @@ void read_patterns(Group& root, Model& m, const std::string& model_file) {
         if (pl.element_loads.empty()) invalid(loads->path() + " has no element load");
       }
       // The nodal loads: required unless the pattern has element loads.
-      auto node = g.opt_dataset_int("node");
+      auto node = g.opt_dataset_tags("node");
       auto dof = g.opt_dataset_int("dof");
       auto val = g.opt_dataset_double("value");
       if (node || dof || val || pl.element_loads.empty()) {
-        pl.node = node ? std::move(node->data) : g.dataset_int("node").data;
+        pl.node = node ? std::move(node->data) : g.dataset_tags("node").data;
         pl.dof = dof ? std::move(dof->data) : g.dataset_int("dof").data;
         pl.value = val ? std::move(val->data) : g.dataset_double("value").data;
       }
@@ -1460,7 +1471,7 @@ void read_recorders(Group& root, Model& m) {
       r.dT = g.opt_attr_double("dT");
       r.precision = g.opt_attr_int("precision").value_or(6);
       r.close_on_write = g.opt_attr_bool("close_on_write").value_or(false);
-      r.nodes = g.dataset_int("nodes").data;
+      r.nodes = g.dataset_tags("nodes").data;
       r.dofs = g.dataset_int("dofs").data;
       if (auto ts = g.opt_dataset_int("time_series")) r.time_series = std::move(ts->data);
       if (r.file.empty()) invalid(g.attr_item("file") + " is empty");
@@ -1495,18 +1506,37 @@ void read_recorders(Group& root, Model& m) {
         }
         r.responses.push_back(w);
       }
-      r.region = g.opt_attr_int("region");
+      // What it records (schema 1.18): a /regions entry's elements together with `elements` (the region's existence
+      // is checked once /regions is read: validate), or `nodes` alone. Before 1.18 `region` had no meaning.
+      if (g.has_attr("region")) {
+        if (!at_least_1_18(m)) {
+          (void)g.opt_attr_int("region");
+          unsupported("VTKHDF recorder -region (" + g.path() + ") in a schema " + std::to_string(m.version.major) +
+                          "." + std::to_string(m.version.minor) + " file",
+                      "VTKHDF recorders of the whole model or of an 'elements' list; from schema 1.18, of a /regions "
+                      "entry by name");
+        }
+        r.region = g.attr_string("region");
+        if (r.region.empty()) invalid(g.attr_item("region") + " is empty");
+      }
       if (g.has_child("elements")) {
         require_minor(m, 1, g.item("elements"));
-        r.elements = g.dataset_int("elements").data;
+        r.elements = g.dataset_tags("elements").data;
         if (r.elements.empty()) invalid(g.item("elements") + " is empty; omit it to record the whole model");
+      }
+      if (g.has_child("nodes")) {
+        require_1_18(m, g.item("nodes"));
+        r.nodes = g.dataset_tags("nodes").data;
+        if (r.nodes.empty()) invalid(g.item("nodes") + " is empty; omit it to record the whole model");
+        if (!r.elements.empty() || !r.region.empty())
+          invalid(g.item("nodes") + ": a recorder of nodes takes no 'elements' or 'region'");
+        for (const auto& w : r.responses)
+          if (w != "disp" && w != "vel" && w != "accel")
+            invalid(g.attr_item("responses") + ": " + quoted(w) +
+                    " is an element response; a recorder of 'nodes' takes node responses only (disp, vel, accel)");
       }
       if (r.file.empty()) invalid(g.attr_item("file") + " is empty");
       if (r.responses.empty()) invalid(g.attr_item("responses") + " is empty");
-      if (r.region) {
-        unsupported("VTKHDF recorder -region (" + g.path() + ")",
-                    "VTKHDF recorders of the whole model or of an 'elements' list (schema 0.1)");
-      }
       rec.data = std::move(r);
     } else {
       unsupported("recorder type " + quoted(type) + " in " + g.path(), "Node, VTKHDF");
@@ -1693,14 +1723,14 @@ void read_regions(Group& root, Model& m, const Block* block = nullptr) {
   auto rs = root.optional_group("regions");
   if (!rs) return;
   require_1_16(m, rs->path());
-  std::unordered_set<std::int32_t> exists;
+  std::unordered_set<Tag> exists;
   for (const auto& g : m.elements) exists.insert(g.tags.begin(), g.tags.end());
   for (const auto& name : rs->children()) {
     auto g = rs->group(name);
     (void)g.opt_attr_string("label");
-    std::vector<std::int32_t> tags = g.dataset_int("elements").data;
+    std::vector<Tag> tags = g.dataset_tags("elements").data;
     g.finish();
-    std::unordered_set<std::int32_t> seen;
+    std::unordered_set<Tag> seen;
     for (const auto t : tags) {
       if (!block && !exists.count(t)) invalid(g.path() + "/elements: element " + std::to_string(t) + " does not exist");
       if (!seen.insert(t).second) invalid(g.path() + "/elements: element " + std::to_string(t) + " appears twice");
@@ -1720,9 +1750,9 @@ ActivationStep read_activation(Group& g, const Model& m, bool activate, bool who
     if (!m.regions.count(*r)) invalid(g.attr_item("region") + ": no region " + quoted(*r) + " in /regions");
     a.region = *r;
   }
-  if (auto e = g.opt_dataset_int("elements")) a.elements = e->data;
+  if (auto e = g.opt_dataset_tags("elements")) a.elements = e->data;
   if (whole && !a.elements.empty()) {
-    std::unordered_set<std::int32_t> exists;
+    std::unordered_set<Tag> exists;
     for (const auto& eg : m.elements) exists.insert(eg.tags.begin(), eg.tags.end());
     for (const auto t : a.elements)
       if (!exists.count(t)) invalid(g.path() + "/elements: element " + std::to_string(t) + " does not exist");
@@ -1840,7 +1870,7 @@ std::string dup_message(const std::string& what, Key k) {
 // check runs here as for a whole model.
 void validate(Model& m, bool whole = true) {
   // Nodes: unique positive tags.
-  std::unordered_map<std::int32_t, std::int32_t> node_ndf;
+  std::unordered_map<Tag, std::int32_t> node_ndf;
   node_ndf.reserve(m.nodes.size());
   for (std::size_t i = 0; i < m.nodes.size(); ++i) {
     const auto tag = m.nodes.tags[i];
@@ -1848,13 +1878,13 @@ void validate(Model& m, bool whole = true) {
     if (!node_ndf.emplace(tag, m.nodes.ndf[i]).second) invalid(dup_message("/nodes/tags: node", tag));
   }
   // In a block: -1, the node's DOFs unknown here (callers skip their DOF checks).
-  auto ndf_of = [&](std::int32_t node, const std::string& where) {
+  auto ndf_of = [&](Tag node, const std::string& where) {
     if (!whole) return -1;
     const auto it = node_ndf.find(node);
     if (it == node_ndf.end()) invalid(where + ": node " + std::to_string(node) + " does not exist");
     return it->second;
   };
-  auto check_dof = [&](std::int32_t node, std::int32_t dof, const std::string& where) {
+  auto check_dof = [&](Tag node, std::int32_t dof, const std::string& where) {
     const int ndf = ndf_of(node, where);
     if (ndf < 0) return;
     if (dof < 1 || dof > ndf) {
@@ -1868,7 +1898,7 @@ void validate(Model& m, bool whole = true) {
   for (const auto& mat : m.materials) (is_section(mat) ? sections : materials).insert(mat.tag);
 
   // Elements: material exists, nodes exist with the element's DOFs, unique tags.
-  std::unordered_set<std::int32_t> element_tags;
+  std::unordered_set<Tag> element_tags;
   for (const auto& g : m.elements) {
     const std::string where = "/elements/" + g.id;
     const bool beam = uses_section(g.type);
@@ -1891,7 +1921,7 @@ void validate(Model& m, bool whole = true) {
         }
       }
       // A node repeated within one element is a degenerate element.
-      std::set<std::int32_t> seen(g.connectivity.begin() + e * nn, g.connectivity.begin() + (e + 1) * nn);
+      std::set<Tag> seen(g.connectivity.begin() + e * nn, g.connectivity.begin() + (e + 1) * nn);
       if (static_cast<int>(seen.size()) != nn) {
         invalid(where + ": element " + std::to_string(tag) + " uses a node more than once");
       }
@@ -1900,7 +1930,7 @@ void validate(Model& m, bool whole = true) {
 
   // Nodal mass, fix, equalDOF: one row per DOF, no duplicates.
   {
-    std::set<std::pair<std::int32_t, std::int32_t>> seen;
+    std::set<std::pair<Tag, std::int32_t>> seen;
     for (std::size_t i = 0; i < m.mass.node.size(); ++i) {
       check_dof(m.mass.node[i], m.mass.dof[i], "/mass");
       if (!seen.emplace(m.mass.node[i], m.mass.dof[i]).second) {
@@ -1910,7 +1940,7 @@ void validate(Model& m, bool whole = true) {
     }
   }
   {
-    std::set<std::pair<std::int32_t, std::int32_t>> seen;
+    std::set<std::pair<Tag, std::int32_t>> seen;
     for (std::size_t i = 0; i < m.fix.node.size(); ++i) {
       check_dof(m.fix.node[i], m.fix.dof[i], "/constraints/sp/fix");
       if (!seen.emplace(m.fix.node[i], m.fix.dof[i]).second) {
@@ -1921,8 +1951,8 @@ void validate(Model& m, bool whole = true) {
   }
   {
     const std::string where = "/constraints/mp/equal_dof";
-    std::set<std::pair<std::int32_t, std::int32_t>> constrained;
-    std::unordered_map<std::int32_t, std::pair<std::int32_t, std::int32_t>> nodes_of_command;
+    std::set<std::pair<Tag, std::int32_t>> constrained;
+    std::unordered_map<std::int32_t, std::pair<Tag, Tag>> nodes_of_command;
     for (std::size_t i = 0; i < m.equal_dof.command.size(); ++i) {
       const auto cmd = m.equal_dof.command[i];
       if (cmd < 0) invalid(where + "/command: command index " + std::to_string(cmd) + " is negative");
@@ -1934,7 +1964,8 @@ void validate(Model& m, bool whole = true) {
       }
     }
     for (std::size_t i = 0; i < m.equal_dof.retained.size(); ++i) {
-      const auto r = m.equal_dof.retained[i], c = m.equal_dof.constrained[i], d = m.equal_dof.dof[i];
+      const Tag r = m.equal_dof.retained[i], c = m.equal_dof.constrained[i];
+      const std::int32_t d = m.equal_dof.dof[i];
       check_dof(r, d, where);
       check_dof(c, d, where);
       if (r == c) invalid(where + ": node " + std::to_string(r) + " is tied to itself");
@@ -1964,19 +1995,19 @@ void validate(Model& m, bool whole = true) {
   for (std::size_t k = 0; k < m.rigid_diaphragms.size(); ++k) {
     const auto& dg = m.rigid_diaphragms[k];
     const std::string where = "/constraints/mp/rigid_diaphragm (master " + std::to_string(dg.master) + ")";
-    std::vector<std::int32_t> all = dg.slaves;
+    std::vector<Tag> all = dg.slaves;
     all.push_back(dg.master);
     for (const auto n : all)
       if (const int ndf = ndf_of(n, where); ndf >= 0 && ndf != 6)
         invalid(where + ": node " + std::to_string(n) + " needs 6 DOFs (ndf " + std::to_string(ndf_of(n, where)) + ")");
-    std::set<std::int32_t> seen;
+    std::set<Tag> seen;
     for (const auto n : dg.slaves) {
       if (n == dg.master) invalid(where + ": node " + std::to_string(n) + " is tied to itself");
       if (!seen.insert(n).second) invalid(where + ": slave " + std::to_string(n) + " appears more than once");
     }
   }
   {
-    std::set<std::int32_t> seen;
+    std::set<Tag> seen;
     for (const auto& e : m.embedded_nodes) {
       const std::string where = "/constraints/mp/embedded_node (node " + std::to_string(e.node) + ")";
       const int ndf = ndf_of(e.node, where);
@@ -1996,16 +2027,16 @@ void validate(Model& m, bool whole = true) {
 
   // Rayleigh regions: elements exist; overlaps are allowed (last wins) with a warning.
   {
-    std::unordered_map<std::int32_t, std::size_t> owner;
+    std::unordered_map<Tag, std::size_t> owner;
     std::map<std::pair<std::size_t, std::size_t>, std::size_t> overlaps;
     for (std::size_t r = 0; r < m.rayleigh.size(); ++r) {
       const std::string where = "/damping/rayleigh/" + m.rayleigh[r].id;
-      std::unordered_set<std::int32_t> region_nodes;
+      std::unordered_set<Tag> region_nodes;
       for (const auto node : m.rayleigh[r].nodes) {
         ndf_of(node, where + "/nodes");
         if (!region_nodes.insert(node).second) invalid(dup_message(where + "/nodes: node", node));
       }
-      std::unordered_set<std::int32_t> in_region;
+      std::unordered_set<Tag> in_region;
       for (const auto e : m.rayleigh[r].elements) {
         if (whole && !element_tags.count(e)) {
           invalid(where + "/elements: element " + std::to_string(e) + " does not exist");
@@ -2030,18 +2061,18 @@ void validate(Model& m, bool whole = true) {
   // soil): the last region wins for the node, as in OpenSees, but the answer depends on the
   // regions' order, so say so (docs/design.md, "Structures: mass and damping standard").
   if (whole && !m.mass.node.empty() && m.rayleigh.size() > 1) {
-    std::unordered_set<std::int32_t> mass_nodes(m.mass.node.begin(), m.mass.node.end());
-    std::unordered_map<std::int32_t, std::pair<std::size_t, std::size_t>> element_at;
+    std::unordered_set<Tag> mass_nodes(m.mass.node.begin(), m.mass.node.end());
+    std::unordered_map<Tag, std::pair<std::size_t, std::size_t>> element_at;
     for (std::size_t g = 0; g < m.elements.size(); ++g)
       for (std::size_t e = 0; e < m.elements[g].size(); ++e) element_at[m.elements[g].tags[e]] = {g, e};
-    std::map<std::int32_t, std::set<double>> alphas;
+    std::map<Tag, std::set<double>> alphas;
     for (const auto& r : m.rayleigh) {
       for (const auto tag : r.elements) {
         const auto [g, e] = element_at.at(tag);
         const auto& grp = m.elements[g];
         const std::size_t nn = grp.connectivity.size() / grp.size();
         for (std::size_t a = 0; a < nn; ++a) {
-          const std::int32_t node = grp.connectivity[e * nn + a];
+          const Tag node = grp.connectivity[e * nn + a];
           if (mass_nodes.count(node)) alphas[node].insert(r.alphaM);
         }
       }
@@ -2049,7 +2080,7 @@ void validate(Model& m, bool whole = true) {
         if (mass_nodes.count(node)) alphas[node].insert(r.alphaM);
     }
     std::size_t count = 0;
-    std::int32_t first = 0;
+    Tag first = 0;
     double mass = 0.0;
     for (const auto& [node, set] : alphas)
       if (set.size() > 1) {
@@ -2069,7 +2100,7 @@ void validate(Model& m, bool whole = true) {
 
   // Uniform regions: elements exist, the factor's series exists; overlaps as for Rayleigh.
   {
-    std::unordered_map<std::int32_t, std::size_t> owner;
+    std::unordered_map<Tag, std::size_t> owner;
     std::map<std::pair<std::size_t, std::size_t>, std::size_t> overlaps;
     std::unordered_set<std::int32_t> known_series;
     for (const auto& s : m.time_series) known_series.insert(s.tag);
@@ -2079,7 +2110,7 @@ void validate(Model& m, bool whole = true) {
         invalid(where + ": factor_series: time series " + std::to_string(*m.uniform[r].factor_series) +
                 " does not exist");
       }
-      std::unordered_set<std::int32_t> in_region;
+      std::unordered_set<Tag> in_region;
       for (const auto e : m.uniform[r].elements) {
         if (whole && !element_tags.count(e)) {
           invalid(where + "/elements: element " + std::to_string(e) + " does not exist");
@@ -2132,10 +2163,17 @@ void validate(Model& m, bool whole = true) {
       }
     } else if (const auto* v = std::get_if<VtkhdfRecorder>(&rec.data)) {
       const std::string where = "/recorders/" + rec.name + "/elements";
-      std::unordered_set<std::int32_t> seen;
+      std::unordered_set<Tag> seen;
       for (const auto e : v->elements) {
         if (whole && !element_tags.count(e)) invalid(where + ": element " + std::to_string(e) + " does not exist");
         if (!seen.insert(e).second) invalid(dup_message(where + ": element", e));
+      }
+      if (!v->region.empty() && !m.regions.count(v->region))
+        invalid("/recorders/" + rec.name + " attribute 'region': no region " + quoted(v->region) + " in /regions");
+      std::unordered_set<Tag> seen_nodes;
+      for (const auto n : v->nodes) {
+        ndf_of(n, "/recorders/" + rec.name + "/nodes");
+        if (!seen_nodes.insert(n).second) invalid(dup_message("/recorders/" + rec.name + "/nodes: node", n));
       }
     }
   }
@@ -2164,12 +2202,12 @@ void validate(Model& m, bool whole = true) {
     }
     // Element loads (schema 1.11): beams only, each element once per load.
     if (!p.element_loads.empty()) {
-      std::unordered_map<std::int32_t, ElementType> type_of;
+      std::unordered_map<Tag, ElementType> type_of;
       for (const auto& g : m.elements)
         for (const auto e : g.tags) type_of[e] = g.type;
       for (const auto& l : p.element_loads) {
         const std::string lw = where + "/element_loads/" + l.id;
-        std::unordered_set<std::int32_t> seen;
+        std::unordered_set<Tag> seen;
         for (const auto e : l.elements) {
           const auto it = type_of.find(e);
           if (it == type_of.end()) {

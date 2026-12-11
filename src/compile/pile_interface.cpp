@@ -204,10 +204,14 @@ std::vector<char> pile_embedded_segments(std::size_t pile_node_count, const std:
   return embedded;
 }
 
-std::vector<PileShadow> pile_shadows(const std::vector<Point3>& nodes, double radius,
-                                     const std::vector<PileSurfacePoint>& points,
-                                     const std::vector<std::array<std::int32_t, 8>>& brick_nodes,
-                                     std::vector<std::int32_t>* left_out, bool dual) {
+namespace {
+
+// pile_shadows for either id type: the ids only key the merge of a node's terms (sorted by id).
+template <class Id>
+std::vector<PileShadow> pile_shadows_of(const std::vector<Point3>& nodes, double radius,
+                                        const std::vector<PileSurfacePoint>& points,
+                                        const std::vector<std::array<Id, 8>>& brick_nodes,
+                                        std::vector<std::int32_t>* left_out, bool dual) {
   const std::size_t nn = nodes.size(), nseg = nn - 1;
   double e[3][3];
   pile_frame(nodes.front(), nodes.back(), e);
@@ -232,7 +236,7 @@ std::vector<PileShadow> pile_shadows(const std::vector<Point3>& nodes, double ra
   // keyed by brick node.
   struct Acc {
     double D = 0.0;
-    std::vector<std::pair<std::int32_t, std::array<double, 4>>> terms;  // brick node -> (w psi N, then its r_x, r_y, r_z multiples)
+    std::vector<std::pair<Id, std::array<double, 4>>> terms;  // brick node -> (w psi N, then its r_x, r_y, r_z multiples)
   };
   std::vector<Acc> acc(nn);
   for (const auto& p : points) {
@@ -264,7 +268,7 @@ std::vector<PileShadow> pile_shadows(const std::vector<Point3>& nodes, double ra
       std::size_t j = i;
       for (; j < a.terms.size() && a.terms[j].first == a.terms[i].first; ++j)
         for (std::size_t k = 0; k < 4; ++k) sum[k] += a.terms[j].second[k];  // merged in a fixed (sorted) order
-      const std::int32_t node = a.terms[i].first;
+      const std::int64_t node = a.terms[i].first;
       for (std::int8_t d = 0; d < 3; ++d) sh.rows[static_cast<std::size_t>(d)].push_back({node, d, sum[0] / a.D});
       // (r x u)_i = eps_ijk r_j u_k: the multiple of u_k in component i is eps_ijk r_j; then Jinv.
       const double rx[3] = {sum[1] / a.D, sum[2] / a.D, sum[3] / a.D};
@@ -279,6 +283,22 @@ std::vector<PileShadow> pile_shadows(const std::vector<Point3>& nodes, double ra
     out.push_back(std::move(sh));
   }
   return out;
+}
+
+}  // namespace
+
+std::vector<PileShadow> pile_shadows(const std::vector<Point3>& nodes, double radius,
+                                     const std::vector<PileSurfacePoint>& points,
+                                     const std::vector<std::array<std::int32_t, 8>>& brick_nodes,
+                                     std::vector<std::int32_t>* left_out, bool dual) {
+  return pile_shadows_of(nodes, radius, points, brick_nodes, left_out, dual);
+}
+
+std::vector<PileShadow> pile_shadows(const std::vector<Point3>& nodes, double radius,
+                                     const std::vector<PileSurfacePoint>& points,
+                                     const std::vector<std::array<std::int64_t, 8>>& brick_nodes,
+                                     std::vector<std::int32_t>* left_out, bool dual) {
+  return pile_shadows_of(nodes, radius, points, brick_nodes, left_out, dual);
 }
 
 }  // namespace femorax::compile

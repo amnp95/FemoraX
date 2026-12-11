@@ -29,7 +29,7 @@ namespace femorax::compile {
 struct DofNumbering {
   // Internal node order: node i of the numbering is model node node_model_index[i].
   std::vector<std::int32_t> node_model_index;  // [N]
-  std::vector<std::int32_t> node_tag;          // [N]
+  std::vector<io::Tag> node_tag;               // [N]
   std::vector<std::int32_t> ndf;               // [N]
   std::vector<std::int32_t> dof_offset;        // [N + 1]
   std::vector<std::int32_t> eq;                // [ndof]; -1 = fixed

@@ -14,8 +14,8 @@ namespace {
 using Index = std::int32_t;
 
 // Model node index of every node tag.
-std::unordered_map<std::int32_t, Index> index_of_tag(const io::Model& m) {
-  std::unordered_map<std::int32_t, Index> idx;
+std::unordered_map<io::Tag, Index> index_of_tag(const io::Model& m) {
+  std::unordered_map<io::Tag, Index> idx;
   idx.reserve(m.nodes.size());
   for (std::size_t i = 0; i < m.nodes.size(); ++i) idx[m.nodes.tags[i]] = static_cast<Index>(i);
   return idx;

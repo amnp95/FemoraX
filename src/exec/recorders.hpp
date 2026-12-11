@@ -117,7 +117,7 @@ class Recorders {
     // A VTKHDF recorder of a multi-node run: its piece's own points and cells, the file written by every process
     // (exec/vtkhdf_blocks.hpp); its columns are this piece's owned components, its cells this piece's.
     std::shared_ptr<PieceVtkhdf> blocks;
-    std::vector<std::int32_t> local_cell_tags;
+    std::vector<io::Tag> local_cell_tags;
   };
   struct Job {
     enum class Type { Open, Mesh, Frame } type = Type::Frame;

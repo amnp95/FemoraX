@@ -9,8 +9,8 @@
 //   /VTKHDF                 attrs Version = [2, 3] (int32), Type = "UnstructuredGrid"
 //     Points [n, 3] f64, Connectivity [c] i32, Offsets [m + 1] i32, Types [m] u8
 //     NumberOfPoints, NumberOfCells, NumberOfConnectivityIds [steps] i32 (one per step)
-//     PointData/  nodeTags [n] i32, displacement / velocity / acceleration [steps * n, 3] f64
-//     CellData/   eleTags [m] i32, stress3D6 / strain3D6 [steps * m, 6] f64 and force3D /
+//     PointData/  nodeTags [n] i32 (i64 when a tag passes int32), displacement / velocity / acceleration [steps * n, 3] f64
+//     CellData/   eleTags [m] i32 (i64 likewise), stress3D6 / strain3D6 [steps * m, 6] f64 and force3D /
 //                 localForce3D [steps * m, 12] f64 (when recorded)
 //     Steps/      attr NSteps; Values [steps] f64 (the times); NumberOfParts, PartOffsets,
 //                 PointOffsets [steps] i32; CellOffsets, ConnectivityIdOffsets [steps, 1] i32;
@@ -46,8 +46,8 @@ struct VtkhdfMesh {
   std::vector<std::int32_t> connectivity;   // point indices, element by element
   std::vector<std::int32_t> offsets;        // [m + 1], cumulative, starting at 0
   std::vector<std::uint8_t> types;          // [m], VTK cell types
-  std::vector<std::int32_t> node_tags;      // [n]
-  std::vector<std::int32_t> ele_tags;       // [m]
+  std::vector<std::int64_t> node_tags;      // [n]
+  std::vector<std::int64_t> ele_tags;       // [m]
 };
 
 // The blocks of a file written by every process (block mode): the file's sizes and this process's rows.
@@ -64,29 +64,35 @@ struct VtkhdfBlocks {
 // This process's rows of the mesh in block mode.
 struct VtkhdfMeshBlock {
   std::vector<double> points;              // [point_count * 3]
-  std::vector<std::int32_t> node_tags;     // [point_count]
+  std::vector<std::int64_t> node_tags;     // [point_count]
   std::vector<std::int64_t> connectivity;  // [conn_count]: rows of the file's points
   std::vector<std::int64_t> offsets;       // [cell_count, and one more on the process of the last cell]: the file's
   std::vector<std::uint8_t> types;         // [cell_count]
-  std::vector<std::int32_t> ele_tags;      // [cell_count]
+  std::vector<std::int64_t> ele_tags;      // [cell_count]
 };
+
+// Whether any of the tags passes int32 (the file's nodeTags and eleTags are then int64).
+bool vtkhdf_tags_need_int64(const std::vector<std::int64_t>& node_tags, const std::vector<std::int64_t>& ele_tags);
 
 // VTK cell type of an 8-node hexahedron (VTK_HEXAHEDRON).
 inline constexpr std::uint8_t kVtkHexahedron = 12;
 // VTK cell type of a 2-node line (VTK_LINE): beams and trusses.
 inline constexpr std::uint8_t kVtkLine = 3;
+// VTK cell type of a single point (VTK_VERTEX): a station of a recorder of nodes (schema 1.18).
+inline constexpr std::uint8_t kVtkVertex = 1;
 
 class VtkhdfWriter {
  public:
   // Create (truncate) `file` with the empty layout. `fields` are the PointData names, in
   // the order write_step() receives them: any of "displacement", "velocity",
   // "acceleration"; `cell_fields` the CellData names (6 values per element): any of
-  // "stress3D6", "strain3D6". Throws ModelError if the file cannot be created.
+  // "stress3D6", "strain3D6". Throws ModelError if the file cannot be created. `int64_tags`: the nodeTags and eleTags
+  // datasets int64, for tags past int32 (schema 1.18; vtkhdf_tags_need_int64); otherwise int32, as OpenSees.
   VtkhdfWriter(const std::string& file, const std::vector<std::string>& fields,
-               const std::vector<std::string>& cell_fields = {}, bool single_precision = false);
+               const std::vector<std::string>& cell_fields = {}, bool single_precision = false, bool int64_tags = false);
   // Block mode: every process creates the file with the same arguments.
   VtkhdfWriter(const std::string& file, const std::vector<std::string>& fields, const std::vector<std::string>& cell_fields,
-               bool single_precision, const VtkhdfBlocks& blocks);
+               bool single_precision, const VtkhdfBlocks& blocks, bool int64_tags = false);
   ~VtkhdfWriter();
   VtkhdfWriter(const VtkhdfWriter&) = delete;
   VtkhdfWriter& operator=(const VtkhdfWriter&) = delete;

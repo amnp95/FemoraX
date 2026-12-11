@@ -25,6 +25,8 @@
 #             -DHDF5_ROOT=$TACC_HDF5_DIR
 #       cmake --build build/vista-cpu-release-mpi -j 64
 # Check that `grep FEMORAX_HAVE_PARALLEL_HDF5 build/<dir>/build.ninja` finds it.
+# Then record the commit the build was made from, which every job prints (`femorax-commit:`, read by collect.py):
+#   git rev-parse --short HEAD > build/<dir>/femorax-commit.txt
 #
 # Submit from a Vista login node, in the repository: every job of the plan with benchmarks/scaling/vista_submit.sh, or
 # one by hand, for example the weak-scaling case on 8 gh nodes (10 million elements per H200 keep the geometry cache;
@@ -74,7 +76,8 @@ else
   export OMP_NUM_THREADS=8 OMP_PROC_BIND=false
 fi
 [ -n "${FORCE_SETTINGS:-}" ] && export FEMORAX_FORCE_SETTINGS=$FORCE_SETTINGS
-echo "femorax-commit: $(git -C "$REPO" rev-parse --short HEAD)"
+# The commit the build was made from (written beside the binaries when the build was made), else the checkout's.
+echo "femorax-commit: $(cat "$BIN/femorax-commit.txt" 2>/dev/null || git -C "$REPO" rev-parse --short HEAD)"
 echo "== $(date): femorax run --distributed on ${SLURM_JOB_NUM_NODES} processes"
 "$MPIEXEC" -n "${SLURM_JOB_NUM_NODES}" --map-by ppr:1:node --bind-to none "$BIN/src/app/femorax" run "$MODEL" --distributed
 echo "exit $?"

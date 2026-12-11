@@ -85,7 +85,7 @@ struct PileShadow {
   std::int32_t node = -1;  // index of the pile node
   // rows 0-2: U (global x, y, z), rows 3-5: omega; terms (brick node, direction 0-2, weight)
   struct Term {
-    std::int32_t brick_node;
+    std::int64_t brick_node;  // the id given in brick_nodes
     std::int8_t dir;
     double weight;
   };
@@ -97,6 +97,11 @@ struct PileShadow {
 std::vector<PileShadow> pile_shadows(const std::vector<Point3>& nodes, double radius,
                                      const std::vector<PileSurfacePoint>& points,
                                      const std::vector<std::array<std::int32_t, 8>>& brick_nodes,
+                                     std::vector<std::int32_t>* left_out = nullptr, bool dual = true);
+// The same with 64-bit ids (node tags of a model, which may pass 2^31: schema 1.18).
+std::vector<PileShadow> pile_shadows(const std::vector<Point3>& nodes, double radius,
+                                     const std::vector<PileSurfacePoint>& points,
+                                     const std::vector<std::array<std::int64_t, 8>>& brick_nodes,
                                      std::vector<std::int32_t>* left_out = nullptr, bool dual = true);
 // dual = false (an experiment): the plain hat-weighted mean instead of the dual one (weights all positive;
 // a field linear along the pile reproduced only at interior nodes of equal segments).

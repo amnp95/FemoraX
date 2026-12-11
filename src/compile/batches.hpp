@@ -57,7 +57,7 @@ struct Batch {
   TangentSymmetry tangent = TangentSymmetry::SymmetricPositiveDefinite;
   std::int32_t count = 0;   // real elements
   std::int32_t padded = 0;  // count rounded up to the SIMD width
-  std::vector<std::int32_t> tag;    // [padded]; -1 for padding
+  std::vector<io::Tag> tag;         // [padded]; -1 for padding
   std::vector<std::int32_t> node;   // [nnode * padded]: internal node index, -1 padding
   std::vector<std::int32_t> eq;     // [ndof * padded]: equation, -1 fixed or padding
   std::vector<std::int32_t> param;  // [padded]: index into params (0 for padding)

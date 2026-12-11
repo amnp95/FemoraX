@@ -232,6 +232,19 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   `website/docs/verification/performance-and-scaling.md` on Femora's branch from the jobs' outputs, collected by
   `benchmarks/scaling/collect.py` (the Lonestar6
   section is done); (4) part 7 (region recorders) when schema 1.18 is answered. D was done on Lonestar6.
+- 2026-12-11, Vista gh node (idev, DesignSafe-SimCenter): the user approved schema 1.18 as drafted (the rigid diaphragm's
+  `master` may be int64 too), the scaling jobs on DesignSafe-SimCenter and the plan. The owed full check.sh started on
+  b51024d (the H200 check of A and of everything since). **Schema 1.18 built** (branch `schema-1.18`, worktree
+  `build/wt-schema-1.18`): `io::Tag` (int64) from the reader through the compile step, the distributed setup and the
+  recorders; a `-Wconversion` audit against the tree before found 45 silent narrowings of tags to int32 and none after
+  the fix (design.md, part 7); VTKHDF recorders of a region (attr `region`, with `elements` the union) and of stations
+  (`nodes`, VTK_VERTEX cells, node responses only), on one process and across pieces; `make_box.py --tag-offset`; 18
+  fixtures; tests `system.vtkhdf_recorders_of_a_selection_{elastic,big}` and the box tests' variant `big` with the three
+  new recorders in every variant (each recorder holds the whole-box recorder's values bit for bit); `femora.results`
+  reads the station and region files. Femora's branch: `model.recorder.vtkhdf(..., nodes=[...])` (FemoraX only: its
+  `to_tcl` refuses, naming `model.export`), the exporter writes 1.18; its export, signature and stage tests pass (361).
+  Not done, for the user: whether the FemoraX export should now refuse Node recorders (the plan of 2026-12-10) or keep
+  writing them (the gallery's cantilever and the export tests use them).
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 

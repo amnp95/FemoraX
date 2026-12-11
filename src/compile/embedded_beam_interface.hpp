@@ -28,16 +28,16 @@ namespace femorax::compile {
 
 // A beam element of a pile: its two 6-DOF nodes and its transformation (the one named by -crdTransf).
 struct EbipBeam {
-  std::int32_t tag = 0;
-  std::int32_t node_i = 0, node_j = 0;
+  io::Tag tag = 0;
+  io::Tag node_i = 0, node_j = 0;
   std::array<double, 3> xi{}, xj{};
   CrdTransf3dParams transf{};
 };
 
 // A solid element (an 8-node brick, OpenSees' node order) the points may lie in.
 struct EbipBrick {
-  std::int32_t tag = 0;
-  std::array<std::int32_t, 8> nodes{};
+  io::Tag tag = 0;
+  std::array<io::Tag, 8> nodes{};
   std::array<std::array<double, 3>, 8> x{};
 };
 
@@ -61,7 +61,7 @@ struct EmbeddedBeamInterface {
   int points_not_converged = 0;  // point searches that did not converge in a brick (OpenSees keeps them)
   // The element's nodes: the solid nodes of the points' bricks, then the beam nodes of the points' beams, each
   // sorted by tag (OpenSees' std::set order); DOFs 3 per solid node, then 6 per beam node.
-  std::vector<std::int32_t> solid_nodes, beam_nodes;
+  std::vector<io::Tag> solid_nodes, beam_nodes;  // tags
   double R[3][3] = {};  // mQa: the local axes (rows) of the first point's beam element, used for every point
   // A: (3 solid_nodes) x (6 beam_nodes), B: (6 beam_nodes) x (6 beam_nodes); row-major.
   std::vector<double> A, B;

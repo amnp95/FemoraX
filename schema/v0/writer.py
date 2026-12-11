@@ -6,7 +6,8 @@ A model is a tree of plain dicts:
 
 write(path, tree) writes it with the types the schema requires and refuses anything else,
 so a mistake shows up here rather than as a reader error. Values must already have their
-schema type: numpy int32 / uint8 / float64 scalars or arrays, or str.
+schema type: numpy int32 / uint8 / float64 scalars or arrays, or str; node and element tags may be int64 (schema
+1.18: `tags` picks int32 when every tag fits).
 
 Used by the examples and the reader tests; Femora's exporter can follow the same rules.
 """
@@ -16,14 +17,22 @@ from __future__ import annotations
 import h5py
 import numpy as np
 
-SCHEMA_VERSION = (1, 17)
+SCHEMA_VERSION = (1, 18)
 
-_ALLOWED = (np.int32, np.uint8, np.float64)
+_ALLOWED = (np.int32, np.int64, np.uint8, np.float64)  # int64: node and element tags only (1.18)
 
 
 def i32(x):
     """int32 scalar or array."""
     return np.asarray(x, dtype=np.int32) if np.ndim(x) else np.int32(x)
+
+
+def tags(x):
+    """Node or element tags (schema 1.18): int32 when every tag fits, int64 otherwise."""
+    a = np.asarray(x, dtype=np.int64)
+    if a.size == 0 or (a.min() >= np.iinfo(np.int32).min and a.max() <= np.iinfo(np.int32).max):
+        return a.astype(np.int32) if np.ndim(x) else np.int32(a)
+    return a if np.ndim(x) else np.int64(a)
 
 
 def f64(x):
@@ -46,7 +55,7 @@ def _check_value(where: str, value) -> None:
     dtype = getattr(value, "dtype", None)
     if dtype is None or dtype.type not in _ALLOWED:
         raise TypeError(f"{where}: {type(value).__name__} {getattr(value, 'dtype', '')} is not "
-                        "a schema type (int32, uint8, float64 or str)")
+                        "a schema type (int32, int64 for tags, uint8, float64 or str)")
 
 
 def _write_node(h: h5py.Group, tree: dict, path: str) -> None:

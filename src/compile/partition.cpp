@@ -66,7 +66,7 @@ std::string Partition::report() const {
 Partition cut_into_pieces(const io::Model& m, const DofNumbering& n, int pieces) {
   if (pieces < 1) throw std::invalid_argument("cut_into_pieces: at least one piece");
   // Elements in model order: their nodes (model node indices), centroid and cost.
-  std::unordered_map<std::int32_t, std::int32_t> node_index;
+  std::unordered_map<io::Tag, std::int32_t> node_index;
   for (std::size_t i = 0; i < m.nodes.tags.size(); ++i) node_index[m.nodes.tags[i]] = static_cast<std::int32_t>(i);
   std::vector<std::int64_t> start{0};
   std::vector<std::int32_t> enodes;

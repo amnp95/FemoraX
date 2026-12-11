@@ -24,7 +24,7 @@ struct SchemaVersion {
 // with a minor version up to this one, and the 0.x files (up to 0.7) except their H5DRM
 // patterns: 1.0 changed what an H5DRM pattern means (the DRM file is read in its own frame,
 // with no flip of z; schema/v0/README.md).
-inline constexpr SchemaVersion reader_schema_version{1, 17};
+inline constexpr SchemaVersion reader_schema_version{1, 18};
 inline constexpr int last_v0_minor = 7;
 
 // Femora's own identifiers, kept for messages only (never used to resolve references).
@@ -33,8 +33,13 @@ struct Metadata {
   std::optional<std::string> femora_name;
 };
 
+// Node and element tags as the file has them (schema 1.18: int32 or int64 in the file, int64 in memory, so a model may
+// pass 2^31 nodes or elements). The compile step numbers nodes, elements and equations with 32-bit indices per piece
+// (performance rule 4); a tag never indexes an array.
+using Tag = std::int64_t;
+
 struct Nodes {
-  std::vector<std::int32_t> tags;   // [N]
+  std::vector<Tag> tags;            // [N]
   std::vector<double> coords;       // [N * ndm], row-major as in the file
   std::vector<std::int32_t> ndf;    // [N]
   std::size_t size() const { return tags.size(); }
@@ -198,49 +203,51 @@ struct ElementGroup {
   // A pile spring's size class (pile nodes; the element has twice as many nodes: the pile's, then
   // their shadows). Set by the compile step's setup.
   int pile_class = kPileSpringNodes;
-  std::vector<std::int32_t> tags;       // [M]
-  std::vector<std::int32_t> connectivity;  // [M * node_count(group)], node tags
+  std::vector<Tag> tags;                // [M]
+  std::vector<Tag> connectivity;        // [M * node_count(group)], node tags
   Metadata meta;
   std::size_t size() const { return tags.size(); }
 };
 
 // One row per DOF (1-based DOF numbers, as in OpenSees).
 struct NodalMass {
-  std::vector<std::int32_t> node, dof;
+  std::vector<Tag> node;
+  std::vector<std::int32_t> dof;
   std::vector<double> value;
 };
 
 struct Fix {
-  std::vector<std::int32_t> node, dof;
+  std::vector<Tag> node;
+  std::vector<std::int32_t> dof;
 };
 
 // Exact linear constraints (docs/design.md, "Exact constraints u = T q"; schema 1.2): `rigidLink beam|bar master slave`, `rigidDiaphragm perp master slave...`, and the
 // embedded node (the node, its host element's tag, whether its rotations are tied too).
 struct RigidLink {
   std::string type = "beam";  // "beam" or "bar"
-  std::int32_t master = 0, slave = 0;
+  Tag master = 0, slave = 0;
 };
 struct RigidDiaphragm {
   int perp = 3;  // the axis normal to the plane, 1-based
-  std::int32_t master = 0;
-  std::vector<std::int32_t> slaves;
+  Tag master = 0;
+  std::vector<Tag> slaves;
 };
 struct EmbeddedNode {
-  std::int32_t node = 0, host = 0;  // host: an element tag (an 8-node brick so far), or -1
+  Tag node = 0, host = 0;  // host: an element tag (an 8-node brick so far), or -1
   bool rot = false;
   // With host = -1: four nodes spanning a tetrahedron around the node (OpenSees'
   // ASDEmbeddedNodeElement corners), whose barycentric coordinates are the weights.
-  std::array<std::int32_t, 4> corners{0, 0, 0, 0};
+  std::array<Tag, 4> corners{0, 0, 0, 0};
 };
 
 // A DOF whose value is a fixed weighted sum of other nodes' DOFs. In memory only (no schema): made by
 // the compile step's setup of the pile-soil interface for the shadows of the pile nodes (docs/design.md,
 // "Embedded piles", step 8): virtual nodes whose six values are the soil's mean motion.
 struct WeightedDof {
-  std::int32_t node = 0;  // tag
-  int dof = 0;            // 0-based
+  Tag node = 0;  // tag
+  int dof = 0;   // 0-based
   struct Term {
-    std::int32_t node = 0;
+    Tag node = 0;
     int dof = 0;
     double weight = 0.0;
   };
@@ -258,16 +265,17 @@ struct WeightedDof {
 // brick). run_model sets it up (compile::add_pile_springs).
 struct PileInterface {
   std::string name;
-  std::vector<std::int32_t> elements;
+  std::vector<Tag> elements;
   double radius = 0.0;
-  std::vector<std::int32_t> bricks;
+  std::vector<Tag> bricks;
   // OpenSees' points of the tie (schema 1.15; Femora's defaults): n_peri around the pile in each ring, n_long
   // rings along each beam element.
   int n_peri = 8, n_long = 10;
 };
 
 struct EqualDof {
-  std::vector<std::int32_t> retained, constrained, dof;
+  std::vector<Tag> retained, constrained;
+  std::vector<std::int32_t> dof;
   // equalDOF command of each row (schema 0.2), or empty: each (retained, constrained) pair
   // is then one command.
   std::vector<std::int32_t> command;
@@ -276,11 +284,11 @@ struct EqualDof {
 struct RayleighRegion {
   std::string id;  // group name; regions apply in file order, the last one wins
   double alphaM = 0.0, betaK = 0.0, betaKinit = 0.0, betaKcomm = 0.0;
-  std::vector<std::int32_t> elements;
+  std::vector<Tag> elements;
   // Nodes whose nodal masses take alphaM besides the nodes of the region's elements (schema 1.9;
   // OpenSees' `region -node`, and the global `rayleigh` command with every node): a floor mass on
   // a diaphragm's master node, which no element touches.
-  std::vector<std::int32_t> nodes;
+  std::vector<Tag> nodes;
   Metadata meta;
 };
 
@@ -296,7 +304,7 @@ struct UniformDampingRegion {
   // Per-group ratios (docs/design.md, "Per-group ratios": Femora's -volume / -shear): the mean and
   // the deviatoric stress of solid elements damped at their own ratios; a group not given takes `ratio`.
   std::optional<double> ratio_volume, ratio_shear;
-  std::vector<std::int32_t> elements;
+  std::vector<Tag> elements;
   Metadata meta;
 };
 
@@ -329,7 +337,7 @@ struct SimpleSeries {
 struct ElementLoad {
   std::string id;                       // the group's name in the file
   bool point = false;                   // false: beamUniform, true: beamPoint
-  std::vector<std::int32_t> elements;   // element tags (dispBeamColumn, forceBeamColumn)
+  std::vector<Tag> elements;            // element tags (dispBeamColumn, forceBeamColumn)
   double y = 0.0, z = 0.0, x = 0.0;     // Wy, Wz, Wx (per length) or Py, Pz, Px
   double xL = 0.0;                      // beamPoint: the position from node i, 0 to 1
 };
@@ -338,7 +346,8 @@ struct PlainPattern {
   std::int32_t tag = 0;
   std::int32_t series = 0;  // a SimpleSeries tag
   double factor = 1.0;
-  std::vector<std::int32_t> node, dof;  // dof 1-based
+  std::vector<Tag> node;                // node tags
+  std::vector<std::int32_t> dof;        // dof 1-based
   std::vector<double> value;
   std::vector<ElementLoad> element_loads;  // schema 1.11
   Metadata meta;
@@ -377,7 +386,7 @@ struct NodeRecorder {
   std::optional<double> dT;
   std::int32_t precision = 6;
   bool close_on_write = false;
-  std::vector<std::int32_t> nodes;
+  std::vector<Tag> nodes;
   std::vector<std::int32_t> dofs;
   std::vector<std::int32_t> time_series;  // empty, or one tag per DOF
 };
@@ -389,8 +398,11 @@ struct VtkhdfRecorder {
   // subset of disp vel accel (node data) and, since 0.4, stress3D6 strain3D6 (element data:
   // the average over the element's integration points), in file order
   std::vector<std::string> responses;
-  std::optional<std::int32_t> region;  // always rejected (schema 0.1)
-  std::vector<std::int32_t> elements;  // since 0.1; empty = whole model
+  // What it records (schema 1.18): the elements of a /regions entry together with `elements`, each with its nodes;
+  // or `nodes` only (points, node responses only); none of the three: the whole model.
+  std::string region;                  // a Model::regions name, or empty
+  std::vector<Tag> elements;           // since 0.1
+  std::vector<Tag> nodes;              // since 1.18
 };
 
 struct Recorder {
@@ -473,7 +485,7 @@ struct UpdateMaterialStageStep {
 struct ActivationStep {
   bool activate = true;                // false: deactivate
   std::string region;                  // a Model::regions name, or empty
-  std::vector<std::int32_t> elements;  // element tags
+  std::vector<Tag> elements;           // element tags
 };
 
 // Purpose stages (docs/design.md, "Stages by purpose"; schema 1.17, process kinds gravity, static and dynamic): what a
@@ -540,7 +552,7 @@ struct Model {
   std::vector<Recorder> recorders;
   std::vector<ProcessStep> process;
   // Named element sets for process actions (staged construction; /regions, schema 1.16): name -> element tags.
-  std::map<std::string, std::vector<std::int32_t>> regions;
+  std::map<std::string, std::vector<Tag>> regions;
 
   // Non-fatal findings (for example overlapping damping regions), for the caller to print.
   std::vector<std::string> warnings;

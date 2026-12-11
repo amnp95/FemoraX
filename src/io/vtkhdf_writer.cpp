@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 
 #include "io/h5.hpp"
 
@@ -116,6 +117,7 @@ struct VtkhdfWriter::Impl {
   // Block mode: the blocks, the collective transfer, the offsets of each step's rows (int64).
   bool block = false;
   VtkhdfBlocks b;
+  bool int64_tags = false;  // nodeTags, eleTags as int64
   hid_t dxpl = H5P_DEFAULT;
   std::vector<std::int64_t> field_offset64, cell_offset64;
 };
@@ -128,18 +130,26 @@ hsize_t block_chunk(std::int64_t rows) {
 }
 }  // namespace
 
+bool vtkhdf_tags_need_int64(const std::vector<std::int64_t>& node_tags, const std::vector<std::int64_t>& ele_tags) {
+  const auto out = [](std::int64_t t) {
+    return t > std::numeric_limits<std::int32_t>::max() || t < std::numeric_limits<std::int32_t>::min();
+  };
+  return std::any_of(node_tags.begin(), node_tags.end(), out) || std::any_of(ele_tags.begin(), ele_tags.end(), out);
+}
+
 VtkhdfWriter::VtkhdfWriter(const std::string& path, const std::vector<std::string>& fields,
-                           const std::vector<std::string>& cell_fields, bool single_precision)
-    : VtkhdfWriter(path, fields, cell_fields, single_precision, VtkhdfBlocks{}) {}
+                           const std::vector<std::string>& cell_fields, bool single_precision, bool int64_tags)
+    : VtkhdfWriter(path, fields, cell_fields, single_precision, VtkhdfBlocks{}, int64_tags) {}
 
 VtkhdfWriter::VtkhdfWriter(const std::string& path, const std::vector<std::string>& fields,
                            const std::vector<std::string>& cell_fields, bool single_precision,
-                           const VtkhdfBlocks& blocks)
+                           const VtkhdfBlocks& blocks, bool int64_tags)
     : impl_(new Impl) {
   const hid_t response_type = single_precision ? H5T_NATIVE_FLOAT : H5T_NATIVE_DOUBLE;
   auto& s = *impl_;
   s.block = static_cast<bool>(blocks.access);
   s.b = blocks;
+  s.int64_tags = int64_tags;
   s.fields = fields;
   s.field_offset.assign(fields.size(), 0);
   s.field_offset64.assign(fields.size(), 0);
@@ -219,9 +229,10 @@ VtkhdfWriter::VtkhdfWriter(const std::string& path, const std::vector<std::strin
            s.block ? cell_chunk : 500);
     create(s.cell_offsets, f.c_str(), index, 0, s.block ? step_chunk : 500);
   }
-  create(s.point_data, "nodeTags", H5T_NATIVE_INT, 0, tag_point_chunk);
+  const hid_t tag_type = int64_tags ? H5T_NATIVE_INT64 : H5T_NATIVE_INT;
+  create(s.point_data, "nodeTags", tag_type, 0, tag_point_chunk);
   create(s.point_offsets, "nodeTags", index, 0, s.block ? step_chunk : 500);
-  create(s.cell_data, "eleTags", H5T_NATIVE_INT, 0, tag_cell_chunk);
+  create(s.cell_data, "eleTags", tag_type, 0, tag_cell_chunk);
   create(s.cell_offsets, "eleTags", index, 0, s.block ? step_chunk : 500);
   H5Fflush(s.file, H5F_SCOPE_GLOBAL);
 }
@@ -242,8 +253,9 @@ void VtkhdfWriter::write_mesh(const VtkhdfMesh& m) {
   append(s.root, "Connectivity", H5T_NATIVE_INT, m.connectivity.data(), static_cast<hsize_t>(s.num_conn));
   append(s.root, "Offsets", H5T_NATIVE_INT, m.offsets.data(), static_cast<hsize_t>(m.offsets.size()));
   append(s.root, "Types", H5T_NATIVE_UCHAR, m.types.data(), static_cast<hsize_t>(s.num_element));
-  append(s.point_data, "nodeTags", H5T_NATIVE_INT, m.node_tags.data(), static_cast<hsize_t>(s.num_node));
-  append(s.cell_data, "eleTags", H5T_NATIVE_INT, m.ele_tags.data(), static_cast<hsize_t>(s.num_element));
+  // The tags are int64 in memory; HDF5 converts them to the file's type (int32 unless a tag passes it).
+  append(s.point_data, "nodeTags", H5T_NATIVE_INT64, m.node_tags.data(), static_cast<hsize_t>(s.num_node));
+  append(s.cell_data, "eleTags", H5T_NATIVE_INT64, m.ele_tags.data(), static_cast<hsize_t>(s.num_element));
   H5Fflush(s.file, H5F_SCOPE_GLOBAL);
 }
 
@@ -297,9 +309,9 @@ void VtkhdfWriter::write_mesh(const VtkhdfMeshBlock& m) {
   write_rows(s.root, "Offsets", H5T_NATIVE_INT64, m.offsets.data(), H(b.cells + 1), H(b.cell_begin), m.offsets.size(),
              s.dxpl);
   write_rows(s.root, "Types", H5T_NATIVE_UCHAR, m.types.data(), H(b.cells), H(b.cell_begin), H(b.cell_count), s.dxpl);
-  write_rows(s.point_data, "nodeTags", H5T_NATIVE_INT, m.node_tags.data(), H(b.points), H(b.point_begin),
+  write_rows(s.point_data, "nodeTags", H5T_NATIVE_INT64, m.node_tags.data(), H(b.points), H(b.point_begin),
              H(b.point_count), s.dxpl);
-  write_rows(s.cell_data, "eleTags", H5T_NATIVE_INT, m.ele_tags.data(), H(b.cells), H(b.cell_begin), H(b.cell_count),
+  write_rows(s.cell_data, "eleTags", H5T_NATIVE_INT64, m.ele_tags.data(), H(b.cells), H(b.cell_begin), H(b.cell_count),
              s.dxpl);
   H5Fflush(s.file, H5F_SCOPE_GLOBAL);
 }

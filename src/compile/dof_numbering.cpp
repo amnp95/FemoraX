@@ -72,7 +72,7 @@ std::string describe(std::int64_t v, const DofNumbering& n) {
 
 std::vector<std::int64_t> emulate_transformation_handler(const io::Model& model,
                                                          const DofNumbering& n) {
-  std::unordered_map<std::int32_t, std::int32_t> internal_of_tag;
+  std::unordered_map<io::Tag, std::int32_t> internal_of_tag;
   for (std::int32_t i = 0; i < n.num_nodes(); ++i) internal_of_tag[n.node_tag[i]] = i;
   const std::int32_t N = n.num_nodes();
   std::vector<Mp> mp(static_cast<std::size_t>(N));
@@ -166,8 +166,8 @@ std::string dof_list(const std::vector<std::int32_t>& d0) {
 std::string refusal(const io::Model& model, const DofNumbering& n, std::int32_t fail_node,
                     std::int32_t fail_dof, std::int64_t opensees_value) {
   const auto& eqd = model.equal_dof;
-  std::unordered_map<std::int32_t, std::int32_t> retained_of;           // tag -> tag
-  std::unordered_map<std::int32_t, std::vector<std::int32_t>> dofs_of;  // constrained tag -> DOFs
+  std::unordered_map<io::Tag, io::Tag> retained_of;           // tag -> tag
+  std::unordered_map<io::Tag, std::vector<std::int32_t>> dofs_of;  // constrained tag -> DOFs
   for (std::size_t r = 0; r < eqd.retained.size(); ++r) {
     retained_of[eqd.constrained[r]] = eqd.retained[r];
     dofs_of[eqd.constrained[r]].push_back(eqd.dof[r]);
@@ -175,7 +175,7 @@ std::string refusal(const io::Model& model, const DofNumbering& n, std::int32_t 
   std::unordered_map<std::int64_t, char> fixed;
   for (std::size_t r = 0; r < model.fix.node.size(); ++r)
     fixed[static_cast<std::int64_t>(model.fix.node[r]) * 64 + model.fix.dof[r]] = 1;
-  auto is_fixed = [&](std::int32_t tag, std::int32_t d1) {
+  auto is_fixed = [&](io::Tag tag, std::int32_t d1) {
     return fixed.count(static_cast<std::int64_t>(tag) * 64 + d1) > 0;
   };
   auto list = [](const std::vector<std::int32_t>& d1) {
@@ -188,11 +188,12 @@ std::string refusal(const io::Model& model, const DofNumbering& n, std::int32_t 
 
   // A fix on a tied DOF whose retained DOF is free: OpenSees loses the fix.
   for (std::size_t r = 0; r < model.fix.node.size(); ++r) {
-    const std::int32_t C = model.fix.node[r], d1 = model.fix.dof[r];
+    const io::Tag C = model.fix.node[r];
+    const std::int32_t d1 = model.fix.dof[r];
     const auto it = dofs_of.find(C);
     if (it == dofs_of.end() || std::find(it->second.begin(), it->second.end(), d1) == it->second.end())
       continue;
-    const std::int32_t R = retained_of.at(C);
+    const io::Tag R = retained_of.at(C);
     if (is_fixed(R, d1)) continue;
     return "node " + std::to_string(C) + " DOF " + std::to_string(d1) +
            " is fixed and also tied by equalDOF to node " + std::to_string(R) + " DOF " +
@@ -207,7 +208,7 @@ std::string refusal(const io::Model& model, const DofNumbering& n, std::int32_t 
   for (const auto& [C, R] : retained_of) {
     const auto rm = retained_of.find(R);
     if (rm == retained_of.end()) continue;
-    const std::int32_t M = rm->second;
+    const io::Tag M = rm->second;
     const auto& dCR = dofs_of.at(C);
     const auto& dRM = dofs_of.at(R);
     const std::string chain = "node " + std::to_string(C) + " is tied to node " + std::to_string(R) +
@@ -276,7 +277,7 @@ DofNumbering number_dofs(const io::Model& model, const std::vector<std::int32_t>
   out.node_tag.resize(N);
   out.ndf.resize(N);
   out.dof_offset.assign(N + 1, 0);
-  std::unordered_map<std::int32_t, std::int32_t> internal_of_tag;
+  std::unordered_map<io::Tag, std::int32_t> internal_of_tag;
   internal_of_tag.reserve(static_cast<std::size_t>(N));
   {
     std::vector<char> seen(static_cast<std::size_t>(N), 0);
@@ -296,7 +297,7 @@ DofNumbering number_dofs(const io::Model& model, const std::vector<std::int32_t>
     out.dof_offset[i + 1] = static_cast<std::int32_t>(total);
   }
   const std::int32_t ndof = out.num_dofs();
-  auto dof_id = [&](std::int32_t tag, std::int32_t dof1) {
+  auto dof_id = [&](io::Tag tag, std::int32_t dof1) {
     return out.dof_offset[internal_of_tag.at(tag)] + (dof1 - 1);
   };
 
@@ -308,10 +309,10 @@ DofNumbering number_dofs(const io::Model& model, const std::vector<std::int32_t>
   {
     struct Cmd {
       std::int64_t id;
-      std::int32_t retained;
+      io::Tag retained;
       std::vector<std::int32_t> dofs;
     };
-    std::unordered_map<std::int32_t, std::vector<Cmd>> cmds;  // constrained tag -> commands
+    std::unordered_map<io::Tag, std::vector<Cmd>> cmds;  // constrained tag -> commands
     for (std::size_t r = 0; r < eqd.retained.size(); ++r) {
       const std::int64_t id = eqd.command.empty() ? -1 - static_cast<std::int64_t>(eqd.retained[r])
                                                   : static_cast<std::int64_t>(eqd.command[r]);
@@ -351,16 +352,16 @@ DofNumbering number_dofs(const io::Model& model, const std::vector<std::int32_t>
   // --- Exact linear constraints (u = T q) ---------------------------------------------
   std::vector<LinearConstraint> lin;
   {
-    auto coords = [&](std::int32_t tag) {
+    auto coords = [&](io::Tag tag) {
       const auto m = static_cast<std::size_t>(out.node_model_index[static_cast<std::size_t>(internal_of_tag.at(tag))]);
       return std::array<double, 3>{model.nodes.coords[3 * m], model.nodes.coords[3 * m + 1], model.nodes.coords[3 * m + 2]};
     };
-    auto node_of = [&](std::int32_t tag, const std::string& what) {
+    auto node_of = [&](io::Tag tag, const std::string& what) {
       const auto it = internal_of_tag.find(tag);
       if (it == internal_of_tag.end()) invalid(what + ": node " + std::to_string(tag) + " does not exist");
       return it->second;
     };
-    auto need_ndf = [&](std::int32_t tag, int ndf, const std::string& what) {
+    auto need_ndf = [&](io::Tag tag, int ndf, const std::string& what) {
       if (out.ndf[static_cast<std::size_t>(node_of(tag, what))] != ndf)
         invalid(what + ": node " + std::to_string(tag) + " needs " + std::to_string(ndf) + " DOFs");
     };
@@ -387,7 +388,7 @@ DofNumbering number_dofs(const io::Model& model, const std::vector<std::int32_t>
                         coords(dg.master), coords(sl), lin, what);
       }
     if (!model.embedded_nodes.empty()) {
-      std::unordered_map<std::int32_t, std::pair<std::size_t, std::size_t>> element_at;  // tag -> (group, index)
+      std::unordered_map<io::Tag, std::pair<std::size_t, std::size_t>> element_at;  // tag -> (group, index)
       for (std::size_t g = 0; g < model.elements.size(); ++g)
         for (std::size_t e = 0; e < model.elements[g].size(); ++e) element_at[model.elements[g].tags[e]] = {g, e};
       for (const auto& en : model.embedded_nodes) {
@@ -418,7 +419,7 @@ DofNumbering number_dofs(const io::Model& model, const std::vector<std::int32_t>
         std::int32_t host[8];
         double xe[8][3];
         for (int a = 0; a < nn; ++a) {
-          const std::int32_t t = grp.connectivity[it->second.second * static_cast<std::size_t>(nn) + static_cast<std::size_t>(a)];
+          const io::Tag t = grp.connectivity[it->second.second * static_cast<std::size_t>(nn) + static_cast<std::size_t>(a)];
           host[a] = out.dof_offset[node_of(t, what)];
           const auto xa = coords(t);
           for (int k = 0; k < 3; ++k) xe[a][k] = xa[static_cast<std::size_t>(k)];
@@ -432,7 +433,7 @@ DofNumbering number_dofs(const io::Model& model, const std::vector<std::int32_t>
     // embedded beam interface (exact rows: the pile's mass as an exact block).
     for (const auto& w : model.weighted_dofs) {
       const std::string what = "weighted DOF " + std::to_string(w.dof + 1) + " of node " + std::to_string(w.node);
-      const auto has_dof = [&](std::int32_t tag, int dof) {
+      const auto has_dof = [&](io::Tag tag, int dof) {
         if (dof < 0 || dof >= out.ndf[static_cast<std::size_t>(node_of(tag, what))])
           invalid(what + ": node " + std::to_string(tag) + " has no DOF " + std::to_string(dof + 1));
       };

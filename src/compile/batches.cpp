@@ -60,7 +60,7 @@ void color(Batch& b, std::int32_t num_equations) {
 DofNumbering restrict_to_piece(const io::Model& m, const DofNumbering& g, const Partition& part, int piece,
                                Subdomain& sd) {
   const std::int32_t N = g.num_nodes(), neq = g.num_equations, nk = g.num_constrained();
-  std::unordered_map<std::int32_t, std::int32_t> internal_of_tag;
+  std::unordered_map<io::Tag, std::int32_t> internal_of_tag;
   for (std::int32_t i = 0; i < N; ++i) internal_of_tag[g.node_tag[static_cast<std::size_t>(i)]] = i;
   std::vector<std::vector<std::int32_t>> holders(static_cast<std::size_t>(neq));
   std::vector<std::vector<std::int32_t>> slot_pieces(static_cast<std::size_t>(nk));
@@ -207,7 +207,7 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
   c.subdomain.owned_nodes.resize(static_cast<std::size_t>(N));
   for (std::int32_t i = 0; i < N; ++i) c.subdomain.owned_nodes[i] = i;
 
-  std::unordered_map<std::int32_t, std::int32_t> internal_of_tag;
+  std::unordered_map<io::Tag, std::int32_t> internal_of_tag;
   for (std::int32_t i = 0; i < N; ++i) internal_of_tag[n.node_tag[i]] = i;
   c.coords.resize(static_cast<std::size_t>(3) * N);
   for (std::int32_t i = 0; i < N; ++i)
@@ -231,13 +231,13 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
   };
 
   // Damping region of every element tag: the last region in file order wins (OpenSees).
-  std::unordered_map<std::int32_t, std::int32_t> region_of;
+  std::unordered_map<io::Tag, std::int32_t> region_of;
   for (std::size_t r = 0; r < m.rayleigh.size(); ++r)
     for (const auto e : m.rayleigh[r].elements) region_of[e] = static_cast<std::int32_t>(r);
 
   // Uniform damping region of every element tag (the last region wins, as for Rayleigh), and
   // each region's filters, fitted once.
-  std::unordered_map<std::int32_t, std::int32_t> uniform_of;
+  std::unordered_map<io::Tag, std::int32_t> uniform_of;
   for (std::size_t r = 0; r < m.uniform.size(); ++r)
     for (const auto e : m.uniform[r].elements) uniform_of[e] = static_cast<std::int32_t>(r);
   std::vector<registry::UniformDampingFits> uniform_filters;
@@ -246,7 +246,7 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
   // and point load with the pattern's load-factor slot (io::check_supported keeps to one pattern
   // and one point load per element and to kLoadSlots patterns).
   std::vector<beam3d::BeamLoad3d> beam_loads;
-  std::unordered_map<std::int32_t, std::int32_t> load_of;  // element tag -> beam_loads index
+  std::unordered_map<io::Tag, std::int32_t> load_of;  // element tag -> beam_loads index
   for (std::size_t k = 0; k < m.plain_patterns.size(); ++k) {
     const auto& p = m.plain_patterns[k];
     if (p.element_loads.empty()) continue;
@@ -271,11 +271,11 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
         }
       }
   }
-  auto load_index = [&](std::int32_t tag) {
+  auto load_index = [&](io::Tag tag) {
     const auto it = load_of.find(tag);
     return it == load_of.end() ? -1 : it->second;
   };
-  auto uniform_region = [&](std::int32_t tag) {
+  auto uniform_region = [&](io::Tag tag) {
     const auto it = uniform_of.find(tag);
     return it == uniform_of.end() ? -1 : it->second;
   };
@@ -290,9 +290,9 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
   // element's signature (the actions naming it, in process order). One batch per registered pair and signature, so
   // elements that switch together share batches; without actions every element has signature 0 (the batches as
   // always). Elements in renumbered order.
-  std::unordered_map<std::int32_t, std::vector<std::int32_t>> actions_of;  // element tag -> action ordinals
+  std::unordered_map<io::Tag, std::vector<std::int32_t>> actions_of;  // element tag -> action ordinals
   {
-    std::unordered_map<std::int32_t, char> exists;
+    std::unordered_map<io::Tag, char> exists;
     for (const auto& g : m.elements)
       for (const auto t : g.tags) exists[t] = 1;
     for (std::size_t s = 0; s < m.process.size(); ++s) {
@@ -301,7 +301,7 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
       const auto a = static_cast<std::int32_t>(c.action_process_step.size());
       c.action_process_step.push_back(static_cast<std::int32_t>(s));
       c.action_activates.push_back(act->activate ? 1 : 0);
-      std::vector<std::int32_t> tags = act->elements;
+      std::vector<io::Tag> tags = act->elements;
       if (!act->region.empty()) {
         const auto it = m.regions.find(act->region);
         if (it == m.regions.end())
@@ -319,7 +319,7 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
     }
   }
   std::map<std::vector<std::int32_t>, std::int32_t> signature_id{{{}, 0}};
-  auto signature_of = [&](std::int32_t tag) -> std::int32_t {
+  auto signature_of = [&](io::Tag tag) -> std::int32_t {
     const auto it = actions_of.find(tag);
     if (it == actions_of.end()) return 0;
     const auto [sit, fresh] = signature_id.emplace(it->second, static_cast<std::int32_t>(c.signatures.size()));
@@ -437,9 +437,9 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
   // applies the region's alphaM to its own mass (Node::getUnbalancedLoadIncInertia, alphaM M v;
   // Node::getDamp in the tangent). A node takes the last region in file order that holds one
   // of its elements, as elements do (docs/design.md, "Structures: mass and damping standard").
-  std::unordered_map<std::int32_t, std::int32_t> node_region;
+  std::unordered_map<io::Tag, std::int32_t> node_region;
   if (!m.mass.node.empty() && !m.rayleigh.empty()) {
-    std::unordered_map<std::int32_t, std::pair<std::size_t, std::size_t>> element_at;  // tag -> (group, index)
+    std::unordered_map<io::Tag, std::pair<std::size_t, std::size_t>> element_at;  // tag -> (group, index)
     for (std::size_t g = 0; g < m.elements.size(); ++g)
       for (std::size_t e = 0; e < m.elements[g].size(); ++e) element_at[m.elements[g].tags[e]] = {g, e};
     for (std::size_t r = 0; r < m.rayleigh.size(); ++r) {
@@ -607,7 +607,7 @@ void assemble_masses(const io::Model& m, Compiled& c, const std::vector<std::int
   }
 
   // Nodal masses, damped by the alphaM of their node's Rayleigh region; those on inactive equations or rows wait.
-  std::unordered_map<std::int32_t, std::int32_t> internal_of_tag;
+  std::unordered_map<io::Tag, std::int32_t> internal_of_tag;
   for (std::int32_t i = 0; i < N; ++i) internal_of_tag[n.node_tag[static_cast<std::size_t>(i)]] = i;
   for (std::size_t r = 0; r < m.mass.node.size(); ++r) {
     const auto it_node = internal_of_tag.find(m.mass.node[r]);

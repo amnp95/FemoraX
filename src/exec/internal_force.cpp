@@ -674,8 +674,8 @@ bool InternalForce::constant_tangents() const {
   return true;
 }
 
-int InternalForce::select_elements(const std::vector<std::int32_t>& tags, bool missing_ok) {
-  std::unordered_map<std::int32_t, std::pair<std::size_t, Index>> where;
+int InternalForce::select_elements(const std::vector<io::Tag>& tags, bool missing_ok) {
+  std::unordered_map<io::Tag, std::pair<std::size_t, Index>> where;
   for (std::size_t bi = 0; bi < batch_tags_.size(); ++bi)
     for (std::size_t e = 0; e < batch_tags_[bi].size(); ++e)
       if (batch_tags_[bi][e] >= 0) where[batch_tags_[bi][e]] = {bi, static_cast<Index>(e)};
@@ -704,7 +704,7 @@ void InternalForce::element_output(int selection, int which, const Vec& out, std
     batches_[bi]->element_output(which, s.elems[bi], s.rows[bi], out, offset, coords_, nnodes_, u);
 }
 
-std::int32_t InternalForce::failed_element(bool committed) const {
+io::Tag InternalForce::failed_element(bool committed) const {
   for (std::size_t i = 0; i < batches_.size(); ++i) {
     if (!batches_[i]->active || !batches_[i]->checks_convergence()) continue;
     const Index e = batches_[i]->first_failed(committed);

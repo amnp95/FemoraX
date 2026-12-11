@@ -15,18 +15,18 @@ std::vector<PileOfInterface> add_pile_shadows(io::Model& model) { return add_pil
 std::vector<PileOfInterface> add_pile_shadows(io::Model& model, bool dual_shadows) {
   std::vector<PileOfInterface> out;
   if (model.pile_interfaces.empty()) return out;
-  std::unordered_map<std::int32_t, std::size_t> node_at;
+  std::unordered_map<io::Tag, std::size_t> node_at;
   for (std::size_t i = 0; i < model.nodes.tags.size(); ++i) node_at[model.nodes.tags[i]] = i;
-  const auto coords = [&](std::int32_t tag) {
+  const auto coords = [&](io::Tag tag) {
     const auto it = node_at.find(tag);
     if (it == node_at.end()) throw io::ModelError("pile interface: node " + std::to_string(tag) + " does not exist");
     return Point3{model.nodes.coords[3 * it->second], model.nodes.coords[3 * it->second + 1], model.nodes.coords[3 * it->second + 2]};
   };
   // Elements by tag: (group, index).
-  std::unordered_map<std::int32_t, std::pair<std::size_t, std::size_t>> element_at;
+  std::unordered_map<io::Tag, std::pair<std::size_t, std::size_t>> element_at;
   for (std::size_t g = 0; g < model.elements.size(); ++g)
     for (std::size_t e = 0; e < model.elements[g].tags.size(); ++e) element_at[model.elements[g].tags[e]] = {g, e};
-  std::int32_t next_tag = 0;
+  io::Tag next_tag = 0;
   for (const auto t : model.nodes.tags) next_tag = std::max(next_tag, t);
   ++next_tag;
 
@@ -36,10 +36,10 @@ std::vector<PileOfInterface> add_pile_shadows(io::Model& model, bool dual_shadow
     if (!(face.radius > 0.0)) throw io::ModelError(name + ": the radius must be positive");
     // The bricks the piles may stand in.
     std::vector<Brick8> geo;
-    std::vector<std::array<std::int32_t, 8>> brick_tags;
+    std::vector<std::array<io::Tag, 8>> brick_tags;
     const auto add_brick = [&](std::size_t g, std::size_t e) {
       const auto& grp = model.elements[g];
-      std::array<std::int32_t, 8> t{};
+      std::array<io::Tag, 8> t{};
       Brick8 b{};
       for (std::size_t a = 0; a < 8; ++a) {
         t[a] = grp.connectivity[8 * e + a];
@@ -63,26 +63,26 @@ std::vector<PileOfInterface> add_pile_shadows(io::Model& model, bool dual_shadow
     }
     const BrickSearch search(geo);
     // The piles: the connected chains of the interface's beam elements.
-    std::map<std::int32_t, std::vector<std::int32_t>> next;  // node -> its neighbours along a pile
+    std::map<io::Tag, std::vector<io::Tag>> next;  // node -> its neighbours along a pile
     for (const auto tag : face.elements) {
       const auto it = element_at.find(tag);
       if (it == element_at.end() || !io::is_beam(model.elements[it->second.first].type))
         throw io::ModelError(name + ": element " + std::to_string(tag) + " is not a beam of the model");
       const auto& grp = model.elements[it->second.first];
-      const std::int32_t a = grp.connectivity[2 * it->second.second], b = grp.connectivity[2 * it->second.second + 1];
+      const io::Tag a = grp.connectivity[2 * it->second.second], b = grp.connectivity[2 * it->second.second + 1];
       next[a].push_back(b);
       next[b].push_back(a);
     }
-    std::map<std::int32_t, char> seen;
+    std::map<io::Tag, char> seen;
     for (const auto& [start, nb] : next) {
       if (seen[start] || nb.size() != 1) continue;  // chains are walked from an end
-      std::vector<std::int32_t> chain{start};
+      std::vector<io::Tag> chain{start};
       seen[start] = 1;
-      std::int32_t prev = -1, cur = start;
+      io::Tag prev = -1, cur = start;
       while (true) {
         const auto& n = next[cur];
         if (n.size() > 2) throw io::ModelError(name + ": a pile branches at node " + std::to_string(cur));
-        std::int32_t to = -1;
+        io::Tag to = -1;
         for (const auto c : n)
           if (c != prev) to = c;
         if (to < 0 || seen[to]) break;
@@ -112,7 +112,7 @@ std::vector<PileOfInterface> add_pile_shadows(io::Model& model, bool dual_shadow
       std::vector<const PileShadow*> of_node(pile.x.size(), nullptr);
       for (const auto& sh : shadows) of_node[static_cast<std::size_t>(sh.node)] = &sh;
       for (std::size_t a = 0; a < pile.x.size(); ++a) {
-        const std::int32_t tag = next_tag++;
+        const io::Tag tag = next_tag++;
         model.nodes.tags.push_back(tag);
         model.nodes.ndf.push_back(6);
         model.nodes.coords.insert(model.nodes.coords.end(), {pile.x[a][0], pile.x[a][1], pile.x[a][2]});
@@ -269,7 +269,7 @@ namespace {
 // volume"): each brick the pile passes through takes the density rho (1 - V_pile / V_brick), through a
 // copy of its material in a group of its own (the material-stage steps name the copies too). Only the
 // mass changes: a brick's body force is per volume and stays. A brick more than 90 % filled keeps 10 %.
-double brick_volume(const io::Model& m, const io::ElementGroup& g, std::size_t e, const std::unordered_map<std::int32_t, std::size_t>& index_of) {
+double brick_volume(const io::Model& m, const io::ElementGroup& g, std::size_t e, const std::unordered_map<io::Tag, std::size_t>& index_of) {
   double xe[8][3];
   for (std::size_t a = 0; a < 8; ++a)
     for (std::size_t k = 0; k < 3; ++k) xe[a][k] = m.nodes.coords[3 * index_of.at(g.connectivity[8 * e + a]) + k];
@@ -290,7 +290,7 @@ double brick_volume(const io::Model& m, const io::ElementGroup& g, std::size_t e
 
 void remove_soil_mass(io::Model& model, const std::map<std::pair<std::size_t, std::size_t>, double>& pile_volume, std::vector<PileOfInterface>& piles,
                       std::int32_t reserved_tag) {
-  std::unordered_map<std::int32_t, std::size_t> index_of;
+  std::unordered_map<io::Tag, std::size_t> index_of;
   for (std::size_t i = 0; i < model.nodes.tags.size(); ++i) index_of[model.nodes.tags[i]] = i;
   std::int32_t next_tag = 0;
   for (const auto& mt : model.materials) next_tag = std::max(next_tag, mt.tag);
@@ -348,7 +348,7 @@ void remove_soil_mass(io::Model& model, const std::map<std::pair<std::size_t, st
   }
   for (const auto& [gi, out] : leaving) {
     io::ElementGroup& g = model.elements[gi];
-    std::vector<std::int32_t> tags, conn;
+    std::vector<io::Tag> tags, conn;
     for (std::size_t e = 0; e < g.tags.size(); ++e)
       if (!out[e]) {
         tags.push_back(g.tags[e]);
@@ -400,7 +400,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
     }
   std::map<std::int32_t, PileNeighbourTable> neighbour_tables;  // by soil material tag
   // The model's nodes by index, and their tags.
-  std::unordered_map<std::int32_t, std::int32_t> index_of;
+  std::unordered_map<io::Tag, std::int32_t> index_of;
   std::vector<std::array<double, 3>> x(model.nodes.tags.size());
   for (std::size_t i = 0; i < model.nodes.tags.size(); ++i) {
     index_of[model.nodes.tags[i]] = static_cast<std::int32_t>(i);
@@ -411,7 +411,8 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
   for (std::size_t r = 0; r < model.fix.node.size(); ++r)
     if (model.fix.dof[r] >= 1 && model.fix.dof[r] <= 3) ++fixed_count[index_of.at(model.fix.node[r])];
   std::unordered_map<std::int32_t, const io::NDMaterial*> material_at;
-  std::int32_t none_tag = 0, next_element = 0;
+  std::int32_t none_tag = 0;
+  io::Tag next_element = 0;
   for (const auto& mt : model.materials) {
     if (!io::is_section(mt)) material_at[mt.tag] = &mt;  // sections have a tag space of their own
     none_tag = std::max(none_tag, mt.tag);
@@ -495,7 +496,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
         if (is_brick(model.elements[gi].type))
           for (std::size_t e = 0; e < model.elements[gi].tags.size(); ++e) take(gi, e);
     } else {
-      std::unordered_map<std::int32_t, std::pair<std::size_t, std::size_t>> at;
+      std::unordered_map<io::Tag, std::pair<std::size_t, std::size_t>> at;
       for (std::size_t g = 0; g < model.elements.size(); ++g)
         for (std::size_t e = 0; e < model.elements[g].tags.size(); ++e) at[model.elements[g].tags[e]] = {g, e};
       for (const auto t : face.bricks) take(at.at(t).first, at.at(t).second);
@@ -518,7 +519,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
   std::vector<Job> jobs;
   std::set<std::string> queued;
   std::map<std::pair<std::size_t, std::size_t>, double> pile_volume;  // by (element group, index in it)
-  std::set<std::int32_t> inside_tied;                                  // tags of the bricks inside a section-tied pile, left out
+  std::set<io::Tag> inside_tied;                                  // tags of the bricks inside a section-tied pile, left out
   const auto process = [&](std::size_t k, bool collect) {
     PileOfInterface& pile = piles[k];
     const io::PileInterface& face = model.pile_interfaces[pile.interface];
@@ -623,13 +624,13 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
         if (it == slot.end()) continue;
         rows[3 * it->second + static_cast<std::size_t>(t.row % 3)].push_back({pile.nodes[static_cast<std::size_t>(t.col / 6)], t.col % 6, t.value});
       }
-      std::set<std::pair<std::int32_t, int>> taken;
+      std::set<std::pair<io::Tag, int>> taken;
       for (const auto& w : model.weighted_dofs) taken.insert({w.node, w.dof});
-      std::set<std::pair<std::int32_t, int>> fixed;
+      std::set<std::pair<io::Tag, int>> fixed;
       for (std::size_t q = 0; q < model.fix.node.size(); ++q) fixed.insert({model.fix.node[q], model.fix.dof[q] - 1});
       std::size_t count = 0;
       for (std::size_t i = 0; i < tied_nodes.size(); ++i) {
-        const std::int32_t tag = model.nodes.tags[static_cast<std::size_t>(tied_nodes[i])];
+        const io::Tag tag = model.nodes.tags[static_cast<std::size_t>(tied_nodes[i])];
         for (int k2 = 0; k2 < 3; ++k2) {
           if (fixed.count({tag, k2})) continue;  // a fixed soil node stays fixed
           if (!taken.insert({tag, k2}).second)
@@ -1103,7 +1104,7 @@ std::vector<PileOfInterface> add_pile_springs(io::Model& model, const PileSetupO
     for (auto& grp : model.elements) {
       if (grp.type != io::ElementType::StdBrick && grp.type != io::ElementType::SSPbrick) continue;
       const std::size_t nn = static_cast<std::size_t>(io::node_count(grp));
-      std::vector<std::int32_t> tags, conn;
+      std::vector<io::Tag> tags, conn;
       for (std::size_t e = 0; e < grp.tags.size(); ++e) {
         if (inside_tied.count(grp.tags[e])) continue;
         tags.push_back(grp.tags[e]);

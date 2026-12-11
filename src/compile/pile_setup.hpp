@@ -19,8 +19,8 @@ namespace femorax::compile {
 
 struct PileOfInterface {
   std::size_t interface = 0;
-  std::vector<std::int32_t> nodes;    // the pile's node tags, from its head
-  std::vector<std::int32_t> shadows;  // the virtual nodes' tags, one per pile node
+  std::vector<io::Tag> nodes;    // the pile's node tags, from its head
+  std::vector<io::Tag> shadows;  // the virtual nodes' tags, one per pile node
   std::vector<Point3> x;              // the pile nodes' coordinates
   std::vector<char> embedded;         // [segment]: wholly in the soil
   std::vector<std::string> warnings;  // from add_pile_springs: the node spacing, piles of other interfaces nearby

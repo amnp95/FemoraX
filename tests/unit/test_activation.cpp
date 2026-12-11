@@ -79,7 +79,7 @@ Model column(bool with_layer_action, bool deactivate_top_of_column = false) {
   m.regions["layer"] = layer.tags;
   if (with_layer_action) m.process.push_back({"a", "", femorax::io::ActivationStep{true, "layer", {}}});
   if (deactivate_top_of_column) {
-    std::vector<std::int32_t> top;
+    std::vector<femorax::io::Tag> top;
     for (int j = 0; j < ny; ++j)
       for (int i = 0; i < nx; ++i) top.push_back(1 + i + nx * j + nx * ny * (nz - 1));
     m.process.push_back({"d", "", femorax::io::ActivationStep{false, "", top}});

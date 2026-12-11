@@ -12,7 +12,8 @@ sine burst in x, `--amplitude` g at `--frequency` Hz for `--cycles` cycles, then
 step from the stable step. Recorders: the displacement and acceleration of the nodes on the vertical line at the box's
 centre (a Node recorder), and optionally a VTKHDF recorder of the whole box every `--vtkhdf-dt` seconds.
 
-Node tags 1..N in file order (x fastest, then y, then z from the base up), element tags 1..E likewise.
+Node tags 1..N in file order (x fastest, then y, then z from the base up), element tags 1..E likewise; `--tag-offset`
+moves both up (int64 datasets when a tag passes int32, schema 1.18).
 """
 
 from __future__ import annotations
@@ -69,12 +70,14 @@ def main() -> int:
     ap.add_argument("--vtkhdf-dt", type=float, default=0.0, help="a whole-box VTKHDF recorder every this many s")
     ap.add_argument("--no-gravity", action="store_true", help="shake from rest without a gravity step")
     ap.add_argument("--gravity-tolerance", type=float, default=1e-5, help="the gravity step's tolerance")
+    ap.add_argument("--tag-offset", type=int, default=0, help="add this to every node and element tag (tests of 64-bit tags)")
     a = ap.parse_args()
     nx, ny, nz = a.n
     NX, NY, NZ = nx + 1, ny + 1, nz + 1
     n_nodes, n_elems = NX * NY * NZ, nx * ny * nz
-    if n_nodes >= 2**31 or n_elems >= 2**31:
-        sys.exit("make_box: tags above 2^31 need 64-bit tags (not in the schema yet)")
+    # Node and element tags: 1..N and 1..E, moved up by --tag-offset; int64 when a tag passes int32 (schema 1.18).
+    off = a.tag_offset
+    tag_t = np.int64 if off + max(n_nodes, n_elems) > np.iinfo(np.int32).max else np.int32
     depth = nz * a.h
     t0 = time.time()
     with h5py.File(a.out, "w", libver=("earliest", "v110")) as f:
@@ -83,7 +86,7 @@ def main() -> int:
         # /nodes, a z-level at a time.
         g = f.create_group("nodes")
         chunk = min(n_nodes, 1 << 20)
-        tags = g.create_dataset("tags", (n_nodes,), np.int32, chunks=(chunk,))
+        tags = g.create_dataset("tags", (n_nodes,), tag_t, chunks=(chunk,))
         coords = g.create_dataset("coords", (n_nodes, 3), np.float64, chunks=(chunk, 3))
         ndf = g.create_dataset("ndf", (n_nodes,), np.int32, chunks=(chunk,))
         ii, jj = np.meshgrid(np.arange(NX), np.arange(NY), indexing="xy")
@@ -91,7 +94,7 @@ def main() -> int:
         per_level = NX * NY
         for k in range(NZ):
             lo = k * per_level
-            tags[lo:lo + per_level] = np.arange(lo + 1, lo + per_level + 1, dtype=np.int32)
+            tags[lo:lo + per_level] = off + np.arange(lo + 1, lo + per_level + 1, dtype=np.int64)
             c = np.empty((per_level, 3))
             c[:, 0], c[:, 1], c[:, 2] = ii * a.h, jj * a.h, -depth + k * a.h
             coords[lo:lo + per_level] = c
@@ -120,37 +123,37 @@ def main() -> int:
                 eg.attrs["lumped"] = w.u8(True)
             count = (k1 - k0) * per_elem_level
             ch = min(count, 1 << 18)
-            et = eg.create_dataset("tags", (count,), np.int32, chunks=(ch,))
-            ec = eg.create_dataset("connectivity", (count, 8), np.int32, chunks=(ch, 8))
+            et = eg.create_dataset("tags", (count,), tag_t, chunks=(ch,))
+            ec = eg.create_dataset("connectivity", (count, 8), tag_t, chunks=(ch, 8))
             for k in range(k0, k1):
                 lo = (k - k0) * per_elem_level
                 first = k * per_elem_level
-                et[lo:lo + per_elem_level] = np.arange(first + 1, first + per_elem_level + 1, dtype=np.int32)
-                ec[lo:lo + per_elem_level] = (base_node[:, None] + k * per_level + offsets[None, :] + 1).astype(np.int32)
+                et[lo:lo + per_elem_level] = off + np.arange(first + 1, first + per_elem_level + 1, dtype=np.int64)
+                ec[lo:lo + per_elem_level] = off + (base_node[:, None] + k * per_level + offsets[None, :] + 1).astype(np.int64)
         # The base fixed; the laminar boundary: at each level above the base, the side nodes tied to the level's first.
         side = np.flatnonzero((ii == 0) | (ii == nx) | (jj == 0) | (jj == ny))
         base = np.arange(per_level, dtype=np.int64) + 1
         cons = f.create_group("constraints")
         sp = cons.create_group("sp").create_group("fix")
-        sp.create_dataset("node", data=np.repeat(base, 3).astype(np.int32))
+        sp.create_dataset("node", data=(off + np.repeat(base, 3)).astype(tag_t))
         sp.create_dataset("dof", data=np.tile(np.array([1, 2, 3], np.int32), per_level))
         eq = cons.create_group("mp").create_group("equal_dof")
         n_rows = (NZ - 1) * (len(side) - 1) * 3
-        rr = eq.create_dataset("retained", (n_rows,), np.int32)
-        rc = eq.create_dataset("constrained", (n_rows,), np.int32)
+        rr = eq.create_dataset("retained", (n_rows,), tag_t)
+        rc = eq.create_dataset("constrained", (n_rows,), tag_t)
         rd = eq.create_dataset("dof", (n_rows,), np.int32)
         rows_per_level = (len(side) - 1) * 3
         for k in range(1, NZ):
             lo = (k - 1) * rows_per_level
             level = side + k * per_level + 1
-            rr[lo:lo + rows_per_level] = np.full(rows_per_level, level[0], np.int32)
-            rc[lo:lo + rows_per_level] = np.repeat(level[1:], 3).astype(np.int32)
+            rr[lo:lo + rows_per_level] = np.full(rows_per_level, off + level[0], np.int64)
+            rc[lo:lo + rows_per_level] = off + np.repeat(level[1:], 3).astype(np.int64)
             rd[lo:lo + rows_per_level] = np.tile(np.array([1, 2, 3], np.int32), len(side) - 1)
         if a.alpha_m > 0.0:
             r = f.create_group("damping").create_group("rayleigh").create_group("000000")
             for key, v in (("alphaM", a.alpha_m), ("betaK", 0.0), ("betaKinit", 0.0), ("betaKcomm", 0.0)):
                 r.attrs[key] = w.f64(v)
-            r.create_dataset("elements", data=np.arange(1, n_elems + 1, dtype=np.int32), chunks=True)
+            r.create_dataset("elements", data=(off + np.arange(1, n_elems + 1, dtype=np.int64)).astype(tag_t), chunks=True)
         # The base motion: a sine burst, then quiet.
         dt_ts = 1.0 / (a.frequency * 200.0)
         t = np.arange(0.0, a.duration + 2 * dt_ts, dt_ts)
@@ -174,7 +177,7 @@ def main() -> int:
             r.attrs["file"] = f"results/{name}.txt"
             r.attrs["response"] = resp
             r.attrs["time"] = w.u8(True)
-            r.create_dataset("nodes", data=line.astype(np.int32))
+            r.create_dataset("nodes", data=(off + line).astype(tag_t))
             r.create_dataset("dofs", data=np.array([1, 2, 3], np.int32))
         if a.vtkhdf_dt > 0.0:
             r = rec.create_group("box")

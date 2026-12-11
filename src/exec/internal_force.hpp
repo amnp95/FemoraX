@@ -163,7 +163,7 @@ class InternalForce {
   // The tag of an element whose element iteration failed (the force-based beam) in the trial state
   // (after a force evaluation) or in the committed state (after a commit), or -1. Only batches
   // whose elements record it are read: models without force beams pay nothing.
-  std::int32_t failed_element(bool committed = false) const;
+  io::Tag failed_element(bool committed = false) const;
   void commit_state();
   // updateMaterialStage: sets the stage of model material `material` (index into
   // model.materials) in every parameter set that uses it. Returns false if none does.
@@ -175,7 +175,7 @@ class InternalForce {
   // averaged over the points as the element does), 2 force3D, 3 localForce3D (width 12, the
   // members' end forces; exec::cell_response_width). An element type without the response: zeros.
   // missing_ok: a multi-node run's piece selects the elements it holds and skips the others' (their rows untouched).
-  int select_elements(const std::vector<std::int32_t>& tags, bool missing_ok = false);
+  int select_elements(const std::vector<io::Tag>& tags, bool missing_ok = false);
   // The rows (positions in `tags`) a selection holds: on a piece, its own elements'.
   const std::vector<std::int32_t>& selected_rows(int selection) const {
     return selections_.at(static_cast<std::size_t>(selection)).host_rows;
@@ -294,7 +294,7 @@ class InternalForce {
   Kokkos::View<std::int8_t*, Space> eq_dof_;
   SlotGather gather_;
   std::vector<std::unique_ptr<Batch>> batches_;
-  std::vector<std::vector<std::int32_t>> batch_tags_;  // element tags per batch (-1: padding)
+  std::vector<std::vector<io::Tag>> batch_tags_;        // element tags per batch (-1: padding)
   struct Selection {
     std::vector<Kokkos::View<std::int32_t*, Space>> elems, rows;  // per batch
     std::vector<std::int32_t> host_rows;                          // every row selected, in batch order

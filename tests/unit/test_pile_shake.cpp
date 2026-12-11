@@ -477,7 +477,7 @@ Model shaking_model(Kind kind, bool yielding) {
         stiff.id = "soil around the pile";
         stiff.tags.clear();
         stiff.connectivity.clear();
-        std::vector<std::int32_t> tags, conn;
+        std::vector<femorax::io::Tag> tags, conn;
         double fsum = 0.0;
         int count = 0;
         for (std::size_t e = 0; e < b0.size(); ++e) {

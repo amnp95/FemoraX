@@ -47,10 +47,10 @@ Profile run_tied(const Model& m0, bool refine, double h_near_over_R, const std::
   const auto& face = m0.pile_interfaces.at(0);
   const double R = face.radius;
   // The soil mesh: every stdBrick group's bricks (the interface's bricks are among them).
-  std::map<std::int32_t, std::size_t> index_of;  // node tag -> index into the mesh nodes
+  std::map<femorax::io::Tag, std::size_t> index_of;  // node tag -> index into the mesh nodes
   std::vector<std::array<double, 3>> x;
-  std::vector<std::int32_t> tag_of;
-  std::map<std::int32_t, std::size_t> node_at;
+  std::vector<femorax::io::Tag> tag_of;
+  std::map<femorax::io::Tag, std::size_t> node_at;
   for (std::size_t i = 0; i < m0.nodes.tags.size(); ++i) node_at[m0.nodes.tags[i]] = i;
   std::vector<BrickNodes> bricks;
   std::vector<std::size_t> soil_groups;
@@ -76,7 +76,7 @@ Profile run_tied(const Model& m0, bool refine, double h_near_over_R, const std::
   }
   EXPECT_EQ(soil_groups.size(), 1u) << "one stdBrick group expected";
   // The pile: the interface's beams as one chain, from its highest node down.
-  std::map<std::int32_t, std::vector<std::int32_t>> nb;
+  std::map<femorax::io::Tag, std::vector<femorax::io::Tag>> nb;
   for (const auto& grp : m0.elements)
     if (femorax::io::is_beam(grp.type))
       for (std::size_t e = 0; e < grp.tags.size(); ++e)
@@ -85,19 +85,19 @@ Profile run_tied(const Model& m0, bool refine, double h_near_over_R, const std::
           nb[grp.connectivity[2 * e + 1]].push_back(grp.connectivity[2 * e]);
         }
   // Also the beams above the interface (a free length): the whole connected beam chain.
-  std::map<std::int32_t, std::vector<std::int32_t>> all;
+  std::map<femorax::io::Tag, std::vector<femorax::io::Tag>> all;
   for (const auto& grp : m0.elements)
     if (femorax::io::is_beam(grp.type))
       for (std::size_t e = 0; e < grp.tags.size(); ++e) {
         all[grp.connectivity[2 * e]].push_back(grp.connectivity[2 * e + 1]);
         all[grp.connectivity[2 * e + 1]].push_back(grp.connectivity[2 * e]);
       }
-  std::int32_t head = -1;
+  femorax::io::Tag head = -1;
   for (const auto& [t, v] : all)
     if (v.size() == 1 && (head < 0 || m0.nodes.coords[3 * node_at.at(t) + 2] > m0.nodes.coords[3 * node_at.at(head) + 2])) head = t;
-  std::vector<std::int32_t> chain{head};
+  std::vector<femorax::io::Tag> chain{head};
   while (true) {
-    std::int32_t next = -1;
+    femorax::io::Tag next = -1;
     for (const auto n : all[chain.back()])
       if (chain.size() < 2 || n != chain[chain.size() - 2]) next = n;
     if (next < 0) break;
@@ -150,7 +150,7 @@ Profile run_tied(const Model& m0, bool refine, double h_near_over_R, const std::
   const auto tie = femorax::compile::pile_tie(r, pile, tied);
   // The fixed DOFs of the new nodes: on a boundary face of the model's mesh whose four corners are all
   // fixed in that DOF (the mesh's faces are planes of a rectilinear grid in Femora's examples).
-  std::map<std::int32_t, int> fixed_mask;  // tag -> bits of fixed DOFs 1..3
+  std::map<femorax::io::Tag, int> fixed_mask;  // tag -> bits of fixed DOFs 1..3
   for (std::size_t i = 0; i < m0.fix.node.size(); ++i) fixed_mask[m0.fix.node[i]] |= 1 << (m0.fix.dof[i] - 1);
   struct Face { std::array<double, 3> lo, hi; int mask; };
   std::vector<Face> faces;
@@ -187,9 +187,9 @@ Profile run_tied(const Model& m0, bool refine, double h_near_over_R, const std::
   m.process.erase(std::remove_if(m.process.begin(), m.process.end(),
                                  [](const femorax::io::ProcessStep& s) { return std::holds_alternative<femorax::io::RecorderStep>(s.step); }),
                   m.process.end());
-  std::int32_t next_tag = 0;
+  femorax::io::Tag next_tag = 0;
   for (const auto t : m0.nodes.tags) next_tag = std::max(next_tag, t + 1);
-  std::vector<std::int32_t> small_tag(r.x.size());
+  std::vector<femorax::io::Tag> small_tag(r.x.size());
   for (std::size_t n = 0; n < r.x.size(); ++n) {
     if (r.coarse_node[n] >= 0) {
       small_tag[n] = tag_of[static_cast<std::size_t>(r.coarse_node[n])];
@@ -211,12 +211,12 @@ Profile run_tied(const Model& m0, bool refine, double h_near_over_R, const std::
         m.fix.dof.push_back(d + 1);
       }
   }
-  std::set<std::int32_t> fixed_tags;
+  std::set<femorax::io::Tag> fixed_tags;
   for (const auto t : m.fix.node) fixed_tags.insert(t);
   auto& soil = m.elements[soil_groups[0]];
   soil.tags.clear();
   soil.connectivity.clear();
-  std::int32_t etag = 1;
+  femorax::io::Tag etag = 1;
   for (const auto& grp : m0.elements)
     for (const auto t : grp.tags) etag = std::max(etag, t + 1);
   for (std::size_t b = 0; b < r.bricks.size(); ++b) {

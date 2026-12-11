@@ -21,6 +21,7 @@ namespace femorax::compile {
 namespace {
 
 using I64 = std::int64_t;
+using Tag = io::Tag;
 using Rows = std::vector<std::vector<I64>>;
 using DRows = std::vector<std::vector<double>>;
 
@@ -234,11 +235,12 @@ void check_references(const io::Model& mb, const parallel::Comm& comm, const Ask
                       const std::unordered_set<I64>& element_directory, const std::vector<char>& member, int max_ndf) {
   const int P = comm.size(), R = comm.rank();
   struct NodeRef {
-    std::int32_t node, dof, need;  // dof 0: the node only; need: 0, 3 (at least 3 DOFs) or 6 (exactly 6)
+    Tag node;
+    std::int32_t dof, need;  // dof 0: the node only; need: 0, 3 (at least 3 DOFs) or 6 (exactly 6)
     std::size_t where;
   };
   struct ElementRef {
-    std::int32_t tag;
+    Tag tag;
     bool beam;  // an element load: a dispBeamColumn or forceBeamColumn element
     std::size_t where;
   };
@@ -251,10 +253,10 @@ void check_references(const io::Model& mb, const parallel::Comm& comm, const Ask
     wheres.push_back(std::move(w));
     return wheres.size() - 1;
   };
-  const auto node = [&](std::int32_t n, std::int32_t dof, std::int32_t need, std::size_t w) {
+  const auto node = [&](Tag n, std::int32_t dof, std::int32_t need, std::size_t w) {
     if (mine()) nodes.push_back({n, dof, need, w});
   };
-  const auto element = [&](std::int32_t e, bool beam, std::size_t w) {
+  const auto element = [&](Tag e, bool beam, std::size_t w) {
     if (mine()) elements.push_back({e, beam, w});
   };
   {
@@ -306,6 +308,7 @@ void check_references(const io::Model& mb, const parallel::Comm& comm, const Ask
         for (const auto d : r->dofs) node(n, d, 0, w);
     } else if (const auto* v = std::get_if<io::VtkhdfRecorder>(&rec.data)) {
       for (const auto e : v->elements) element(e, false, w);
+      for (const auto n : v->nodes) node(n, 0, 0, w);  // stations (schema 1.18)
     }
   }
   for (const auto& [name, tags] : mb.regions) {
@@ -319,10 +322,10 @@ void check_references(const io::Model& mb, const parallel::Comm& comm, const Ask
     }
 
   // The nodes.
-  std::vector<std::int32_t> tags;
+  std::vector<Tag> tags;
   for (const auto& r : nodes) tags.push_back(r.node);
   unique_sorted(tags);
-  std::unordered_map<std::int32_t, NodeData> found;
+  std::unordered_map<Tag, NodeData> found;
   ask(tags, found);
   for (const auto& r : nodes) {
     const auto& where = wheres[r.where];
@@ -342,7 +345,7 @@ void check_references(const io::Model& mb, const parallel::Comm& comm, const Ask
               std::to_string(max_ndf) + ")");
 
   // The elements. Beams (whole on every process) answer here; the others at their directory process.
-  std::unordered_set<std::int32_t> beams;
+  std::unordered_set<Tag> beams;
   for (std::size_t g = 0; g < mb.elements.size(); ++g)
     if (member[g] && io::is_beam(mb.elements[g].type)) beams.insert(mb.elements[g].tags.begin(), mb.elements[g].tags.end());
   Rows q(static_cast<std::size_t>(P));
@@ -389,7 +392,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
   for (std::size_t g = 0; g < G; ++g) group_offset[g + 1] = group_offset[g] + block.elements[g];
 
   // 1. The node directory.
-  std::unordered_map<std::int32_t, NodeData> directory;
+  std::unordered_map<Tag, NodeData> directory;
   {
     Rows si(static_cast<std::size_t>(P));
     DRows sd(static_cast<std::size_t>(P));
@@ -412,14 +415,14 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
         n.row = a[3 * t + 1];
         n.ndf = static_cast<std::int32_t>(a[3 * t + 2]);
         for (int k = 0; k < 3; ++k) n.x[k] = d[3 * t + static_cast<std::size_t>(k)];
-        if (!directory.emplace(static_cast<std::int32_t>(a[3 * t]), n).second)
+        if (!directory.emplace(a[3 * t], n).second)
           invalid("/nodes/tags: node " + std::to_string(a[3 * t]) + " appears more than once");
       }
     }
     mb.nodes = io::Nodes{};  // the block's rows now live in the directory
   }
   // Asks the directory for nodes (unique tags); missing nodes have ndf -1.
-  const auto ask = [&](const std::vector<std::int32_t>& tags, std::unordered_map<std::int32_t, NodeData>& out) {
+  const auto ask = [&](const std::vector<Tag>& tags, std::unordered_map<Tag, NodeData>& out) {
     Rows q(static_cast<std::size_t>(P));
     for (const auto t : tags) q[static_cast<std::size_t>(dir_of(t, P))].push_back(t);
     Rows got;
@@ -428,7 +431,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
     DRows ad(static_cast<std::size_t>(P));
     for (int r = 0; r < P; ++r)
       for (const auto t : got[static_cast<std::size_t>(r)]) {
-        const auto it = directory.find(static_cast<std::int32_t>(t));
+        const auto it = directory.find(t);
         const NodeData n = it == directory.end() ? NodeData{} : it->second;
         ai[static_cast<std::size_t>(r)].insert(ai[static_cast<std::size_t>(r)].end(), {n.row, n.ndf});
         ad[static_cast<std::size_t>(r)].insert(ad[static_cast<std::size_t>(r)].end(), {n.x[0], n.x[1], n.x[2]});
@@ -444,7 +447,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
         n.row = bi[static_cast<std::size_t>(r)][2 * t];
         n.ndf = static_cast<std::int32_t>(bi[static_cast<std::size_t>(r)][2 * t + 1]);
         for (int k = 0; k < 3; ++k) n.x[k] = bd[static_cast<std::size_t>(r)][3 * t + static_cast<std::size_t>(k)];
-        out[static_cast<std::int32_t>(qs[t])] = n;
+        out[qs[t]] = n;
       }
     }
   };
@@ -469,9 +472,9 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
     check_references(mb, comm, ask, element_directory, member, static_cast<int>(comm.max(most)));
   }
   std::unordered_set<I64>().swap(element_directory);
-  std::unordered_map<std::int32_t, NodeData> known;
+  std::unordered_map<Tag, NodeData> known;
   {
-    std::vector<std::int32_t> need;
+    std::vector<Tag> need;
     for (const auto& g : mb.elements) need.insert(need.end(), g.connectivity.begin(), g.connectivity.end());
     unique_sorted(need);
     ask(need, known);
@@ -524,7 +527,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
   const std::size_t solid = items.size();
   // Members: union-find over (group, row) by shared nodes and by the constraint rows.
   std::vector<std::pair<std::size_t, std::size_t>> mem;  // (group, row)
-  std::unordered_map<std::int32_t, std::vector<std::size_t>> at_node;
+  std::unordered_map<Tag, std::vector<std::size_t>> at_node;
   for (std::size_t g = 0; g < G; ++g)
     if (member[g])
       for (std::size_t e = 0; e < mb.elements[g].size(); ++e) {
@@ -546,15 +549,15 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
   for (const auto& [n, list] : at_node)
     for (std::size_t t = 1; t < list.size(); ++t) join(list[0], list[t]);
   // Constraint rows on members only (rows on soil nodes need the soil's elements joined: refused for now).
-  std::vector<std::pair<std::int32_t, std::int32_t>> row_ties;  // (constrained, retained)
+  std::vector<std::pair<Tag, Tag>> row_ties;  // (constrained, retained)
   for (const auto& l : mb.rigid_links) row_ties.emplace_back(l.slave, l.master);
   for (const auto& d : mb.rigid_diaphragms)
     for (const auto s : d.slaves) row_ties.emplace_back(s, d.master);
   {
-    std::vector<std::int32_t> row_nodes;
+    std::vector<Tag> row_nodes;
     for (const auto& [c, r] : row_ties) row_nodes.push_back(c), row_nodes.push_back(r);
     unique_sorted(row_nodes);
-    std::unordered_set<std::int32_t> soil_nodes;
+    std::unordered_set<Tag> soil_nodes;
     for (std::size_t g = 0; g < G; ++g)
       if (!member[g]) soil_nodes.insert(mb.elements[g].connectivity.begin(), mb.elements[g].connectivity.end());
     std::vector<double> on_soil(row_nodes.size(), 0.0);
@@ -613,7 +616,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
   DistributedPiece out;
   io::Model& pm = out.model;
   std::vector<std::vector<std::pair<I64, std::size_t>>> mine(G);  // per group: (model index, position in its rows)
-  std::vector<std::vector<std::int32_t>> rows_tag(G), rows_conn(G);
+  std::vector<std::vector<Tag>> rows_tag(G), rows_conn(G);
   {
     Rows send(static_cast<std::size_t>(P));
     for (std::size_t i = 0; i < solid; ++i) {
@@ -626,8 +629,8 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
     }
     for (std::size_t g = 0; g < G; ++g)
       if (!member[g]) {
-        std::vector<std::int32_t>().swap(mb.elements[g].tags);
-        std::vector<std::int32_t>().swap(mb.elements[g].connectivity);
+        std::vector<Tag>().swap(mb.elements[g].tags);
+        std::vector<Tag>().swap(mb.elements[g].connectivity);
       }
     Rows got;
     comm.all_to_all(send, got);
@@ -636,8 +639,8 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
         const auto g = static_cast<std::size_t>(list[t]);
         const int nn = io::node_count(mb.elements[g]);
         mine[g].emplace_back(list[t + 1], rows_tag[g].size());
-        rows_tag[g].push_back(static_cast<std::int32_t>(list[t + 2]));
-        for (int a = 0; a < nn; ++a) rows_conn[g].push_back(static_cast<std::int32_t>(list[t + 3 + static_cast<std::size_t>(a)]));
+        rows_tag[g].push_back(list[t + 2]);
+        for (int a = 0; a < nn; ++a) rows_conn[g].push_back(list[t + 3 + static_cast<std::size_t>(a)]);
         t += 3 + static_cast<std::size_t>(nn);
       }
   }
@@ -665,8 +668,8 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
         eg.connectivity.insert(eg.connectivity.end(), rows_conn[g].begin() + static_cast<std::ptrdiff_t>(at * static_cast<std::size_t>(nn)),
                                rows_conn[g].begin() + static_cast<std::ptrdiff_t>((at + 1) * static_cast<std::size_t>(nn)));
       }
-      std::vector<std::int32_t>().swap(rows_tag[g]);
-      std::vector<std::int32_t>().swap(rows_conn[g]);
+      std::vector<Tag>().swap(rows_tag[g]);
+      std::vector<Tag>().swap(rows_conn[g]);
     }
     if (eg.tags.empty()) continue;
     my_weight += element_cost(mb, eg) * static_cast<double>(eg.size());
@@ -678,7 +681,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
   // piece 0 every node no element uses.
   // A fix on a tied node fixes its whole group; the numbering refuses a fix whose retained DOF is free (OpenSees loses
   // it), so in an accepted model the chain's root is fixed too, and every piece holding a member holds the root's fix.
-  std::unordered_set<std::int32_t> node_set;
+  std::unordered_set<Tag> node_set;
   for (const auto& eg : pm.elements) node_set.insert(eg.connectivity.begin(), eg.connectivity.end());
   for (std::size_t k = 0; k < row_ties.size(); ++k) {
     const auto [c, r] = row_ties[k];
@@ -689,12 +692,12 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
     if (piece == R) node_set.insert(c), node_set.insert(r);
   }
   // Constrained node -> its retained nodes (a node may be tied to different nodes in different DOFs).
-  std::unordered_map<std::int32_t, std::vector<std::int32_t>> retained_of;
+  std::unordered_map<Tag, std::vector<Tag>> retained_of;
   for (std::size_t r = 0; r < mb.equal_dof.retained.size(); ++r)
     retained_of[mb.equal_dof.constrained[r]].push_back(mb.equal_dof.retained[r]);
   // Adds every node the given nodes are tied to, through whole chains; returns the nodes added.
-  const auto add_chains = [&](std::vector<std::int32_t> stack) {
-    std::vector<std::int32_t> added;
+  const auto add_chains = [&](std::vector<Tag> stack) {
+    std::vector<Tag> added;
     while (!stack.empty()) {
       const auto n = stack.back();
       stack.pop_back();
@@ -705,10 +708,10 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
     }
     return added;
   };
-  add_chains(std::vector<std::int32_t>(node_set.begin(), node_set.end()));
-  std::vector<std::int32_t> node_list(node_set.begin(), node_set.end());
+  add_chains(std::vector<Tag>(node_set.begin(), node_set.end()));
+  std::vector<Tag> node_list(node_set.begin(), node_set.end());
   unique_sorted(node_list);
-  std::unordered_map<std::int32_t, NodeData> nodes_here;
+  std::unordered_map<Tag, NodeData> nodes_here;
   std::vector<std::int64_t> border(static_cast<std::size_t>(P), 0);
   {
     // Each node's holders at its directory process: the nodes no one holds go to piece 0; a node held by several
@@ -717,16 +720,16 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
     for (const auto t : node_list) q[static_cast<std::size_t>(dir_of(t, P))].push_back(t);
     Rows got;
     comm.all_to_all(q, got);
-    std::unordered_map<std::int32_t, std::int32_t> holders;
+    std::unordered_map<Tag, std::int32_t> holders;
     for (int r = 0; r < P; ++r)
       for (const auto t : got[static_cast<std::size_t>(r)]) {
-        const auto [it, fresh] = holders.emplace(static_cast<std::int32_t>(t), 1);
+        const auto [it, fresh] = holders.emplace(t, 1);
         if (!fresh) ++it->second;
       }
     std::vector<double> b(static_cast<std::size_t>(P), 0.0);
     for (int r = 0; r < P; ++r)
       for (const auto t : got[static_cast<std::size_t>(r)])
-        if (holders.at(static_cast<std::int32_t>(t)) > 1) b[static_cast<std::size_t>(r)] += 1.0;
+        if (holders.at(t) > 1) b[static_cast<std::size_t>(r)] += 1.0;
     comm.sum(b);
     for (int r = 0; r < P; ++r) border[static_cast<std::size_t>(r)] = static_cast<std::int64_t>(b[static_cast<std::size_t>(r)]);
     Rows extra(static_cast<std::size_t>(P));
@@ -734,9 +737,9 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
       if (!holders.count(tag)) extra[0].push_back(tag);
     Rows got_extra;
     comm.all_to_all(extra, got_extra);
-    std::vector<std::int32_t> got_nodes;
+    std::vector<Tag> got_nodes;
     for (const auto& list : got_extra)
-      for (const auto t : list) got_nodes.push_back(static_cast<std::int32_t>(t));
+      for (const auto t : list) got_nodes.push_back(t);
     // Piece 0 holds them, and their chains: a node no element uses may be tied to nodes of other pieces.
     node_set.insert(got_nodes.begin(), got_nodes.end());
     const auto chained = add_chains(got_nodes);
@@ -745,10 +748,10 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
     unique_sorted(node_list);
   }
   ask(node_list, nodes_here);
-  std::unordered_map<std::int32_t, NodeData>().swap(directory);
+  std::unordered_map<Tag, NodeData>().swap(directory);
   // In file order.
   {
-    std::vector<std::pair<I64, std::int32_t>> order;
+    std::vector<std::pair<I64, Tag>> order;
     for (const auto t : node_list) {
       const auto& n = nodes_here.at(t);
       if (n.ndf < 0) invalid("node " + std::to_string(t) + " (named by a constraint) does not exist");
@@ -769,12 +772,12 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
   pm.uniaxial = mb.uniaxial;
   pm.time_series = mb.time_series, pm.simple_series = mb.simple_series, pm.patterns = mb.patterns;
   pm.drm_patterns = mb.drm_patterns, pm.recorders = mb.recorders, pm.warnings = mb.warnings;
-  std::unordered_set<std::int32_t> element_set;
+  std::unordered_set<Tag> element_set;
   for (const auto& eg : pm.elements) element_set.insert(eg.tags.begin(), eg.tags.end());
-  const auto has_node = [&](std::int32_t n) { return node_set.count(n) > 0 || nodes_here.count(n) > 0; };
-  const auto has_element = [&](std::int32_t e) { return element_set.count(e) > 0; };
-  const auto keep_elements = [&](const std::vector<std::int32_t>& v) {
-    std::vector<std::int32_t> k;
+  const auto has_node = [&](Tag n) { return node_set.count(n) > 0 || nodes_here.count(n) > 0; };
+  const auto has_element = [&](Tag e) { return element_set.count(e) > 0; };
+  const auto keep_elements = [&](const std::vector<Tag>& v) {
+    std::vector<Tag> k;
     for (const auto e : v)
       if (has_element(e)) k.push_back(e);
     return k;
@@ -797,7 +800,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
     if (!d.slaves.empty() && has_node(d.slaves[0])) pm.rigid_diaphragms.push_back(d);
   for (auto r : mb.rayleigh) {
     r.elements = keep_elements(r.elements);
-    std::vector<std::int32_t> nodes;
+    std::vector<Tag> nodes;
     for (const auto n : r.nodes)
       if (has_node(n)) nodes.push_back(n);
     r.nodes = std::move(nodes);
@@ -820,11 +823,11 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
   // resolved over every piece holding the node (the largest region index, at the node's directory process) and the
   // node named by that region here, as the whole model would decide.
   if (!pm.rayleigh.empty() && !pm.mass.node.empty()) {
-    std::vector<std::int32_t> mass_nodes(pm.mass.node.begin(), pm.mass.node.end());
+    std::vector<Tag> mass_nodes(pm.mass.node.begin(), pm.mass.node.end());
     unique_sorted(mass_nodes);
-    std::unordered_map<std::int32_t, std::int32_t> local;
+    std::unordered_map<Tag, std::int32_t> local;
     for (const auto n : mass_nodes) local[n] = -1;
-    std::unordered_map<std::int32_t, std::pair<std::size_t, std::size_t>> element_at;
+    std::unordered_map<Tag, std::pair<std::size_t, std::size_t>> element_at;
     for (std::size_t g = 0; g < pm.elements.size(); ++g)
       for (std::size_t e = 0; e < pm.elements[g].size(); ++e) element_at[pm.elements[g].tags[e]] = {g, e};
     for (std::size_t r = 0; r < pm.rayleigh.size(); ++r) {
@@ -843,22 +846,22 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
     for (const auto n : mass_nodes) q[static_cast<std::size_t>(dir_of(n, P))].insert(q[static_cast<std::size_t>(dir_of(n, P))].end(), {n, local.at(n)});
     Rows got;
     comm.all_to_all(q, got);
-    std::unordered_map<std::int32_t, std::int32_t> widest;
+    std::unordered_map<Tag, std::int32_t> widest;
     for (const auto& list : got)
       for (std::size_t t = 0; t < list.size(); t += 2) {
-        const auto [it, fresh] = widest.emplace(static_cast<std::int32_t>(list[t]), static_cast<std::int32_t>(list[t + 1]));
+        const auto [it, fresh] = widest.emplace(list[t], static_cast<std::int32_t>(list[t + 1]));
         if (!fresh) it->second = std::max(it->second, static_cast<std::int32_t>(list[t + 1]));
       }
     Rows answer(static_cast<std::size_t>(P));
     for (int r = 0; r < P; ++r)
       for (std::size_t t = 0; t < got[static_cast<std::size_t>(r)].size(); t += 2)
-        answer[static_cast<std::size_t>(r)].push_back(widest.at(static_cast<std::int32_t>(got[static_cast<std::size_t>(r)][t])));
+        answer[static_cast<std::size_t>(r)].push_back(widest.at(got[static_cast<std::size_t>(r)][t]));
     Rows back;
     comm.all_to_all(answer, back);
     for (int r = 0; r < P; ++r) {
       const auto& qs = q[static_cast<std::size_t>(r)];
       for (std::size_t t = 0; 2 * t < qs.size(); ++t) {
-        const auto node = static_cast<std::int32_t>(qs[2 * t]);
+        const Tag node = qs[2 * t];
         const auto region = static_cast<std::int32_t>(back[static_cast<std::size_t>(r)][t]);
         if (region > local.at(node)) pm.rayleigh[static_cast<std::size_t>(region)].nodes.push_back(node);
       }
@@ -875,7 +878,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
   out.dofs = number_dofs(pm, out.ordering.node_order);
   const auto& n = out.dofs;
   const std::int32_t neq = n.num_equations;
-  std::set<std::pair<std::int32_t, std::int32_t>> constrained;  // (node, DOF 0-based) tied by equalDOF
+  std::set<std::pair<Tag, std::int32_t>> constrained;  // (node, DOF 0-based) tied by equalDOF
   for (std::size_t r = 0; r < pm.equal_dof.constrained.size(); ++r)
     constrained.emplace(pm.equal_dof.constrained[r], pm.equal_dof.dof[r] - 1);
   std::vector<I64> key(static_cast<std::size_t>(neq), -1);

@@ -151,11 +151,11 @@ TEST(EmbeddedBeamInterface, TheTangentAndForceAreOpenSees) {
     EXPECT_EQ(Kref.header.at("opensees_commit"), femorax::test::opensees_pinned_commit);
 
     // The same nodes in the same order.
-    std::vector<std::int32_t> nodes = ebi.solid_nodes;
+    std::vector<femorax::io::Tag> nodes = ebi.solid_nodes;
     nodes.insert(nodes.end(), ebi.beam_nodes.begin(), ebi.beam_nodes.end());
     const auto ref_nodes = Kref.values("nodes");
     ASSERT_EQ(nodes.size(), ref_nodes.size());
-    for (std::size_t i = 0; i < nodes.size(); ++i) EXPECT_EQ(nodes[i], static_cast<std::int32_t>(ref_nodes[i]));
+    for (std::size_t i = 0; i < nodes.size(); ++i) EXPECT_EQ(nodes[i], static_cast<femorax::io::Tag>(ref_nodes[i]));
 
     const auto K = femorax::compile::embedded_beam_interface_stiffness(ebi, 1.0);
     const auto n = static_cast<std::size_t>(ebi.num_solid_dofs() + ebi.num_beam_dofs());

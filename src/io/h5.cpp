@@ -17,7 +17,8 @@ struct SilenceHdf5 {
 };
 const SilenceHdf5 silence_hdf5;
 
-enum class Kind { Int32, UInt8, Float64, String };
+// Tag32 / Tag64: node and element tags, int32, or int32 or int64 (schema 1.18), read as int64.
+enum class Kind { Int32, UInt8, Float64, String, Tag32, Tag64 };
 
 const char* kind_name(Kind k) {
   switch (k) {
@@ -25,6 +26,8 @@ const char* kind_name(Kind k) {
     case Kind::UInt8: return "uint8";
     case Kind::Float64: return "float64";
     case Kind::String: return "string";
+    case Kind::Tag32: return "int32";
+    case Kind::Tag64: return "int32 or int64";
   }
   return "?";
 }
@@ -50,9 +53,13 @@ bool type_matches(hid_t t, Kind k) {
     case Kind::UInt8: return c == H5T_INTEGER && size == 1 && H5Tget_sign(t) == H5T_SGN_NONE;
     case Kind::Float64: return c == H5T_FLOAT && size == 8;
     case Kind::String: return c == H5T_STRING;
+    case Kind::Tag32: return c == H5T_INTEGER && size == 4 && H5Tget_sign(t) == H5T_SGN_2;
+    case Kind::Tag64: return c == H5T_INTEGER && (size == 4 || size == 8) && H5Tget_sign(t) == H5T_SGN_2;
   }
   return false;
 }
+
+Kind tag_kind(bool int64) { return int64 ? Kind::Tag64 : Kind::Tag32; }
 
 void check_type(hid_t obj_type, Kind k, const std::string& what) {
   if (!type_matches(obj_type, k)) {
@@ -209,7 +216,9 @@ Group Group::group(const std::string& name) {
   if (object_type(name) != H5I_GROUP) throw ModelError(item(name) + " must be a group");
   read_children_.insert(name);
   Handle g(H5Gopen2(h_.get(), name.c_str(), H5P_DEFAULT));
-  return Group(std::move(g), item(name));
+  Group child(std::move(g), item(name));
+  child.int64_tags_ = int64_tags_;
+  return child;
 }
 
 std::optional<Group> Group::optional_group(const std::string& name) {
@@ -227,6 +236,11 @@ std::int32_t Group::attr_int(const std::string& name) {
   Handle a = open_attr(name);
   return read_attr_values<std::int32_t>(a.get(), Kind::Int32, H5T_NATIVE_INT32,
                                         attr_item(name), 0)[0];
+}
+
+std::int64_t Group::attr_tag(const std::string& name) {
+  Handle a = open_attr(name);
+  return read_attr_values<std::int64_t>(a.get(), tag_kind(int64_tags_), H5T_NATIVE_INT64, attr_item(name), 0)[0];
 }
 
 double Group::attr_double(const std::string& name) {
@@ -309,6 +323,19 @@ Array<std::int32_t> Group::dataset_int(const std::string& name, int cols) {
   return a;
 }
 
+Array<std::int64_t> Group::dataset_tags(const std::string& name, int cols) {
+  Array<std::int64_t> a;
+  Handle d = open_dataset(name, cols, a.shape);
+  Handle type(H5Dget_type(d.get()));
+  check_type(type.get(), tag_kind(int64_tags_), item(name));
+  a.data.resize(static_cast<std::size_t>(element_count(a.shape)));
+  if (!a.data.empty() &&
+      H5Dread(d.get(), H5T_NATIVE_INT64, H5S_ALL, H5S_ALL, H5P_DEFAULT, a.data.data()) < 0) {
+    throw ModelError("cannot read " + item(name));
+  }
+  return a;
+}
+
 Array<double> Group::dataset_double(const std::string& name, int cols) {
   Array<double> a;
   Handle d = open_dataset(name, cols, a.shape);
@@ -352,6 +379,17 @@ Array<std::int32_t> Group::dataset_int_rows(const std::string& name, int cols, s
   return a;
 }
 
+Array<std::int64_t> Group::dataset_tags_rows(const std::string& name, int cols, std::int64_t begin,
+                                             std::int64_t end) {
+  Array<std::int64_t> a;
+  Handle d = open_dataset(name, cols, a.shape);
+  Handle type(H5Dget_type(d.get()));
+  check_type(type.get(), tag_kind(int64_tags_), item(name));
+  read_rows(d.get(), H5T_NATIVE_INT64, a.shape, begin, end, a.data, item(name));
+  a.shape[0] = end - begin;
+  return a;
+}
+
 Array<double> Group::dataset_double_rows(const std::string& name, int cols, std::int64_t begin, std::int64_t end) {
   Array<double> a;
   Handle d = open_dataset(name, cols, a.shape);
@@ -371,6 +409,11 @@ std::int64_t Group::dataset_rows(const std::string& name, int cols) {
 std::optional<Array<std::int32_t>> Group::opt_dataset_int(const std::string& name, int cols) {
   if (!has_child(name)) return std::nullopt;
   return dataset_int(name, cols);
+}
+
+std::optional<Array<std::int64_t>> Group::opt_dataset_tags(const std::string& name, int cols) {
+  if (!has_child(name)) return std::nullopt;
+  return dataset_tags(name, cols);
 }
 
 std::optional<Array<double>> Group::opt_dataset_double(const std::string& name, int cols) {

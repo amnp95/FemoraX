@@ -5315,7 +5315,7 @@ touch) and a map to the whole model, made without any process holding the whole 
    (the same file from any cut); each process sends its owned rows to the process that writes that block of rows,
    and the blocks are written in collective writes. The Node recorder (text) gathers its few nodes to the first
    process as today.
-7. **Region recorders** (schema text asked first): a VTKHDF recorder of a set of elements or nodes (a surface, a
+7. **Region recorders** (schema 1.18, done 2026-12-11): a VTKHDF recorder of a set of elements or nodes (a surface, a
    section, a few stations), so a station recorder of a 10-billion-element model is small.
 8. **Tests and the first large runs**: the same models through the block reader and the serial one give the same
    answer to rounding on 1-4 processes (`parallel.pieces_mpi_*` gains the block path); a 100-million-element box on
@@ -5370,6 +5370,21 @@ In all three runs about 232 s went to the start of the explicit stage: every ele
 of the setup, timed apart from the stepping (about 4 minutes for 12.5 million elements on a gg node; the H200 to be
 measured); since the elements of a regular box are translates of one another, sharing it between identical elements (as
 "Geometry cache, Later" proposes for the geometry) is the candidate if it matters.
+
+**Part 7 and 64-bit tags (2026-12-11, schema 1.18 approved by the user that day).** Node and element tags are `io::Tag`
+(int64) from the reader through the compile step, the distributed setup and the recorders; local indices, equations
+and batches stay 32-bit. A `-Wconversion` audit of the tree against the one before (`-Wno-sign-conversion
+-Wno-float-conversion`, every translation unit) found 45 silent narrowings of a tag to `int32` in code that kept a tag in
+an `int32` map key, set or return value (the pile interface's maps, the partition's and renumbering's node maps,
+`check_supported`'s maps, the failed force beam's tag); each would have mixed up tags past 2^31 without a message; after
+the fix the audit finds none. A VTKHDF recorder of a region, of an element list or of stations
+(`exec/recorders.cpp`, `Selection`): on one process the mesh as schema/v0/README.md 3.10 says; on several each piece
+gives its cells (a region's: those of its part of the region; stations: the vertex cells of the listed nodes it
+reports, keyed by the list position), and the file is the one process's file. `nodeTags` and `eleTags` stay int32
+unless a tag passes int32 (decided over every process). Tests: `system.vtkhdf_recorders_of_a_selection_{elastic,big}`
+(one process) and `parallel.distributed_box_*` (2-4 processes, the variant `big` with tags from 3e9): each recorder
+holds the whole-model recorder's values at its nodes and cells bit for bit, and the same file on every number of
+processes; 18 reader fixtures.
 
 **Limits kept for now.** Local time stepping and FemoraX's pile spring stay refused on several processes. A model whose
 node tags are not unique or whose elements name missing nodes is refused with the first offender found (the message

@@ -459,6 +459,18 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
                    ${femorax_pile_tol} ${femorax_fiber_force_tol})
 endif()
 
+# VTKHDF recorders of a region, an element list and stations (schema 1.18) against the whole-box recorder of the same
+# run, one process (tests/parallel/distributed_box.sh with np = 1; the MPI builds run it on 2-4 processes too); "big":
+# node and element tags past int32.
+if(EXISTS "${FEMORAX_VENV_PYTHON}")
+  foreach(soil elastic big)
+    add_test(NAME system.vtkhdf_recorders_of_a_selection_${soil}
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/parallel/distributed_box.sh $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON}
+                     none 1 ${CMAKE_CURRENT_BINARY_DIR}/vtkhdf_selection_${soil} ${soil} 0)
+    set_tests_properties(system.vtkhdf_recorders_of_a_selection_${soil} PROPERTIES PROCESSORS 2)
+  endforeach()
+endif()
+
 # The processes of a multi-node run (src/parallel/), with several MPI processes when built with FEMORAX_ENABLE_MPI.
 if(FEMORAX_ENABLE_MPI)
   find_package(MPI REQUIRED COMPONENTS CXX)
@@ -489,10 +501,12 @@ if(FEMORAX_ENABLE_MPI)
   # process a run with another node order (--renumbering off) differs by 3.2e-5 of the peak displacement and 4.2e-4 of
   # the peak acceleration; the distributed runs (and the whole model cut into pieces) by as much.
   # "ties": the elastic box with what the setup must resolve across pieces (tests/parallel/add_ties.py: nodes that no
-  # element uses tied to nodes of other pieces, nodal masses on the borders of two Rayleigh regions).
+  # element uses tied to nodes of other pieces, nodal masses on the borders of two Rayleigh regions); "big": the elastic
+  # box with node and element tags past int32 (schema 1.18). Every variant checks the VTKHDF recorders of a region, an
+  # element list and stations (tests/parallel/add_recorders.py) against the whole box's.
   if(EXISTS "${FEMORAX_VENV_PYTHON}")
     foreach(np 2 3 4)
-      foreach(soil elastic pdmy ties)
+      foreach(soil elastic pdmy ties big)
         if(soil STREQUAL "pdmy")
           set(_tol 1e-3)
         else()

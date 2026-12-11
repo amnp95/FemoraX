@@ -31,7 +31,7 @@ class PieceVtkhdf {
     std::vector<std::int64_t> owned_tag;
     std::vector<std::int32_t> owned_comp;
     std::vector<std::int64_t> cell_keys;
-    std::vector<std::int32_t> cell_tags;
+    std::vector<std::int64_t> cell_tags;
     std::vector<std::uint8_t> cell_types;
     std::vector<std::int32_t> cell_start;      // [cells + 1] into cell_nodes
     std::vector<std::int64_t> cell_nodes;      // node tags, cell by cell
@@ -60,6 +60,7 @@ class PieceVtkhdf {
   std::int64_t points_ = 0, cells_ = 0;
   io::VtkhdfBlocks blocks_;  // this process's rows (when it writes)
   bool writes_ = false;
+  bool int64_tags_ = false;  // a tag of the file passes int32: its nodeTags and eleTags are int64
   // The exchange: per destination, this piece's owned components and cells in sending order; per source, the positions
   // in this process's block (point rows * 3 + component; cell rows).
   std::vector<std::int32_t> kept_;

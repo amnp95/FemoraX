@@ -59,7 +59,7 @@ class ReaderFixtures : public ::testing::Test {
 TEST_F(ReaderFixtures, ReadsExplicitSoilColumn) {
   const Model m = read_model(path("explicit.femorax.h5"));
   EXPECT_EQ(m.version.major, 1);
-  EXPECT_EQ(m.version.minor, 17);
+  EXPECT_EQ(m.version.minor, 18);
   EXPECT_EQ(m.ndm, 3);
   EXPECT_EQ(m.model_name, "layered_elastic_soil_column_explicit");
   EXPECT_TRUE(m.warnings.empty());
@@ -191,7 +191,7 @@ TEST_F(ReaderFixtures, ReadsOlderMinorVersion) {
 TEST_F(ReaderFixtures, VtkhdfElementList) {
   const Model m = read_model(path("vtkhdf_elements.femorax.h5"));
   const auto& v = std::get<VtkhdfRecorder>(m.recorders[0].data);  // "site" sorts first
-  EXPECT_EQ(v.elements, (std::vector<std::int32_t>{1, 2, 25}));
+  EXPECT_EQ(v.elements, (std::vector<Tag>{1, 2, 25}));
   EXPECT_EQ(v.responses, (std::vector<std::string>{"accel", "disp", "vel"}));
 }
 
@@ -333,12 +333,12 @@ TEST_F(ReaderFixtures, RegionsAndActivationSteps) {
   ASSERT_NE(de, nullptr);
   EXPECT_FALSE(de->activate);
   EXPECT_EQ(de->region, "lift");
-  EXPECT_EQ(de->elements, (std::vector<std::int32_t>{1, 2}));
+  EXPECT_EQ(de->elements, (std::vector<Tag>{1, 2}));
   const Model e = read_model(path("activate_elements_only.femorax.h5"));
   const auto* ae = std::get_if<ActivationStep>(&e.process.back().step);
   ASSERT_NE(ae, nullptr);
   EXPECT_TRUE(ae->region.empty());
-  EXPECT_EQ(ae->elements, (std::vector<std::int32_t>{1}));
+  EXPECT_EQ(ae->elements, (std::vector<Tag>{1}));
 }
 
 // ---------------------------------------------------------------------------

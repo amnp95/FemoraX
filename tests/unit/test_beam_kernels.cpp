@@ -2305,7 +2305,7 @@ void member_output(bool force_beams) {
   femorax::exec::InternalForce force(c, femorax::exec::GeometryCache::Auto);
   femorax::exec::ForceSettings s;
   ASSERT_TRUE(femorax::exec::parse_settings("flat_gather", s));
-  std::vector<std::int32_t> tags;
+  std::vector<femorax::io::Tag> tags;
   for (const auto& g : m.elements) tags.insert(tags.end(), g.tags.begin(), g.tags.end());
   const int sel = force.select_elements(tags);
   std::vector<double> u(n);

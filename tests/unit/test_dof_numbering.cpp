@@ -184,7 +184,7 @@ TEST(DofNumberingReference, MatchesOpenSeesTransformationHandler) {
 }
 
 // ---------------------------------------------------------------------------
-Model nodes_model(std::vector<int> tags, std::vector<int> ndf) {
+Model nodes_model(std::vector<femorax::io::Tag> tags, std::vector<int> ndf) {
   Model m;
   m.nodes.tags = std::move(tags);
   m.nodes.ndf = std::move(ndf);

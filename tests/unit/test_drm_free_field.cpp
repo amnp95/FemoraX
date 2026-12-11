@@ -99,14 +99,15 @@ io::AnalysisStep explicit_stage() {
   return a;
 }
 
+template <class Tags>
 void add_node_recorder(io::Model& m, const std::string& name, const std::string& file, io::NodeResponse r,
-                       const std::vector<std::int32_t>& nodes) {
+                       const Tags& nodes) {
   io::NodeRecorder nr;
   nr.file = file;
   nr.response = r;
   nr.time = true;
   nr.precision = 17;
-  nr.nodes = nodes;
+  nr.nodes.assign(nodes.begin(), nodes.end());
   nr.dofs = {1, 2, 3};
   m.recorders.push_back({name, nr, {}});
   m.process.push_back({"0" + name, "", io::RecorderStep{name}});

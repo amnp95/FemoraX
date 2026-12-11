@@ -7,6 +7,7 @@
 #include <set>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "io/h5.hpp"
 
@@ -44,40 +45,86 @@ void make_parent(const std::string& file) {
   if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
 }
 
-// VTKHDF_Recorder::writeMesh: points and cells, in OpenSees' domain order (tags ascending)
-// or, for a list of elements, in list order with their nodes in ascending tag order.
-io::VtkhdfMesh build_mesh(const io::Model& m, const std::vector<std::int32_t>& only,
-                          std::vector<std::int32_t>& point_nodes) {
-  std::unordered_map<std::int32_t, std::size_t> node_row;
+// What a VTKHDF recorder records (schema 1.18): the whole model; an element list (its cells in list order, as OpenSees'
+// -ele); a region, with or without a list (the union, its cells in ascending tag order, as the whole model's); or
+// stations (nodes: one VTK_VERTEX cell a node, in list order, its eleTag the node's tag). Points are in ascending tag
+// order in every case.
+struct Selection {
+  enum class Kind { Whole, List, Set, Nodes } kind = Kind::Whole;
+  const std::vector<io::Tag>* list = nullptr;  // List: the elements; Nodes: the nodes
+  std::unordered_set<io::Tag> set;             // Set: the region's elements and the listed ones
+};
+
+Selection selection_of(const io::Model& m, const io::VtkhdfRecorder& v) {
+  Selection s;
+  if (!v.nodes.empty()) {
+    s.kind = Selection::Kind::Nodes;
+    s.list = &v.nodes;
+  } else if (!v.region.empty()) {
+    const auto it = m.regions.find(v.region);
+    if (it == m.regions.end()) throw io::ModelError("VTKHDF recorder: no region \"" + v.region + "\" in /regions");
+    s.kind = Selection::Kind::Set;
+    s.set.insert(it->second.begin(), it->second.end());
+    s.set.insert(v.elements.begin(), v.elements.end());
+  } else if (!v.elements.empty()) {
+    s.kind = Selection::Kind::List;
+    s.list = &v.elements;
+  }
+  return s;
+}
+
+// VTKHDF_Recorder::writeMesh: points and cells, in OpenSees' domain order (tags ascending) or, for a list of elements,
+// in list order with their nodes in ascending tag order; regions and stations as Selection says.
+io::VtkhdfMesh build_mesh(const io::Model& m, const Selection& sel, std::vector<io::Tag>& point_nodes) {
+  using Kind = Selection::Kind;
+  std::unordered_map<io::Tag, std::size_t> node_row;
   for (std::size_t i = 0; i < m.nodes.tags.size(); ++i) node_row[m.nodes.tags[i]] = i;
   struct Ele {
-    const std::int32_t* conn;
+    const io::Tag* conn;
     int nn;
     std::uint8_t vtk;
   };
-  std::map<std::int32_t, Ele> all;
-  for (const auto& g : m.elements) {
-    const int nn = io::node_count(g);
-    // OpenSees' vtktypes: VTK_LINE for the beams and the truss, VTK_HEXAHEDRON for the bricks.
-    const std::uint8_t vtk = io::uses_section(g.type) ? io::kVtkLine : io::kVtkHexahedron;
-    for (std::size_t e = 0; e < g.tags.size(); ++e) all[g.tags[e]] = {g.connectivity.data() + e * nn, nn, vtk};
-  }
-  std::vector<std::int32_t> ele_tags;
-  if (only.empty()) {
-    for (const auto& [t, _] : all) ele_tags.push_back(t);
-    point_nodes = m.nodes.tags;
-    std::sort(point_nodes.begin(), point_nodes.end());
-  } else {
-    std::set<std::int32_t> nodes;
-    for (const auto t : only) {
-      const auto it = all.find(t);
-      if (it == all.end()) continue;  // OpenSees skips missing elements
-      ele_tags.push_back(t);
-      for (int k = 0; k < it->second.nn; ++k) nodes.insert(it->second.conn[k]);
+  std::map<io::Tag, Ele> all;
+  if (sel.kind != Kind::Nodes)
+    for (const auto& g : m.elements) {
+      const int nn = io::node_count(g);
+      // OpenSees' vtktypes: VTK_LINE for the beams and the truss, VTK_HEXAHEDRON for the bricks.
+      const std::uint8_t vtk = io::uses_section(g.type) ? io::kVtkLine : io::kVtkHexahedron;
+      for (std::size_t e = 0; e < g.tags.size(); ++e) all[g.tags[e]] = {g.connectivity.data() + e * nn, nn, vtk};
     }
-    point_nodes.assign(nodes.begin(), nodes.end());
+  std::vector<io::Tag> ele_tags;
+  std::set<io::Tag> nodes;
+  switch (sel.kind) {
+    case Kind::Whole:
+      for (const auto& [t, _] : all) ele_tags.push_back(t);
+      point_nodes = m.nodes.tags;
+      std::sort(point_nodes.begin(), point_nodes.end());
+      break;
+    case Kind::List:
+      for (const auto t : *sel.list) {
+        const auto it = all.find(t);
+        if (it == all.end()) continue;  // OpenSees skips missing elements
+        ele_tags.push_back(t);
+        for (int k = 0; k < it->second.nn; ++k) nodes.insert(it->second.conn[k]);
+      }
+      point_nodes.assign(nodes.begin(), nodes.end());
+      break;
+    case Kind::Set:
+      for (const auto& [t, e] : all) {
+        if (!sel.set.count(t)) continue;
+        ele_tags.push_back(t);
+        for (int k = 0; k < e.nn; ++k) nodes.insert(e.conn[k]);
+      }
+      point_nodes.assign(nodes.begin(), nodes.end());
+      break;
+    case Kind::Nodes:  // a node the model does not hold is skipped (the reader refuses unknown nodes; a piece's model
+                       // holds some of them only, for its memory estimate)
+      for (const auto t : *sel.list)
+        if (node_row.count(t)) nodes.insert(t);
+      point_nodes.assign(nodes.begin(), nodes.end());
+      break;
   }
-  std::unordered_map<std::int32_t, std::int32_t> point_of;
+  std::unordered_map<io::Tag, std::int32_t> point_of;
   io::VtkhdfMesh mesh;
   const std::size_t ndm = m.nodes.tags.empty() ? 3 : m.nodes.coords.size() / m.nodes.tags.size();
   for (std::size_t p = 0; p < point_nodes.size(); ++p) {
@@ -86,11 +133,21 @@ io::VtkhdfMesh build_mesh(const io::Model& m, const std::vector<std::int32_t>& o
     for (std::size_t k = 0; k < 3; ++k) mesh.points.push_back(k < ndm ? m.nodes.coords[row * ndm + k] : 0.0);
   }
   mesh.offsets.push_back(0);
-  for (const auto t : ele_tags) {
-    const auto& e = all.at(t);
-    for (int k = 0; k < e.nn; ++k) mesh.connectivity.push_back(point_of.at(e.conn[k]));
-    mesh.offsets.push_back(static_cast<std::int32_t>(mesh.connectivity.size()));
-    mesh.types.push_back(e.vtk);
+  if (sel.kind == Kind::Nodes) {
+    for (const auto t : *sel.list) {
+      if (!point_of.count(t)) continue;
+      mesh.connectivity.push_back(point_of.at(t));
+      mesh.offsets.push_back(static_cast<std::int32_t>(mesh.connectivity.size()));
+      mesh.types.push_back(io::kVtkVertex);
+      ele_tags.push_back(t);
+    }
+  } else {
+    for (const auto t : ele_tags) {
+      const auto& e = all.at(t);
+      for (int k = 0; k < e.nn; ++k) mesh.connectivity.push_back(point_of.at(e.conn[k]));
+      mesh.offsets.push_back(static_cast<std::int32_t>(mesh.connectivity.size()));
+      mesh.types.push_back(e.vtk);
+    }
   }
   mesh.node_tags = point_nodes;
   mesh.ele_tags = ele_tags;
@@ -98,41 +155,61 @@ io::VtkhdfMesh build_mesh(const io::Model& m, const std::vector<std::int32_t>& o
 }
 
 // A multi-node run's VTKHDF recorder: this piece's part (exec/vtkhdf_blocks.hpp). Points: the piece's nodes for the
-// whole model (every node is in some piece), the nodes of its cells for an element list; the components of the nodes it
-// reports (the column rule of the constructor; the block recorder keeps those of the file's points); cells:
-// its own elements (the whole model) or its elements of the list, keyed by the element tag or by the position in the
-// list (the list's order; a tag listed twice is recorded once).
-PieceVtkhdf::Local piece_vtkhdf(const io::Model& m, const compile::Compiled& c, const std::vector<std::int32_t>& only) {
+// whole model (every node is in some piece), the nodes of its cells otherwise; the components of the nodes it reports
+// (the column rule of the constructor; the block recorder keeps those of the file's points); cells: its own elements
+// (the whole model; a region: those in the piece's part of the region or in the list), keyed by the element tag, or its
+// elements of a list keyed by the position in the list (the list's order); stations: a vertex cell for each listed node
+// this piece reports (Subdomain::reports_node: exactly one piece), keyed by the position in the list.
+PieceVtkhdf::Local piece_vtkhdf(const io::Model& m, const compile::Compiled& c, const Selection& sel) {
+  using Kind = Selection::Kind;
   PieceVtkhdf::Local l;
-  std::unordered_map<std::int32_t, std::int64_t> position;
-  for (std::size_t i = 0; i < only.size(); ++i) position.emplace(only[i], static_cast<std::int64_t>(i));
-  std::set<std::int32_t> nodes;
-  for (const auto& b : c.batches) {
-    const auto padded = b.tag.size();
-    const std::uint8_t vtk = io::uses_section(b.element) ? io::kVtkLine : io::kVtkHexahedron;
-    for (std::size_t e = 0; e < padded; ++e) {
-      const std::int32_t tag = b.tag[e];
-      if (tag < 0) continue;
-      std::int64_t key = tag;
-      if (!only.empty()) {
-        const auto it = position.find(tag);
-        if (it == position.end()) continue;
-        key = it->second;
-      }
-      l.cell_keys.push_back(key);
-      l.cell_tags.push_back(tag);
-      l.cell_types.push_back(vtk);
+  std::unordered_map<io::Tag, std::int64_t> position;
+  if (sel.list)
+    for (std::size_t i = 0; i < sel.list->size(); ++i) position.emplace((*sel.list)[i], static_cast<std::int64_t>(i));
+  std::set<io::Tag> nodes;
+  const auto& sd = c.subdomain;
+  if (sel.kind == Kind::Nodes) {
+    for (std::int32_t i = 0; i < c.dofs.num_nodes(); ++i) {
+      const io::Tag n = c.dofs.node_tag[static_cast<std::size_t>(i)];
+      const auto it = position.find(n);
+      if (it == position.end() || !sd.reports_node[static_cast<std::size_t>(i)]) continue;
+      l.cell_keys.push_back(it->second);
+      l.cell_tags.push_back(n);
+      l.cell_types.push_back(io::kVtkVertex);
       l.cell_start.push_back(static_cast<std::int32_t>(l.cell_nodes.size()));
-      for (int a = 0; a < b.nnode; ++a) {
-        const std::int32_t n = c.dofs.node_tag[static_cast<std::size_t>(b.node[static_cast<std::size_t>(a) * padded + e])];
-        l.cell_nodes.push_back(n);
-        if (!only.empty()) nodes.insert(n);
+      l.cell_nodes.push_back(n);
+      nodes.insert(n);
+    }
+  } else {
+    for (const auto& b : c.batches) {
+      const auto padded = b.tag.size();
+      const std::uint8_t vtk = io::uses_section(b.element) ? io::kVtkLine : io::kVtkHexahedron;
+      for (std::size_t e = 0; e < padded; ++e) {
+        const io::Tag tag = b.tag[e];
+        if (tag < 0) continue;
+        std::int64_t key = tag;
+        if (sel.kind == Kind::List) {
+          const auto it = position.find(tag);
+          if (it == position.end()) continue;
+          key = it->second;
+        } else if (sel.kind == Kind::Set && !sel.set.count(tag)) {
+          continue;
+        }
+        l.cell_keys.push_back(key);
+        l.cell_tags.push_back(tag);
+        l.cell_types.push_back(vtk);
+        l.cell_start.push_back(static_cast<std::int32_t>(l.cell_nodes.size()));
+        for (int a = 0; a < b.nnode; ++a) {
+          const io::Tag n = c.dofs.node_tag[static_cast<std::size_t>(b.node[static_cast<std::size_t>(a) * padded + e])];
+          l.cell_nodes.push_back(n);
+          if (sel.kind != Kind::Whole) nodes.insert(n);
+        }
       }
     }
   }
   l.cell_start.push_back(static_cast<std::int32_t>(l.cell_nodes.size()));
-  if (only.empty()) nodes.insert(c.dofs.node_tag.begin(), c.dofs.node_tag.end());
-  std::unordered_map<std::int32_t, std::size_t> row;
+  if (sel.kind == Kind::Whole) nodes.insert(c.dofs.node_tag.begin(), c.dofs.node_tag.end());
+  std::unordered_map<io::Tag, std::size_t> row;
   for (std::size_t i = 0; i < m.nodes.tags.size(); ++i) row[m.nodes.tags[i]] = i;
   const std::size_t ndm = m.nodes.tags.empty() ? 3 : m.nodes.coords.size() / m.nodes.tags.size();
   for (const auto n : nodes) {
@@ -141,7 +218,6 @@ PieceVtkhdf::Local piece_vtkhdf(const io::Model& m, const compile::Compiled& c, 
     for (std::size_t k = 0; k < 3; ++k) l.point_xyz.push_back(k < ndm ? m.nodes.coords[r * ndm + k] : 0.0);
   }
   // Components 0..2 of the nodes this piece reports (the constructor's column rule).
-  const auto& sd = c.subdomain;
   for (std::int32_t i = 0; i < c.dofs.num_nodes(); ++i) {
     if (!sd.reports_node[static_cast<std::size_t>(i)]) continue;
     for (int k = 0; k < 3 && k < c.dofs.ndf[static_cast<std::size_t>(i)]; ++k) {
@@ -164,8 +240,8 @@ std::int64_t Recorders::device_bytes_estimate(const io::Model& m, const compile:
       columns += n;
       values += n;
     } else if (const auto* vr = std::get_if<io::VtkhdfRecorder>(&rec.data)) {
-      std::vector<std::int32_t> point_nodes;
-      const io::VtkhdfMesh mesh = build_mesh(m, vr->elements, point_nodes);
+      std::vector<io::Tag> point_nodes;
+      const io::VtkhdfMesh mesh = build_mesh(m, selection_of(m, *vr), point_nodes);
       const auto cols = static_cast<std::int64_t>(point_nodes.size()) * 3;
       std::int64_t node_resp = 0, cell_values = 0;
       for (const auto& s : vr->responses) {
@@ -183,14 +259,14 @@ std::int64_t Recorders::device_bytes_estimate(const io::Model& m, const compile:
 
 Recorders::Recorders(const io::Model& m, const compile::Compiled& c, bool single_precision)
     : single_precision_(single_precision) {
-  std::unordered_map<std::int32_t, std::int32_t> internal;
+  std::unordered_map<io::Tag, std::int32_t> internal;
   for (std::int32_t i = 0; i < c.dofs.num_nodes(); ++i) internal[c.dofs.node_tag[i]] = i;
   // A multi-node run's piece (docs/design.md, "Multi-node: the plan"): a column is this piece's when its node is here and
   // this piece is the lowest one holding it (Subdomain::reports_node); its other columns read 0 here and come from that
   // piece (attach, record). A fixed DOF is 0 everywhere.
   const auto& sd = c.subdomain;
   const bool piece = sd.count > 1;
-  const auto column = [&](std::int32_t tag, int d) -> std::int32_t {
+  const auto column = [&](io::Tag tag, int d) -> std::int32_t {
     const auto it = internal.find(tag);
     if (it == internal.end()) {
       if (piece) return -1;
@@ -233,9 +309,9 @@ Recorders::Recorders(const io::Model& m, const compile::Compiled& c, bool single
       r.dT = vr->dT.value_or(0.0);
       r.rtol = std::max(0.0, vr->rTolDt.value_or(1e-5));
       if (piece) {  // this piece's points and cells; the rows over every piece in attach()
-        PieceVtkhdf::Local local = piece_vtkhdf(m, c, vr->elements);
+        PieceVtkhdf::Local local = piece_vtkhdf(m, c, selection_of(m, *vr));
         for (std::size_t j = 0; j < local.owned_tag.size(); ++j)
-          eq.push_back(column(static_cast<std::int32_t>(local.owned_tag[j]), local.owned_comp[j]));
+          eq.push_back(column(local.owned_tag[j], local.owned_comp[j]));
         r.local_cell_tags = local.cell_tags;
         r.cells = static_cast<std::int64_t>(local.cell_tags.size());
         std::vector<int> widths;
@@ -248,8 +324,8 @@ Recorders::Recorders(const io::Model& m, const compile::Compiled& c, bool single
         recorders_.push_back(std::move(r));
         continue;
       }
-      std::vector<std::int32_t> point_nodes;
-      r.mesh = std::make_shared<io::VtkhdfMesh>(build_mesh(m, vr->elements, point_nodes));
+      std::vector<io::Tag> point_nodes;
+      r.mesh = std::make_shared<io::VtkhdfMesh>(build_mesh(m, selection_of(m, *vr), point_nodes));
       r.cells = static_cast<std::int64_t>(r.mesh->ele_tags.size());
       // Node::getDisp() components 0..2 of each point (OpenSees reads up to the node's ndm).
       for (const auto tag : point_nodes)
@@ -471,7 +547,8 @@ void Recorders::write(Job& job) {
       std::vector<std::string> fields, cells;
       for (const auto resp : r.responses) fields.emplace_back(vtkhdf_field(resp));
       for (const int c : r.cell_responses) cells.emplace_back(cell_response_name(c));
-      vtkhdf_[i] = std::make_unique<io::VtkhdfWriter>(r.file, fields, cells, single_precision_);
+      vtkhdf_[i] = std::make_unique<io::VtkhdfWriter>(r.file, fields, cells, single_precision_,
+                                                      io::vtkhdf_tags_need_int64(r.mesh->node_tags, r.mesh->ele_tags));
     }
     return;
   }

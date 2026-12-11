@@ -877,8 +877,8 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
   // Collective checks (one value from every piece).
   const auto global_min = [&](double x) { return pieces ? comm.min(x) : x; };
   const auto failed_element = [&](bool committed) {
-    const std::int32_t bad = force.failed_element(committed);
-    return pieces ? static_cast<std::int32_t>(comm.max(static_cast<double>(bad))) : bad;
+    const io::Tag bad = force.failed_element(committed);
+    return pieces ? static_cast<io::Tag>(comm.max(static_cast<double>(bad))) : bad;
   };
   const auto finite = [&]() {
     const bool ok = all_finite(u);
@@ -1349,7 +1349,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
       // A force-based beam whose element iteration failed stops the run (an explicit stage
       // cannot retry), checked with the NaN check on the just-committed state.
       if (opt.nan_check_interval > 0 && k % opt.nan_check_interval == 0) {
-        const std::int32_t bad = failed_element(true);
+        const io::Tag bad = failed_element(true);
         if (bad >= 0)
           throw io::ModelError("stage \"" + an->name + "\": the element iteration of element " +
                                std::to_string(bad) + " (force-based beam) did not converge at or before step " +
@@ -1362,7 +1362,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
       }
     }
     Kokkos::fence();
-    if (const std::int32_t bad = failed_element(true); bad >= 0)
+    if (const io::Tag bad = failed_element(true); bad >= 0)
       throw io::ModelError("stage \"" + an->name + "\": the element iteration of element " + std::to_string(bad) +
                            " (force-based beam) did not converge during the stage");
     if (!finite())

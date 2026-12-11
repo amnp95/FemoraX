@@ -79,6 +79,8 @@ class Group {
 
   // Attributes. Each marks the attribute as read.
   std::int32_t attr_int(const std::string& name);
+  // A node or element tag: int32, or int64 too when int64 tags are allowed (schema 1.18).
+  std::int64_t attr_tag(const std::string& name);
   double attr_double(const std::string& name);
   bool attr_bool(const std::string& name);
   std::string attr_string(const std::string& name);
@@ -100,6 +102,13 @@ class Group {
   std::int64_t dataset_rows(const std::string& name, int cols = 0);
   std::optional<Array<std::int32_t>> opt_dataset_int(const std::string& name, int cols = 0);
   std::optional<Array<double>> opt_dataset_double(const std::string& name, int cols = 0);
+  // Node and element tags: int32 datasets, and int64 ones too when int64 tags are allowed (schema 1.18), read as int64.
+  Array<std::int64_t> dataset_tags(const std::string& name, int cols = 0);
+  Array<std::int64_t> dataset_tags_rows(const std::string& name, int cols, std::int64_t begin, std::int64_t end);
+  std::optional<Array<std::int64_t>> opt_dataset_tags(const std::string& name, int cols = 0);
+  // Whether tag datasets and attributes may be int64 (the file's schema version is 1.18 or later); the groups this one
+  // opens afterwards inherit it.
+  void allow_int64_tags(bool allowed) { int64_tags_ = allowed; }
 
   // Throws ModelError naming every attribute or child that was not read.
   void finish() const;
@@ -115,6 +124,7 @@ class Group {
 
   Handle h_;
   std::string path_;
+  bool int64_tags_ = false;
   std::set<std::string> read_attrs_;
   std::set<std::string> read_children_;
 };

@@ -30,7 +30,7 @@ void check_supported(const Model& m, const Capabilities& caps) {
   (void)caps;
   // Embedded nodes (schema 1.2): the host is an 8-node brick so far (or four corners).
   if (!m.embedded_nodes.empty()) {
-    std::unordered_map<std::int32_t, ElementType> type_of;
+    std::unordered_map<Tag, ElementType> type_of;
     for (const auto& g : m.elements)
       for (const auto t : g.tags) type_of[t] = g.type;
     for (const auto& e : m.embedded_nodes) {
@@ -68,7 +68,7 @@ void check_supported(const Model& m, const Capabilities& caps) {
     // Sections have a tag space of their own: by (section?, tag).
     std::map<std::pair<bool, std::int32_t>, const NDMaterial*> material_of_tag;
     for (const auto& mat : m.materials) material_of_tag[{is_section(mat), mat.tag}] = &mat;
-    std::unordered_map<std::int32_t, const NDMaterial*> material_of_element;
+    std::unordered_map<Tag, const NDMaterial*> material_of_element;
     for (const auto& g : m.elements)
       for (const auto e : g.tags) material_of_element[e] = material_of_tag.at({uses_section(g.type), g.material});
     for (const auto& r : m.uniform)
@@ -103,7 +103,7 @@ void check_supported(const Model& m, const Capabilities& caps) {
   {
     constexpr int kLoadPatterns = 4;  // physics/contracts.hpp, kLoadSlots
     int with_loads = 0;
-    std::unordered_map<std::int32_t, std::int32_t> pattern_of, points;
+    std::unordered_map<Tag, std::int32_t> pattern_of, points;
     for (const auto& p : m.plain_patterns) {
       if (p.element_loads.empty()) continue;
       if (++with_loads > kLoadPatterns)

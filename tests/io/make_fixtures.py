@@ -614,7 +614,64 @@ def m_central_betak(f):
 
 
 def m_vtkhdf_region(f):
+    """An int32 `region` (before 1.18 it named nothing the file defines)."""
     f["recorders"]["site"].attrs["region"] = np.int32(1)
+    f.attrs["schema_version"] = np.array([1, 17], dtype=np.int32)
+
+
+# --- schema 1.18: 64-bit tags; VTKHDF recorders of a region or of nodes ---
+BIG = 3_000_000_000  # past int32
+
+
+def m_tags64(shift=0, version=None):
+    """Every node and element tag dataset of the explicit example as int64, the tags moved up by `shift`."""
+    def m(f):
+        def moved(path):
+            replace(f[path].parent, f[path].name.rsplit("/", 1)[1], f[path][...].astype(np.int64) + shift)
+        moved("nodes/tags")
+        for g in f["elements"].values():
+            moved(g.name + "/tags")
+            moved(g.name + "/connectivity")
+        for name in ("retained", "constrained"):
+            moved("constraints/mp/equal_dof/" + name)
+        moved("constraints/sp/fix/node")
+        for g in f["damping"]["rayleigh"].values():
+            moved(g.name + "/elements")
+        for g in f["recorders"].values():
+            for name in ("nodes", "elements"):
+                if name in g:
+                    moved(g.name + "/" + name)
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+    return m
+
+
+def m_vtkhdf_select(region=None, elements=None, nodes=None, responses=None, version=None, region_tags=(1, 2)):
+    """The site recorder of a /regions entry ("lift": `region_tags`), and / or an element list, or of nodes."""
+    def m(f):
+        rec = f["recorders"]["site"]
+        f.require_group("regions").create_group("lift").create_dataset("elements", data=np.array(region_tags, dtype=np.int32))
+        if region is not None:
+            rec.attrs["region"] = region
+        if elements is not None:
+            rec.create_dataset("elements", data=np.array(elements, dtype=np.int32))
+        if nodes is not None:
+            rec.create_dataset("nodes", data=np.array(nodes, dtype=np.int32))
+        if responses is not None:
+            rec.attrs["responses"] = responses
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+    return m
+
+
+def m_diaphragm_master64(version=None):
+    def m(f):
+        m_constraint("diaphragm")(f)
+        g = f["constraints"]["mp"]["rigid_diaphragm"]["000000"]
+        g.attrs["master"] = np.int64(9102)
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+    return m
 
 
 def m_vtkhdf_elements(tags):
@@ -1062,7 +1119,7 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 18)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 19)),
     # schema 1.9: the nodes of a Rayleigh region
     ("rayleigh_nodes", "explicit", "valid", "", m_rayleigh_nodes()),
     ("rayleigh_nodes_in_1_8_file", "explicit", "invalid", "was added in schema 1.9", m_rayleigh_nodes(version=[1, 8])),
@@ -1141,6 +1198,30 @@ CASES = [
      m_purpose("dynamic", {"final_time": np.float64(2.0), "safety": np.float64(1.5)})),
     ("dynamic_explicit_consistent_mass", "implicit", "unsupported", "an explicit dynamic step",
      m_purpose("dynamic", {"final_time": np.float64(2.0)})),
+    # schema 1.18: 64-bit tags
+    ("tags_int64", "explicit", "valid", "", m_tags64()),
+    ("tags_past_int32", "explicit", "valid", "", m_tags64(shift=BIG)),
+    ("tags_int64_in_1_17_file", "explicit", "invalid", "/nodes/tags must be int32, found int64", m_tags64(version=[1, 17])),
+    ("diaphragm_master_int64", "explicit", "valid", "", m_diaphragm_master64()),
+    ("diaphragm_master_int64_in_1_17_file", "explicit", "invalid", "'master' must be int32, found int64",
+     m_diaphragm_master64(version=[1, 17])),
+    # schema 1.18: VTKHDF recorders of a region or of nodes
+    ("vtkhdf_of_region", "explicit", "valid", "", m_vtkhdf_select(region="lift")),
+    ("vtkhdf_of_region_and_elements", "explicit", "valid", "", m_vtkhdf_select(region="lift", elements=[2, 25])),
+    ("vtkhdf_unknown_region", "explicit", "invalid", 'no region "nowhere"', m_vtkhdf_select(region="nowhere")),
+    ("vtkhdf_empty_region_name", "explicit", "invalid", "'region' is empty", m_vtkhdf_select(region="")),
+    ("vtkhdf_of_nodes", "explicit", "valid", "", m_vtkhdf_select(nodes=[5, 1, 9])),
+    ("vtkhdf_nodes_in_1_17_file", "explicit", "invalid", "was added in schema 1.18",
+     m_vtkhdf_select(nodes=[5, 1, 9], version=[1, 17])),
+    ("vtkhdf_nodes_unknown", "explicit", "invalid", "node 777777 does not exist", m_vtkhdf_select(nodes=[5, 777777])),
+    ("vtkhdf_nodes_twice", "explicit", "invalid", "node 5 appears more than once", m_vtkhdf_select(nodes=[5, 1, 5])),
+    ("vtkhdf_nodes_empty", "explicit", "invalid", "/recorders/site/nodes is empty", m_vtkhdf_select(nodes=[])),
+    ("vtkhdf_nodes_with_elements", "explicit", "invalid", "takes no 'elements' or 'region'",
+     m_vtkhdf_select(nodes=[5], elements=[1])),
+    ("vtkhdf_nodes_with_region", "explicit", "invalid", "takes no 'elements' or 'region'",
+     m_vtkhdf_select(nodes=[5], region="lift")),
+    ("vtkhdf_nodes_element_response", "explicit", "invalid", "takes node responses only",
+     m_vtkhdf_select(nodes=[5], responses="disp stress3D6")),
     # schema 1.16: regions and the activate / deactivate process steps
     ("activate_region", "explicit", "valid", "", m_activation()),
     ("deactivate_region_and_elements", "explicit", "valid", "", m_activation(kind="deactivate", elements=(1, 2))),

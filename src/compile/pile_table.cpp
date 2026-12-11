@@ -315,7 +315,7 @@ std::vector<double> pile_coarse_flexibility(const std::vector<std::array<double,
     if (sh.node < 0 || static_cast<std::size_t>(sh.node) >= pile_node_count) throw io::ModelError("pile interface: a shadow names a pile node the pile does not have");
     for (std::size_t row = 0; row < 6; ++row)
       for (const auto& t : sh.rows[row]) {
-        const auto it = local.find(t.brick_node);
+        const auto it = local.find(static_cast<std::int32_t>(t.brick_node));  // a mesh node index here
         if (it != local.end()) Pt(3 * it->second + t.dir, 6 * sh.node + static_cast<Eigen::Index>(row)) += t.weight;
       }
   }

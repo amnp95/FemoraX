@@ -353,7 +353,7 @@ EmbeddedBeamInterface embedded_beam_interface(const std::vector<EbipBeam>& beams
   if (ebi.points.empty()) return ebi;
 
   // The element's nodes (std::set order) and its maps.
-  std::set<std::int32_t> uniqueSolid, uniqueBeam;
+  std::set<io::Tag> uniqueSolid, uniqueBeam;
   for (const auto& q : ebi.points) {
     for (const auto n : bricks[static_cast<std::size_t>(q.brick)].nodes) uniqueSolid.insert(n);
     uniqueBeam.insert(beams[static_cast<std::size_t>(q.beam)].node_i);
@@ -361,7 +361,7 @@ EmbeddedBeamInterface embedded_beam_interface(const std::vector<EbipBeam>& beams
   }
   ebi.solid_nodes.assign(uniqueSolid.begin(), uniqueSolid.end());
   ebi.beam_nodes.assign(uniqueBeam.begin(), uniqueBeam.end());
-  std::map<std::int32_t, int> m_solidNodeMap, m_beamNodeMap;
+  std::map<io::Tag, int> m_solidNodeMap, m_beamNodeMap;
   for (std::size_t i = 0; i < ebi.solid_nodes.size(); ++i) m_solidNodeMap[ebi.solid_nodes[i]] = static_cast<int>(i);
   for (std::size_t i = 0; i < ebi.beam_nodes.size(); ++i) m_beamNodeMap[ebi.beam_nodes[i]] = static_cast<int>(i);
 
@@ -513,19 +513,19 @@ EbipRows embedded_beam_interface_rows(const EmbeddedBeamInterface& ebi) {
 std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model) {
   std::vector<EbipSetup> out;
   if (model.pile_interfaces.empty()) return out;
-  std::unordered_map<std::int32_t, std::size_t> node_at;
+  std::unordered_map<io::Tag, std::size_t> node_at;
   for (std::size_t i = 0; i < model.nodes.tags.size(); ++i) node_at[model.nodes.tags[i]] = i;
-  const auto coords = [&](std::int32_t tag) {
+  const auto coords = [&](io::Tag tag) {
     const auto it = node_at.find(tag);
     if (it == node_at.end()) throw io::ModelError("embedded beam interface: node " + std::to_string(tag) + " does not exist");
     return std::array<double, 3>{model.nodes.coords[3 * it->second], model.nodes.coords[3 * it->second + 1],
                                  model.nodes.coords[3 * it->second + 2]};
   };
-  std::unordered_map<std::int32_t, std::pair<std::size_t, std::size_t>> element_at;  // tag -> (group, index)
+  std::unordered_map<io::Tag, std::pair<std::size_t, std::size_t>> element_at;  // tag -> (group, index)
   for (std::size_t g = 0; g < model.elements.size(); ++g)
     for (std::size_t e = 0; e < model.elements[g].tags.size(); ++e) element_at[model.elements[g].tags[e]] = {g, e};
   const auto is_brick = [](io::ElementType t) { return t == io::ElementType::StdBrick || t == io::ElementType::SSPbrick; };
-  const auto brick_of = [&](std::int32_t tag, const std::string& what) {
+  const auto brick_of = [&](io::Tag tag, const std::string& what) {
     const auto it = element_at.find(tag);
     if (it == element_at.end()) throw io::ModelError(what + ": element " + std::to_string(tag) + " does not exist");
     const auto& g = model.elements[it->second.first];
@@ -568,7 +568,7 @@ std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model) {
     if (!pi.bricks.empty()) {
       for (const auto t : pi.bricks) bricks.push_back(brick_of(t, what));
     } else {
-      std::vector<std::int32_t> tags;
+      std::vector<io::Tag> tags;
       for (const auto& g : model.elements)
         if (is_brick(g.type)) tags.insert(tags.end(), g.tags.begin(), g.tags.end());
       std::sort(tags.begin(), tags.end());
@@ -588,7 +588,7 @@ std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model) {
       return x;
     };
     {
-      std::unordered_map<std::int32_t, int> first_beam_at;
+      std::unordered_map<io::Tag, int> first_beam_at;
       for (std::size_t b = 0; b < beams.size(); ++b)
         for (const auto n : {beams[b].node_i, beams[b].node_j}) {
           const auto [it, fresh] = first_beam_at.emplace(n, static_cast<int>(b));
@@ -618,9 +618,9 @@ std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model) {
       std::vector<char> held(static_cast<std::size_t>(nb), 0), fixed_dof(static_cast<std::size_t>(nb), 0);
       int held_here = 0;
       {
-        std::unordered_map<std::int32_t, int> beam_index;
+        std::unordered_map<io::Tag, int> beam_index;
         for (std::size_t i = 0; i < ebi.beam_nodes.size(); ++i) beam_index[ebi.beam_nodes[i]] = static_cast<int>(i);
-        const auto hold = [&](std::int32_t node, int d, bool fixed) {
+        const auto hold = [&](io::Tag node, int d, bool fixed) {
           const auto it = beam_index.find(node);
           if (it == beam_index.end() || d < 0 || d >= 6) return;
           const auto r = static_cast<std::size_t>(6 * it->second + d);
@@ -682,7 +682,7 @@ std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model) {
       ++rep.piles;
       // OpenSees' tie locks a pile in bricks wider than it, and zig-zags with two pile nodes or more in a brick
       // (docs/design.md, "OpenSees' tie and the reduced tie in the profile study").
-      std::map<int, std::set<std::int32_t>> nodes_in_brick;
+      std::map<int, std::set<io::Tag>> nodes_in_brick;
       for (const auto& q : ebi.points) {
         const auto& b = chain[static_cast<std::size_t>(q.beam)];
         nodes_in_brick[q.brick].insert(b.node_i);
