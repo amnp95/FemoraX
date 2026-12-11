@@ -175,6 +175,26 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   - OpenSees 955ceb0 aborts in `wipeAnalysis` (`TransformationFE::~TransformationFE`, munmap_chunk) with
     EmbeddedBeamInterfaceP elements under the Transformation handler; Femora's pile example uses the Penalty handler,
     and the pile page gives OpenSees that procedure through the stage's `opensees=` override.
+  - The pile with OpenSees' exact tie: neither of FemoraX's static solvers reaches it on Femora's pile mesh (the
+    Krylov solve, as design.md found; dynamic relaxation: the unbalanced force still 0.25 of the largest after 1,000,000
+    pseudo steps, its lumped density-scaled masses do not see the tie's mass blocks). The page reaches the static
+    state by a damped explicit run to rest (the load ramped over 1 s by a Linear series, `load_const`, alphaM 40 until
+    3 s): FemoraX 7.277 mm, 951 kN m; OpenSees at penalties 1e8 / 1e10 / 1e12 / 1e14: head 3.2 / 0.12 / 0.015 /
+    9.7e-4 from it, moment profile 0.90 / 0.10 / 0.098 / 7.1e-3. A Plain pattern with a Path series is still refused.
+  - Femora's `TransferFunction.createDRM` writes the H5DRM acceleration dataset in the record's unit (g for a record
+    in g) and the displacements in metres. OpenSees (`drm_direct_read`) and FemoraX both read both datasets, so they
+    agree with each other either way (1.6e-8), but a consistent-mass DRM layer then follows the free field within
+    1.9e-3 of the peak displacement instead of 2.5e-4 (a lumped-mass layer: no effect, the mass couples no node across
+    the layer). Femora's to fix (existing behaviour: for the user); the DRM page makes the file consistent. OpenSees
+    also stops with an HDF5 error at the DRM file's last sample: the page ends before it.
+  - The A100 and the frame matrix: alone on one A100 the test still timed out (its 12 cases share the GPU), and its
+    pushover's GMRES with Jacobi stopped at step 53 of 54 (4,500 kN; step 56 on CPUs). The matrix pushover now goes to
+    4,000 kN in 48 steps (CPU 1.5e-14) and `matrix_check.sh` takes how many cases run at once.
+  - F1's OpenSees side: `benchmarks/scaling/make_box_tcl.py` writes the scaling box as OpenSees Tcl (gravity with
+    ProfileSPD: UmfPack's 32-bit memory fails near 300,000 equations and SparseSYM diverges on this model; the
+    shaking with ExplicitDifference and a diagonal system at FemoraX's step). On the 4 x 4 x 100 column the two
+    programs' top displacements agree within 8.8e-6 of the peak to 0.5 s (FemoraX then shortens its step), peaks and
+    final settlement (-0.494 m) to four digits; OpenSees takes 18.8 ms a step on one core for 1,600 PDMY bricks.
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 

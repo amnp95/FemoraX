@@ -263,12 +263,21 @@ endif()
 # Live: needs the OpenSees reference build, the femora package and the Femora clone.
 if(EXISTS "${FEMORAX_OPENSEES}" AND FEMORAX_HAVE_FEMORA
    AND EXISTS "${PROJECT_SOURCE_DIR}/../Femora/examples/buildings/steel_concentrically_braced_frame_3d.py")
+  if(Kokkos_ENABLE_CUDA OR Kokkos_ENABLE_HIP OR Kokkos_ENABLE_SYCL)
+    # On a GPU the cases share the device, and each step of these small models is thousands of small
+    # launches: three cases at a time (an A100, 2026-12-10: all twelve at once took past 900 s).
+    set(matrix_jobs 3)
+    set(matrix_timeout 3600)
+  else()
+    set(matrix_jobs 0)  # every case at once, two threads each
+    set(matrix_timeout 900)
+  endif()
   add_test(NAME system.femora_braced_frame_matrix_vs_opensees
            COMMAND ${PROJECT_SOURCE_DIR}/tests/system/femora_frame/matrix_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_OPENSEES} ${FEMORAX_VENV_PYTHON}
-                   ${PROJECT_SOURCE_DIR}/../Femora ${CMAKE_CURRENT_BINARY_DIR}/system_femora_frame_matrix)
-  # Twelve cases at once, two threads each.
-  set_tests_properties(system.femora_braced_frame_matrix_vs_opensees PROPERTIES TIMEOUT 900 PROCESSORS 24)
+                   ${PROJECT_SOURCE_DIR}/../Femora ${CMAKE_CURRENT_BINARY_DIR}/system_femora_frame_matrix ${matrix_jobs})
+  set_tests_properties(system.femora_braced_frame_matrix_vs_opensees PROPERTIES TIMEOUT ${matrix_timeout}
+                       PROCESSORS 24)
 endif()
 # Femora's direct export (model.export) against its Tcl export, converted: Femora's soil column and
 # braced frame run the same in FemoraX, the pile example writes the same pile interface, the
@@ -284,11 +293,14 @@ endif()
 # Femora's verification gallery (examples/verification in the Femora clone): each case writes one model
 # for OpenSees and FemoraX, runs both and checks them against each other and a closed form
 # (tests/system/femora_verification/verification_check.sh). Skipped (exit 77) while the Femora clone
-# has no purpose stages or no such case.
-if(EXISTS "${FEMORAX_OPENSEES}" AND FEMORAX_HAVE_FEMORA AND EXISTS "${PROJECT_SOURCE_DIR}/../Femora/examples")
+# has no purpose stages or no such case. Host builds only: the cases' tolerances are a host build's, and
+# device builds are checked against host results by the other system tests.
+if(EXISTS "${FEMORAX_OPENSEES}" AND FEMORAX_HAVE_FEMORA AND EXISTS "${PROJECT_SOURCE_DIR}/../Femora/examples"
+   AND NOT (Kokkos_ENABLE_CUDA OR Kokkos_ENABLE_HIP OR Kokkos_ENABLE_SYCL))
   foreach(case_timeout IN ITEMS "elastic_cantilever:120" "layered_elastic_soil_column:900"
                                 "nonlinear_layered_soil_column:1200" "braced_frame:1500" "rc_fiber_column:600"
-                                "staged_construction:300")
+                                "staged_construction:300" "uniform_damping:300" "laterally_loaded_pile:600"
+                                "drm_box:1200")
     string(REPLACE ":" ";" case_timeout "${case_timeout}")
     list(GET case_timeout 0 verification_case)
     list(GET case_timeout 1 verification_timeout)

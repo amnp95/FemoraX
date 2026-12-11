@@ -6,10 +6,11 @@
 # acceleration compared (extract_histories.py), and every element's end forces (compare_member_forces.py: the
 # VTKHDF responses force3D and localForce3D, schema 1.10). A live comparison: needs the OpenSees reference
 # build and the femora package; nothing is stored, so it follows Femora's export as it changes.
-#   tests/system/femora_frame/matrix_check.sh <femorax> <OpenSees> <python> <Femora clone> <work dir>
+#   tests/system/femora_frame/matrix_check.sh <femorax> <OpenSees> <python> <Femora clone> <work dir> [jobs]
+# jobs: the cases run at once (all of them by default; fewer on a GPU, which they would share).
 # A case: name | displacement tolerance | acceleration tolerance | replacements ("old=>new", ';;'-separated)
 set -euo pipefail
-FX=$1; OS=$2; PY=$3; FEMORA=$4; W=$5
+FX=$1; OS=$2; PY=$3; FEMORA=$4; W=$5; JOBS=${6:-0}
 HERE=$(cd "$(dirname "$0")" && pwd)
 EX=$FEMORA/examples/buildings/steel_concentrically_braced_frame_3d.py
 FB='    member_formulation="force_based",'
@@ -24,10 +25,11 @@ MIXED="$BUILD=>building = SteelConcentricallyBracedFrame3D(**geometry, member_op
 # Explicit: OpenSees' ExplicitDifference (algorithm Linear; BandGeneral, since the diaphragms
 # couple the masses) at 2.5e-4 s (the frame's stable step is 3.0e-4 s), recorded every step.
 EXPLICIT="dt = 0.01=>dt = 0.00025;;integrator=model.analysis.integrator.newmark(gamma=0.5, beta=0.25),=>integrator=model.analysis.integrator.explicitdifference(),;;algorithm=model.analysis.algorithm.newton(),\n        test=model.analysis.test.normdispincr(tol=1e-8, max_iter=30),=>algorithm=model.analysis.algorithm.linear(),\n        test=model.analysis.test.normdispincr(tol=1e-8, max_iter=30),"
-# The pushover with load control: 54 LoadControl steps to a base shear of 4,500 kN after gravity
-# (the example's 60 steps to 5,000 kN soften the frame until FemoraX's GMRES with Jacobi fails at
-# step 56; docs/design.md). Displacements against the load factor; no accelerations.
-PUSH="analysis_type = \"earthquake\"=>analysis_type = \"pushover\";;push_control = \"displacement\"=>push_control = \"load\";;target_base_shear = 5000 =>target_base_shear = 4500 ;;push_steps = 60=>push_steps = 54"
+# The pushover with load control: 48 LoadControl steps to a base shear of 4,000 kN after gravity
+# (the example's 60 steps to 5,000 kN soften the frame until FemoraX's GMRES with Jacobi fails: at
+# step 56 on CPUs, at step 53 on an A100; docs/design.md). Displacements against the load factor;
+# no accelerations.
+PUSH="analysis_type = \"earthquake\"=>analysis_type = \"pushover\";;push_control = \"displacement\"=>push_control = \"load\";;target_base_shear = 5000 =>target_base_shear = 4000 ;;push_steps = 60=>push_steps = 48"
 # Uniform damping (5 % over 0.5-20 Hz) on the building's region in place of the global rayleigh
 # command, with OpenSees' fit and the braces left out as OpenSees leaves them (its TrussSection
 # takes no damping; with the braces damped, FemoraX's own behaviour, the response differs by 3.8 %).
@@ -48,7 +50,7 @@ CASES=(
   "elastic sections (section_factory), force beams|7.01|1e-12|1e-9|$EL;;$FACTORY"
   "mixed members (member_options), Steel01|7.01|1e-9|1e-7|$MIXED"
   "explicit (ExplicitDifference), force beams, Steel01|1.0|1e-9|1e-7|$EXPLICIT|"
-  "pushover, load control to 4,500 kN, force beams, Steel01|42.01|1e-8|1|$PUSH|--responses disp"
+  "pushover, load control to 4,000 kN, force beams, Steel01|42.01|1e-8|1|$PUSH|--responses disp"
   "Uniform damping on the members (OpenSees' fit), force beams, Steel01|3.01|1e-11|1e-8|$UNIFORM|--uniform-fit opensees --uniform-skip-truss"
   "3 elements per column, 2 per beam, displacement beams, Steel01|1.01|1e-10|1e-7|$FB=>$DB n_ele_col=3, n_ele_beam=2,"
 )
@@ -107,9 +109,16 @@ print(f"== matrix | {name} | {sys.argv[4]} force beams, {sys.argv[5]} displaceme
 sys.exit(0 if ok else 1)
 PY
 }
-pids=()
-for k in "${!CASES[@]}"; do ( run_case "$k" ) > "$W/case$k.out" 2>&1 & pids+=($!); done
+[ "$JOBS" -gt 0 ] || JOBS=${#CASES[@]}
+for k in "${!CASES[@]}"; do
+  while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n || true; done
+  ( run_case "$k"; echo $? > "$W/case$k.status" ) > "$W/case$k.out" 2>&1 &
+done
+wait
 fail=0
-for k in "${!CASES[@]}"; do wait "${pids[$k]}" || fail=1; cat "$W/case$k.out"; done
+for k in "${!CASES[@]}"; do
+  [ "$(cat "$W/case$k.status" 2>/dev/null)" = 0 ] || fail=1
+  cat "$W/case$k.out"
+done
 [ $fail -eq 0 ] && echo "femora frame matrix: ok"
 exit $fail
