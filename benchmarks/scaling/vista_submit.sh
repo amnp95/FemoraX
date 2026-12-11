@@ -48,8 +48,8 @@ strong-gh gh 50 500000000 SSPbrick 00:45:00
 strong-gh gh 64 500000000 SSPbrick 00:45:00
 strong-gg gg 20 500000000 SSPbrick 01:30:00
 strong-gg gg 32 500000000 SSPbrick 01:00:00
-std-gh gh 64 128000000 stdBrick 00:45:00
-std-gg gg 32 160000000 stdBrick 02:00:00
+std-gh gh 64 128000000 stdBrick 00:30:00
+std-gg gg 32 160000000 stdBrick 01:30:00
 "
 
 hours() { IFS=: read -r h m s <<< "$1"; echo "$((10#$h * 3600 + 10#$m * 60 + 10#$s))"; }

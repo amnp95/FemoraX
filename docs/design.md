@@ -5430,10 +5430,10 @@ the H200's and the Grace node's memory bandwidth with a margin, and the one-node
 | weak, SSPbrick, 25 million elements per gg node | 1, 2, 4, 8, 16 gg | 1 h 30 | 46.5 |
 | strong, 500 million SSPbrick | 50, 64 gh | 45 min | 85.5 |
 | strong, 500 million SSPbrick | 20, 32 gg | 1 h 30, 1 h | 62 |
-| stdBrick, 128 million (2 million per H200) | 64 gh | 45 min | 48 |
-| stdBrick, 160 million (5 million per gg node) | 32 gg | 2 h | 64 |
-| writing the 14 boxes, one gg node each | 14 x 1 gg | 30 min | 7 |
-| total | | | 344.5 |
+| stdBrick, 128 million (2 million per H200) | 64 gh | 30 min | 32 |
+| stdBrick, 160 million (5 million per gg node) | 32 gg | 1 h 30 | 48 |
+| writing the 14 boxes | done on the gh node, 2026-12-11 | | 0 |
+| total | | | 305.5 |
 
 OpenSees and OpenSeesMP are not in the jobs: on Lonestar6 OpenSees' direct solvers already failed or took 33 minutes for
 the gravity of 102,400 elements (UmfPack, SparseSYM, ProfileSPD), and its one-core times are measured there (F2's
@@ -5455,6 +5455,30 @@ million elements), OpenSees on one core 107 / 938 ms (10k / 102k; its gravity by
 UmfPack failed). FemoraX's gravity by relaxation (about 3,900 pseudo steps) costs about as much as the shaking.
 Measurements: Femora's `website/docs/assets/verification/performance-lonestar6.csv`; runs in
 `$SCRATCH/femorax_scale/onenode/`.
+
+**One node measured on Vista (2026-12-11, gh node, 7363e22, the builds and commands of the jobs, one process).** The
+box of the jobs, 1 s of shaking (1,120 steps; the stable step re-checked and the step shortened 6 times as the sand
+stiffens, the same steps on every backend):
+
+| box | device | total | setup | gravity, elastic (pseudo steps) | shaking, per step | the rest |
+|---|---|---|---|---|---|---|
+| 10 million SSPbrick | H200 | 16.5 min | 17 s | 405 s (3,800) | 232 ms | 248 s |
+| 10 million SSPbrick | 72 Grace cores | 33.6 min | 87 s | 1,039 s (3,800) | 447 ms | 325 s |
+| 2 million stdBrick | H200 | 5.6 min | 4 s | 219 s (3,880) | 80 ms | 9 s |
+| 2 million stdBrick | 72 Grace cores | 30.2 min | 267 s | 1,121 s (3,900) | 360 ms | 9 s |
+
+Device memory (FemoraX's estimate): 63.0 GB for the SSPbrick box, 67.8 GB for the stdBrick box, of 101.5 GB free on the
+H200 (the geometry cache kept). The setup is the compile step and the setup the run summary names (on the CPU most
+of it the auto-tune); the rest is the run's total less the setup and the stages. Where the rest goes, from an nsys profile of a 1-million-element
+SSPbrick box on the H200: one launch of `reference_omega_sq`, the reference eigenvalues at 13 factors per element for
+the stable step's periodic bound ("Stable time step"), 22.9 s, against 46.4 s for every force evaluation of the run
+(4,373); `min_critical_dt` 2.0 s. So about 25 s per million SSPbrick elements on the H200, about as on Lonestar6's 120
+EPYC cores: a quarter of a gh job of 1 s of shaking. stdBrick needs no such table (its bound is the largest factor times
+one reference eigenvalue). Not
+changed: the limits leave room, and the candidate fix (one table per distinct element shape, "Geometry cache, Later")
+is for when it matters. The limits above follow: a gg node holds 2.5 times the Grace measurement's elements on twice the
+cores, so its jobs take about 41 min (SSPbrick, 25 million) and 38 min (stdBrick, 5 million) if 144 threads scale as
+72 do. Runs in `$SCRATCH/femorax_scaling/onenode_*_20261211/`.
 
 ## Precision and hardware
 
