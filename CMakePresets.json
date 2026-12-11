@@ -37,6 +37,23 @@
       }
     },
     {
+      "name": "macos",
+      "displayName": "macOS CPU (Serial), release",
+      "inherits": "cpu-release",
+      "cacheVariables": {
+        "Kokkos_ENABLE_OPENMP": "OFF",
+        "CMAKE_CXX_FLAGS": "-ffp-contract=off"
+      }
+    },
+    {
+      "name": "macos-openmp",
+      "displayName": "macOS CPU (Serial + OpenMP), release",
+      "inherits": "macos",
+      "cacheVariables": {
+        "Kokkos_ENABLE_OPENMP": "ON"
+      }
+    },
+    {
       "name": "cpu-asan",
       "displayName": "CPU (Serial + OpenMP), AddressSanitizer + UBSan",
       "inherits": "cpu-base",
@@ -267,6 +284,14 @@
       "configurePreset": "cpu-release"
     },
     {
+      "name": "macos",
+      "configurePreset": "macos"
+    },
+    {
+      "name": "macos-openmp",
+      "configurePreset": "macos-openmp"
+    },
+    {
       "name": "cpu-asan",
       "configurePreset": "cpu-asan"
     },
@@ -337,6 +362,20 @@
     {
       "name": "cpu-release",
       "configurePreset": "cpu-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "macos",
+      "configurePreset": "macos",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "macos-openmp",
+      "configurePreset": "macos-openmp",
       "output": {
         "outputOnFailure": true
       }

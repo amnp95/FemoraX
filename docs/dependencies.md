@@ -14,6 +14,38 @@ this file.
 | Eigen | 3.4.0 (system `libeigen3-dev`) | apt | n/a | tests: reference solutions (`SimplicialLDLT`, `SparseLU`) on host-assembled matrices (`tests/common/reference_assembly.hpp`). In FemoraX itself only the setup of the pile-soil interface (`src/compile/pile_table.cpp`, private to the compile library, host code before the run; approved 2026-11-26): since then Eigen is needed to build FemoraX, not only its tests |
 | MPI (optional) | system (Vista: OpenMPI 5.0.5, module `openmpi/5.0.5`) | TACC modules | n/a | several processes of one run, multi-GPU and multi-node (`src/parallel/`, `FEMORAX_ENABLE_MPI`, off by default; docs/design.md, "Multi-node: the plan"); MPI's C interface only, in `src/parallel/comm.cpp` |
 
+### macOS CPU development
+
+Use Apple Clang with the command line tools installed. The Serial preset needs
+CMake, Ninja, Eigen and the HDF5 C library. Kokkos and GoogleTest use the pins above.
+
+```sh
+brew install cmake ninja eigen hdf5
+python3 -m venv .venv
+.venv/bin/python -m pip install numpy h5py
+export CMAKE_PREFIX_PATH="$(brew --prefix)${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
+cmake --preset macos
+cmake --build --preset macos --parallel
+ctest --preset macos --output-on-failure
+```
+
+For the threaded build, install `libomp` and make its headers and library visible
+to CMake. The two presets use separate build directories.
+
+```sh
+brew install libomp
+export CMAKE_PREFIX_PATH="$(brew --prefix libomp):$CMAKE_PREFIX_PATH"
+cmake --preset macos-openmp
+cmake --build --preset macos-openmp --parallel
+ctest --preset macos-openmp --output-on-failure
+```
+
+Both presets disable floating-point contraction and retain warnings as errors.
+Use `-DFEMORAX_PYTHON=/absolute/path/to/python` at configure time to select an
+existing Python environment. Some system tests also require Femora. Live comparisons
+require `-DFEMORAX_OPENSEES=/absolute/path/to/OpenSees`. On macOS, `scripts/check.sh`
+runs the Serial preset. Use TACC for performance baselines.
+
 ### Kokkos 5.1.0 and CUDA 13
 
 - Kokkos 5.x requires NVCC 12.2 or newer (`KOKKOS_NVCC_MINIMUM` in

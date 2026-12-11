@@ -1371,7 +1371,7 @@ TEST(PileRunOpenSeesInterface, DISABLED_TimingWithManyPiles) {
     s.damping = false;
     Model m = femorax::testing::soil_column(s);
     if (kind > 0) {
-      const double R = 0.3, A = M_PI * R * R, I = M_PI * R * R * R * R / 4.0, Ep = 3.0e7;
+      const double A = M_PI * R * R, I = M_PI * R * R * R * R / 4.0;
       m.materials.push_back({900, femorax::io::ElasticSection3dData{Ep, A, I, I, Ep / 2.4, 2.0 * I}, {}});
       femorax::io::ElementGroup pile;
       pile.id = "piles";

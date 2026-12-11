@@ -76,7 +76,7 @@ target_link_libraries(femorax_unit_tests PRIVATE femorax::exec femorax::solvers 
 # test_contracts.cpp declares mock elements and materials whose traits only the concepts
 # read; Clang-based compilers (Intel icpx) report them as unused constants.
 set_source_files_properties(unit/test_contracts.cpp PROPERTIES COMPILE_OPTIONS
-  "$<$<CXX_COMPILER_ID:Clang,IntelLLVM>:-Wno-unused-const-variable;-Wno-unneeded-internal-declaration>")
+  "$<$<CXX_COMPILER_ID:Clang,AppleClang,IntelLLVM>:-Wno-unused-const-variable;-Wno-unneeded-internal-declaration>")
 target_compile_definitions(femorax_unit_tests PRIVATE
   FEMORAX_REFERENCE_DATA="${PROJECT_SOURCE_DIR}/tests/reference/data")
 femorax_set_warnings(femorax_unit_tests)
