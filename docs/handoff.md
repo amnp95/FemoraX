@@ -220,6 +220,7 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   no runtime error. The full check on 21234c0 then passed: Debug 442, Release 454, UBSan 442, the A100 443 (its three
   shares and the fixture setup; the frame matrix 1,425 s, the direct export 753 s). The F2 page's one-node section is
   on Femora's branch (d85391e8).
+  The milestone's report page: artifact LsK5w8Gwt37Q29xp83WtRN ("Purpose stages milestone").
   **What is left of the goal, and where:** (1) on a Vista gh node: the H200 check of A (`scripts/check.sh` there, with
   `FEMORAX_MODULES` as CLAUDE.md says) and of everything since; (2) F1 from a Vista login node, within the budget
   (64 gh / 32 gg nodes and 2 hours a job, 400 node-hours): `benchmarks/scaling/vista_scaling.sbatch` (its header: the
