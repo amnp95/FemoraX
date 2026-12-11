@@ -286,7 +286,9 @@ endif()
 # (tests/system/femora_verification/verification_check.sh). Skipped (exit 77) while the Femora clone
 # has no purpose stages or no such case.
 if(EXISTS "${FEMORAX_OPENSEES}" AND FEMORAX_HAVE_FEMORA AND EXISTS "${PROJECT_SOURCE_DIR}/../Femora/examples")
-  foreach(case_timeout IN ITEMS "elastic_cantilever:120" "layered_elastic_soil_column:900")
+  foreach(case_timeout IN ITEMS "elastic_cantilever:120" "layered_elastic_soil_column:900"
+                                "nonlinear_layered_soil_column:1200" "braced_frame:1500" "rc_fiber_column:600"
+                                "staged_construction:300")
     string(REPLACE ":" ";" case_timeout "${case_timeout}")
     list(GET case_timeout 0 verification_case)
     list(GET case_timeout 1 verification_timeout)
