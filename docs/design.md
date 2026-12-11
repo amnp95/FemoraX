@@ -5380,9 +5380,12 @@ box of loose sand (PressureDependMultiYield, 20 surfaces, its moduli growing wit
 laminar sides, its own weight, then the purpose steps (schema 1.17): `gravity` (elastic balance, the switch to plastic,
 the second balance), `dynamic` explicit at 0.9 of the stable step under a base burst strong enough that every element
 yields (checked on a small column with the same profile and motion before the large runs:
-`benchmarks/scaling/yield_fraction.py` reads the box's VTKHDF stresses and gives each element's largest q / (M p');
-PressureDependMultiYield's automatic surfaces divide the strength in equal stress steps (OpenSees' `stressInc =
-peakShear / numOfSurfaces`), so above 1/20 an element has yielded). Node recorders on the centre line only (region
+`benchmarks/scaling/yield_fraction.py` reads the box's VTKHDF stresses: PressureDependMultiYield's automatic surfaces
+divide the strength in equal stress steps (OpenSees' `stressInc = peakShear / numOfSurfaces`) and are placed at the
+gravity stress when the sand switches to its own law, so a deviatoric stress change of twice the first surface, 2 M p' /
+20, cannot happen without yielding; the stress ratio alone says nothing, since the gravity state already stands at 0.80
+of the strength). Checked 2026-12-10 on a 4 x 4 x 100 column of the box's profile and motion (0.4 g, 2 Hz, 3 cycles):
+every element yields, the smallest change 0.55 M p'0 and the median 0.84 (the threshold 0.10). Node recorders on the centre line only (region
 recorders after schema 1.18). Run with `femorax run --distributed` (each process reads its block of the file).
 
 **Sizes** (FemoraX's own device-memory estimate, a 40^3 box, 2026-12-10): SSPbrick 6.3 KB per element (the geometry

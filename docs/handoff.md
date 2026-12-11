@@ -155,6 +155,26 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   overlays both VTKHDF outputs and fails beyond its tolerance; a shared `backends.py`); a first cantilever draft in the
   session's scratch (femora.results found no points in the beam's VTKHDF: to look at). The A100 preset is being rebuilt
   at 7a9bb6a (the writer now writes 1.17, which the 43821eb build cannot read) to rerun the frame matrix test alone.
+  **C, the verification gallery** (Femora's branch: `examples/verification/<case>.py`, `website/docs/verification/`;
+  FemoraX: `system.femora_verification.<case>`, `tests/system/femora_verification/verification_check.sh`). Each page
+  compares the same procedure in both programs and each program's own default. Done: the cantilever (closed form within
+  1.2e-15), the layered elastic column (2.1e-10; the transfer function within 1.4 % in frequency), the nonlinear column,
+  the braced frame (the Kobe record 1.2e-7: the force beams' element tolerance; a pushover 6.2e-9), an RC fiber column
+  (Concrete02, added to Femora: 6.5e-11), staged construction (FemoraX against the closed form, 3.8e-11), Uniform damping
+  (1.8e-12 / 3.7e-11 with OpenSees' fit; FemoraX's fit 5.00 / 5.05 % for a 5 % target; Femora gained
+  `uniform(..., fit=)`). Findings to keep:
+  - The implicit purpose stage lets each program use its own Newton test (OpenSees' default procedure: an absolute
+    EnergyIncr of 1e-8; FemoraX: 1e-8 of the largest unbalanced force), so "the same procedure" on each page is a
+    detailed analysis given to both. On small motions OpenSees' absolute test stops Newton before it has converged: on
+    the Uniform-damped oscillators (millimetre motion) it lost part of the damping force (4.39 % against 4.49 % with a
+    tight test, which equals FemoraX's). Femora's default OpenSees procedure may be too loose for small models: to tell
+    the user, not changed.
+  - The loose sand of the nonlinear column depends on the Newton test once it yields: FemoraX alone moves by 1.3e-3 of
+    the peak acceleration between EnergyIncr 1e-8 and 1e-10 (neither program converges below about 1e-10), so OpenSees
+    and FemoraX agree there to 6.3e-4, not to rounding (the test allows 2e-3).
+  - OpenSees 955ceb0 aborts in `wipeAnalysis` (`TransformationFE::~TransformationFE`, munmap_chunk) with
+    EmbeddedBeamInterfaceP elements under the Transformation handler; Femora's pile example uses the Penalty handler,
+    and the pile page gives OpenSees that procedure through the stage's `opensees=` override.
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
