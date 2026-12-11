@@ -5492,6 +5492,24 @@ is for when it matters. The limits above follow: a gg node holds 2.5 times the G
 cores, so its jobs take about 41 min (SSPbrick, 25 million) and 38 min (stdBrick, 5 million) if 144 threads scale as
 72 do. Runs in `$SCRATCH/femorax_scaling/onenode_*_20261211/`.
 
+**OpenSees and OpenSeesMP on one node (2026-12-11, Vista gh).** The goal's "OpenSees / OpenSeesMP where they can run",
+on the Lonestar6 boxes (10,000 and 102,400 elements, gravity and 2 s of shaking), with the group's OpenSees 3.8.0 module
+on Vista (93f7e8e, GCC 14.2, NVPL, Open MPI 5.0.5) and FemoraX 7363e22 (the jobs' builds). OpenSeesMP's script:
+`make_box_tcl.py --parts PX PY` (2fb2418), gravity with `ParallelProfileSPD` (`system Mumps` crashes inside MUMPS'
+initialization in that build, on one process too), the shaking with `MPIDiagonal`; OpenSeesMP follows OpenSees within
+2e-6 of the peak displacement (the gravity solves' tolerance), and at 102,400 elements OpenSeesMP and FemoraX give the
+top's peak (0.297 m), final displacement (0.236 m) and settlement (0.494 m) to four digits. Shaking step (ms) /
+gravity (s):
+
+| elements | OpenSees, 1 core | OpenSeesMP, 8 | OpenSeesMP, 72 | FemoraX, 72 cores | FemoraX, H200 |
+|---|---|---|---|---|---|
+| 10,000 | 66.6 / 1.0 | 10.5 / 1.0 | 3.20 / 1.2 | 0.483 / 0.7 | 0.429 / 1.2 |
+| 102,400 | | 103.6 / 1,413 | 32.2 / 1,442 | 5.31 / 16.5 | 2.31 / 4.7 |
+
+So on the same 72 cores FemoraX's step is 6.1 times shorter, the H200's 14 times; OpenSeesMP's gravity is a direct solve
+gathered on its first process (8.7 GB there, under 0.5 GB on the others), the same time on 8 and 72 processes, 95 % of
+its run. Femora's page: "OpenSees, OpenSeesMP and FemoraX on one node (Vista)" (Femora 44d5a270).
+
 ## Precision and hardware
 
 - FP64 throughout (one exception: the internals of machine-learned materials, see

@@ -281,6 +281,27 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   Femora's `examples/verification/scaling_plot.py` (5a5e4094: weak and strong scaling figure, the page's table with
   node-hours per simulated second), checked on synthetic rows: collect the outputs into
   `website/docs/assets/verification/performance-vista-scaling.csv`, run the script from Femora's root, write the section.
+- 2026-12-11, gh node (idev to 17:53): the user submitted the 17 jobs at 12:17 (DesignSafe-SimCenter, 305.5
+  node-hours of limits). Finished by 15:40, all exit 0 (`femorax-scaling.<job>.out` in the repository root, untracked):
+  gh weak 1, 2, 4, 8, 16 nodes (10 million SSPbrick a node: 232, 237, 242, 243, 248 ms a shaking step, about 16 min a
+  run), gg weak 1, 2, 4 (25 million a node: 567, 624, 558 ms; the 2-node run 10-20 % slower in gravity and shaking alike
+  with a balanced cut and fewer border nodes than the 4-node run: most likely two slower nodes, reported as measured),
+  gg strong 500 million on 32 nodes (411 ms, 32 min, 99 GB a node). 24.8 node-hours used by those six. Still queued
+  (Priority) at 15:40: gg 8, 16, 20, 32 stdBrick; gh 32, 50, 64, 64 stdBrick. **Next:** when every job has left the
+  queue, `collect.py` into Femora's `performance-vista-scaling.csv`, `scaling_plot.py`, the page's "Many nodes (Vista)"
+  section, then the report artifact (LsK5w8Gwt37Q29xp83WtRN) and CLAUDE.md's milestone line.
+  OpenSees / OpenSeesMP where they can run, done the same day: `make_box_tcl.py --parts` (2fb2418) and the one-node
+  comparison (design.md, "Fully plastic scaling jobs"; Femora 44d5a270): at 102,400 elements OpenSeesMP 32.2 ms a step
+  on 72 Grace processes, FemoraX 5.31 ms on the same cores, 2.31 ms on the H200; OpenSeesMP's gravity 1,442 s. The
+  group's OpenSees module is in `/home1/08189/amnp95/modulefiles` (a `module reset` drops that path: `module use` it
+  first); its OpenSeesMP's `system Mumps` crashes in MUMPS' initialization, use `ParallelProfileSPD`.
+  Agreed with the user for what follows: the user works on a Mac with their own agent, through GitHub (Vista needs a
+  GitHub SSH key first; the 86 commits of `dynamic-relaxation` and Femora's branch are not on GitHub yet): Femora
+  branch `verification-readable` from `feat/femorax-export` (readable verification scripts, the pages' wording; the
+  scripts keep their names, `FEMORA_OPENSEES` / `FEMORA_FEMORAX`, the current folder and a failing exit, the contract
+  of `system.femora_verification.*`), FemoraX branch `macos` from `dynamic-relaxation` (a macOS CPU preset). Ours
+  meanwhile: only `performance-and-scaling.md` and its files in Femora; `docs/`, `benchmarks/scaling/` in FemoraX.
+  On handback: fetch, the full check for FemoraX (src changes), the nine verification cases for Femora, then merge.
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
