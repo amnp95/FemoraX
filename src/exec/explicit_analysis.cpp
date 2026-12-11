@@ -1314,7 +1314,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
         if (dt > margin * dtc)
           dtc = std::min(fixed_dt, global_min(force.min_critical_dt(scheme, InternalForce::Batches::Changing)));
         st.min_critical_dt = std::min(st.min_critical_dt, dtc);
-        if (purpose && dt > margin * dtc && purpose->final_time > time) {
+        if (purpose && dt > margin * dtc && k < n_steps) {  // not after the last step: its time may be a residue short
           // The rest of the stage in equal steps of at most safety times the new stable step (ExplicitDifference
           // takes a new step at any step; its velocity bridges the two with their mean).
           const std::int32_t rest = io::equal_steps(purpose->final_time - time, margin * dtc, an->name);

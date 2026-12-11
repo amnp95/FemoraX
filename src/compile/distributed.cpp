@@ -226,6 +226,152 @@ void unique_sorted(std::vector<T>& v) {
   v.erase(std::unique(v.begin(), v.end()), v.end());
 }
 
+// The checks of the reader's validation that need the whole model (io/model_reader.cpp, validate): every node and
+// element named by masses, constraints, loads, damping regions, recorders, regions and activation steps exists, with
+// the DOFs named. These lists are on every process; each process checks every P-th entry, through the directories.
+template <class Ask>
+void check_references(const io::Model& mb, const parallel::Comm& comm, const Ask& ask,
+                      const std::unordered_set<I64>& element_directory, const std::vector<char>& member, int max_ndf) {
+  const int P = comm.size(), R = comm.rank();
+  struct NodeRef {
+    std::int32_t node, dof, need;  // dof 0: the node only; need: 0, 3 (at least 3 DOFs) or 6 (exactly 6)
+    std::size_t where;
+  };
+  struct ElementRef {
+    std::int32_t tag;
+    bool beam;  // an element load: a dispBeamColumn or forceBeamColumn element
+    std::size_t where;
+  };
+  std::vector<std::string> wheres;
+  std::vector<NodeRef> nodes;
+  std::vector<ElementRef> elements;
+  I64 entry = 0;  // a running index over every list, the same on every process
+  const auto mine = [&] { return (entry++ % P) == R; };
+  const auto place = [&](std::string w) {
+    wheres.push_back(std::move(w));
+    return wheres.size() - 1;
+  };
+  const auto node = [&](std::int32_t n, std::int32_t dof, std::int32_t need, std::size_t w) {
+    if (mine()) nodes.push_back({n, dof, need, w});
+  };
+  const auto element = [&](std::int32_t e, bool beam, std::size_t w) {
+    if (mine()) elements.push_back({e, beam, w});
+  };
+  {
+    const auto w = place("/mass");
+    for (std::size_t i = 0; i < mb.mass.node.size(); ++i) node(mb.mass.node[i], mb.mass.dof[i], 0, w);
+  }
+  {
+    const auto w = place("/constraints/sp/fix");
+    for (std::size_t i = 0; i < mb.fix.node.size(); ++i) node(mb.fix.node[i], mb.fix.dof[i], 0, w);
+  }
+  {
+    const auto w = place("/constraints/mp/equal_dof");
+    for (std::size_t i = 0; i < mb.equal_dof.retained.size(); ++i) {
+      node(mb.equal_dof.retained[i], mb.equal_dof.dof[i], 0, w);
+      node(mb.equal_dof.constrained[i], mb.equal_dof.dof[i], 0, w);
+    }
+  }
+  for (const auto& l : mb.rigid_links) {
+    const auto w = place("/constraints/mp/rigid_link (" + l.type + " " + std::to_string(l.master) + " " + std::to_string(l.slave) + ")");
+    node(l.master, 0, l.type == "beam" ? 6 : 3, w);
+    node(l.slave, 0, l.type == "beam" ? 6 : 3, w);
+  }
+  for (const auto& d : mb.rigid_diaphragms) {
+    const auto w = place("/constraints/mp/rigid_diaphragm (master " + std::to_string(d.master) + ")");
+    node(d.master, 0, 6, w);
+    for (const auto n : d.slaves) node(n, 0, 6, w);
+  }
+  for (const auto& r : mb.rayleigh) {
+    const auto wn = place("/damping/rayleigh/" + r.id + "/nodes"), we = place("/damping/rayleigh/" + r.id + "/elements");
+    for (const auto n : r.nodes) node(n, 0, 0, wn);
+    for (const auto e : r.elements) element(e, false, we);
+  }
+  for (const auto& u : mb.uniform) {
+    const auto w = place("/damping/uniform/" + u.id + "/elements");
+    for (const auto e : u.elements) element(e, false, w);
+  }
+  for (const auto& p : mb.plain_patterns) {
+    const auto w = place("/patterns/" + std::to_string(p.tag) + "/node");
+    for (std::size_t i = 0; i < p.node.size(); ++i) node(p.node[i], p.dof[i], 0, w);
+    for (const auto& l : p.element_loads) {
+      const auto wl = place("/patterns/" + std::to_string(p.tag) + "/element_loads/" + l.id + "/elements");
+      for (const auto e : l.elements) element(e, true, wl);
+    }
+  }
+  for (const auto& rec : mb.recorders) {
+    const auto w = place("/recorders/" + rec.name);
+    if (const auto* r = std::get_if<io::NodeRecorder>(&rec.data)) {
+      for (const auto n : r->nodes)
+        for (const auto d : r->dofs) node(n, d, 0, w);
+    } else if (const auto* v = std::get_if<io::VtkhdfRecorder>(&rec.data)) {
+      for (const auto e : v->elements) element(e, false, w);
+    }
+  }
+  for (const auto& [name, tags] : mb.regions) {
+    const auto w = place("/regions/" + name + "/elements");
+    for (const auto e : tags) element(e, false, w);
+  }
+  for (const auto& st : mb.process)
+    if (const auto* a = std::get_if<io::ActivationStep>(&st.step)) {
+      const auto w = place("/process/" + st.id + "/elements");
+      for (const auto e : a->elements) element(e, false, w);
+    }
+
+  // The nodes.
+  std::vector<std::int32_t> tags;
+  for (const auto& r : nodes) tags.push_back(r.node);
+  unique_sorted(tags);
+  std::unordered_map<std::int32_t, NodeData> found;
+  ask(tags, found);
+  for (const auto& r : nodes) {
+    const auto& where = wheres[r.where];
+    const int ndf = found.at(r.node).ndf;
+    if (ndf < 0) invalid(where + ": node " + std::to_string(r.node) + " does not exist");
+    if (r.dof != 0 && (r.dof < 1 || r.dof > ndf))
+      invalid(where + ": DOF " + std::to_string(r.dof) + " is out of range for node " + std::to_string(r.node) +
+              " (ndf " + std::to_string(ndf) + ")");
+    if (r.need == 6 ? ndf != 6 : ndf < r.need)
+      invalid(where + ": node " + std::to_string(r.node) + " needs " + std::to_string(r.need) + " DOFs" +
+              (r.need == 6 ? "" : " or more") + " (ndf " + std::to_string(ndf) + ")");
+  }
+  // A uniform excitation's DOF: at most the largest node DOF count of the model.
+  for (const auto& pat : mb.patterns)
+    if (pat.dof < 1 || pat.dof > max_ndf)
+      invalid("/patterns/" + std::to_string(pat.tag) + ": dof " + std::to_string(pat.dof) + " is out of range (1 to " +
+              std::to_string(max_ndf) + ")");
+
+  // The elements. Beams (whole on every process) answer here; the others at their directory process.
+  std::unordered_set<std::int32_t> beams;
+  for (std::size_t g = 0; g < mb.elements.size(); ++g)
+    if (member[g] && io::is_beam(mb.elements[g].type)) beams.insert(mb.elements[g].tags.begin(), mb.elements[g].tags.end());
+  Rows q(static_cast<std::size_t>(P));
+  std::vector<std::vector<const ElementRef*>> asked(static_cast<std::size_t>(P));
+  for (const auto& r : elements) {
+    if (beams.count(r.tag)) continue;
+    const auto d = static_cast<std::size_t>(dir_of(r.tag, P));
+    q[d].push_back(r.tag);
+    asked[d].push_back(&r);
+  }
+  Rows got;
+  comm.all_to_all(q, got);
+  Rows answer(static_cast<std::size_t>(P));
+  for (int r = 0; r < P; ++r)
+    for (const auto t : got[static_cast<std::size_t>(r)]) answer[static_cast<std::size_t>(r)].push_back(element_directory.count(t) ? 1 : 0);
+  Rows back;
+  comm.all_to_all(answer, back);
+  for (int r = 0; r < P; ++r)
+    for (std::size_t t = 0; t < asked[static_cast<std::size_t>(r)].size(); ++t) {
+      const auto& ref = *asked[static_cast<std::size_t>(r)][t];
+      const auto& where = wheres[ref.where];
+      if (!back[static_cast<std::size_t>(r)][t]) invalid(where + ": element " + std::to_string(ref.tag) + " does not exist");
+      if (ref.beam)
+        throw io::UnsupportedComponent("unsupported component: an element load on element " + std::to_string(ref.tag) +
+                                       " (not a beam) in " + where +
+                                       ". FemoraX supports dispBeamColumn and forceBeamColumn elements.");
+    }
+}
+
 }  // namespace
 
 DistributedPiece distributed_setup(const std::string& path, const parallel::Comm& comm, Renumbering renumbering) {
@@ -303,7 +449,9 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
     }
   };
 
-  // 2. Element tags unique; the elements' nodes, their DOFs and centroids.
+  // 2. Element tags unique (the element directory: each tag at its directory process); the elements' nodes, their
+  // DOFs and centroids.
+  std::unordered_set<I64> element_directory;
   {
     Rows q(static_cast<std::size_t>(P));
     for (std::size_t g = 0; g < G; ++g)
@@ -311,11 +459,16 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
         for (const auto t : mb.elements[g].tags) q[static_cast<std::size_t>(dir_of(t, P))].push_back(t);
     Rows got;
     comm.all_to_all(q, got);
-    std::unordered_set<I64> seen;
     for (const auto& list : got)
       for (const auto t : list)
-        if (!seen.insert(t).second) invalid("/elements: element " + std::to_string(t) + " appears more than once");
+        if (!element_directory.insert(t).second) invalid("/elements: element " + std::to_string(t) + " appears more than once");
   }
+  {
+    double most = 0.0;
+    for (const auto& [tag, n] : directory) most = std::max(most, static_cast<double>(n.ndf));
+    check_references(mb, comm, ask, element_directory, member, static_cast<int>(comm.max(most)));
+  }
+  std::unordered_set<I64>().swap(element_directory);
   std::unordered_map<std::int32_t, NodeData> known;
   {
     std::vector<std::int32_t> need;
@@ -535,18 +688,24 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
                                                      : 0;
     if (piece == R) node_set.insert(c), node_set.insert(r);
   }
-  std::unordered_map<std::int32_t, std::int32_t> retained_of;  // constrained node -> retained node (one per node)
+  // Constrained node -> its retained nodes (a node may be tied to different nodes in different DOFs).
+  std::unordered_map<std::int32_t, std::vector<std::int32_t>> retained_of;
   for (std::size_t r = 0; r < mb.equal_dof.retained.size(); ++r)
-    retained_of[mb.equal_dof.constrained[r]] = mb.equal_dof.retained[r];
-  {
-    std::vector<std::int32_t> stack(node_set.begin(), node_set.end());
+    retained_of[mb.equal_dof.constrained[r]].push_back(mb.equal_dof.retained[r]);
+  // Adds every node the given nodes are tied to, through whole chains; returns the nodes added.
+  const auto add_chains = [&](std::vector<std::int32_t> stack) {
+    std::vector<std::int32_t> added;
     while (!stack.empty()) {
       const auto n = stack.back();
       stack.pop_back();
       const auto it = retained_of.find(n);
-      if (it != retained_of.end() && node_set.insert(it->second).second) stack.push_back(it->second);
+      if (it == retained_of.end()) continue;
+      for (const auto t : it->second)
+        if (node_set.insert(t).second) stack.push_back(t), added.push_back(t);
     }
-  }
+    return added;
+  };
+  add_chains(std::vector<std::int32_t>(node_set.begin(), node_set.end()));
   std::vector<std::int32_t> node_list(node_set.begin(), node_set.end());
   unique_sorted(node_list);
   std::unordered_map<std::int32_t, NodeData> nodes_here;
@@ -575,7 +734,14 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
       if (!holders.count(tag)) extra[0].push_back(tag);
     Rows got_extra;
     comm.all_to_all(extra, got_extra);
-    for (const auto& list : got_extra) node_list.insert(node_list.end(), list.begin(), list.end());
+    std::vector<std::int32_t> got_nodes;
+    for (const auto& list : got_extra)
+      for (const auto t : list) got_nodes.push_back(static_cast<std::int32_t>(t));
+    // Piece 0 holds them, and their chains: a node no element uses may be tied to nodes of other pieces.
+    node_set.insert(got_nodes.begin(), got_nodes.end());
+    const auto chained = add_chains(got_nodes);
+    node_list.insert(node_list.end(), got_nodes.begin(), got_nodes.end());
+    node_list.insert(node_list.end(), chained.begin(), chained.end());
     unique_sorted(node_list);
   }
   ask(node_list, nodes_here);
@@ -648,6 +814,55 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
       if (has_node(p.node[r])) q.node.push_back(p.node[r]), q.dof.push_back(p.dof[r]), q.value.push_back(p.value[r]);
     for (auto& l : q.element_loads) l.elements = keep_elements(l.elements);
     pm.plain_patterns.push_back(std::move(q));
+  }
+  // A nodal mass takes the last Rayleigh region (in file order) that holds one of its node's elements or names the
+  // node (compile/batches.cpp). The piece's regions hold its own elements only, so each held mass node's region is
+  // resolved over every piece holding the node (the largest region index, at the node's directory process) and the
+  // node named by that region here, as the whole model would decide.
+  if (!pm.rayleigh.empty() && !pm.mass.node.empty()) {
+    std::vector<std::int32_t> mass_nodes(pm.mass.node.begin(), pm.mass.node.end());
+    unique_sorted(mass_nodes);
+    std::unordered_map<std::int32_t, std::int32_t> local;
+    for (const auto n : mass_nodes) local[n] = -1;
+    std::unordered_map<std::int32_t, std::pair<std::size_t, std::size_t>> element_at;
+    for (std::size_t g = 0; g < pm.elements.size(); ++g)
+      for (std::size_t e = 0; e < pm.elements[g].size(); ++e) element_at[pm.elements[g].tags[e]] = {g, e};
+    for (std::size_t r = 0; r < pm.rayleigh.size(); ++r) {
+      const auto ri = static_cast<std::int32_t>(r);
+      for (const auto tag : pm.rayleigh[r].elements) {
+        const auto [g, e] = element_at.at(tag);
+        const auto& grp = pm.elements[g];
+        const auto nn = static_cast<std::size_t>(io::node_count(grp));
+        for (std::size_t k = 0; k < nn; ++k)
+          if (const auto it = local.find(grp.connectivity[e * nn + k]); it != local.end()) it->second = ri;
+      }
+      for (const auto n : pm.rayleigh[r].nodes)
+        if (const auto it = local.find(n); it != local.end()) it->second = ri;
+    }
+    Rows q(static_cast<std::size_t>(P));
+    for (const auto n : mass_nodes) q[static_cast<std::size_t>(dir_of(n, P))].insert(q[static_cast<std::size_t>(dir_of(n, P))].end(), {n, local.at(n)});
+    Rows got;
+    comm.all_to_all(q, got);
+    std::unordered_map<std::int32_t, std::int32_t> widest;
+    for (const auto& list : got)
+      for (std::size_t t = 0; t < list.size(); t += 2) {
+        const auto [it, fresh] = widest.emplace(static_cast<std::int32_t>(list[t]), static_cast<std::int32_t>(list[t + 1]));
+        if (!fresh) it->second = std::max(it->second, static_cast<std::int32_t>(list[t + 1]));
+      }
+    Rows answer(static_cast<std::size_t>(P));
+    for (int r = 0; r < P; ++r)
+      for (std::size_t t = 0; t < got[static_cast<std::size_t>(r)].size(); t += 2)
+        answer[static_cast<std::size_t>(r)].push_back(widest.at(static_cast<std::int32_t>(got[static_cast<std::size_t>(r)][t])));
+    Rows back;
+    comm.all_to_all(answer, back);
+    for (int r = 0; r < P; ++r) {
+      const auto& qs = q[static_cast<std::size_t>(r)];
+      for (std::size_t t = 0; 2 * t < qs.size(); ++t) {
+        const auto node = static_cast<std::int32_t>(qs[2 * t]);
+        const auto region = static_cast<std::int32_t>(back[static_cast<std::size_t>(r)][t]);
+        if (region > local.at(node)) pm.rayleigh[static_cast<std::size_t>(region)].nodes.push_back(node);
+      }
+    }
   }
   for (const auto& [name, tags] : mb.regions) pm.regions[name] = keep_elements(tags);
   pm.process = mb.process;

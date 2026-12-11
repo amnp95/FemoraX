@@ -5334,6 +5334,12 @@ reading the whole model): elastic within 1.5e-12 of the peak displacement and ac
 (PressureDependMultiYield, yielding in the shaking) within 2.6e-5 and 4.4e-4. The sand's difference is its sensitivity
 to rounding, not the distributed setup's: on one process the same box with another node order (`--renumbering off`)
 differs by 3.2e-5 and 4.2e-4, and the whole model cut into two pieces without `--distributed` by 2.0e-5 and 3.5e-4.
+After the milestone's review (2026-12-10): a model read in blocks runs the reader's checks that need no whole model,
+and the setup checks every reference to a node or an element (masses, fixes, ties, loads, damping regions, recorders,
+regions, activation steps, the uniform excitation's DOF) through its node and element directories, each process its
+share of each list; a nodal mass on a piece border takes the Rayleigh region the whole model would give it (the largest
+region index over every piece holding the node, at the node's directory process); a node that no element uses goes to
+piece 0 with the nodes it is tied to (`parallel.distributed_box_ties_*`, `parallel.distributed_refused_2`).
 
 **Part 6 (2026-12-10, Lonestar6).** A VTKHDF recorder of a run on several processes is one file in one process's order
 (points in ascending node tag, cells in ascending element tag or the recorder's list order), made without a whole-model

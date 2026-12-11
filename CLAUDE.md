@@ -172,7 +172,7 @@ ctest --preset cpu-debug
   at. On its `gpu-a100` nodes (A100 40 GB) `scripts/check.sh` adds `ls6-cuda-ampere80` (CUDA 12.8,
   loaded by `ls6_env.sh` when a GPU is present; first suite run 2026-12-10: 432 of 434, the two frame models with
   thousands of tiny launches past their timeouts on a GPU shared by 10-12 processes, the first passing alone in 50 s,
-  the second to rerun alone);
+  the frame matrix passing alone with three of its cases at a time in 24 min, which GPU presets now do);
   `scripts/check.sh` runs a GPU preset's suite as one ctest per GPU (Kokkos put every test on one of the three cards);
   a kernel change checked only on its CPU nodes still owes its GPU check. MPI builds there: Intel MPI 21.19
   (`-DFEMORAX_ENABLE_MPI=ON -DMPI_CXX_COMPILER=$(which mpicxx)`); with `module load phdf5/1.14.6` (it replaces hdf5)

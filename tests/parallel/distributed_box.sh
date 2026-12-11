@@ -4,15 +4,17 @@
 # process reading the whole model and by NP processes each reading its own block (femorax run --distributed); the
 # centre line's displacements and accelerations agree to the tolerance given (relaxation's gravity and the explicit
 # shaking: rounding, amplified by the sand's plasticity).
-#   distributed_box.sh <femorax> <python> <mpiexec> <np> <dir> <soil: elastic|pdmy> <tolerance>
+# The variant "ties" is the elastic box with tests/parallel/add_ties.py's additions.
+#   distributed_box.sh <femorax> <python> <mpiexec> <np> <dir> <soil: elastic|pdmy|ties> <tolerance>
 set -euo pipefail
 femorax=$1 python=$2 mpiexec=$3 np=$4 dir=$5 soil=$6 tol=$7
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 rm -rf "${dir:?}"
 mkdir -p "$dir/one" "$dir/many"
-"$python" "$root/benchmarks/scaling/make_box.py" "$dir/box.femorax.h5" --n 6 5 8 --h 2.0 --soil "$soil" --layers 3 \
-  --duration 0.3 --frequency 5 --cycles 1 --gravity-tolerance 1e-12 --vtkhdf-dt 0.05 > /dev/null
+"$python" "$root/benchmarks/scaling/make_box.py" "$dir/box.femorax.h5" --n 6 5 8 --h 2.0 --soil "${soil/ties/elastic}" \
+  --layers 3 --duration 0.3 --frequency 5 --cycles 1 --gravity-tolerance 1e-12 --vtkhdf-dt 0.05 > /dev/null
+[ "$soil" = ties ] && "$python" "$here/add_ties.py" "$dir/box.femorax.h5" 6 5 8
 (cd "$dir/one" && OMP_NUM_THREADS=2 "$femorax" run ../box.femorax.h5 --quiet)
 (cd "$dir/many" && OMP_NUM_THREADS=2 "$mpiexec" -n "$np" "$femorax" run ../box.femorax.h5 --quiet --distributed)
 "$python" - "$dir" "$tol" <<'EOF'

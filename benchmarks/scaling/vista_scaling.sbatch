@@ -47,8 +47,16 @@ mkdir -p "$WORK"
 echo "== $(date): ${SLURM_JOB_NUM_NODES} ${SLURM_JOB_PARTITION} nodes; the box ${NX} x ${NX} x ${NZ} ${ELEMENT} ($((NX * NX * NZ)) elements)"
 if [ ! -f "$MODEL" ]; then
   echo "== writing $MODEL"
-  /usr/bin/time -v "$REPO/.venv-vista/bin/python" "$REPO/benchmarks/scaling/make_box.py" "$MODEL.part" \
-    --n "$NX" "$NX" "$NZ" --element "$ELEMENT" --soil pdmy --duration "$DURATION" 2>&1 | grep -E "Elapsed|Maximum resident"
+  # Moved into place only when the generator succeeded: a partial file must not be taken for the model by later jobs.
+  LOG=$WORK/make_box_${SLURM_JOB_ID}.log
+  if ! /usr/bin/time -v "$REPO/.venv-vista/bin/python" "$REPO/benchmarks/scaling/make_box.py" "$MODEL.part" \
+    --n "$NX" "$NX" "$NZ" --element "$ELEMENT" --soil pdmy --duration "$DURATION" > "$LOG" 2>&1; then
+    tail -20 "$LOG"
+    echo "the model generator failed (log: $LOG)"
+    rm -f "$MODEL.part"
+    exit 1
+  fi
+  grep -E "Elapsed|Maximum resident" "$LOG"
   mv "$MODEL.part" "$MODEL"
 fi
 ls -la "$MODEL"

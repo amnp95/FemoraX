@@ -265,7 +265,7 @@ if(EXISTS "${FEMORAX_OPENSEES}" AND FEMORAX_HAVE_FEMORA
    AND EXISTS "${PROJECT_SOURCE_DIR}/../Femora/examples/buildings/steel_concentrically_braced_frame_3d.py")
   if(Kokkos_ENABLE_CUDA OR Kokkos_ENABLE_HIP OR Kokkos_ENABLE_SYCL)
     # On a GPU the cases share the device, and each step of these small models is thousands of small
-    # launches: three cases at a time (an A100, 2026-12-10: all twelve at once took past 900 s).
+    # launches: three cases at a time (an A100, 2026-12-10: all twelve at once took past 900 s, three at a time 24 min).
     set(matrix_jobs 3)
     set(matrix_timeout 3600)
   else()
@@ -480,13 +480,15 @@ if(FEMORAX_ENABLE_MPI)
   # rounding (1.5e-12 of the peak). The sand yields in the shaking, and its yield surfaces amplify rounding: on one
   # process a run with another node order (--renumbering off) differs by 3.2e-5 of the peak displacement and 4.2e-4 of
   # the peak acceleration; the distributed runs (and the whole model cut into pieces) by as much.
+  # "ties": the elastic box with what the setup must resolve across pieces (tests/parallel/add_ties.py: nodes that no
+  # element uses tied to nodes of other pieces, nodal masses on the borders of two Rayleigh regions).
   if(EXISTS "${FEMORAX_VENV_PYTHON}")
     foreach(np 2 3 4)
-      foreach(soil elastic pdmy)
-        if(soil STREQUAL "elastic")
-          set(_tol 1e-9)
-        else()
+      foreach(soil elastic pdmy ties)
+        if(soil STREQUAL "pdmy")
           set(_tol 1e-3)
+        else()
+          set(_tol 1e-9)
         endif()
         add_test(NAME parallel.distributed_box_${soil}_${np}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/parallel/distributed_box.sh $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON}
@@ -494,5 +496,12 @@ if(FEMORAX_ENABLE_MPI)
         set_tests_properties(parallel.distributed_box_${soil}_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_PROC_BIND=false")
       endforeach()
     endforeach()
+  endif()
+  # The references the reader checks in a whole model (nodes, elements, DOFs), checked by the distributed setup.
+  if(EXISTS "${FEMORAX_VENV_PYTHON}")
+    add_test(NAME parallel.distributed_refused_2
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/parallel/distributed_refused.sh $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON}
+                     ${MPIEXEC_EXECUTABLE} 2 ${CMAKE_CURRENT_BINARY_DIR}/parallel_distributed_refused)
+    set_tests_properties(parallel.distributed_refused_2 PROPERTIES PROCESSORS 2 ENVIRONMENT "OMP_PROC_BIND=false")
   endif()
 endif()

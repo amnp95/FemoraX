@@ -1834,7 +1834,11 @@ std::string dup_message(const std::string& what, Key k) {
   return o.str();
 }
 
-void validate(Model& m) {
+// `whole`: the model is the whole file. A model read in blocks (the distributed setup) has only its block of the
+// nodes and of each element group: the checks of references to nodes and elements (that they exist, their DOFs, an
+// element load's element type) are then the setup's, through its directories (compile/distributed.cpp); every other
+// check runs here as for a whole model.
+void validate(Model& m, bool whole = true) {
   // Nodes: unique positive tags.
   std::unordered_map<std::int32_t, std::int32_t> node_ndf;
   node_ndf.reserve(m.nodes.size());
@@ -1843,13 +1847,16 @@ void validate(Model& m) {
     if (tag <= 0) invalid("/nodes/tags: node tag " + std::to_string(tag) + " is not positive");
     if (!node_ndf.emplace(tag, m.nodes.ndf[i]).second) invalid(dup_message("/nodes/tags: node", tag));
   }
+  // In a block: -1, the node's DOFs unknown here (callers skip their DOF checks).
   auto ndf_of = [&](std::int32_t node, const std::string& where) {
+    if (!whole) return -1;
     const auto it = node_ndf.find(node);
     if (it == node_ndf.end()) invalid(where + ": node " + std::to_string(node) + " does not exist");
     return it->second;
   };
   auto check_dof = [&](std::int32_t node, std::int32_t dof, const std::string& where) {
     const int ndf = ndf_of(node, where);
+    if (ndf < 0) return;
     if (dof < 1 || dof > ndf) {
       invalid(where + ": DOF " + std::to_string(dof) + " is out of range for node " +
               std::to_string(node) + " (ndf " + std::to_string(ndf) + ")");
@@ -1877,7 +1884,7 @@ void validate(Model& m) {
       for (int k = 0; k < nn; ++k) {
         const auto node = g.connectivity[e * nn + k];
         const int ndf = ndf_of(node, where + "/connectivity (element " + std::to_string(tag) + ")");
-        if (ndf != need_ndf) {
+        if (ndf >= 0 && ndf != need_ndf) {
           invalid(where + ": element " + std::to_string(tag) + " (" + to_string(g.type) + ") needs " +
                   std::to_string(need_ndf) + " DOFs at node " + std::to_string(node) + ", which has ndf " +
                   std::to_string(ndf));
@@ -1948,7 +1955,7 @@ void validate(Model& m) {
     const int need = l.type == "beam" ? 6 : 3;
     for (const auto n : {l.master, l.slave}) {
       const int ndf = ndf_of(n, where);
-      if (l.type == "beam" ? ndf != 6 : ndf < 3)
+      if (ndf >= 0 && (l.type == "beam" ? ndf != 6 : ndf < 3))
         invalid(where + ": node " + std::to_string(n) + " needs " + std::to_string(need) + " DOFs" +
                 (l.type == "beam" ? "" : " or more") + " (ndf " + std::to_string(ndf) + ")");
     }
@@ -1960,7 +1967,7 @@ void validate(Model& m) {
     std::vector<std::int32_t> all = dg.slaves;
     all.push_back(dg.master);
     for (const auto n : all)
-      if (ndf_of(n, where) != 6)
+      if (const int ndf = ndf_of(n, where); ndf >= 0 && ndf != 6)
         invalid(where + ": node " + std::to_string(n) + " needs 6 DOFs (ndf " + std::to_string(ndf_of(n, where)) + ")");
     std::set<std::int32_t> seen;
     for (const auto n : dg.slaves) {
@@ -1973,15 +1980,15 @@ void validate(Model& m) {
     for (const auto& e : m.embedded_nodes) {
       const std::string where = "/constraints/mp/embedded_node (node " + std::to_string(e.node) + ")";
       const int ndf = ndf_of(e.node, where);
-      if (ndf < 3) invalid(where + ": the node needs 3 DOFs or more (ndf " + std::to_string(ndf) + ")");
-      if (e.rot && ndf != 6) invalid(where + ": rot needs a node with 6 DOFs (ndf " + std::to_string(ndf) + ")");
+      if (whole && ndf < 3) invalid(where + ": the node needs 3 DOFs or more (ndf " + std::to_string(ndf) + ")");
+      if (whole && e.rot && ndf != 6) invalid(where + ": rot needs a node with 6 DOFs (ndf " + std::to_string(ndf) + ")");
       if (!seen.insert(e.node).second) invalid(where + ": the node is embedded more than once");
       if (e.host == -1) {
         for (const auto c : e.corners) {
-          if (ndf_of(c, where) < 3) invalid(where + ": corner " + std::to_string(c) + " needs 3 DOFs or more");
+          if (whole && ndf_of(c, where) < 3) invalid(where + ": corner " + std::to_string(c) + " needs 3 DOFs or more");
           if (c == e.node) invalid(where + ": the node is one of its own corners");
         }
-      } else if (!element_tags.count(e.host)) {
+      } else if (whole && !element_tags.count(e.host)) {
         invalid(where + ": host element " + std::to_string(e.host) + " does not exist");
       }
     }
@@ -2000,7 +2007,7 @@ void validate(Model& m) {
       }
       std::unordered_set<std::int32_t> in_region;
       for (const auto e : m.rayleigh[r].elements) {
-        if (!element_tags.count(e)) {
+        if (whole && !element_tags.count(e)) {
           invalid(where + "/elements: element " + std::to_string(e) + " does not exist");
         }
         if (!in_region.insert(e).second) invalid(dup_message(where + "/elements: element", e));
@@ -2022,7 +2029,7 @@ void validate(Model& m) {
   // Nodal masses whose node lies in Rayleigh regions with different alphaM (a column meeting the
   // soil): the last region wins for the node, as in OpenSees, but the answer depends on the
   // regions' order, so say so (docs/design.md, "Structures: mass and damping standard").
-  if (!m.mass.node.empty() && m.rayleigh.size() > 1) {
+  if (whole && !m.mass.node.empty() && m.rayleigh.size() > 1) {
     std::unordered_set<std::int32_t> mass_nodes(m.mass.node.begin(), m.mass.node.end());
     std::unordered_map<std::int32_t, std::pair<std::size_t, std::size_t>> element_at;
     for (std::size_t g = 0; g < m.elements.size(); ++g)
@@ -2074,7 +2081,7 @@ void validate(Model& m) {
       }
       std::unordered_set<std::int32_t> in_region;
       for (const auto e : m.uniform[r].elements) {
-        if (!element_tags.count(e)) {
+        if (whole && !element_tags.count(e)) {
           invalid(where + "/elements: element " + std::to_string(e) + " does not exist");
         }
         if (!in_region.insert(e).second) invalid(dup_message(where + "/elements: element", e));
@@ -2106,7 +2113,7 @@ void validate(Model& m) {
     if (!series.count(p.accel)) {
       invalid(where + ": time series " + std::to_string(p.accel) + " does not exist");
     }
-    if (p.dof < 1 || p.dof > max_ndf) {
+    if (whole && (p.dof < 1 || p.dof > max_ndf)) {
       invalid(where + ": dof " + std::to_string(p.dof) + " is out of range (1 to " +
               std::to_string(max_ndf) + ")");
     }
@@ -2127,7 +2134,7 @@ void validate(Model& m) {
       const std::string where = "/recorders/" + rec.name + "/elements";
       std::unordered_set<std::int32_t> seen;
       for (const auto e : v->elements) {
-        if (!element_tags.count(e)) invalid(where + ": element " + std::to_string(e) + " does not exist");
+        if (whole && !element_tags.count(e)) invalid(where + ": element " + std::to_string(e) + " does not exist");
         if (!seen.insert(e).second) invalid(dup_message(where + ": element", e));
       }
     }
@@ -2151,7 +2158,7 @@ void validate(Model& m) {
     if (!simple.count(p.series)) invalid(where + ": time series " + std::to_string(p.series) + " does not exist");
     for (std::size_t r = 0; r < p.node.size(); ++r) {
       const int ndf = ndf_of(p.node[r], where + "/node");
-      if (p.dof[r] < 1 || p.dof[r] > ndf)
+      if (ndf >= 0 && (p.dof[r] < 1 || p.dof[r] > ndf))
         invalid(where + ": dof " + std::to_string(p.dof[r]) + " of node " + std::to_string(p.node[r]) +
                 " is out of range (1 to " + std::to_string(ndf) + ")");
     }
@@ -2165,8 +2172,9 @@ void validate(Model& m) {
         std::unordered_set<std::int32_t> seen;
         for (const auto e : l.elements) {
           const auto it = type_of.find(e);
-          if (it == type_of.end()) invalid(lw + "/elements: element " + std::to_string(e) + " does not exist");
-          if (!is_beam(it->second))
+          if (it == type_of.end()) {
+            if (whole) invalid(lw + "/elements: element " + std::to_string(e) + " does not exist");
+          } else if (!is_beam(it->second))
             unsupported("an element load on element " + std::to_string(e) + " (" + to_string(it->second) + ") in " + lw,
                         "dispBeamColumn and forceBeamColumn elements");
           if (!seen.insert(e).second) invalid(lw + "/elements: element " + std::to_string(e) + " appears twice");
@@ -2239,7 +2247,7 @@ void read_file(const std::string& filename, Model& m, const Block* block) {
   read_process(root, m, block);
   root.finish();
 
-  if (!block) validate(m);
+  validate(m, block == nullptr);
 }
 }  // namespace
 

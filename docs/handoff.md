@@ -195,6 +195,27 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
     shaking with ExplicitDifference and a diagonal system at FemoraX's step). On the 4 x 4 x 100 column the two
     programs' top displacements agree within 8.8e-6 of the peak to 0.5 s (FemoraX then shortens its step), peaks and
     final settlement (-0.494 m) to four digits; OpenSees takes 18.8 ms a step on one core for 1,600 PDMY bricks.
+  **The milestone's code review** (366836c..HEAD, the code-review skill at high effort): seven findings, each checked
+  in the code and fixed: (1) the distributed setup kept one retained node per constrained node (harmless in accepted
+  models, which FemoraX refuses when a node has two equalDOF commands, but the refusal then came as a crash); (2) a
+  model read in blocks skipped the reader's validation: the checks that need no whole model now run in the reader, and
+  the references to nodes and elements (masses, fixes, ties, loads, damping regions, recorders, regions, activation
+  steps; the uniform excitation's DOF) are checked by the setup through its directories, each process its share
+  (`parallel.distributed_refused_2`); (3) an explicit purpose stage could re-step after its last step; (4) nodes no
+  element uses were given to piece 0 without the nodes they are tied to (a crash, reproduced with the old binary);
+  (5) a nodal mass on a piece border took the damping region of its owner's elements only (4.6 % of the peak on 3
+  processes with the old binary, reproduced), now resolved over every piece holding the node; (6) equal steps could
+  exceed the stable step by 1e-12 at a safety factor of 1; (7) the scaling job kept a failed generator's partial file
+  as the model. Tests: `parallel.distributed_box_ties_{2,3,4}` (tests/parallel/add_ties.py), the refusal test,
+  `PurposeStages.EqualStepsNeverExceedTheBound`.
+  **What is left of the goal, and where:** (1) on a Vista gh node: the H200 check of A (`scripts/check.sh` there, with
+  `FEMORAX_MODULES` as CLAUDE.md says) and of everything since; (2) F1 from a Vista login node, within the budget
+  (64 gh / 32 gg nodes and 2 hours a job, 400 node-hours): `benchmarks/scaling/vista_scaling.sbatch` (its header: the
+  phdf5 builds, the variables), the box written once per size in `$SCRATCH`; OpenSees and OpenSeesMP on the smallest
+  weak case's share with `benchmarks/scaling/make_box_tcl.py` (the reference builds: `scripts/vista_opensees.sh`); scale-out
+  part 8's 100-million-element box on gg nodes; (3) F2: the performance page on Femora's branch
+  (`website/docs/verification/`), its Lonestar6 one-node section measured here; (4) part 7 (region recorders) when
+  schema 1.18 is answered; (5) D: the full check, Femora's suite, the review's findings for the user, a report page.
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 

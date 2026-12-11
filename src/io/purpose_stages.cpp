@@ -55,7 +55,10 @@ std::int32_t equal_steps(double span, double dt_max, const std::string& name) {
                   name.c_str(), span, dt_max);
     throw ModelError(msg);
   }
-  const double n = std::ceil(span / dt_max * (1.0 - 1e-12));
+  // The tolerance keeps an exact quotient from taking one more step through rounding; a step that still comes out
+  // above dt_max (the quotient within 1e-12 above an integer) takes one more, so no step exceeds dt_max.
+  double n = std::max(1.0, std::ceil(span / dt_max * (1.0 - 1e-12)));
+  if (span / n > dt_max) n += 1.0;
   if (n > 2147483647.0) {
     char msg[200];
     std::snprintf(msg, sizeof(msg), "stage \"%s\": %.6g steps of %.6g exceed the step count a stage can hold",
