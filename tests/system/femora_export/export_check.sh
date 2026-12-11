@@ -6,6 +6,9 @@
 #   - the braced frame (2 s of the earthquake; its global `rayleigh` Tcl action, which the direct
 #     export cannot express, given as Rayleigh damping on the building's region instead): within
 #     1e-8, because the Tcl export writes nodal masses with 8 digits and the direct export exactly;
+#   - the braced frame built in stages (schema 1.16 and Femora's model.actions.activate): its braces
+#     activated right after gravity through the API, against its Tcl converted with --activate-after
+#     (the braces' trussSection groups): the same runs within 1e-8 (the masses' digits, as above);
 #   - the laterally loaded pile (its pile-force recorder left out: FemoraX has no element
 #     recorder): the model files only, the pile interface the same and the nodes within the Tcl's
 #     rounding of the coordinates (not run: its static stage with OpenSees' exact tie converges
@@ -54,6 +57,41 @@ check_files() {  # <name> <example> [old=>new ...]: valid files, equal interface
   "$PY" "$HERE/../../../schema/v0/compare_models.py" "$d/direct.femorax.h5" "$d/converted.femorax.h5" \
     --group nodes --rtol 1e-6 || status=1
 }
+check_activation() {  # <name> <tolerance> <example> [old=>new ...]: braces activated after gravity
+  local name=$1 tol=$2 example=$3; shift 3
+  echo "== $name"
+  local rc=0 tcl groups
+  tcl=$("$PY" "$HERE/direct_export.py" "$example" "$W/$name" "$@") || rc=$?
+  [ $rc -eq 77 ] && exit 77
+  [ $rc -ne 0 ] && { echo "  FAIL the example did not export"; status=1; return; }
+  local d; d=$(dirname "$tcl")
+  "$PY" "$CONVERT" "$tcl" "$d/plain.femorax.h5" > "$d/convert.log" 2>&1 || { cat "$d/convert.log"; status=1; return; }
+  groups=$("$PY" -c 'import h5py, sys
+f = h5py.File(sys.argv[1], "r")
+print(",".join(k for k in sorted(f["elements"]) if f["elements"][k].attrs["type"] == "trussSection"))' "$d/plain.femorax.h5")
+  "$PY" "$CONVERT" "$tcl" "$d/converted.femorax.h5" --activate-after "gravity:$groups" > "$d/convert.log" 2>&1 ||
+    { cat "$d/convert.log"; status=1; return; }
+  "$PY" - "$d" <<'PYEOF' || { status=1; return; }
+import sys
+import h5py
+import numpy as np
+
+d = sys.argv[1]
+with h5py.File(f"{d}/direct.femorax.h5", "r") as a, h5py.File(f"{d}/converted.femorax.h5", "r") as b:
+    steps = [a["process"][k] for k in sorted(a["process"])]
+    direct = [s for s in steps if s.attrs["kind"] == "activate"]
+    converted = np.sort(b["regions"][next(iter(b["regions"]))]["elements"][()])
+    ok = len(direct) == 1 and np.array_equal(np.sort(direct[0]["elements"][()]), converted)
+print(f"  the activate step names the {converted.size} braces{'' if ok else ': FAIL'}")
+sys.exit(int(not ok))
+PYEOF
+  for m in direct converted; do
+    "$FX" check "$d/$m.femorax.h5" || { echo "  FAIL $m.femorax.h5 is not a valid model"; status=1; return; }
+    (cd "$d" && OMP_NUM_THREADS=2 "$FX" run "$m.femorax.h5" > "run_$m.log" 2>&1) ||
+      { tail -5 "$d/run_$m.log"; echo "  FAIL the run of $m.femorax.h5"; status=1; return; }
+  done
+  "$PY" "$HERE/compare_runs.py" "$d/direct.femorax.h5" "$d/converted.femorax.h5" --tol "$tol" || status=1
+}
 check_cantilever() {  # <name> <example>: the direct export runs and bends as Euler-Bernoulli says
   local name=$1 example=$2
   echo "== $name"
@@ -88,6 +126,12 @@ check_case soil_column 0 "$FEMORA/examples/site_response/nonlinear_layered_soil_
 check_case braced_frame 1e-8 "$FEMORA/examples/buildings/steel_concentrically_braced_frame_3d.py" \
   "final_time = 42.01=>final_time = 2.01" \
   '    model.process.add_step(model.actions.tcl(f"rayleigh {alpha_m} 0 0 0"))=>    building.building_region.damping = model.damping.rayleigh(alphaM=alpha_m)'
+# The braces activated after gravity through Femora's API, inserted after the example's Tcl export
+# (OpenSees has no form for activation yet, so the Tcl is the model without it).
+check_activation braced_frame_staged 1e-8 "$FEMORA/examples/buildings/steel_concentrically_braced_frame_3d.py" \
+  "final_time = 42.01=>final_time = 2.01" \
+  '    model.process.add_step(model.actions.tcl(f"rayleigh {alpha_m} 0 0 0"))=>    building.building_region.damping = model.damping.rayleigh(alphaM=alpha_m)' \
+  'model.export_to_tcl(str(output / "model.tcl"))=>model.export_to_tcl(str(output / "model.tcl"))\nfrom femora.components.element.truss import TrussElement\nbraces = [model.get_start_ele_tag() + i for i, d in enumerate(model.assembled_mesh.cell_data["ElementTag"]) if isinstance(model.element.get(int(d)), TrussElement)]\nat = [i for i, s in enumerate(model.process) if (s["component"]() if callable(s["component"]) else s["component"]) is gravity]\nmodel.process.insert_step(at[0] + 1, model.actions.activate(elements=braces), "Place the braces")'
 check_files laterally_loaded_pile "$FEMORA/examples/soil_structure_interaction/laterally_loaded_pile.py" \
   'model.process.add_step(pile_force_recorder, "Record pile forces and moments")\n=>'
 check_cantilever elastic_cantilever "$FEMORA/examples/tutorials/elastic_cantilever.py"

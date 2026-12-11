@@ -52,10 +52,38 @@ for preset in ${presets}; do
 done
 n=$(echo ${presets} | wc -w)
 test_jobs=$(( jobs / n > 1 ? jobs / n : 1 ))
+# A GPU preset's suite: one ctest per GPU, each seeing only its own device (CUDA_VISIBLE_DEVICES) and taking every
+# G-th test, at most 6 at a time per GPU. Kokkos puts every process of one ctest on the same device (its random mapping
+# is seeded by the process id, and nearby ids give the same device): on Lonestar6's three A100s all tests went to one
+# card and 28 ran out of its memory (2026-12-10); and a GPU time-sliced among 10 processes starved the braced frame's
+# 20,000 small Krylov iterations past their 600 s (50 s alone).
+gpu_suite() {  # <preset> <jobs>: the suite split over the GPUs; the logs build/<preset>.gpu<k>.test.log
+  local preset=$1 jobs_=$2 devices g k per rc=0
+  devices=${CUDA_VISIBLE_DEVICES:-$(nvidia-smi -L | awk '{printf "%s%d", (NR > 1 ? "," : ""), NR - 1}')}
+  IFS=, read -r -a gpus <<< "${devices}"
+  g=${#gpus[@]}
+  per=$(( jobs_ / g )); per=$(( per > 6 ? 6 : (per < 1 ? 1 : per) ))
+  local -a chunk
+  for k in $(seq 0 $(( g - 1 ))); do
+    CUDA_VISIBLE_DEVICES=${gpus[$k]} ctest --preset "${preset}" -I "$(( k + 1 )),,${g}" -j"${per}" \
+      > "build/${preset}.gpu${k}.test.log" 2>&1 &
+    chunk[$k]=$!
+  done
+  for k in $(seq 0 $(( g - 1 ))); do wait "${chunk[$k]}" || rc=1; done
+  cat "build/${preset}".gpu*.test.log > "build/${preset}.test.log"
+  # One summary line for the whole suite, as ctest's own.
+  awk '/tests passed, .* tests failed out of/ { f += $4; t += $NF }
+       END { printf "%d%% tests passed, %d tests failed out of %d\n", t ? int(100 * (t - f) / t) : 100, f, t }' \
+    "build/${preset}".gpu*.test.log >> "build/${preset}.test.log"
+  return ${rc}
+}
 declare -A pids
 for preset in ${presets}; do
   echo "== ${preset}: test (log: build/${preset}.test.log)"
-  ctest --preset "${preset}" -j"${test_jobs}" > "build/${preset}.test.log" 2>&1 &
+  case ${preset} in
+    *cuda*) gpu_suite "${preset}" "${test_jobs}" &;;
+    *) ctest --preset "${preset}" -j"${test_jobs}" > "build/${preset}.test.log" 2>&1 &;;
+  esac
   pids[${preset}]=$!
 done
 failed=0

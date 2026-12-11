@@ -170,8 +170,13 @@ ctest --preset cpu-debug
   them there. The OpenSees reference build: `scripts/ls6_opensees.sh` (GCC, MKL, the system's Tcl
   8.6; `build/reference-ls6`, launcher `OpenSees.sh`), which the presets' FEMORAX_OPENSEES points
   at. On its `gpu-a100` nodes (A100 40 GB) `scripts/check.sh` adds `ls6-cuda-ampere80` (CUDA 12.8,
-  loaded by `ls6_env.sh` when a GPU is present; added 2026-11-29, its test suite not yet run there); a kernel change
-  checked only on its CPU nodes still owes its GPU check. Two traps: a pipe after `module load` runs it in
+  loaded by `ls6_env.sh` when a GPU is present; first suite run 2026-12-10: 432 of 434, the two frame models with
+  thousands of tiny launches past their timeouts on a GPU shared by 10-12 processes, the first passing alone in 50 s,
+  the second to rerun alone);
+  `scripts/check.sh` runs a GPU preset's suite as one ctest per GPU (Kokkos put every test on one of the three cards);
+  a kernel change checked only on its CPU nodes still owes its GPU check. MPI builds there: Intel MPI 21.19
+  (`-DFEMORAX_ENABLE_MPI=ON -DMPI_CXX_COMPILER=$(which mpicxx)`); with `module load phdf5/1.14.6` (it replaces hdf5)
+  and `-DHDF5_ROOT=$TACC_HDF5_DIR`, VTKHDF files are written by every process. Two traps: a pipe after `module load` runs it in
   a subshell and loses it; Stampede3's `.venv` resolves there (the same module Python) but has no
   packages, so the tests take the preset's interpreter when `.venv` cannot import numpy and h5py.
 - Intel GPUs (Stampede3 `pvc` nodes, Data Center GPU Max 1550): `source
@@ -288,7 +293,10 @@ Correctness before every commit; performance on TACC:
 
 Stages by purpose and scale (set by the user 2026-12-04; docs/design.md, "Stages by purpose: the plan", with its
 extensions A, E, F1, B, C, F2, D in that order): A, FemoraX's `gravity` / `static` / `dynamic` steps (schema 1.17),
-done on CPUs and on 2-4 processes (2026-12-10, Lonestar6), the H200 owed; E (scale-out) next. Before it, the
+done on CPUs and on 2-4 processes (2026-12-10, Lonestar6), the H200 owed; E (scale-out, docs/design.md "Scale-out:
+each process its part"): parts 1-6 done (2026-12-10: `femorax run --distributed`, one VTKHDF file written by every
+process with phdf5), part 7 (region recorders) waits for schema 1.18 (asked), part 8 started; F1's job script ready
+(`benchmarks/scaling/vista_scaling.sbatch`, submitted from a Vista login node). Before it, the
 multi-node goal (set 2026-12-01): activation and deactivation done
 (schema 1.16, 2026-12-02); explicit, implicit and relaxation stages across processes built and
 checked on one node (CPU and H200) and on two gh nodes (2026-12-02, `scripts/vista_two_node_check.sbatch`); Femora's

@@ -5007,6 +5007,33 @@ materials and with PressureDependMultiYield's switch; explicit and implicit dyna
 (gravity, a layer activated, gravity) against the closed form of staged construction within 1e-9; a static step's load
 path and its held loads; the explicit step shortening in a sand column under a growing surcharge.
 
+**B, Femora's API (2026-12-10, Femora's branch `feat/femorax-export`, already on Femora's main 97a5dc91; not pushed).**
+Additions only. `model.analysis.gravity(plastic=True, tolerance=None, opensees=None)`,
+`model.analysis.dynamic(final_time, scheme="explicit", dt=None, safety=None, opensees=None)` and
+`model.analysis.static(steps=..., solution=None, opensees=None)`, whose analysis components became optional: with every
+component it is today's registered Analysis (every existing call unchanged), with none the purpose stage, with some a
+ValueError naming the missing ones (`components/analysis/stages.py`: `GravityStage`, `StaticStage`, `DynamicStage`,
+process actions, not registered). Each writes its schema 1.17 step (`export`; the exporter now writes 1.17) and a
+default OpenSees procedure (`to_tcl`), spelled out in its docstring, or the Tcl of the `opensees` components: gravity as
+Femora's basin example (static, ModifiedNewton factored once, EnergyIncr 1e-8, LoadControl 0.1 for 10 steps; with
+`plastic` the material stage switched and 10 steps of LoadControl 0 at EnergyIncr 1e-5; `loadConst -time 0.0`); static
+as Newton with LoadControl 1 / steps and `loadConst`; dynamic as Newmark (1/2, 1/4) with Newton, EnergyIncr 1e-8 and
+Femora's recovery (3 levels of 2 substeps) at `dt`, or at the smallest time step of the model's records (its uniform
+excitations' Path series, its H5DRM files) when `dt` is not given; UmfPack with RCM, or Mumps with ParallelRCM for a
+model partitioned for OpenSeesMP. `model.actions.activate(meshparts=None, elements=None)` and `deactivate`
+(`components/actions/activation.py`): mesh parts by object, name or tag and element tags, resolved to the element cells'
+tags at export (ghost-node and embedded-node cells left out), written as schema 1.16's steps; their `to_tcl` raises
+NotImplementedError naming `model.export` (OpenSees' form is for later). Tests (`tests/analysis/test_purpose_stages.py`,
+`tests/actions/test_activation_actions.py`): 16, the exported steps' attributes, the default procedures, the refusals;
+the docstring examples run in Femora's documentation tests. FemoraX's `system.femora_direct_export` gained the braced
+frame with its braces activated after gravity through the API, against its Tcl converted with `--activate-after`.
+`model.recorder.node`, `mpco` and `pile_mpco` warn as deprecated (DeprecationWarning: shown to scripts that call them,
+not to Femora's own tools), kept for OpenSees runs; nothing is removed. The FemoraX export keeps writing Node recorders
+until VTKHDF recorders of a node or element selection exist (part 7 of "Scale-out", schema 1.18, asked), so no model
+loses its station output meanwhile; then it refuses them, naming VTKHDF. Femora's suite: 1,063 passed, the 3 failures
+those of the branch head before (an interface manager and a workflow-docs test). Commits 00f268f5 and de547dd1 on the
+branch.
+
 **Stop points** (the long run halts only for these): schema text not approved; pushing or opening a pull request; batch
 jobs; a new dependency; changes to existing Femora behaviour beyond the approved `static()`; results that move the
 stored OpenSees comparisons beyond rounding. **Later:** the partition count in a job description, activation's OpenSees
@@ -5323,9 +5350,67 @@ the listed cells is found through the node's directory process. Tests: the distr
 3e-12 (elastic) on 2-4 processes, with and without parallel HDF5; `parallel.pieces_mpi_*`'s VTKHDF cases (every case,
 2-4 pieces) within 2e-15 to 8e-12 of one process (Newton's own 1e-8 for `purpose_implicit`).
 
+**Part 8, the first measurement (2026-12-10, Lonestar6, one CPU node of 128 cores).** A box of 9,985,600 SSPbrick
+elements of sand (PressureDependMultiYield, 20 surfaces; 29,767,800 equations; `make_box.py --n 316 316 100
+--no-gravity`, 0.01 s of shaking), each run on 120 threads in all: one process 65.9 GB of memory and 461 s; four
+processes reading the whole model 17.6 GB each (70.4 GB in all), 389 s, the compile step 40 s; four processes with
+`--distributed` 16.9-17.0 GB each, 258 s, the compile step 3.0 s. So at 10 million elements the device state (FemoraX's
+estimate 57 GB, 14.3 GB a piece) is nearly all of a process's memory, and the distributed setup saves the whole-model
+structures (0.65 GB a process here; they grow with the model, the pieces' share does not) and most of the compile time.
+In all three runs about 232 s went to the start of the explicit stage: every element's exact stable step
+(`min_critical_dt`, the 24 x 24 eigenproblem) and its reference eigenvalues at 13 factors (`prepare_stability_bounds`,
+"Stable time step"), about 2.8 ms of core time per element, the same total for any split. For the F1 jobs this is part
+of the setup, timed apart from the stepping (about 4 minutes for 12.5 million elements on a gg node; the H200 to be
+measured); since the elements of a regular box are translates of one another, sharing it between identical elements (as
+"Geometry cache, Later" proposes for the geometry) is the candidate if it matters.
+
 **Limits kept for now.** Local time stepping and FemoraX's pile spring stay refused on several processes. A model whose
 node tags are not unique or whose elements name missing nodes is refused with the first offender found (the message
 names the process's block).
+
+## Fully plastic scaling jobs (plan, 2026-12-10; the goal of 2026-12-04, extension F1)
+
+**What is measured.** The time of a step of an explicit stage of a soil model that yields everywhere, by node type and
+node count, against the node-hours it costs; on Vista's gh nodes (one H200 a node, one process a node) and gg nodes (two
+Grace chips, 144 cores, one process a node with OpenMP threads), weak and strong scaling. The setup (reading, cutting,
+numbering, compiling) and the gravity stage are timed apart from the stepping.
+
+**The model** (`benchmarks/scaling/make_box.py`, written in chunks: a million elements in 0.5 s and 70 MB): a layered
+box of loose sand (PressureDependMultiYield, 20 surfaces, its moduli growing with depth, four layers), fixed base,
+laminar sides, its own weight, then the purpose steps (schema 1.17): `gravity` (elastic balance, the switch to plastic,
+the second balance), `dynamic` explicit at 0.9 of the stable step under a base burst strong enough that every element
+yields (checked on a small column with the same profile and motion before the large runs:
+`benchmarks/scaling/yield_fraction.py` reads the box's VTKHDF stresses and gives each element's largest q / (M p');
+PressureDependMultiYield's automatic surfaces divide the strength in equal stress steps (OpenSees' `stressInc =
+peakShear / numOfSurfaces`), so above 1/20 an element has yielded). Node recorders on the centre line only (region
+recorders after schema 1.18). Run with `femorax run --distributed` (each process reads its block of the file).
+
+**Sizes** (FemoraX's own device-memory estimate, a 40^3 box, 2026-12-10): SSPbrick 6.3 KB per element (the geometry
+cache included; 5.2 KB without), stdBrick 34 KB. So 500 million SSPbrick take about 3.1 TB: at least 37 gh nodes (about
+85 GB usable on an H200) or 16 gg nodes (about 200 GB of a node's 240 GB); stdBrick about 160 million on 64 gh nodes and
+190 million on 32 gg nodes (the goal's estimates were 200 and 250 million). A 2,000 x 2,500 x 100 box of 1 m bricks is
+500 million elements, 505 million nodes, 1.5 billion equations: within int32 (no 64-bit tags needed).
+
+**Jobs** (each at most 2 hours and 64 gh or 32 gg nodes; 400 node-hours in all; submitted from a Vista login node):
+
+| case | nodes | per job | node-hours |
+|---|---|---|---|
+| weak, SSPbrick, 15 million elements per gh node | 1, 2, 4, 8, 16, 32 gh | 20 min | 21 |
+| weak, SSPbrick, 30 million elements per gg node | 1, 2, 4, 8, 16 gg | 20 min | 10 |
+| strong, 500 million SSPbrick | 40, 64 gh | 1 h | 104 |
+| strong, 500 million SSPbrick | 16, 32 gg | 1 h | 48 |
+| stdBrick, 150 million | 64 gh | 1 h | 64 |
+| stdBrick, 180 million | 32 gg | 1 h | 32 |
+| OpenSees (one core) and OpenSeesMP (one gg node) on the smallest weak case's per-core share | 1 gg | 1 h | 6 |
+| total | | | 285 |
+
+The job script is `benchmarks/scaling/vista_scaling.sbatch` (its header: the builds with `phdf5`, the variables, an
+example). The model files are written on the nodes of the first job of each size (about 4 minutes for 500 million) to
+`$SCRATCH`. Each job's output: the run summary (setup, gravity and step times, the pieces' imbalance and border sizes),
+`nvidia-smi` memory and the Slurm accounting, collected as CSV for the performance page (F2). The force kernels'
+settings: every process times every variant on its own piece at start-up unless given (FEMORAX_FORCE_SETTINGS; the
+auto-tune's cache is per host), so the one-node job of each node type tunes and the larger jobs take its choice
+(`FORCE_SETTINGS`).
 
 ## Precision and hardware
 

@@ -125,6 +125,36 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   acceleration at 1e-6 (3.6e-6 at 1e-8, 2.8 Newton iterations a step). The H200 check of A is owed. E started: the plan
   in design.md ("Scale-out: each process its part"); schema 1.18 (64-bit tags, region and station VTKHDF recorders)
   drafted and asked; Lonestar6 has `phdf5/1.14.6` for gcc 13.2 + impi 21.19.
+  The owed full check on 43821eb: the three CPU presets passed (433 / 436 / 433); the A100 preset's first suite run
+  failed 30 tests, all out of the card's memory: Kokkos maps every process of one ctest to the same GPU (its "random"
+  mapping seeds a linear congruential generator with the process id, and nearby ids give the same device), so 32 tests
+  shared one A100 while two sat idle. Rerun as one ctest per GPU (`CUDA_VISIBLE_DEVICES`, `-I k,,3`, 10 each): 432 of
+  434 pass; the two failures are timeouts of the frame models (`system.femora_direct_export`,
+  `system.femora_braced_frame_matrix_vs_opensees`), whose many small launches starve on a time-sliced GPU (the first
+  passes alone in 50 s). `scripts/check.sh` now splits a GPU preset that way, at most 6 tests per GPU. Scale-out parts
+  1-6 committed (77350e6, 7a9bb6a): `femorax run --distributed`, global equation numbers 64-bit, recorders without
+  whole-model vectors, one VTKHDF file written by every process (phdf5) or by the first (serial HDF5). A bug found by
+  the 3-piece box test and fixed in part 6: a laminar side node held by a piece that does not own its equation was
+  recorded by nobody (`Subdomain::reports_node`). The sand box's differences across cuts (4e-4 of the peak
+  acceleration) are its own rounding sensitivity (one process with another node order: the same). F1: the plan and
+  `benchmarks/scaling/vista_scaling.sbatch` are ready; Vista jobs cannot be submitted from Lonestar6, so F1 needs a
+  Vista session. Femora's `feat/femorax-export` is already on Femora's current main (97a5dc91, fetched 2026-12-10).
+  Scale-out part 8, the first measurement: a 10-million-element sand box (SSPbrick, PDMY) on one CPU node, one process
+  65.9 GB, four processes reading the whole model 17.6 GB each, four with `--distributed` 16.9 GB each (compile 40 s ->
+  3 s); about 232 s of each run went to the explicit stage's start (every element's exact stable step and its 13
+  reference eigenvalues: 2.8 ms of core time per element), recorded in design.md (part 8). **B done on Femora's branch**
+  (two local commits, not pushed: 00f268f5 purpose stages and activation actions, de547dd1 the node and MPCO recorders
+  deprecated; design.md "B, Femora's API"). Femora's suite: 1063 passed, 3 failures that the branch head had before.
+  Decided here (to confirm with the user): the FemoraX export keeps writing Node recorders until VTKHDF recorders of a
+  selection exist (schema 1.18, asked), instead of refusing them now, so no station output is lost meanwhile; the
+  cantilever tutorial keeps its node recorder (an existing tutorial; new ones use VTKHDF). `system.femora_direct_export`
+  gained the braced frame with its braces activated after gravity through `model.actions.activate`, against
+  `--activate-after` (passes with the wtE MPI build at 7a9bb6a; pytest for Femora's suite installed with `pip --target`
+  in the session's scratch folder, not in `.venv-ls6`). C started: the pattern (each case a Femora script that writes
+  `opensees/<case>.tcl` and `femorax/<case>.femorax.h5`, runs whichever of FEMORA_OPENSEES and FEMORA_FEMORAX is set,
+  overlays both VTKHDF outputs and fails beyond its tolerance; a shared `backends.py`); a first cantilever draft in the
+  session's scratch (femora.results found no points in the beam's VTKHDF: to look at). The A100 preset is being rebuilt
+  at 7a9bb6a (the writer now writes 1.17, which the 43821eb build cannot read) to rerun the frame matrix test alone.
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
