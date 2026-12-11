@@ -321,6 +321,10 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   series, yet its step is 12-24 % above that series' 567-630 ms: look at its border sizes when writing the section).
   gg 32 nodes, stdBrick 160 million: 616.8 ms a step, 52.9 min (setup 575 s, most of it the force kernels'
   auto-tune on stdBrick). Left: the four gh jobs (32, 50, 64, 64 stdBrick), queued.
+  Femora 82d3513e: the page's "Many nodes (Vista)" section written from these 13 runs, marked interim (CSV with
+  energy, figure, table, three findings). **Next:** when the four gh jobs finish, run collect.py and scaling_plot.py
+  again (the same commands), replace the interim note and add the gh strong-scaling and GPU-against-CPU findings,
+  the extra plots if the user wants them, then the report artifact and CLAUDE.md's milestone line.
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
