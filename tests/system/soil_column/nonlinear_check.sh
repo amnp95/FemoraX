@@ -14,7 +14,7 @@ for c in "${NONLINEAR_CASES[@]}"; do
   D=$W/$name
   rm -rf "$D"
   # shellcheck disable=SC2086
-  "$PY" "$HERE/make_nonlinear.py" "$D" $args > /dev/null
+  "$PY" "$HERE/make_nonlinear.py" "$D" $args --reference-sweep > /dev/null
   if [ "$(sha256sum "$D/model.tcl" | cut -d' ' -f1)" != "$(cat "$DATA/$name/model.tcl.sha256")" ]; then
     echo "$name: the stored OpenSees reference is out of date (model.tcl changed); rerun"
     echo "  tests/system/soil_column/nonlinear_references.sh <OpenSees> <python>"

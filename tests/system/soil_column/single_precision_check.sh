@@ -4,7 +4,7 @@
 # shaking (nodes and elements recorded every 0.01 s; a few seconds). No OpenSees.
 #   tests/system/soil_column/single_precision_check.sh <femorax> <python> <work dir>
 set -euo pipefail
-FX=$(realpath "$1"); PY=$(realpath -s "$2"); W=$3
+FX=$(realpath "$1"); PY=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); W=$3
 HERE=$(cd "$(dirname "$0")" && pwd)
 rm -rf "$W"
 "$PY" "$HERE/make_nonlinear.py" "$W" 1 1 4 0.5 5e-4 --element SSPbrick --soil layered --shaking explicit \

@@ -21,7 +21,8 @@ if [ "$(sha256sum "$W/pile.tcl" | cut -d' ' -f1)" != "$(cat "$DATA/pile.tcl.sha2
 fi
 cd "$W"
 if [ "$KIND" = force ]; then
-  sed -E -i 's/^element dispBeamColumn (.*)$/element nonlinearBeamColumn \1 -iter 10 1e-12/' pile.tcl
+  sed -E 's/^element dispBeamColumn (.*)$/element nonlinearBeamColumn \1 -iter 10 1e-12/' pile.tcl > force.tcl
+  mv force.tcl pile.tcl
   grep -q "^element nonlinearBeamColumn" pile.tcl
 fi
 "$PY" "$HERE/../femora_example/tcl_to_femorax.py" pile.tcl pile.femorax.h5
