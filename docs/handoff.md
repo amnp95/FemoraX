@@ -316,6 +316,11 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   hour each; not decided). `collect.py` now reads each job's energy from sacct (`energy_mj`; the average power per
   node varies from 307 to 571 W between similar jobs: understand that before the page uses it). At 17:40 the gg 20
   and gg 32 stdBrick jobs were still shaking; the four gh jobs still queued.
+  17:44: both finished, exit 0. gg 20 nodes, 500 million SSPbrick (strong): 703.0 ms a step, 47.3 min (against 410.7
+  ms on 32 gg nodes: 1.71 times faster on 1.6 times the nodes; at 20 nodes each node holds 25 million, as the weak
+  series, yet its step is 12-24 % above that series' 567-630 ms: look at its border sizes when writing the section).
+  gg 32 nodes, stdBrick 160 million: 616.8 ms a step, 52.9 min (setup 575 s, most of it the force kernels'
+  auto-tune on stdBrick). Left: the four gh jobs (32, 50, 64, 64 stdBrick), queued.
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
