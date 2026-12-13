@@ -6,6 +6,13 @@ message that names it and suggests the OpenSees backend.
 
 Status: **supported**, **in progress** (milestone named), or **planned**.
 
+## Initial modes
+
+`femorax modes model.femorax.h5 6` is **supported** for small, stable structures
+on one process (up to 2,000 independent equations). It returns the lowest six
+undamped frequencies and corresponding nodal shapes before gravity or loading.
+The braced-frame system test checks twelve modes against OpenSees.
+
 ## Elements
 
 | Femora / OpenSees | Status | Notes |

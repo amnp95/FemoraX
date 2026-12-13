@@ -83,7 +83,7 @@ femorax_set_warnings(femorax_unit_tests)
 
 # A test tool, not part of FemoraX: the lowest modes of a small model from the matrix-free
 # operator's K and M with Eigen, for the comparison with OpenSees' `eigen`
-# (tests/system/femora_frame/modes_check.sh). FemoraX itself has no eigen solver.
+# (tests/system/femora_frame/modes_check.sh).
 add_executable(femorax_test_modes tools/modes.cpp)
 target_link_libraries(femorax_test_modes PRIVATE femorax::exec femorax::solvers femorax::compile Eigen3::Eigen
                       HDF5::HDF5)
@@ -443,7 +443,7 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
   add_test(NAME system.femora_braced_frame_modes_vs_stored_opensees
            COMMAND ${PROJECT_SOURCE_DIR}/tests/system/femora_frame/modes_check.sh
                    $<TARGET_FILE:femorax_test_modes> ${FEMORAX_VENV_PYTHON}
-                   ${CMAKE_CURRENT_BINARY_DIR}/system_femora_frame_modes)
+                   ${CMAKE_CURRENT_BINARY_DIR}/system_femora_frame_modes 1e-9 $<TARGET_FILE:femorax>)
   set_tests_properties(system.femora_braced_frame_modes_vs_stored_opensees PROPERTIES TIMEOUT 900 PROCESSORS 8)
   # Yielding members with fiber sections (schema 1.4) against stored OpenSees output: an RC
   # column of displacement beams to rounding; an RC pier and a two-storey frame of force beams

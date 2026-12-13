@@ -12,6 +12,10 @@
 //              4 invalid model file.
 
 #include "exec/runtime.hpp"
+#include <charconv>
+#include <exception>
+
+#include "modes.hpp"
 #include "femorax_version.hpp"
 #include "exec/explicit_analysis.hpp"
 #include "compile/distributed.hpp"
@@ -33,6 +37,7 @@ void print_usage() {
       "usage: femorax <command> [args]\n"
       "\n"
       "commands:\n"
+      "  modes <model.h5> <count>   undamped initial modes as JSON (up to 2000 equations)\n"
       "  --version          print the FemoraX version\n"
       "  info               print the build configuration\n"
       "  check <model.h5>   validate a model and check this build can run it\n"
@@ -123,6 +128,29 @@ int main(int argc, char* argv[]) {
   }
   const std::string_view cmd = argv[1];
   if (cmd == "info") return cmd_info();
+  if (cmd == "modes") {
+    int count = 0;
+    if (argc == 4) {
+      const std::string_view arg(argv[3]);
+      const auto end = arg.data() + arg.size();
+      const auto parsed = std::from_chars(arg.data(), end, count);
+      if (parsed.ec != std::errc{} || parsed.ptr != end) count = 0;
+    }
+    if (count < 1 || femorax::parallel::Comm::world().size() != 1) {
+      std::fprintf(stderr, "usage: femorax modes <model.h5> <positive count> (single process)\n");
+      return 1;
+    }
+    try {
+      const auto model = femorax::io::read_model(argv[2]);
+      femorax::io::check_supported(model, build_capabilities());
+      femorax::app::print_modes(model, count);
+      return 0;
+    } catch (const femorax::io::UnsupportedComponent& e) {
+      return fail(argv[2], e.what(), kExitUnsupported);
+    } catch (const std::exception& e) {
+      return fail(argv[2], e.what(), kExitInvalid);
+    }
+  }
   if (cmd == "run") {
     if (argc < 3) {
       std::fprintf(stderr, "usage: femorax run <model.h5> [--renumbering off|on] [--quiet] [--vtkhdf-precision single|double] "

@@ -1901,11 +1901,15 @@ the 1,001 steps within 1.3e-8 and 8.7e-7; 23 s in the regular check. The full 42
 
 ## Modes against OpenSees (asked by the user, 2026-11-23)
 
-FemoraX has no eigen solver (not planned now). A test tool, `femorax_test_modes`
-(`tests/tools/modes.cpp`, built with the tests only), forms K (the tangent at the undeformed
-state, from stored tangents) and M column by column from the matrix-free operator, with every
-constraint applied (T^T K T, T^T M T), and solves the dense generalized problem with Eigen
-(M phi = mu K phi, so massless DOFs are allowed; small models only).
+`femorax modes model.femorax.h5 6` returns initial undamped frequencies and nodal
+eigenvectors as JSON. This single-process command supports up to 2,000 independent
+equations. It skips the process timeline and uses the undeformed tangent. The CLI
+and the decay test probe the constrained operators column by column to form
+T^T K T and T^T M T. The host solves M phi = mu K phi with Eigen, so massless
+DOFs are allowed when stiffness is positive definite. The command restores fixed
+and constrained components with T. Match nodes by tag and compare shapes up to
+scale and sign. The main time integrators remain matrix-free.
+
 `system.femora_braced_frame_modes_vs_stored_opensees` (`tests/system/femora_frame/modes_check.sh`):
 Femora's SteelConcentricallyBracedFrame3D example (255 equations: fiber force beams, truss
 braces, rigid diaphragms with floor-mass nodes) against OpenSees 955ceb0's `eigen` with the
