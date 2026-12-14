@@ -52,6 +52,7 @@ int cmd_info() {
   std::printf("\ndefault space: %s (concurrency %d, SIMD width %d)\n",
               femorax::default_execution_space().c_str(), femorax::default_concurrency(),
               femorax::simd_width());
+  std::printf("MPI: %s\n", femorax::parallel::Comm::world().with_mpi() ? "enabled" : "disabled");
   return 0;
 }
 
