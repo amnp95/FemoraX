@@ -42,3 +42,8 @@ endif()
 if(FEMORAX_BUILD_TESTS)
   add_subdirectory(tests)
 endif()
+
+option(FEMORAX_BENT_PILOT "Build the standalone adaptive gravity CPU experiment" OFF)
+if(FEMORAX_BENT_PILOT)
+  add_subdirectory(experiments/adaptive-gravity)
+endif()
