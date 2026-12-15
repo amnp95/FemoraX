@@ -56,6 +56,10 @@ def main() -> int:
 
     root = femora_root()
     example = root / "examples" / "site_response" / "nonlinear_layered_soil_column.py"
+    # The modern gallery runs FemoraX directly. This reference needs the original Tcl export.
+    legacy = example.parent / "legacy" / example.name
+    if legacy.is_file():
+        example = legacy
     env = {k: v for k, v in os.environ.items() if k != "FEMORA_OPENSEES"}  # export only
     subprocess.run([sys.executable, str(example)], cwd=out, env=env, check=True, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL)
