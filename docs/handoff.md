@@ -344,6 +344,44 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   verification-readable; PressureDependMultiYield's strain paths beyond 1e-14 on Apple Clang; the stored nonlinear
   stdBrick comparison). **Next, decided by the user:** whether and how to merge the Mac branches (the agreed handback:
   fetch, the full check for FemoraX, the verification cases for Femora, then merge), and the next milestone.
+- **2026-12-15, later (gh-dev c642-082). Decided with the user:** the Mac is no longer used; everything continues on
+  TACC. Order: (1) merge the Mac branches here (FemoraX `origin/macos` into `dynamic-relaxation`; Femora
+  `fork/verification-readable` into `feat/femorax-export`; both trial-merged without conflicts; every Femora path the
+  FemoraX tests run exists on verification-readable, the nine verification scripts included), then the full check and
+  the nine cases on the merged code; (2) fix what fails (`system.femora_direct_export` substitutions for the rewritten
+  scripts; Femora's 4 failures; the Apple Clang numerical differences only if macOS stays a target); (3) into the main
+  branches (FemoraX `master` is a fast-forward of 94 commits; Femora a pull request to GeotechUW/Femora main), asking
+  before each push; (4) a scalable gravity option from the Mac experiment (`experimental/adaptive-gravity`: damped
+  implicit steps with adaptive size converged on the two-pile bent where dynamic relaxation stalls at 1.7-3.4 kN; the
+  prototype uses host Eigen and dense blocks, so plan it on the device with the constraint blocks as a preconditioner;
+  plan first); (5) the license (FemoraX has none; OpenSees-derived code; Femora is Apache-2.0); (6) last, the PyPI
+  release (Femora 0.1.0.7 is on PyPI). Pushed today: FemoraX dynamic-relaxation db6d9a6, Femora feat/femorax-export
+  3e7882d4 (the user's yes).
+  **The confirming full check on db6d9a6:** vista-cpu-debug 445, release 457, ubsan 442 passed; the H200 479 of 483
+  passed when this was written (the rest still running; result below if it finished).
+  **The first Hercules campaign is on record:** job 1185710, 8 gh nodes, 2026-12-01 11:35-17:45, 640 cases (8 sites x
+  10 realizations of set L x {no_basin, plastic} x {five, ten storey} x {mat, pile}), all with 1,751 finite samples;
+  the report `/scratch/08189/amnp95/femorax_hercules/hercules_campaign_report/index.html` (2 December). /scratch is
+  purged: the user was told to copy it to /work or Corral.
+  **Two more realization sets, M and R, ready to submit** (the user's friend's raw Hercules output,
+  `/scratch/08458/wz_tacc/share/Pedro/Result_for_Amin/outputfiles_{M,R}/sourcefiles1-10/drm_boxes_fullDomain`: the
+  same 8 boxes, 5,254 points, 4,500 steps at 0.02 s as set L): `/scratch/08189/amnp95/femorax_hercules_{M,R}/`
+  (README.txt), each the first campaign's layout with the same `bin/femorax` (sha256 a4ed3cab..., 74db892), the same
+  `frozen/`, the case script with only C and SRC_DRM changed, and `prepare_drm.sh` running the user's
+  `convert_v2_all_boxes.py` then `drm_for_femorax.py`, both unchanged (the user's choice: exactly the first campaign's
+  procedure). The frames, checked in the files (the user asked): the raw output is (North, East, down); the converter
+  keeps positions raw and writes the motion (East, North, down) for OpenSees, which turns positions only and negates z;
+  the FemoraX copy swaps x and y back, and FemoraX turns positions and motion with the model's transform
+  [[0,1,0],[1,0,0],[0,0,-1]] to (East, North, up). All 160 DRM files made (6 s a box) and checked: datasets, shapes,
+  metadata, positions, internal flags and data locations as the first campaign's file of the same site, bit for bit;
+  the FemoraX copy equals the raw motion exactly (box 0). One case end to end on the CPU build (`femorax_cpu`, set M,
+  site 0, realization 1, plastic, five storey, pile): 12.5 min, the stable step and gravity as the old run,
+  check_format.py 0 differences, 1,751 finite samples; its run and results deleted so the job reruns it on the GPU
+  (its model kept; logs in `logs/test_cpu_20261215/`). M1 moves site 0 more than L1 (peak East ground displacement
+  1.26 against 0.39 m): the input. **To do:** the user submits from a login node `sbatch
+  /scratch/08189/amnp95/femorax_hercules_M/scripts/all_sites.slurm` and the same for `_R` (8 gh nodes each, 9 h
+  limit, about 50 node-hours each as the first campaign's 6 h 10 min), then the report (`scripts/report_hercules_campaign.py
+  --input-dir .../results --output-dir ...`) per set.
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
