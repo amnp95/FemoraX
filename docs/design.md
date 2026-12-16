@@ -5510,6 +5510,28 @@ So on the same 72 cores FemoraX's step is 6.1 times shorter, the H200's 14 times
 gathered on its first process (8.7 GB there, under 0.5 GB on the others), the same time on 8 and 72 processes, 95 % of
 its run. Femora's page: "OpenSees, OpenSeesMP and FemoraX on one node (Vista)" (Femora 44d5a270).
 
+**The 17 jobs (2026-12-11 and 12, Vista, FemoraX 7363e22; 143 node-hours of the 305.5 in limits).** All exit 0, every
+piece within 1.000 of the mean weight. Shaking step (ms), the whole run (min) and memory a process (GB):
+
+| case | nodes | elements | step | run | memory |
+|---|---|---|---|---|---|
+| weak, SSPbrick, gh | 1, 2, 4, 8, 16, 32 | 10 million a node | 232, 237, 242, 243, 248, 248 | 15.5-16.0 | 63 |
+| weak, SSPbrick, gg | 1, 2, 4, 8, 16 | 25 million a node | 567, 624, 558, 630, 586 | 39-49 | 158 |
+| strong, SSPbrick, gh | 50, 64 | 500 million | 250.3, 194.5 | 16.1, 11.9 | 63, 49 |
+| strong, SSPbrick, gg | 20, 32 | 500 million | 703.0, 410.7 | 47.3, 32.0 | 158, 99 |
+| stdBrick, gh | 64 | 128 million | 83.1 | 5.1 | 68 |
+| stdBrick, gg | 32 | 160 million | 616.8 | 52.9 | 171 |
+
+Weak efficiency 0.93 at 32 gh nodes and 0.97 at 16 gg nodes (the gg jobs scatter by up to 13 %); strong scaling of the
+500 million box 1.29 times faster for 1.28 times the gh nodes, 1.71 for 1.60 times the gg nodes (the 20-node run 12-24 %
+slower per step than the weak runs at the same 25 million a node, with border sizes like theirs: its nodes, not the cut).
+GPU against CPU in node-hours per simulated second: SSPbrick the same (3.9 on gh, 4.1 on gg for 500 million; 24.8 and
+23.5 ms a step per million elements a node), stdBrick three times cheaper on the H200 (13 against 38 per billion
+elements). The goal's stdBrick sizes (200 and 250 million) assumed 27 KB an element; at the measured 34 KB with the
+geometry cache kept a job holds 2 million per H200 and 5 million per gg node. Energy from Slurm's accounting
+(`collect.py`'s `energy_mj`) gives 310-570 W a node between similar jobs: in the CSV, not interpreted. Femora's page:
+"Many nodes (Vista)" (Femora 3e7882d4); the outputs `femorax-scaling.<job>.out` in the repository's root (not committed).
+
 ## Precision and hardware
 
 - FP64 throughout (one exception: the internals of machine-learned materials, see

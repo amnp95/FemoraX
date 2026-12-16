@@ -292,18 +292,15 @@ Correctness before every commit; performance on TACC:
 ## Current milestone
 
 Stages by purpose and scale (set by the user 2026-12-04; docs/design.md, "Stages by purpose: the plan", with its
-extensions A, E, F1, B, C, F2, D in that order): A, FemoraX's `gravity` / `static` / `dynamic` steps (schema 1.17),
-done on CPUs, on 2-4 processes (2026-12-10, Lonestar6) and on the H200 (2026-12-11, the full check on b51024d); E
-(scale-out, docs/design.md "Scale-out: each process its part"): parts 1-7 done (2026-12-10: `femorax run
---distributed`, one VTKHDF file written by every process with phdf5; 2026-12-11: schema 1.18, 64-bit tags and VTKHDF
-recorders of a region or of stations), part 8 started; F1: the 17 jobs submitted by the user on 2026-12-11 (DesignSafe-SimCenter, 305.5 node-hours of
-limits), 13 finished that day, all exit 0 (weak scaling 1-16 gh and gg nodes, efficiency 0.94 / 0.97 at 16; 500
-million SSPbrick on 20 and 32 gg nodes; stdBrick on 32 gg), the gh 32, 50, 64 and 64 stdBrick jobs queued; OpenSees
-and OpenSeesMP measured on one gh node; B and C done on Femora's local branch
-`feat/femorax-export` (the API, nine gallery cases, each a system test here; VTKHDF stations since 2026-12-11); F2's
-Lonestar6 section written; D done on Lonestar6 (2026-12-10: the full check, Femora's suite, the milestone review's seven
-findings fixed) and on Vista (the final full check on 3abe0d0). Left: the four gh jobs, then F2's many-node section
-(drafted from 13 jobs, Femora 82d3513e, marked interim) and the report artifact (docs/handoff.md, "Next"). Before it, the
+extensions A, E, F1, B, C, F2, D): **done 2026-12-15.** A (`gravity` / `static` / `dynamic`, schema 1.17) on CPUs, 2-4
+processes and the H200; E (scale-out: each process its part, 64-bit tags, schema 1.18, VTKHDF recorders written by every
+process, of a region or of stations); F1 (17 jobs on Vista, 143 node-hours: weak scaling to 32 gh and 16 gg nodes,
+efficiency 0.93 / 0.97; 500 million fully plastic SSPbrick on 50 and 64 gh and 20 and 32 gg nodes, 11.9 min on 64 gh;
+stdBrick 128 million on 64 gh and 160 million on 32 gg; OpenSees and OpenSeesMP on one node); B and C on Femora's branch
+`feat/femorax-export` (the user's fork); F2 (Femora's performance page, 3e7882d4); D (the full check on 3abe0d0, Femora's suite,
+the milestone review). The user's Mac branches (FemoraX `macos`, `experimental/adaptive-gravity`; Femora
+`verification-readable`) are on GitHub, not merged. The next milestone: to be decided with the user (docs/handoff.md,
+"Next"). Before it, the
 multi-node goal (set 2026-12-01): activation and deactivation done
 (schema 1.16, 2026-12-02); explicit, implicit and relaxation stages across processes built and
 checked on one node (CPU and H200) and on two gh nodes (2026-12-02, `scripts/vista_two_node_check.sbatch`); Femora's

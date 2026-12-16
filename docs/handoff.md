@@ -325,6 +325,25 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   energy, figure, table, three findings). **Next:** when the four gh jobs finish, run collect.py and scaling_plot.py
   again (the same commands), replace the interim note and add the gh strong-scaling and GPU-against-CPU findings,
   the extra plots if the user wants them, then the report artifact and CLAUDE.md's milestone line.
+- **2026-12-15: the goal of 2026-12-04 done.** The four gh jobs ran on 2026-12-11/12 (exit 0): weak 32 nodes 248.4 ms
+  (efficiency 0.93), 500 million on 50 and 64 nodes 250.3 and 194.5 ms (1.29 for 1.28 times the nodes; the whole run
+  11.9 min on 64), stdBrick 128 million on 64 nodes 83.1 ms. Femora 3e7882d4: the page's "Many nodes (Vista)" section
+  final (17 runs, 143 node-hours; the table of the largest runs; GPU against CPU: SSPbrick the same node-hours, stdBrick
+  three times cheaper on the H200). docs/design.md: "The 17 jobs". Femora's suite on feat/femorax-export (Vista gh,
+  pytest installed with `pip --target` in scratch): 1,076 passed, 4 failed: the three of the branch head before (two
+  interface-manager tests, the workflow-docs test) and `test_aisc_examples_execute`, which fails on Femora's main on this
+  aarch64 node too (an exact float equality of two fiber-section areas, 0.016854934032000064 against ...31999946).
+  FemoraX: no source change since the full check on 3abe0d0 (benchmark scripts and docs only), so it stands.
+  **The user's Mac work (report pasted 2026-12-15) is on GitHub, not merged:** FemoraX `origin/macos` (macOS presets,
+  `femorax modes`, MPI capability report, gravity progress log) and `origin/experimental/adaptive-gravity` (an opt-in
+  CPU implicit gravity for the two-pile bent; production gravity stays dynamic relaxation); Femora
+  `fork/verification-readable` (45 commits: `model.run()`, a macOS wheel, `fm.info()`, saved-run results, tutorials and
+  examples reworked, the Verification gallery retired from navigation, the scaling page moved under Technical Reference
+  with its file path unchanged, so 3e7882d4 does not conflict with it). Its report lists three open failures of
+  FemoraX's suite on the Mac (`system.femora_direct_export`: substitutions written for the scripts before
+  verification-readable; PressureDependMultiYield's strain paths beyond 1e-14 on Apple Clang; the stored nonlinear
+  stdBrick comparison). **Next, decided by the user:** whether and how to merge the Mac branches (the agreed handback:
+  fetch, the full check for FemoraX, the verification cases for Femora, then merge), and the next milestone.
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
