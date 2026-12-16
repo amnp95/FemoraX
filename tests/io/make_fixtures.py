@@ -1413,6 +1413,11 @@ CASES = [
      m_beam(transformation={"type": "Corotational"})),
     ("beam_points", "explicit", "unsupported", "use more elements", m_beam(beam={"integration_points": np.int32(7)})),
     ("beam_section_type", "explicit", "unsupported", "section type", m_beam(section={"type": "WFSection2d"})),
+    # a beam's geometry as its transformation computes it (3.3.2): vecxz along the member, or a zero length
+    ("beam_vecxz_along_the_member", "explicit", "invalid", "is parallel to it, so its local axes are undefined",
+     m_beam(transformation={"vecxz": np.array([0.0, 0.0, 2.0])})),
+    ("beam_zero_length_with_offsets", "explicit", "invalid", "has zero length",
+     m_beam(transformation={"joint_offset_i": np.array([0.0, 0.0, 1.0])})),
     ("unknown_0_minor", "explicit", "invalid", "and 0.x files up to 0.7", m_version(0, 8)),
     # --- schema 1.14: dynamic relaxation for static stages ---------------------------
     ("relaxation_static", "implicit", "valid", "", m_static({"solution": "relaxation"})),

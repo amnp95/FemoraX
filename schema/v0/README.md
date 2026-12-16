@@ -280,7 +280,7 @@ One group per `geomTransf <type> <tag> vecxz_x vecxz_y vecxz_z [-jntOffset dXi d
 | Attribute | Type | Meaning |
 |---|---|---|
 | `type` | string | `"Linear"`, `"PDelta"` or `"Corotational"` (accepted by the schema; refused by builds that do not run it yet) |
-| `vecxz` | `[3]` float64 | the vector in the local x-z plane; not zero (not parallel to a member: checked when the element is built) |
+| `vecxz` | `[3]` float64 | the vector in the local x-z plane; not zero, and not parallel to a member that uses it (with the joint offsets; a member of zero length is invalid too): checked when the model is read |
 | `joint_offset_i`, `joint_offset_j` | `[3]` float64 *(optional)* | the rigid joint offsets, global coordinates; absent: none |
 
 ### 3.4 `/elements/<id>`
