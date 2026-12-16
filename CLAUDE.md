@@ -266,9 +266,13 @@ Correctness before every commit; performance on TACC:
 - Solvers (milestone 1b, docs/design.md "Linear solvers"): the implicit path is matrix-free
   (element-by-element operator, our own CG with matrix-free preconditioners). Assembled
   matrices and Eigen `SimplicialLDLT` only in tests. No Trilinos, no GPL solver libraries.
-  One exception (approved by the user, 2026-11-26): the setup of the pile-soil interface (host code in
-  the compile step, never in the time loop) assembles its small patch matrices and factorizes them
-  with Eigen (docs/design.md, "Embedded piles").
+  Two exceptions, both host code outside the time loop. (1) Approved by the user, 2026-11-26: the setup
+  of a pile-soil interface (the compile step) uses Eigen on each pile's own small matrices: the spring's
+  patch matrices and their factorizations (docs/design.md, "Embedded piles") and the LU of each pile's
+  tie matrix B in OpenSees' embedded beam interface ("The pile interface"); per pile, never the model's.
+  (2) Decided with the user, 2026-12-15: `femorax modes` (src/app/modes.cpp) forms T^T K T and T^T M T
+  densely and solves them with Eigen, for models of at most 2,000 equations ("Modes against OpenSees"),
+  until a scalable eigen solver replaces it.
 
 ## Workflow
 
