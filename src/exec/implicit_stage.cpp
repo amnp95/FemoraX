@@ -469,6 +469,15 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
           }
           if (pk == 0) s.relax_reference = std::max(s.relax_reference, rmax);
           relax_ratio = s.relax_reference > 0.0 ? rmax / s.relax_reference : 0.0;
+          // Reuse the convergence check so progress adds no device or MPI reductions.
+          if (verbose && pk % 1000 == 0 && (pk > 0 || rep.steps == 0)) {
+            const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+            std::printf("femorax: %s | load step %lld | pseudo step %lld | unbalanced force ratio %.4e "
+                        "(tolerance %.2e) | stage elapsed %.1f s\n",
+                        an.name.c_str(), static_cast<long long>(rep.steps + 1), static_cast<long long>(pk),
+                        relax_ratio, an.relaxation_tolerance, elapsed);
+            std::fflush(stdout);
+          }
           if (pk == 0 || relax_ratio <= an.relaxation_tolerance || pk >= an.relaxation_max_steps) {
             const double rsum = pieces ? s.hooks.pieces->sum(sum_abs_weighted(s.b, s.hooks.pieces->owned)) : sum_abs(s.b);
             if (pk == 0) s.relax_reference_sum = std::max(s.relax_reference_sum, rsum);

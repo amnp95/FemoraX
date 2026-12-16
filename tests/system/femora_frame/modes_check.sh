@@ -2,14 +2,14 @@
 # The modes of Femora's SteelConcentricallyBracedFrame3D example (frame_check.sh's model, at its
 # undeformed state) against OpenSees 955ceb0's `eigen`: the 12 lowest eigenvalues omega^2 and the
 # shapes at the five floor-mass nodes (the diaphragms' retained nodes 97-101: x, y and the
-# rotation about z). FemoraX has no eigen solver: the test tool femorax_test_modes
+# rotation about z). The test tool femorax_test_modes
 # (tests/tools/modes.cpp) forms K and M column by column from the matrix-free operator (every
 # constraint applied, T^T K T and T^T M T) and solves the dense problem with Eigen.
 # The stored reference: the model's Tcl up to its first pattern, then
 #   constraints Transformation; numberer RCM; system BandGeneral; set lam [eigen 12]
 # and nodeEigenvector for nodes 97-101, DOFs 1 2 6 (opensees_eigen.txt, opensees_shapes.txt;
 # `eigen -fullGenLapack` gives the same values within 3e-14).
-#   tests/system/femora_frame/modes_check.sh <femorax_test_modes> <python> <work dir> [tolerance]
+#   tests/system/femora_frame/modes_check.sh <femorax_test_modes> <python> <work dir> [tolerance] [femorax]
 set -euo pipefail
 TOOL=$1; PY=$2; W=$3; TOL=${4:-1e-9}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -17,7 +17,15 @@ DATA=$HERE/../../reference/data/system/femora_frame
 rm -rf "$W"; mkdir -p "$W"; cd "$W"
 "$PY" "$HERE/../femora_example/tcl_to_femorax.py" "$DATA/model.tcl" frame.femorax.h5 --responses "disp accel"
 OMP_NUM_THREADS=2 "$TOOL" frame.femorax.h5 12 97 98 99 100 101 > modes.txt
+if [[ -n ${5:-} ]]; then
+  OMP_NUM_THREADS=2 "$5" modes frame.femorax.h5 12 > initial.json
+  for count in 0 1.5 256; do
+    if "$5" modes frame.femorax.h5 "$count"; then exit 1; fi
+  done
+fi
 "$PY" - "$DATA" "$TOL" <<'PY'
+import json
+from pathlib import Path
 import sys
 import numpy as np
 data, tol = sys.argv[1], float(sys.argv[2])
@@ -27,6 +35,20 @@ rows = [np.array(l.split(), float) for l in open("modes.txt")]
 n = len(lam_o)
 lam_f = np.array([r[0] for r in rows[:n]])
 shp_f = np.array(rows[n:2 * n]).reshape(n, 5, 6)[:, :, [0, 1, 5]].reshape(n, 15)
+if Path("initial.json").exists():
+    result = json.loads(Path("initial.json").read_text())
+    np.testing.assert_allclose((2*np.pi*np.array(result["frequencies"]))**2, lam_o, rtol=tol)
+    tags = result["node_tags"]
+    vectors = np.asarray(result["eigenvectors"])
+    assert vectors.shape == (12, 101, 6)
+    retained = vectors[:, [tags.index(t) for t in range(97, 102)]]
+    shape = retained[:, :, [0, 1, 5]].reshape(n, 15)
+    for a, b in zip(shp_o, shape):
+        i = np.argmax(abs(a))
+        np.testing.assert_allclose(a/a[i], b/b[i], atol=1e3*tol, rtol=0)
+    # The top floor's average in-plane translation equals its master's.
+    roof = vectors[:, [tags.index(t) for t in range(81, 97)], :2]
+    np.testing.assert_allclose(roof.mean(axis=1), retained[:, -1, :2], atol=1e-12)
 ok = True
 worst_l = worst_s = 0.0
 for k in range(n):

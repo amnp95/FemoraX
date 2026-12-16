@@ -255,6 +255,9 @@ def write_femorax(m, soils, path: Path, g, q, s, amp, vtkhdf=None, record_dt=Non
 def main() -> int:
     argv = sys.argv[1:]
     mm.take_element_option(argv)
+    reference_sweep = "--reference-sweep" in argv
+    if reference_sweep:
+        argv.remove("--reference-sweep")
     global LUMPED
     if "--lumped" in argv:
         argv.remove("--lumped")
@@ -277,6 +280,15 @@ def main() -> int:
     dt = float(argv[5]) if len(argv) >= 6 else 5e-3
     amp = float(opts["--amp"])
     m = mm.build(nx, ny, nz, max(duration, 1.0))
+    if reference_sweep:
+        # NumPy's sin differs in the last bits across platforms. Use the exact
+        # samples of the checksummed Tcl inputs for both Tcl and HDF5.
+        import numpy as np
+
+        sweep = Path(__file__).with_name(f"sweep_{max(duration, 1.0):g}s.txt")
+        samples = np.loadtxt(sweep)
+        np.testing.assert_array_max_ulp(m["acc"], samples, maxulp=4)
+        m["acc"] = samples
     soil = opts["--soil"]
     soils = {"layered": ["dense", "loose"], "layered_clay": ["frictional", "clay"]}.get(soil, [soil])
     if len(soils) == 1:

@@ -425,7 +425,7 @@ struct TypedBatch final : InternalForce::Batch {
     if constexpr (requires { typename Mat::Base; }) return Mat::Base::NSTATE == 0;
     else return Mat::NSTATE == 0;
   }
-  static constexpr bool kChecks = requires(PointArray<const double> t) { Elem::converged(t); };
+  static constexpr bool kChecks = requires(PointArray<const double> state) { Elem::converged(state); };
   bool checks_convergence() const override { return kChecks; }
   Index first_failed(bool committed) const override {
     if constexpr (kChecks) {

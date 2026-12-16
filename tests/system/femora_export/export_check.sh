@@ -13,7 +13,7 @@
 #     recorder): the model files only, the pile interface the same and the nodes within the Tcl's
 #     rounding of the coordinates (not run: its static stage with OpenSees' exact tie converges
 #     too slowly for a test, docs/design.md, "The pile interface");
-#   - the elastic cantilever tutorial (elasticBeamColumn, written as a dispBeamColumn; the converter
+#   - the elastic cantilever fixture (elasticBeamColumn, written as a dispBeamColumn; the converter
 #     does not read it, and OpenSees 955ceb0 fails on its section form, docs/deviations.md): the
 #     direct export alone, its tip deflection against P L^3 / (3 E I) within 1e-10.
 #   tests/system/femora_export/export_check.sh <femorax> <python> <Femora clone> <work dir>
@@ -134,5 +134,10 @@ check_activation braced_frame_staged 1e-8 "$FEMORA/examples/buildings/steel_conc
   'model.export_to_tcl(str(output / "model.tcl"))=>model.export_to_tcl(str(output / "model.tcl"))\nfrom femora.components.element.truss import TrussElement\nbraces = [model.get_start_ele_tag() + i for i, d in enumerate(model.assembled_mesh.cell_data["ElementTag"]) if isinstance(model.element.get(int(d)), TrussElement)]\nat = [i for i, s in enumerate(model.process) if (s["component"]() if callable(s["component"]) else s["component"]) is gravity]\nmodel.process.insert_step(at[0] + 1, model.actions.activate(elements=braces), "Place the braces")'
 check_files laterally_loaded_pile "$FEMORA/examples/soil_structure_interaction/laterally_loaded_pile.py" \
   'model.process.add_step(pile_force_recorder, "Record pile forces and moments")\n=>'
-check_cantilever elastic_cantilever "$FEMORA/examples/tutorials/elastic_cantilever.py"
+cantilever="$FEMORA/tests/fixtures/elastic_cantilever_export.py"
+# Older Femora branches keep the elasticBeamColumn case in the tutorial.
+if [[ ! -f "$cantilever" ]]; then
+    cantilever="$FEMORA/examples/tutorials/elastic_cantilever.py"
+fi
+check_cantilever elastic_cantilever "$cantilever"
 exit $status

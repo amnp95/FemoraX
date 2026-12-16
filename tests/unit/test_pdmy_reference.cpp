@@ -16,7 +16,9 @@
 #include "physics/materials/pressure_depend_multi_yield.hpp"
 #include "reference_data.hpp"
 
+#if __has_include(<features.h>)
 #include <features.h>  // __GLIBC_MINOR__
+#endif
 #include <Kokkos_Core.hpp>
 #include <gtest/gtest.h>
 

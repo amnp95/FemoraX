@@ -24,7 +24,7 @@ femorax_set_warnings(femorax_bench)
 # operations of the physics headers through a counting type); Clang-based compilers
 # (Intel icpx) warn about a keyword macro.
 set_source_files_properties(flop_count.cpp PROPERTIES COMPILE_OPTIONS
-  "$<$<CXX_COMPILER_ID:Clang,IntelLLVM>:-Wno-keyword-macro>")
+  "$<$<CXX_COMPILER_ID:Clang,AppleClang,IntelLLVM>:-Wno-keyword-macro>")
 
 # The pieces of a multi-node run, timed with one or several MPI processes (bench_pieces.cpp; docs/design.md,
 # "Multi-node: the plan"). Its model comes from the tests' synthetic models.

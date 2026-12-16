@@ -17,6 +17,14 @@
 #                               # (source scripts/vista_env.sh first; on a compute node)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Apple ships Bash 3 without associative arrays. Run the Serial suite directly.
+if [[ "$(uname -s)" == Darwin ]]; then
+  jobs=$(getconf _NPROCESSORS_ONLN)
+  cmake --preset macos
+  cmake --build --preset macos -j"$jobs"
+  ctest --preset macos -j"$jobs" 2>&1 | tee build/macos.test.log
+  exit 0
+fi
 # Build jobs: every core. TACC sets OMP_NUM_THREADS=1, which nproc obeys.
 jobs=$(env -u OMP_NUM_THREADS nproc)
 presets="cpu-debug cpu-release cpu-asan"

@@ -2,8 +2,12 @@
 
 #include <Kokkos_Core.hpp>
 
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#else
 #include <fstream>
 #include <string>
+#endif
 
 #if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP) || defined(KOKKOS_ENABLE_SYCL)
 #include "native/device_memory.hpp"
@@ -13,6 +17,16 @@ namespace femorax::exec {
 
 namespace {
 std::int64_t host_mem_available() {
+#if defined(__APPLE__)
+  const auto host = mach_host_self();
+  vm_statistics64_data_t stats{};
+  mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+  const auto result = host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&stats), &count);
+  mach_port_deallocate(mach_task_self(), host);
+  if (result != KERN_SUCCESS) return -1;
+  // Count free and reclaimable file-backed pages, excluding anonymous memory.
+  return (static_cast<std::int64_t>(stats.free_count) + stats.external_page_count) * vm_page_size;
+#else
   std::ifstream f("/proc/meminfo");
   std::string key;
   std::int64_t kb = 0;
@@ -20,6 +34,7 @@ std::int64_t host_mem_available() {
   while (f >> key >> kb >> unit)
     if (key == "MemAvailable:") return kb * 1024;
   return -1;
+#endif
 }
 }  // namespace
 
