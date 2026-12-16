@@ -10,13 +10,28 @@ Every replacement must match the example's text exactly once: a case that no lon
 script as intended stops here, not with a comparison of two equal default models.
 Prints the path of the exported model.tcl.
 """
+import os
+import subprocess
 import sys
 from pathlib import Path
 
 
+def example_text(example: Path) -> str:
+    """The example's text: at Femora's commit FEMORA_EXAMPLES_COMMIT when it is set (read with git show from
+    the clone, so nothing is copied), else as it is on disk."""
+    commit = os.environ.get("FEMORA_EXAMPLES_COMMIT")
+    if not commit:
+        return example.read_text()
+    root = subprocess.run(["git", "-C", str(example.parent), "rev-parse", "--show-toplevel"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+    rel = example.relative_to(Path(root).resolve()).as_posix()
+    return subprocess.run(["git", "-C", root, "show", f"{commit}:{rel}"], check=True, capture_output=True,
+                          text=True).stdout
+
+
 def main() -> None:
     example = Path(sys.argv[1]).resolve()
-    text = example.read_text()
+    text = example_text(example)
     edits = [("final_time = 42.01", f"final_time = {sys.argv[2]}")]
     # "\n" in a replacement is a line break (a case may add a few lines of Python).
     edits += [tuple(a.replace("\\n", "\n").split("=>", 1)) for a in sys.argv[3:]]

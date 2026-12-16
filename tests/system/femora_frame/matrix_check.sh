@@ -11,6 +11,9 @@
 # A case: name | displacement tolerance | acceleration tolerance | replacements ("old=>new", ';;'-separated)
 set -euo pipefail
 FX=$1; OS=$2; PY=$3; FEMORA=$4; W=$5; JOBS=${6:-0}
+# Femora's examples as of the commit these cases were written for (the examples were rewritten after it to run
+# FemoraX themselves with purpose stages; whether these cases follow them is for the user to decide).
+export FEMORA_EXAMPLES_COMMIT=${FEMORA_EXAMPLES_COMMIT:-3e7882d4}
 HERE=$(cd "$(dirname "$0")" && pwd)
 EX=$FEMORA/examples/buildings/steel_concentrically_braced_frame_3d.py
 FB='    member_formulation="force_based",'
@@ -33,7 +36,7 @@ PUSH="analysis_type = \"earthquake\"=>analysis_type = \"pushover\";;push_control
 # Uniform damping (5 % over 0.5-20 Hz) on the building's region in place of the global rayleigh
 # command, with OpenSees' fit and the braces left out as OpenSees leaves them (its TrussSection
 # takes no damping; with the braces damped, FemoraX's own behaviour, the response differs by 3.8 %).
-UNIFORM="model.assembler.create_section(=>building.building_region.damping = model.damping.uniform(dampingRatio=0.05, freql=0.5, freq2=20.0)\nmodel.assembler.create_section(;;    model.process.add_step(model.actions.tcl(f\"rayleigh {alpha_m} 0 0 0\"))=>    pass"
+UNIFORM="model.assembler.create_section(=>building.region.damping = model.damping.uniform(dampingRatio=0.05, freql=0.5, freq2=20.0)\nmodel.assembler.create_section(;;    model.process.add_step(model.actions.tcl(f\"rayleigh {alpha_m} 0 0 0\"))=>    pass"
 # A case: name | final time | displacement tolerance | acceleration tolerance | replacements (';;'-separated) | converter options.
 # The first yielding is at 5.4 s. Force beams with yielding fibers at Femora's default element
 # tolerance agree within that tolerance's effect (docs/deviations.md); everything else to rounding.

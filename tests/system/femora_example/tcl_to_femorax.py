@@ -40,6 +40,7 @@ several partitions are kept once (their coordinates must agree). Recognised:
   fixX / fixY / fixZ coordinate dofs... -tol tol
   fix node flags...
   region tag -ele ... -rayleigh alphaM betaK betaKinit betaKcomm    (inside eval "...")
+  region tag -nodeOnly nodes -rayleigh alphaM betaK betaKinit betaKcomm (nodal masses only; schema 1.9 nodes)
   damping Uniform tag ratio freq1 freq2 [-activateTime Ta] [-deactivateTime Td] [-fact ts]
                     [-volume r] [-shear r]                         (FemoraX's group ratios, schema 1.13)
   region tag -ele ... -damp dampingTag                               (inside eval "...")
@@ -366,6 +367,7 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
     simple_series: dict[int, tuple[str, float]] = {}     # tag -> (Constant | Linear, factor), schema 1.8
     plain_patterns: dict[int, dict] = {}                 # tag -> series, factor, rows (schema 1.8)
     global_rayleigh: list[list[float]] = []              # `rayleigh aM bK bK0 bKc`: every element
+    node_only_regions: dict[int, list[int]] = {}          # index in regions -> the nodes of `region -nodeOnly`
     recorder = None
     vtk_recorders: list[dict] = []        # with separate_recorders: each VTKHDF recorder on its own
     region_elements: dict[int, list[int]] = {}  # every region's elements, by tag
@@ -586,6 +588,12 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
                 raise Unsupported(s)
             region_elements[int(m.group(1))] = [int(x) for x in m.group(2).split()]
             regions.append(([int(x) for x in m.group(2).split()], [float(x) for x in m.group(3).split()]))
+        elif head == "region" and "-nodeOnly" in tok and "-rayleigh" in tok:
+            # region tag -nodeOnly nodes... -rayleigh aM bK bK0 bKc: nodal masses damped on nodes that no element of
+            # a region touches (Femora's diaphragm masters): a Rayleigh region with nodes only (schema 1.9).
+            k_nodes, k_ray = tok.index("-nodeOnly"), tok.index("-rayleigh")
+            node_only_regions[len(regions)] = [int(x) for x in tok[k_nodes + 1:k_ray]]
+            regions.append(([], [float(x) for x in tok[k_ray + 1:k_ray + 5]]))
         elif head == "rayleigh" and len(tok) == 5:
             # The global command: every element (and, through them, every nodal mass) from here on.
             # FemoraX's regions hold for the whole run; static stages have no velocity, so a
@@ -808,7 +816,7 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
     return dict(materials=materials, nodes=[(t, *x) for t, x in nodes.items()], node_ndf=node_ndf, sections=sections, fiber_sections=fiber_sections, composite_sections=composite_sections, uniaxial=uniaxial,
                 transfs=transfs, beams=beams, trusses=trusses, masses=masses, elements=elements, ties=ties,
                 rigid_links=rigid_links, diaphragms=diaphragms, embedded=embedded,
-                fixes=fixes, node_fixes=node_fixes, regions=regions, global_rayleigh=global_rayleigh, simple_series=simple_series, plain_patterns=plain_patterns, uniform_defs=uniform_defs, uniform_regions=uniform_regions, series=series, pattern=pattern, drm=drm, recorder=recorder, vtk_recorders=vtk_recorders,
+                fixes=fixes, node_fixes=node_fixes, regions=regions, node_only_regions=node_only_regions, global_rayleigh=global_rayleigh, simple_series=simple_series, plain_patterns=plain_patterns, uniform_defs=uniform_defs, uniform_regions=uniform_regions, series=series, pattern=pattern, drm=drm, recorder=recorder, vtk_recorders=vtk_recorders,
                 node_recorders=node_recorders, process=process, pile_faces=pile_faces)
 
 
@@ -1022,7 +1030,7 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
         return out
 
     all_elements = sorted([e[0] for e in m["elements"]] + [b[0] for b in m["beams"]] + [t[0] for t in m["trusses"]])
-    region_nodes = {}  # region index -> every node (the global command damps every nodal mass)
+    region_nodes = dict(m["node_only_regions"])  # region index -> its nodes (-nodeOnly; the global command: every node)
     for ray in m["global_rayleigh"]:
         region_nodes[len(m["regions"])] = sorted(n[0] for n in m["nodes"])
         m["regions"].append((all_elements, ray))

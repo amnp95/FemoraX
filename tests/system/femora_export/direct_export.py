@@ -11,8 +11,22 @@ exports its Tcl model itself. Then Femora's direct export (``model.export``) wri
 Exit 77 (skipped) when the femora package has no direct export (``Model.export``).
 """
 import os
+import subprocess
 import sys
 from pathlib import Path
+
+
+def example_text(example: Path) -> str:
+    """The example's text: at Femora's commit FEMORA_EXAMPLES_COMMIT when it is set (read with git show from
+    the clone, so nothing is copied), else as it is on disk."""
+    commit = os.environ.get("FEMORA_EXAMPLES_COMMIT")
+    if not commit:
+        return example.read_text()
+    root = subprocess.run(["git", "-C", str(example.parent), "rev-parse", "--show-toplevel"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+    rel = example.relative_to(Path(root).resolve()).as_posix()
+    return subprocess.run(["git", "-C", root, "show", f"{commit}:{rel}"], check=True, capture_output=True,
+                          text=True).stdout
 
 
 def main() -> int:
@@ -23,7 +37,7 @@ def main() -> int:
         return 77
     example = Path(sys.argv[1]).resolve()
     work = Path(sys.argv[2]).resolve()
-    text = example.read_text()
+    text = example_text(example)
     for arg in sys.argv[3:]:
         old, new = arg.replace("\\n", "\n").split("=>", 1)
         if text.count(old) != 1:

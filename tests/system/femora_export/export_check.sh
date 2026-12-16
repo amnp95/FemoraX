@@ -20,6 +20,11 @@
 # Exit 77 (skipped) when the femora package has no Model.export.
 set -euo pipefail
 FX=$1; PY=$2; FEMORA=$3; W=$4
+# Femora's examples call FemoraX themselves (building.get_modes() for the damping): this build's.
+export FEMORA_FEMORAX=$FX
+# Femora's examples as of the commit these cases were written for (the examples were rewritten after it to run
+# FemoraX themselves with purpose stages; whether these cases follow them is for the user to decide).
+export FEMORA_EXAMPLES_COMMIT=${FEMORA_EXAMPLES_COMMIT:-3e7882d4}
 HERE=$(cd "$(dirname "$0")" && pwd)
 CONVERT=$HERE/../femora_example/tcl_to_femorax.py
 rm -rf "$W"
@@ -125,18 +130,18 @@ check_case soil_column 0 "$FEMORA/examples/site_response/nonlinear_layered_soil_
   "DYNAMIC_FINAL_TIME = 40.0=>DYNAMIC_FINAL_TIME = 2.0"
 check_case braced_frame 1e-8 "$FEMORA/examples/buildings/steel_concentrically_braced_frame_3d.py" \
   "final_time = 42.01=>final_time = 2.01" \
-  '    model.process.add_step(model.actions.tcl(f"rayleigh {alpha_m} 0 0 0"))=>    building.building_region.damping = model.damping.rayleigh(alphaM=alpha_m)'
+  '    model.process.add_step(model.actions.tcl(f"rayleigh {alpha_m} 0 0 0"))=>    building.region.damping = model.damping.rayleigh(alphaM=alpha_m)'
 # The braces activated after gravity through Femora's API, inserted after the example's Tcl export
 # (OpenSees has no form for activation yet, so the Tcl is the model without it).
 check_activation braced_frame_staged 1e-8 "$FEMORA/examples/buildings/steel_concentrically_braced_frame_3d.py" \
   "final_time = 42.01=>final_time = 2.01" \
-  '    model.process.add_step(model.actions.tcl(f"rayleigh {alpha_m} 0 0 0"))=>    building.building_region.damping = model.damping.rayleigh(alphaM=alpha_m)' \
+  '    model.process.add_step(model.actions.tcl(f"rayleigh {alpha_m} 0 0 0"))=>    building.region.damping = model.damping.rayleigh(alphaM=alpha_m)' \
   'model.export_to_tcl(str(output / "model.tcl"))=>model.export_to_tcl(str(output / "model.tcl"))\nfrom femora.components.element.truss import TrussElement\nbraces = [model.get_start_ele_tag() + i for i, d in enumerate(model.assembled_mesh.cell_data["ElementTag"]) if isinstance(model.element.get(int(d)), TrussElement)]\nat = [i for i, s in enumerate(model.process) if (s["component"]() if callable(s["component"]) else s["component"]) is gravity]\nmodel.process.insert_step(at[0] + 1, model.actions.activate(elements=braces), "Place the braces")'
 check_files laterally_loaded_pile "$FEMORA/examples/soil_structure_interaction/laterally_loaded_pile.py" \
   'model.process.add_step(pile_force_recorder, "Record pile forces and moments")\n=>'
 cantilever="$FEMORA/tests/fixtures/elastic_cantilever_export.py"
 # Older Femora branches keep the elasticBeamColumn case in the tutorial.
-if [[ ! -f "$cantilever" ]]; then
+if ! git -C "$FEMORA" cat-file -e "$FEMORA_EXAMPLES_COMMIT:tests/fixtures/elastic_cantilever_export.py" 2>/dev/null; then
     cantilever="$FEMORA/examples/tutorials/elastic_cantilever.py"
 fi
 check_cantilever elastic_cantilever "$cantilever"
