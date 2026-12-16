@@ -382,6 +382,17 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   /scratch/08189/amnp95/femorax_hercules_M/scripts/all_sites.slurm` and the same for `_R` (8 gh nodes each, 9 h
   limit, about 50 node-hours each as the first campaign's 6 h 10 min), then the report (`scripts/report_hercules_campaign.py
   --input-dir .../results --output-dir ...`) per set.
+  **2026-12-16, gh node (the FEMORA AI session, item 9 of its goal):** the Mac merge (dc668ee) failed two Femora tests
+  (`system.femora_direct_export`, `system.femora_braced_frame_matrix_vs_opensees`): Femora's rewritten examples run FemoraX
+  themselves. Fixed in 4a49613 (the tests read the examples as of Femora 3e7882d4 with `git show`, `FEMORA_EXAMPLES_COMMIT`;
+  the converter reads `region -nodeOnly ... -rayleigh`; `building.region`); CLAUDE.md gained the two Eigen exceptions
+  (ad091ed). **The full check on ad091ed passed:** vista-cpu-debug 445, release 457, ubsan 442, the H200 443. Femora: the
+  earthquake frame case skips without FemoraX (c6118223); its suite 1,120 passed, 36 skipped, the four older failures
+  (explained in `/work/08189/amnp95/dev/femora-ai/docs/for_the_user.md`). Found by FEMORA AI's models, not changed: no
+  caller of `crd_transf_3d_geometry` reads its status, so a beam whose `vecxz` lies along it passes `femorax check`
+  (schema 3.3.2 says it is checked) and the run fails in the solver ("Jacobi: N zero diagonal entries") without naming it;
+  the fix is a host check naming the element (invalid, exit 4) with a fixture. Sets M and R (jobs 1232304, 1232312) were
+  running at 00:50. Nothing pushed.
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
