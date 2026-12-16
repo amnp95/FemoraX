@@ -357,8 +357,8 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   plan first); (5) the license (FemoraX has none; OpenSees-derived code; Femora is Apache-2.0); (6) last, the PyPI
   release (Femora 0.1.0.7 is on PyPI). Pushed today: FemoraX dynamic-relaxation db6d9a6, Femora feat/femorax-export
   3e7882d4 (the user's yes).
-  **The confirming full check on db6d9a6:** vista-cpu-debug 445, release 457, ubsan 442 passed; the H200 479 of 483
-  passed when this was written (the rest still running; result below if it finished).
+  **The confirming full check on db6d9a6 passed:** vista-cpu-debug 445, release 457, ubsan 442, the H200
+  (vista-cuda-hopper90) 443 tests (66 min for the H200 suite: the node also converted the DRM files and ran a CPU case).
   **The first Hercules campaign is on record:** job 1185710, 8 gh nodes, 2026-12-01 11:35-17:45, 640 cases (8 sites x
   10 realizations of set L x {no_basin, plastic} x {five, ten storey} x {mat, pile}), all with 1,751 finite samples;
   the report `/scratch/08189/amnp95/femorax_hercules/hercules_campaign_report/index.html` (2 December). /scratch is
