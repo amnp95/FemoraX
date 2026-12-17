@@ -933,6 +933,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
 
   double time = 0.0;  // the domain time
   std::unique_ptr<ImplicitStage> implicit;  // created at the first implicit stage
+  ImplicitStage::RelaxationReference relaxation_reference;  // kept when the stage object is made again
   // Each material's stage (updateMaterialStage): 0 elastic, 1 plastic; the multi-yield materials start elastic.
   std::vector<int> material_stage(model.materials.size(), 0);
   auto set_stage = [&](std::size_t i, int stage) {
@@ -951,6 +952,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     if (!implicit) {
       implicit = std::make_unique<ImplicitStage>(force, c, u, v_rec, a, choice.settings);
       if (pieces) implicit->set_pieces(implicit_hooks);
+      implicit->set_relaxation_reference(relaxation_reference);
     }
     StageReport st;
     st.name = an->name;
@@ -966,6 +968,8 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     st.commits = ir.commits;
     st.krylov_iterations = ir.krylov_iterations;
     st.solver = ir.solver;
+    st.relaxation_pseudo_steps = ir.relaxation_pseudo_steps;
+    st.relaxation_reference = ir.relaxation_reference;
     if (!finite())
       throw io::ModelError("stage \"" + an->name + "\": displacements are not finite at the end of the stage");
     rep.stages.push_back(st);
@@ -1411,7 +1415,10 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     } else if (const auto* act = std::get_if<io::ActivationStep>(&step.step)) {
       // Staged construction (docs/design.md, "Activation and deactivation"): the batches the action names switch, the
       // masses and the activity of equations and rows follow, and every equation whose activity changed starts at rest.
-      if (implicit) implicit.reset();  // made again with the new masses at the next implicit stage
+      if (implicit) {  // made again with the new masses at the next implicit stage; relaxation's reference is kept
+        relaxation_reference = implicit->relaxation_reference();
+        implicit.reset();
+      }
       const auto at = std::find(c.action_process_step.begin(), c.action_process_step.end(),
                                 static_cast<std::int32_t>(&step - model.process.data()));
       const auto action = static_cast<std::int32_t>(at - c.action_process_step.begin());

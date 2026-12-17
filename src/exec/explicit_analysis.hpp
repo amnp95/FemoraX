@@ -76,6 +76,10 @@ struct StageReport {
   // (steps plus substeps).
   std::int64_t retries = 0, substepped = 0, commits = 0;
   std::string solver;
+  // Static stages solved by dynamic relaxation: their pseudo steps, and the reference force of the unbalanced force
+  // ratio at the stage's end (kept for the whole run).
+  std::int64_t relaxation_pseudo_steps = 0;
+  double relaxation_reference = 0.0;
   // Explicit stages with local time stepping: the levels, the substeps of the fine equations
   // per step, the elements evaluated in the substeps, and the estimated gain over a global step.
   int lts_levels = 1, lts_substeps = 1;

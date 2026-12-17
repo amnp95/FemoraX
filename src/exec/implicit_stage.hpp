@@ -67,6 +67,10 @@ struct ImplicitStageReport {
   // split into substeps (at any level); failed_attempts: attempts that did not converge.
   std::int64_t commits = 0, retries = 0, substepped = 0, failed_attempts = 0;
   double seconds = 0.0;  // the stage's wall time
+  // Dynamic relaxation: the pseudo steps of the stage, and the reference force its unbalanced force ratio was measured
+  // against at the end (the largest unbalanced force at a load step's start so far in the run).
+  std::int64_t relaxation_pseudo_steps = 0;
+  double relaxation_reference = 0.0;
 };
 
 class ImplicitStage {
@@ -91,6 +95,15 @@ class ImplicitStage {
     std::function<double(double)> max;       // the largest value over the processes
   };
   void set_pieces(PieceHooks hooks);
+
+  // Dynamic relaxation's reference forces (the largest unbalanced force at a load step's start so far, and the largest
+  // sum of its magnitudes), kept for the whole run: a stage object made again (at an activation) takes them over, so
+  // every balance is measured against the model's full load (docs/design.md, "General gravity").
+  struct RelaxationReference {
+    double largest = 0.0, sum = 0.0;
+  };
+  RelaxationReference relaxation_reference() const;
+  void set_relaxation_reference(RelaxationReference r);
 
  private:
   struct Impl;

@@ -357,6 +357,52 @@ TEST(PurposeStages, AConstructionSequenceSettlesAsTheClosedForm) {
   EXPECT_LT(err, 1e-9 * peak);
 }
 
+// An activation makes the stage object again (with the new masses); relaxation's reference force is kept, so the
+// balance after it is measured against the column's own weight, not against the new layer's smaller imbalance alone
+// (docs/design.md, "General gravity").
+TEST(PurposeStages, AnActivationKeepsTheRelaxationReference) {
+  TempDir dir("purpose_reference");
+  io::GravityStep g;
+  g.tolerance = 1e-8;
+  Model m = column(dir.file("a.txt"));
+  m.process.push_back({"g1", "", g});
+  m.process.push_back({"a", "", io::ActivationStep{true, "layer", {}}});
+  m.process.push_back({"g2", "", g});
+  femorax::exec::RunOptions o;
+  o.verbose = false;
+  const auto rep = femorax::exec::run_model(m, o);
+  std::vector<femorax::exec::StageReport> balances;
+  for (const auto& st : rep.stages)
+    if (st.relaxation_pseudo_steps > 0) balances.push_back(st);
+  ASSERT_EQ(balances.size(), 2u);
+  EXPECT_GT(balances[0].relaxation_reference, 0.0);
+  EXPECT_EQ(balances[1].relaxation_reference, balances[0].relaxation_reference);
+}
+
+// A recorder file that cannot be created (here the path is a directory) stops the run with a message naming it; the
+// writer thread used to go on to the mesh through a writer it never made, and the run crashed.
+TEST(PurposeStages, ARecorderFileThatCannotBeCreatedStopsTheRun) {
+  TempDir dir("purpose_recorder_file");
+  std::filesystem::create_directories(dir.file("busy.vtkhdf"));
+  io::GravityStep g;
+  Model m = column(dir.file("a.txt"));
+  io::VtkhdfRecorder vr;
+  vr.file = dir.file("busy.vtkhdf");
+  vr.responses = {"disp"};
+  m.recorders.push_back({"v", vr, {}});
+  m.process.push_back({"rv", "", io::RecorderStep{"v"}});
+  m.process.push_back({"g1", "", g});
+  io::StaticStep st;
+  st.steps = 3;
+  m.process.push_back({"s", "", st});
+  try {
+    run(m);
+    FAIL() << "the run should stop";
+  } catch (const io::ModelError& e) {
+    EXPECT_NE(std::string(e.what()).find("busy.vtkhdf"), std::string::npos) << e.what();
+  }
+}
+
 // static: the loads in equal steps of pseudo-time (a Linear series: 1/4, 2/4, ... of the load), each at equilibrium,
 // then held: a second static step adds nothing. Newton and dynamic relaxation.
 TEST(PurposeStages, AStaticStepLoadsInEqualStepsThenHoldsTheLoads) {

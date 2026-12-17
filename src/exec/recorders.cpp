@@ -530,6 +530,8 @@ void Recorders::record(double time, const Vec& disp, const Vec& vel, const Vec& 
 void Recorders::enqueue(std::vector<Job> jobs) {
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    // A recorder that could not be opened or written stops the run at the next record, not at its end.
+    if (!error_.empty()) throw io::ModelError("recorder: " + error_);
     for (auto& j : jobs) jobs_.push_back(std::move(j));
   }
   cv_.notify_one();
@@ -570,6 +572,8 @@ void Recorders::write(Job& job) {
     }
     return;
   }
+  // A recorder whose file could not be opened has its error recorded already: its later jobs are dropped.
+  if (r.kind == Kind::Node ? !files_[i] : !vtkhdf_[i]) return;
   if (job.type == Job::Type::Mesh) {
     vtkhdf_[i]->write_mesh(*r.mesh);
     return;

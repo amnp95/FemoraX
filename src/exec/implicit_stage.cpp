@@ -183,6 +183,15 @@ ImplicitStage::ImplicitStage(InternalForce& force, const compile::Compiled& c, V
 
 ImplicitStage::~ImplicitStage() = default;
 
+ImplicitStage::RelaxationReference ImplicitStage::relaxation_reference() const {
+  return {impl_->relax_reference, impl_->relax_reference_sum};
+}
+
+void ImplicitStage::set_relaxation_reference(RelaxationReference r) {
+  impl_->relax_reference = r.largest;
+  impl_->relax_reference_sum = r.sum;
+}
+
 void ImplicitStage::set_pieces(PieceHooks hooks) {
   impl_->hooks = std::move(hooks);
   for (auto& m : impl_->mr) impl_->hooks.sum(m);  // M r: the element masses of every piece
@@ -645,6 +654,10 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
   if (!is_static) Kokkos::deep_copy(s.v_committed, v);
   Kokkos::fence();
   rep.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+  if (relax) {
+    rep.relaxation_pseudo_steps = relax_steps;
+    rep.relaxation_reference = s.relax_reference;
+  }
   if (verbose && rep.steps > 0 && relax) {
     std::printf("femorax: stage %s: LoadControl, dynamic relaxation, %lld steps, %.0f pseudo steps per step (density "
                 "scaling, lambda_max %.4g; local damping %.2f; unbalanced force ratio %.2g at the end, tolerance %.2g; the "
