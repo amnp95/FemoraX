@@ -320,6 +320,19 @@ if(EXISTS "${FEMORAX_OPENSEES}" AND FEMORAX_HAVE_FEMORA AND EXISTS "${PROJECT_SO
                          PROPERTIES TIMEOUT ${verification_timeout} SKIP_RETURN_CODE 77)
   endforeach()
 endif()
+# The rotated two-pile bent's gravity (Femora's experimental bent example, purpose stages): OpenSees' exact pile tie as
+# relaxation's mass blocks, the sand's plastic balance in pieces; the pile heads within 0.1 % of an independent damped
+# implicit gravity (tests/system/bent_gravity/bent_gravity_check.sh; docs/design.md, "General gravity"). Release host
+# builds only, as the gallery: 4.4 min on 16 Grace threads.
+if(FEMORAX_HAVE_FEMORA AND EXISTS "${PROJECT_SOURCE_DIR}/../Femora/examples"
+   AND NOT (Kokkos_ENABLE_CUDA OR Kokkos_ENABLE_HIP OR Kokkos_ENABLE_SYCL) AND CMAKE_BUILD_TYPE STREQUAL "Release")
+  add_test(NAME system.bent_gravity
+           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/bent_gravity/bent_gravity_check.sh
+                   $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/../Femora
+                   ${CMAKE_CURRENT_BINARY_DIR}/system_bent_gravity)
+  set_tests_properties(system.bent_gravity PROPERTIES TIMEOUT 1500 PROCESSORS 16 SKIP_RETURN_CODE 77
+                       ENVIRONMENT "OMP_NUM_THREADS=16;OMP_PROC_BIND=false")
+endif()
 # Single-precision VTKHDF output against the double output of the same run (no OpenSees).
 if(FEMORAX_HAVE_FEMORA)
   add_test(NAME system.vtkhdf_single_precision

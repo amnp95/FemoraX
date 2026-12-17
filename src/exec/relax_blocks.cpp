@@ -29,7 +29,10 @@ void block_rows(int lanes, Index nrow, const Row& row) {
         KOKKOS_LAMBDA(const Index r) { row.store(r, row.serial(r)); });
     return;
   }
-  const int T = std::max(1, kRowsPerTeamLanes / lanes);
+  int T = std::max(1, kRowsPerTeamLanes / lanes);
+  // Host backends (the lane layout in tests) allow no more rows a team than threads.
+  if constexpr (Kokkos::SpaceAccessibility<Kokkos::HostSpace, typename Space::memory_space>::accessible)
+    T = std::max(1, std::min(T, Space().concurrency()));
   Kokkos::parallel_for(
       "relax_blocks_rows_lanes", Kokkos::TeamPolicy<Space>((nrow + T - 1) / T, T, lanes),
       KOKKOS_LAMBDA(const Team& team) {
