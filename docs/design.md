@@ -4770,7 +4770,7 @@ bricks: implicit shaking or lumped bricks, the user's choice).
   recorder file that cannot be opened stops the run with a message naming it (it crashed in the writer thread).
 - *Pieces* (ca7e6ff): a load step stalls when its best ratio has not improved by 10 % for as many pseudo steps as it took
   to get there (at least 2,000); it goes back to its committed state and goes on in quarters, a stalled piece halved, down
-  to 1/64 (then the step fails with the ratio). The coarse basin (`PurposeStages.AStalledBalanceGoesOnInPiecesAndConverges`:
+  to 1/64 (then the step fails with the ratio; since the bent's other angles, below: 1/256, and pieces grow back). The coarse basin (`PurposeStages.AStalledBalanceGoesOnInPiecesAndConverges`:
   basin.py's layers and its clay bowl on 768 bricks) stalls at 1.45e-4 and converges in 4 pieces, within 6.9e-3 of 32
   pieces; Femora's plastic basin (46,080 elements): 13 pieces, 12,060 pseudo steps, 34 s on 32 threads, the basin's centre
   within 6.9e-4 of 40 pieces. A load step in N pieces is LoadControl in N steps (8: 2.1e-8 on the sand column). Every
@@ -4794,6 +4794,19 @@ bricks: implicit shaking or lumped bricks, the user's choice).
   (`system.bent_gravity`). The cap model's static push 640 pseudo steps (495,000 with the diagonal; CG 1,686 iterations)
   at the Krylov solve's head displacement within 7.2e-8. The tie block is exact to its condition number (the pile's
   block 4.5e10: S^-1 K S^-T within 1.1e-6 of the identity; the small blocks 4e-16). Models without ties keep their bits.
+- *The bent at every angle* (Femora's experimental example through `model.run()`, 0, 30, 60 and 90 degrees, gravity
+  only): 0 and 90 degrees as above (4 pieces each), but 30 and 60 degrees failed twice, each time on a rule above, and
+  two rules changed. (i) Divergence: after the sand's switch to its own law the unbalanced force rose to 0.66 of the
+  reference at every mass from 1 to 16 times: a transient, not a divergence, yet ten times the piece's start; the stage
+  ended at 16 times the mass and stalled. A divergence must now also pass twice the reference force (a stable pseudo
+  motion from rest swings the unbalanced force between about plus and minus the applied load). (ii) Pieces: at 60
+  degrees pieces of 1/64 still stalled just above the tolerance (1.1-1.8e-5) for part of the load path (its OpenSees
+  procedure takes 500 load steps); pieces now go down to 1/256 and, after two in a row that settle, double again up to
+  a quarter (adaptive load stepping). Then every angle converges: plastic balances of 16,940 / 141,110 / 176,060 /
+  15,780 pseudo steps (4 / 28 / 32 / 4 pieces), 2.6 / 10.3 / 14.4 / 2.3 min on 64 threads; pile heads 3.9708 / 3.9922
+  / 3.9916 / 3.9684 mm (no independent reference at 30 and 60 degrees). Femora's plastic basin in purpose stages (its
+  bricks' consistent mass kept, the shaking implicit) now takes 8 pieces and 15,130 pseudo steps, its centre 43.336 mm,
+  1.1e-3 from 40 pieces (13 pieces and 6.9e-4 before the regrowth). The unit tests' numbers did not change.
 - *Owed:* the H200 check of the block kernels (built and tested on a gg node; their lane layout checked on the CPU,
   where its vector loops run in order: the same bits); blocks across pieces.
 - *Femora (ff44ac42 on `feat/femorax-export`):* `beam_force` recorders export as VTKHDF `force3D` / `localForce3D`

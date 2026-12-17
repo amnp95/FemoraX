@@ -72,13 +72,20 @@ void form_residual(const Vec& b, const Vec& f, const Vec& ma, bool inertia, cons
 }
 
 // A relaxation load step stalls when its best unbalanced force ratio has not improved by 10 % for as many pseudo steps
-// as it took to get there, and at least this many; it then goes on in pieces, down to this width.
+// as it took to get there, and at least this many; it then goes on in pieces, down to this width (the rotated bent at
+// 60 degrees needed pieces below 1/64 for part of its load path: its OpenSees procedure takes 500 load steps), and
+// pieces this many in a row that settle let the width double again, up to the first stall's quarter.
 constexpr std::int64_t kRelaxStallSteps = 2000;
-constexpr double kRelaxSmallestPiece = 1.0 / 64.0;
-// A piece whose unbalanced force grows to ten times its start (or is not finite) diverges: it starts again from its
-// committed state with twice the mass, up to this factor (docs/design.md, "General gravity"). A strong transient read
-// as divergence costs a restart, never the answer: that comes from a piece that settled.
+constexpr double kRelaxSmallestPiece = 1.0 / 256.0;
+constexpr int kRelaxPiecesBeforeGrowth = 2;
+// A piece whose unbalanced force grows to ten times its start and past twice the reference force (or is not finite)
+// diverges: it starts again from its committed state with twice the mass, up to this factor (docs/design.md, "General
+// gravity"). From rest a stable pseudo motion swings the unbalanced force between about +-the applied load, so twice
+// the reference is out of its reach; without that bound the rotated bent at 30 and 60 degrees read a transient of 0.66
+// (after the sand's switch to its own law, the same at 2 to 16 times the mass) as divergence and ended at 16 times the
+// mass, too slow to converge.
 constexpr double kRelaxDivergence = 10.0;
+constexpr double kRelaxDivergenceRatio = 2.0;
 constexpr double kRelaxLargestMassFactor = 16.0;
 // The first pseudo steps of a piece are checked for divergence one by one (later every 10, with the convergence): a
 // diverging motion strains the soil so far within a few steps that a multi-yield material's sub-stepping takes minutes.
@@ -526,11 +533,14 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
       // pieces: each piece relaxes b - (1 - target) b0 from rest (b0 the unbalanced force at the load step's start, the
       // target the fraction of it balanced at the piece's end) without commits, and a piece that settles is committed.
       // So the materials see one increment per piece, as a Newton step's, and never the pseudo motion's swings. The
-      // first stall cuts the rest in quarters, a stalled piece is halved, down to 1/64.
+      // first stall cuts the rest in quarters, a stalled piece is halved, down to 1/256; after two pieces in a row that
+      // settle the width doubles, up to a quarter (adaptive load stepping: fine pieces where the load path is hard).
       relax_mass();
       Kokkos::deep_copy(s.relax_u0, u);  // the last committed piece's displacement
       double done = 0.0;                 // the fraction of b0 balanced and committed
       double width = 1.0 / static_cast<double>(std::max(1, an.relaxation_pieces));
+      const double widest = std::min(width, 0.25);  // the width pieces grow back to after a stall
+      int settled_in_row = 0;
       bool have_b0 = false;
       auto form_b0 = [&] {  // the unbalanced force at the load step's start (u = relax_u0, nothing committed yet)
         Kokkos::deep_copy(u, s.relax_u0);
@@ -558,7 +568,8 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
           if (pk % 10 != 0 && pk < kRelaxWatchedSteps && relax_mass_factor < kRelaxLargestMassFactor) {
             const double rmax = global_max(max_abs(s.b));
             if (!std::isfinite(rmax) ||
-                (s.relax_reference > 0.0 && rmax / s.relax_reference > kRelaxDivergence * start_ratio)) {
+                (s.relax_reference > 0.0 &&
+                 rmax / s.relax_reference > std::max(kRelaxDivergence * start_ratio, kRelaxDivergenceRatio))) {
               relax_ratio = s.relax_reference > 0.0 ? rmax / s.relax_reference : 0.0;
               relax_steps += pk;
               diverged = true;
@@ -570,7 +581,8 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
             if (pk == 0 && std::isfinite(rmax)) s.relax_reference = std::max(s.relax_reference, rmax);
             relax_ratio = s.relax_reference > 0.0 ? rmax / s.relax_reference : 0.0;
             if (pk == 0) start_ratio = relax_ratio;
-            if (!std::isfinite(rmax) || (pk > 0 && relax_ratio > kRelaxDivergence * start_ratio)) {
+            if (!std::isfinite(rmax) ||
+                (pk > 0 && relax_ratio > std::max(kRelaxDivergence * start_ratio, kRelaxDivergenceRatio))) {
               if (relax_mass_factor < kRelaxLargestMassFactor) {  // the piece again with twice the mass
                 relax_steps += pk;
                 diverged = true;
@@ -671,6 +683,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
           if (!have_b0) form_b0();
           Kokkos::deep_copy(u, s.relax_u0);
           width = next;
+          settled_in_row = 0;
           continue;
         }
         ++relax_pieces;
@@ -678,6 +691,10 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
         force.commit_state();
         Kokkos::deep_copy(s.relax_u0, u);
         done = target;
+        if (width < widest && ++settled_in_row >= kRelaxPiecesBeforeGrowth) {
+          width = std::min(widest, 2.0 * width);
+          settled_in_row = 0;
+        }
       }
       iterations = 1;
     } else if (linear) {

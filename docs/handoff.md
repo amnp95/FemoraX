@@ -400,10 +400,14 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   activation; a recorder file that cannot be opened stops the run instead of crashing), ca7e6ff (a stalled load step
   goes on in pieces), 17c13d6 (the tie groups' stiffness blocks as relaxation's mass; a diverging piece doubles the
   mass), 3f7ecbe (`system.bent_gravity`, Femora's experimental bent example: heads 3.9708 mm against the damped
-  implicit 3.9696 mm). The bent's gravity now 1 min 25 s on 64 threads. Femora ff44ac42 (`feat/femorax-export`, not
+  implicit 3.9696 mm). The bent's gravity now 1 min 25 s on 64 threads; at 30 and 60 degrees it needed two more rule
+  changes (a divergence must pass twice the reference force; pieces down to 1/256 that grow back), then all four angles
+  converge (docs/design.md, "General gravity", "The bent at every angle"). Femora ff44ac42 (`feat/femorax-export`, not
   pushed): `beam_force` exports as a VTKHDF `force3D` recorder. Owed: the H200 check of the block kernels; blocks across
   pieces. Waiting for the user: the website bent example on `model.run()` (an existing Femora file: the diff first) and
-  the basin's mass choice (its bricks have consistent mass, which explicit stages refuse).
+  the basin in purpose stages (a proposed diff keeps its OpenSees Tcl identical through the stages' `opensees=`; its
+  shaking implicit with the bricks' consistent mass, or explicit with lumped bricks: the user's choice). Proposals and
+  logs: `/work/08189/amnp95/femorax_logs/general_gravity_20261217/`.
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
