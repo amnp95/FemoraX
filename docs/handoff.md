@@ -393,6 +393,17 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   (schema 3.3.2 says it is checked) and the run fails in the solver ("Jacobi: N zero diagonal entries") without naming it;
   the fix is a host check naming the element (invalid, exit 4) with a fixture. Sets M and R (jobs 1232304, 1232312) were
   running at 00:50. Nothing pushed.
+  **2026-12-17, gg node: a general gravity (the user's goal, `/work/08189/amnp95/dev/goals/femorax-general-gravity.md`).**
+  The rotated two-pile bent's plastic balance stalled (79 min, a ratio of 1.06e-2) and the plastic basin wandered at
+  1e-4 to 2e-4. A study (docs/design.md, "General gravity": committing every pseudo step records the pseudo motion as the
+  materials' history, 1-2 % off) gave the plan the user approved. Built: 974c919 (relaxation's reference kept across an
+  activation; a recorder file that cannot be opened stops the run instead of crashing), ca7e6ff (a stalled load step
+  goes on in pieces), 17c13d6 (the tie groups' stiffness blocks as relaxation's mass; a diverging piece doubles the
+  mass), 3f7ecbe (`system.bent_gravity`, Femora's experimental bent example: heads 3.9708 mm against the damped
+  implicit 3.9696 mm). The bent's gravity now 1 min 25 s on 64 threads. Femora ff44ac42 (`feat/femorax-export`, not
+  pushed): `beam_force` exports as a VTKHDF `force3D` recorder. Owed: the H200 check of the block kernels; blocks across
+  pieces. Waiting for the user: the website bent example on `model.run()` (an existing Femora file: the diff first) and
+  the basin's mass choice (its bricks have consistent mass, which explicit stages refuse).
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 

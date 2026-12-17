@@ -4764,6 +4764,42 @@ blocks (host, then device); (4) the system tests; (5) docs, support table, hando
 `beam_force` recorder exported as VTKHDF `force3D` (Femora), the bent and the basin on FemoraX (the basin's consistent-mass
 bricks: implicit shaking or lumped bricks, the user's choice).
 
+**Built (2026-12-17, gg node; 974c919, ca7e6ff, 17c13d6, 3f7ecbe).**
+- *The reference* (974c919): kept by the run across stage objects (an activation makes the stage again), so the bent's
+  balance after the structure's activation is measured against the soil's weight (before: the structure's 32 kN). A
+  recorder file that cannot be opened stops the run with a message naming it (it crashed in the writer thread).
+- *Pieces* (ca7e6ff): a load step stalls when its best ratio has not improved by 10 % for as many pseudo steps as it took
+  to get there (at least 2,000); it goes back to its committed state and goes on in quarters, a stalled piece halved, down
+  to 1/64 (then the step fails with the ratio). The coarse basin (`PurposeStages.AStalledBalanceGoesOnInPiecesAndConverges`:
+  basin.py's layers and its clay bowl on 768 bricks) stalls at 1.45e-4 and converges in 4 pieces, within 6.9e-3 of 32
+  pieces; Femora's plastic basin (46,080 elements): 13 pieces, 12,060 pseudo steps, 34 s on 32 threads, the basin's centre
+  within 6.9e-4 of 40 pieces. A load step in N pieces is LoadControl in N steps (8: 2.1e-8 on the sand column). Every
+  converted website example converged without a stall and kept its bits.
+- *Tie blocks* (17c13d6, `exec/relax_blocks.{hpp,cpp}`): the groups by a union-find over the active rows' equations; groups
+  that share an element in different colours, each colour probed together (the bent: 4 blocks of up to 378 equations, one
+  colour, 378 operator applications, 0.23 s; the braced frame's diaphragms 5 blocks of 3 in 2 colours); FemoraX's own
+  Cholesky on the host, the inverse factors applied on the device (one thread a row; on GPUs a warp a row for blocks of
+  32 equations or more on average, the explicit blocks' layout). Two changes from the plan, both forced by the bent:
+  (i) the safety factor 2 multiplies the whole model's mass when blocks are used, not the blocks' alone (with 2 on the
+  blocks only the sand around them diverged and the stage ended at 16 times the mass, 61,687 pseudo steps; with 2
+  everywhere 16,940 and no divergence): with the blocks the soil next to the piles is no longer over-massed by the ties'
+  scaling, and after its switch to its own law it needs the margin too; (ii) a divergence is a tenfold growth of the
+  unbalanced force over the piece's start, checked every pseudo step for the first 100 (a diverging motion strains a
+  multi-yield sand so far within a few steps that one force evaluation took minutes), and it doubles the whole mass, up
+  to 16 times. A strong transient read as divergence costs a restart, never the answer. Groups above 3,000 equations or
+  not positive definite keep the diagonal, with a message. Off with several processes for now: a block's equation shared
+  with another piece would be updated otherwise by its other holders.
+- *Results.* The bent's gravity (elastic, the switch, plastic) 1 min 25 s on 64 Grace threads and 4.4 min on 16 (the
+  plastic balance did not converge in 79 min before); its pile heads 3.9708 mm, 1.0003 of the damped implicit 3.9696 mm
+  (`system.bent_gravity`). The cap model's static push 640 pseudo steps (495,000 with the diagonal; CG 1,686 iterations)
+  at the Krylov solve's head displacement within 7.2e-8. The tie block is exact to its condition number (the pile's
+  block 4.5e10: S^-1 K S^-T within 1.1e-6 of the identity; the small blocks 4e-16). Models without ties keep their bits.
+- *Owed:* the H200 check of the block kernels (built and tested on a gg node; their lane layout checked on the CPU,
+  where its vector loops run in order: the same bits); blocks across pieces.
+- *Femora (ff44ac42 on `feat/femorax-export`):* `beam_force` recorders export as VTKHDF `force3D` / `localForce3D`
+  recorders of their mesh parts' line elements (before: refused); on the bent each pile's recorder equals the region
+  force recorder bit for bit.
+
 ## Stages, Femora's export and multi-GPU: decisions with the user (2026-12-01; plans to follow)
 
 **Stages by purpose.** Femora states what a stage is for; each backend decides how. Three kinds: *geostatic* (the
