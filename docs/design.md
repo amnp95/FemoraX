@@ -4701,6 +4701,69 @@ The full model with 35 s of shaking ran (444 s; the explicit stage 1.15 ms a ste
 proposal, to be planned with the schema text: a general geostatic stage (every soil-structure tie held during it,
 connected stress-free at its end).
 
+### General gravity: relaxation that converges for every model (plan approved by the user, 2026-12-17)
+
+**Why.** The website's rotated two-pile bent and the plastic basin did not reach the purpose `gravity` step's tolerance
+(1e-5) by dynamic relaxation. The bent's plastic balance stalled at a ratio of 1.06e-2 after 553,000 pseudo steps (79 min);
+the plastic basin wanders between 1e-4 and 2e-4 for ever (its earlier runs passed only with a tolerance of 1e-4, or with
+OpenSees' EnergyIncr test). Newton fails on the plastic basin too: its 8 kPa clay, beyond its strength after the elastic
+balance, must flow until the host rock carries the difference, a near-collapse problem. The goal (the user): one gravity
+procedure that works for every model and stays general.
+
+**What a study found** (experiment build on a gg node, developer switches, 2026-12-17; runs in
+`/scratch/08189/amnp95/femorax_bent_20261216/`):
+1. *The tie groups make the diagonal mass far too heavy.* OpenSees' exact pile tie couples each pile with all the soil it
+   follows; the density scaling's lambda_max of D^-1 K_0 was 231 with the bent against 4.2 for the soil alone, so the whole
+   model carried a 55 times heavier mass. Using each tie group's own stiffness block as the mass (the blocks of the bent: 81,
+   81, 378 and 378 equations, probed through the operator and factorized, 2.4 MB, 1.4 s) brings lambda_max to 4.19 and the
+   bent's elastic balance from 330,000 pseudo steps to 11,090. After a switch to the materials' own law the block mass needs
+   a factor of 2 (with 1 it diverges; 2, 4 and 16 converge). A local diagonal mass (each block's row sums) does not help:
+   the slow motion is the pile and its soil moving together.
+2. *Committing the materials every pseudo step converges but is wrong for materials with memory.* The pseudo motion
+   overshoots and swings back, and the materials keep that path as history: the RC fiber column's axial balance settles
+   0.47129 mm against Newton's 0.46650 mm (+1.0 %); the bent's pile heads 3.979-3.982 mm against 3.9696 mm from an
+   independent damped implicit method (the Mac branch `experimental/adaptive-gravity`); the plastic basin 2.2 % from its
+   converged answer. Rejected.
+3. *Without commits yielding soil does not settle,* even with the right mass: the bent's plastic balance with the block mass
+   oscillates between ratios of 0.2 and 0.8.
+4. *Sub-stepping converges and gives the monotonic answer.* A balance is split into N pieces: piece k relaxes the
+   unbalanced force b - (1 - k/N) b0 (b0 the unbalanced force at the balance's start) from rest without commits, and commits
+   when it has settled. A load step and a material switch are the same case. RC column, 10 pieces: 0.46650 mm, Newton's to
+   every printed digit. Plastic basin: 10, 20 and 40 pieces within 7e-4 of each other (basin-centre settlement 43.319,
+   43.299, 43.289 mm; 1.5 to 3.1 min). Bent (blocks, factor 2): 10 and 20 pieces within 2.2e-4, the heads 3.9683 and 3.9679 mm
+   against 3.9696 mm. Every other converted website example (braced frame, the four site columns, embankment, staged
+   construction, elastic basin) gives production's answer within the tolerance, but sub-stepping a balance that converges
+   anyway costs 7-10 times its pseudo steps.
+5. *The stop rule's reference resets at an activation* (the stage object is made again), so the bent's balance after the
+   structure's activation was measured against the structure's 32 kN imbalance instead of the soil's weight.
+6. *A crash:* FemoraX segfaults when HDF5 cannot open a recorder file (two runs writing one file), instead of stopping with
+   a message.
+
+**Design.**
+1. *The reference:* the largest unbalanced force at a balance's start, kept for the whole run (across stage objects and
+   activations), so every balance is measured against the model's full weight.
+2. *Adaptive sub-stepping:* each balance first in one piece; when it stops making progress (its best ratio not halved within
+   a window of pseudo steps) it returns to the committed state and is done again in 4 pieces, a piece that stalls is split
+   in two, to a depth limit; the stage summary reports the pieces. A model that converges today keeps its cost and its bits.
+3. *Tie blocks in relaxation's mass:* the groups of equations coupled by exact constraint rows (pile interfaces, rigid links
+   and diaphragms, embedded nodes) found from the rows; each block's stiffness probed through the matrix-free operator, its
+   dense Cholesky factor formed on the host (FemoraX's own code: no Eigen in production) once per balance, its inverse factor
+   applied on the device by team kernels as the explicit mass blocks are; the other equations keep the diagonal mass; a
+   balance that starts to diverge returns to the committed state with the block mass doubled, up to a limit; groups above a
+   size limit keep the diagonal mass, with a message.
+4. *The recorder crash:* a recorder file that cannot be opened stops the run with a message naming the file.
+No schema change: it acts inside the `gravity` step and every static stage solved by relaxation.
+
+**Verification.** Unit tests: a small model's tie block equals its probed stiffness; the RC column's balance equals Newton;
+a stalled balance takes sub-steps and converges; a diverging block balance doubles its mass. System tests: the bent's
+gravity against the damped implicit reference (pile heads within 0.1 %), the plastic basin's answer independent of the
+pieces (a reduced model), every converted website example unchanged. The full check; the block kernels on the H200.
+
+**Steps (one commit each):** (1) the reference across stages and the recorder crash; (2) adaptive sub-stepping; (3) the tie
+blocks (host, then device); (4) the system tests; (5) docs, support table, handoff. Then the examples: the bent's
+`beam_force` recorder exported as VTKHDF `force3D` (Femora), the bent and the basin on FemoraX (the basin's consistent-mass
+bricks: implicit shaking or lumped bricks, the user's choice).
+
 ## Stages, Femora's export and multi-GPU: decisions with the user (2026-12-01; plans to follow)
 
 **Stages by purpose.** Femora states what a stage is for; each backend decides how. Three kinds: *geostatic* (the
