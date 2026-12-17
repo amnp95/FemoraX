@@ -72,6 +72,8 @@ struct ImplicitStageReport {
   std::int64_t relaxation_pseudo_steps = 0;
   double relaxation_reference = 0.0;
   std::int64_t relaxation_pieces = 0;  // the pieces the load steps were balanced in (one each when none stalled)
+  std::int64_t relaxation_blocks = 0;  // the tie blocks of relaxation's mass (exec/relax_blocks.hpp), the most
+  double relaxation_mass_factor = 1.0;  // relaxation's mass at the end, over the density scaling's (doubled on divergence)
 };
 
 class ImplicitStage {

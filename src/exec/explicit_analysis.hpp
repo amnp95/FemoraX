@@ -81,6 +81,8 @@ struct StageReport {
   std::int64_t relaxation_pseudo_steps = 0;
   double relaxation_reference = 0.0;
   std::int64_t relaxation_pieces = 0;  // the pieces its load steps were balanced in (one each when none stalled)
+  std::int64_t relaxation_blocks = 0;  // the tie blocks of relaxation's mass
+  double relaxation_mass_factor = 1.0;  // relaxation's mass at the end over the density scaling's (doubled on divergence)
   // Explicit stages with local time stepping: the levels, the substeps of the fine equations
   // per step, the elements evaluated in the substeps, and the estimated gain over a global step.
   int lts_levels = 1, lts_substeps = 1;

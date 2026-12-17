@@ -5,11 +5,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
 #include "exec/matrix_free_operator.hpp"
+#include "exec/relax_blocks.hpp"
 #include "exec/runtime.hpp"
 #include "exec/tcl_time.hpp"
 #include "io/h5.hpp"
@@ -68,14 +71,27 @@ void form_residual(const Vec& b, const Vec& f, const Vec& ma, bool inertia, cons
       });
 }
 
-// Dynamic relaxation's pseudo step (docs/design.md, "Dynamic relaxation for static stages"): FLAC's local damping, a
-// force opposing each equation's motion, a fraction alpha of its unbalanced force:
-// v += dt (r - alpha |r| sign(v)) / m, then u += dt v (the velocity at the half step, as ExplicitDifference).
 // A relaxation load step stalls when its best unbalanced force ratio has not improved by 10 % for as many pseudo steps
 // as it took to get there, and at least this many; it then goes on in pieces, down to this width.
 constexpr std::int64_t kRelaxStallSteps = 2000;
 constexpr double kRelaxSmallestPiece = 1.0 / 64.0;
+// A piece whose unbalanced force grows to ten times its start (or is not finite) diverges: it starts again from its
+// committed state with twice the mass, up to this factor (docs/design.md, "General gravity"). A strong transient read
+// as divergence costs a restart, never the answer: that comes from a piece that settled.
+constexpr double kRelaxDivergence = 10.0;
+constexpr double kRelaxLargestMassFactor = 16.0;
+// The first pseudo steps of a piece are checked for divergence one by one (later every 10, with the convergence): a
+// diverging motion strains the soil so far within a few steps that a multi-yield material's sub-stepping takes minutes.
+constexpr std::int64_t kRelaxWatchedSteps = 100;
+// With tie blocks the mass is exact for the probed stiffness and the soil around them is no longer over-massed by the
+// ties' scaling, so it has none of the diagonal estimate's margin: twice the scale, on the whole model (the rotated
+// bent's balance after the sand's switch to its own law diverged with 1; with 2 on the blocks only it diverged and
+// ended at 16 times the mass, 61,687 pseudo steps; with 2 everywhere it converged in 16,940).
+constexpr double kRelaxBlockSafety = 2.0;
 
+// Dynamic relaxation's pseudo step (docs/design.md, "Dynamic relaxation for static stages"): FLAC's local damping, a
+// force opposing each equation's motion, a fraction alpha of its unbalanced force:
+// v += dt (r - alpha |r| sign(v)) / m, then u += dt v (the velocity at the half step, as ExplicitDifference).
 void relax_update(const Vec& r, const Vec& m, const Vec& v, const Vec& u, double dt, double alpha) {
   Kokkos::parallel_for(
       "relax_update", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(u.extent(0))),
@@ -149,6 +165,7 @@ struct ImplicitStage::Impl {
   // initial stiffness's diagonal, and the reference force, the largest unbalanced force at the start of a load step so far in the run: the first
   // relaxation stage starts unloaded, so it is the largest applied force (the elements' weights and the loads).
   Vec relax_m, relax_v, relax_d, relax_u0, relax_b0;  // relax_u0, relax_b0: the pieces of a stalled load step
+  RelaxBlocks relax_blocks;  // the tie blocks of relaxation's mass (exec/relax_blocks.hpp)
   ImplicitStage::PieceHooks hooks;  // a multi-node run's piece; empty otherwise
   std::int64_t n_model = 0;         // the whole model's equations (a piece's own count, n, differs from piece to piece)
   double relax_reference = 0.0;  // the largest unbalanced force at a load step's start so far (relaxation, UnbalanceRatio)
@@ -382,8 +399,45 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     relax_op = std::make_unique<MatrixFreeOperator>(force, u, OperatorCoefficients{1.0, 0.0, 0.0, true}, s.os);
     if (pieces) relax_op->set_pieces(s.hooks.sum, s.hooks.pieces);
   }
+  std::function<void(Index)> check_diagonal;  // stops the run naming a free DOF without stiffness
+  bool relax_blocks_on = false;
+  double relax_scale = 0.0;        // the tie blocks' scale (lambda_max (1 + alpha) / 4)
+  double relax_mass_factor = an.relaxation_mass_factor;  // doubled when a piece diverges, for the rest of the stage
   auto relax_mass = [&] {
     if (stored) force.store_tangents(u, s.os);
+    relax_blocks_on = false;
+    // Tie blocks (docs/design.md, "General gravity"), on one process for now: a block's equation shared with another
+    // piece would be updated otherwise by its other holders.
+    if (!pieces && s.c.dofs.num_constrained() > 0) {
+      const auto t0 = std::chrono::steady_clock::now();
+      relax_op->diagonal(s.relax_d);
+      auto apply = [&](const Vec& x, const Vec& y) { relax_op->apply(x, y); };
+      const RelaxBlocks::Summary bs = s.relax_blocks.build(s.c, s.relax_d, apply);
+      if (verbose && bs.too_large + bs.not_positive > 0)
+        std::printf("femorax: %s | %d tie groups keep the diagonal mass (%d of more than %d equations, %d not positive "
+                    "definite)\n",
+                    an.name.c_str(), bs.too_large + bs.not_positive, bs.too_large, RelaxBlocks::kMaxBlock,
+                    bs.not_positive);
+      if (s.relax_blocks.count() > 0) {
+        relax_lambda = s.relax_blocks.estimate(apply, s.lanes);
+        relax_scale = kRelaxBlockSafety * relax_lambda * (1.0 + an.relaxation_damping) / 4.0;
+        relax_blocks_on = true;
+        const bool first = rep.relaxation_blocks == 0;
+        rep.relaxation_blocks = std::max<std::int64_t>(rep.relaxation_blocks, bs.blocks);
+        if (verbose && first) {
+          std::printf("femorax: %s | relaxation's mass: %d tie blocks (the largest %d equations, %.1f MB; %d colours, "
+                      "%lld probes), lambda_max %.4g, %.2f s\n",
+                      an.name.c_str(), bs.blocks, bs.largest, bs.bytes / 1e6, bs.colours,
+                      static_cast<long long>(bs.probes), relax_lambda,
+                      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+          std::fflush(stdout);
+        }
+      }
+    }
+    if (relax_blocks_on) {
+      check_diagonal(scale_mass(s.relax_d, s.relax_m, relax_scale));
+      return;
+    }
     solvers::ChebyshevOptions co;
     co.power_iterations = 50;
     co.safety = 1.25;
@@ -393,7 +447,9 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     relax_op->diagonal(s.relax_d);
     // The local damping force -alpha |r| sign(v) points with the unbalanced force in the fastest mode (velocity and force
     // change sign every step there), so it acts as (1 + alpha) times the stiffness: the mass takes that factor too.
-    const Index bad = scale_mass(s.relax_d, s.relax_m, relax_lambda * (1.0 + an.relaxation_damping) / 4.0);
+    check_diagonal(scale_mass(s.relax_d, s.relax_m, relax_mass_factor * relax_lambda * (1.0 + an.relaxation_damping) / 4.0));
+  };
+  check_diagonal = [&](Index bad) {
     if (global_max(bad >= 0 ? 1.0 : 0.0) > 0.0) {  // every process stops
       std::string where = bad >= 0 ? "equation " + std::to_string(bad) : "an equation of another piece";
       for (std::int32_t i = 0; i < s.c.dofs.num_nodes(); ++i)
@@ -486,9 +542,9 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
       while (ok) {
         const double target = std::min(1.0, done + width);
         const double scale = -(1.0 - target);
-        double best = std::numeric_limits<double>::infinity(), best_mark = best;
+        double best = std::numeric_limits<double>::infinity(), best_mark = best, start_ratio = 0.0;
         std::int64_t best_mark_pk = 0;
-        bool stalled = false;
+        bool stalled = false, diverged = false;
         Kokkos::deep_copy(s.relax_v, 0.0);
         for (std::int64_t pk = 0;; ++pk) {
           form_unbalance();
@@ -499,16 +555,38 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
             break;
           }
           if (target < 1.0) VectorOps::axpy(scale, s.relax_b0, s.b);
-          if (pk % 10 == 0) {
+          if (pk % 10 != 0 && pk < kRelaxWatchedSteps && relax_mass_factor < kRelaxLargestMassFactor) {
             const double rmax = global_max(max_abs(s.b));
-            if (!std::isfinite(rmax)) {
-              ok = false;
-              failure = "dynamic relaxation diverged (the unbalanced force is not finite after " + std::to_string(pk) +
-                        " pseudo steps)";
+            if (!std::isfinite(rmax) ||
+                (s.relax_reference > 0.0 && rmax / s.relax_reference > kRelaxDivergence * start_ratio)) {
+              relax_ratio = s.relax_reference > 0.0 ? rmax / s.relax_reference : 0.0;
+              relax_steps += pk;
+              diverged = true;
               break;
             }
-            if (pk == 0) s.relax_reference = std::max(s.relax_reference, rmax);
+          }
+          if (pk % 10 == 0) {
+            const double rmax = global_max(max_abs(s.b));
+            if (pk == 0 && std::isfinite(rmax)) s.relax_reference = std::max(s.relax_reference, rmax);
             relax_ratio = s.relax_reference > 0.0 ? rmax / s.relax_reference : 0.0;
+            if (pk == 0) start_ratio = relax_ratio;
+            if (!std::isfinite(rmax) || (pk > 0 && relax_ratio > kRelaxDivergence * start_ratio)) {
+              if (relax_mass_factor < kRelaxLargestMassFactor) {  // the piece again with twice the mass
+                relax_steps += pk;
+                diverged = true;
+                break;
+              }
+              if (!std::isfinite(rmax)) {
+                char msg[200];
+                std::snprintf(msg, sizeof(msg),
+                              "dynamic relaxation diverged (the unbalanced force is not finite after %lld pseudo steps, "
+                              "with %g times the mass)",
+                              static_cast<long long>(pk), relax_mass_factor);
+                failure = msg;
+                ok = false;
+                break;
+              }
+            }
             // Reuse the convergence check so progress adds no device or MPI reductions.
             if (verbose && pk % 1000 == 0 && (pk > 0 || rep.steps == 0)) {
               const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
@@ -553,9 +631,25 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
               break;
             }
           }
-          relax_update(s.b, s.relax_m, s.relax_v, u, 1.0, an.relaxation_damping);
+          if (relax_blocks_on)
+            s.relax_blocks.update(s.b, s.relax_v, u, relax_mass_factor * relax_scale, an.relaxation_damping);
+          else
+            relax_update(s.b, s.relax_m, s.relax_v, u, 1.0, an.relaxation_damping);
         }
         if (!ok) break;
+        if (diverged) {
+          relax_mass_factor *= 2.0;
+          if (verbose) {
+            std::printf("femorax: %s | load step %lld | the pseudo motion diverged (unbalanced force ratio %.3e); going "
+                        "on from %.4g of it with %g times the mass\n",
+                        an.name.c_str(), static_cast<long long>(rep.steps + 1), relax_ratio, done, relax_mass_factor);
+            std::fflush(stdout);
+          }
+          if (!relax_blocks_on)
+            scale_mass(s.relax_d, s.relax_m, relax_mass_factor * relax_lambda * (1.0 + an.relaxation_damping) / 4.0);
+          Kokkos::deep_copy(u, s.relax_u0);
+          continue;
+        }
         if (stalled) {
           const double next = width == 1.0 ? 0.25 : 0.5 * width;
           if (next < kRelaxSmallestPiece) {
@@ -732,17 +826,22 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     rep.relaxation_pseudo_steps = relax_steps;
     rep.relaxation_reference = s.relax_reference;
     rep.relaxation_pieces = relax_pieces;
+    rep.relaxation_mass_factor = relax_mass_factor;
   }
   if (verbose && rep.steps > 0 && relax) {
-    char in_pieces[80] = "";
+    char in_pieces[160] = "";
     if (relax_pieces > rep.steps)
       std::snprintf(in_pieces, sizeof(in_pieces), " (stalled: %lld pieces in all)", static_cast<long long>(relax_pieces));
-    std::printf("femorax: stage %s: LoadControl, dynamic relaxation, %lld steps, %.0f pseudo steps per step%s (density "
-                "scaling, lambda_max %.4g; local damping %.2f; unbalanced force ratio %.2g at the end, tolerance %.2g; the "
+    if (relax_mass_factor != an.relaxation_mass_factor)
+      std::snprintf(in_pieces + std::strlen(in_pieces), sizeof(in_pieces) - std::strlen(in_pieces),
+                    " (diverged: %g times the mass)", relax_mass_factor);
+    std::printf("femorax: stage %s: LoadControl, dynamic relaxation, %lld steps, %.0f pseudo steps per step%s (%s, "
+                "lambda_max %.4g; local damping %.2f; unbalanced force ratio %.2g at the end, tolerance %.2g; the "
                 "whole unbalanced load %.2g of the whole applied load, %.4g against %.4g; the largest at a node %.4g "
                 "against %.4g), %.3f s\n",
                 an.name.c_str(), static_cast<long long>(rep.steps),
-                static_cast<double>(relax_steps) / static_cast<double>(rep.steps), in_pieces, relax_lambda,
+                static_cast<double>(relax_steps) / static_cast<double>(rep.steps), in_pieces,
+                relax_blocks_on ? "tie blocks and density scaling" : "density scaling", relax_lambda,
                 an.relaxation_damping,
                 relax_ratio, an.relaxation_tolerance, relax_ratio_sum, relax_ratio_sum * s.relax_reference_sum,
                 s.relax_reference_sum, relax_ratio * s.relax_reference, s.relax_reference, rep.seconds);

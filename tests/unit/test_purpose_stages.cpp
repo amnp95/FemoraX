@@ -547,6 +547,32 @@ TEST(PurposeStages, ALoadStepInPiecesIsLoadControlInAsManySteps) {
   EXPECT_GT(one, 100.0 * eight);
 }
 
+// A relaxation whose mass is too light diverges: the stage notices (the unbalanced force grows tenfold), goes back to
+// the load step's start and doubles the mass until the pseudo motion settles, at the answer of the stage's own mass.
+// The column has no ties, so this is the diagonal mass's path (the tie blocks': PileRunOpenSeesInterface).
+TEST(PurposeStages, ADivergingRelaxationDoublesItsMass) {
+  TempDir dir("purpose_diverge");
+  std::vector<femorax::exec::StageReport> stages;
+  for (const double f : {1.0, 0.1}) {
+    Model m = column(dir.file(f == 1.0 ? "own.txt" : "light.txt"));
+    auto g = relaxation("gravity", 1.0, 1e-10);
+    g.relaxation_mass_factor = f;
+    m.process.push_back({"g", "", g});
+    femorax::exec::RunOptions o;
+    o.verbose = false;
+    stages.push_back(femorax::exec::run_model(m, o).stages.back());
+  }
+  const double diff = last_row_difference(dir.file("own.txt"), dir.file("light.txt"));
+  std::printf("column: the stage's own mass %lld pseudo steps; a tenth of it doubled to %g, %lld pseudo steps, %.2e from "
+              "the first\n",
+              static_cast<long long>(stages[0].relaxation_pseudo_steps), stages[1].relaxation_mass_factor,
+              static_cast<long long>(stages[1].relaxation_pseudo_steps), diff);
+  EXPECT_EQ(stages[0].relaxation_mass_factor, 1.0);
+  EXPECT_GT(stages[1].relaxation_mass_factor, 0.1);
+  EXPECT_LE(stages[1].relaxation_mass_factor, 1.6);
+  EXPECT_LT(diff, 1e-8);
+}
+
 // static: the loads in equal steps of pseudo-time (a Linear series: 1/4, 2/4, ... of the load), each at equilibrium,
 // then held: a second static step adds nothing. Newton and dynamic relaxation.
 TEST(PurposeStages, AStaticStepLoadsInEqualStepsThenHoldsTheLoads) {

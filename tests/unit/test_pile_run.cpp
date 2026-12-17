@@ -29,6 +29,9 @@
 #include "compile/pile_setup.hpp"
 #include "compile/pile_table.hpp"
 #include "exec/explicit_analysis.hpp"
+#include "exec/internal_force.hpp"
+#include "exec/matrix_free_operator.hpp"
+#include "exec/relax_blocks.hpp"
 #include "../common/synthetic_models.hpp"
 #include "exec/runtime.hpp"
 #include "physics/elements/pile_spring_element.hpp"
@@ -1560,7 +1563,11 @@ TEST(PileRunOpenSeesInterface, AHeadHeldByACapKeepsItsTie) {
 // about 495,000 pseudo steps (16 s on 16 Grace threads) where CG takes 1,686 iterations, because local damping
 // removes the slowest mode at a rate of about 1 / condition (this model's tie makes it large). FEMORAX_RELAX_TOL sets
 // the tolerance.
-TEST(PileRunOpenSeesInterface, DISABLED_DynamicRelaxationOnTheCapModel) {
+// Dynamic relaxation of the static push on the pile whose head is tied into a cap (OpenSees' exact tie, the cap's
+// embedded node): the tie group's stiffness block is relaxation's mass there (exec/relax_blocks.hpp). With the
+// diagonal mass the group set the scaling of the whole model: 495,000 pseudo steps (CG: 1,686 iterations); with the
+// block 640, at the static Krylov solve's head displacement within 7.2e-8.
+TEST(PileRunOpenSeesInterface, DynamicRelaxationOnTheCapModel) {
   const double H = 10.0;
   const fs::path dir = fs::temp_directory_path() / ("femorax_test_ebip_relax_" + std::to_string(::getpid()));
   fs::create_directories(dir);
@@ -1571,13 +1578,187 @@ TEST(PileRunOpenSeesInterface, DISABLED_DynamicRelaxationOnTheCapModel) {
   auto& st = std::get<femorax::io::AnalysisStep>(mr.process.back().step);
   st.solution = femorax::io::StaticSolution::Relaxation;
   st.relaxation_tolerance = std::getenv("FEMORAX_RELAX_TOL") ? std::atof(std::getenv("FEMORAX_RELAX_TOL")) : 1e-5;
-  o.verbose = true;
-  femorax::exec::run_model(mr, o);
+  o.verbose = std::getenv("FEMORAX_EBIP_VERBOSE") != nullptr;
+  const auto rep = femorax::exec::run_model(mr, o);
+  const auto& stage = rep.stages.back();
+  EXPECT_EQ(stage.relaxation_blocks, 1);
+  EXPECT_LT(stage.relaxation_pseudo_steps, 2000);
   const auto rs = last_row_of((dir / "static.txt").string()), rr = last_row_of((dir / "relax.txt").string());
   ASSERT_EQ(rr.size(), 7u);
-  std::printf("[ebip cap] dynamic relaxation: head %.6e against the static %.6e (%.2e)\n", rr[1], rs[1],
-              std::abs(rr[1] - rs[1]) / std::abs(rs[1]));
-  EXPECT_NEAR(rr[1], rs[1], 1e-5 * std::abs(rs[1]));
+  std::printf("[ebip cap] dynamic relaxation: %lld pseudo steps, head %.6e against the static %.6e (%.2e)\n",
+              static_cast<long long>(stage.relaxation_pseudo_steps), rr[1], rs[1], std::abs(rr[1] - rs[1]) / std::abs(rs[1]));
+  EXPECT_NEAR(rr[1], rs[1], 1e-6 * std::abs(rs[1]));
+  fs::remove_all(dir);
+}
+
+// The soil's own weight drags the pile tied to it (with the head push): relaxation with the tie block against the
+// static Krylov solve, and the same relaxation started with a tenth of its mass: the pseudo motion diverges, the stage
+// doubles the mass until it does not (0.1, 0.2, ... ) and reaches the same answer.
+TEST(PileRunOpenSeesInterface, DynamicRelaxationUnderTheSoilsWeight) {
+  const fs::path dir = fs::temp_directory_path() / ("femorax_test_ebip_weight_" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  auto model = [&](const std::string& name, double mass_factor) {
+    Model m = ebip_model(false, 10.0, (dir / name).string());
+    m.elements[0].body_force = {0.0, 0.0, -9.81 * 2.0};
+    if (mass_factor > 0.0) {
+      auto& st = std::get<femorax::io::AnalysisStep>(m.process.back().step);
+      st.solution = femorax::io::StaticSolution::Relaxation;
+      st.relaxation_tolerance = 1e-7;
+      st.relaxation_mass_factor = mass_factor;
+    }
+    return m;
+  };
+  femorax::exec::RunOptions o;
+  o.verbose = std::getenv("FEMORAX_EBIP_VERBOSE") != nullptr;
+  femorax::exec::run_model(model("krylov.txt", 0.0), o);
+  const auto rk = last_row_of((dir / "krylov.txt").string());
+  ASSERT_EQ(rk.size(), 7u);
+  for (const double f : {1.0, 0.1}) {
+    const std::string name = "relax" + std::to_string(static_cast<int>(10 * f)) + ".txt";
+    const auto rep = femorax::exec::run_model(model(name, f), o);
+    const auto& stage = rep.stages.back();
+    const auto rr = last_row_of((dir / name).string());
+    ASSERT_EQ(rr.size(), 7u);
+    double worst = 0.0, peak = 0.0;
+    for (std::size_t k = 1; k <= 3; ++k) {
+      worst = std::max(worst, std::abs(rr[k] - rk[k]));
+      peak = std::max(peak, std::abs(rk[k]));
+    }
+    std::printf("[ebip weight] start with %g of the mass: %lld pseudo steps, %g of it at the end; head (%.6e, %.6e, %.6e) "
+                "against the Krylov solve's (%.6e, %.6e, %.6e): %.2e of the largest\n",
+                f, static_cast<long long>(stage.relaxation_pseudo_steps), stage.relaxation_mass_factor, rr[1], rr[2], rr[3],
+                rk[1], rk[2], rk[3], worst / peak);
+    EXPECT_EQ(stage.relaxation_blocks, 1);
+    EXPECT_LT(worst, 1e-5 * peak);
+    if (f < 1.0) {
+      EXPECT_GT(stage.relaxation_mass_factor, f);  // doubled at least once
+      EXPECT_LE(stage.relaxation_mass_factor, 1.6);
+    } else {
+      EXPECT_EQ(stage.relaxation_mass_factor, 1.0);  // no divergence with the stage's own mass
+    }
+  }
+  fs::remove_all(dir);
+}
+
+// The tie blocks of relaxation's mass are the probed stiffness: S^-1 K S^-T is the identity on every block and has a
+// unit diagonal elsewhere (S = L on the blocks, sqrt(d) outside). The pile's tie group (the soil it follows, from
+// z = 2 up) and the three groups of a node embedded in the bottom brick (its x, y and z rows) share elements, so they
+// are probed in different colours: probed together their columns would mix and the identity would fail.
+TEST(PileRunOpenSeesInterface, RelaxationsTieBlocksAreTheProbedStiffness) {
+  const fs::path dir = fs::temp_directory_path() / ("femorax_test_relax_blocks_" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  Model m = ebip_model(false, 10.0, (dir / "static.txt").string());
+  m.nodes.tags.push_back(4001);
+  m.nodes.ndf.push_back(3);
+  m.nodes.coords.insert(m.nodes.coords.end(), {1.4, 1.6, 0.45});
+  femorax::io::EmbeddedNode en;
+  en.node = 4001;
+  en.host = m.elements[0].tags[static_cast<std::size_t>((1 * ny + 1) * nz + 0)];  // brick (1, 1, 0)
+  m.embedded_nodes.push_back(en);
+  const auto c = femorax::compile::compile_model(m, femorax::compile::CompileOptions{});
+  femorax::exec::InternalForce force(c, femorax::exec::GeometryCache::Off);
+  const auto n = static_cast<std::size_t>(c.dofs.num_equations);
+  using Vec = femorax::exec::RelaxBlocks::Vec;
+  const Vec u("u", n), d("d", n), x("x", n), y("y", n), z("z", n);
+  femorax::exec::MatrixFreeOperator op(force, u, femorax::OperatorCoefficients{1.0, 0.0, 0.0, true});
+  op.diagonal(d);
+  auto apply = [&](const Vec& a, const Vec& b) { op.apply(a, b); };
+  femorax::exec::RelaxBlocks blocks;
+  const auto sum = blocks.build(c, d, apply);
+  std::printf("[relax blocks] %d blocks (the largest %d equations), %d colours, %lld probes; %zu equations\n", sum.blocks,
+              sum.largest, sum.colours, static_cast<long long>(sum.probes), n);
+  ASSERT_EQ(sum.blocks, 4);
+  EXPECT_EQ(sum.colours, 4);
+  EXPECT_EQ(sum.too_large + sum.not_positive, 0);
+  std::vector<int> block_of(n, -1);
+  for (int b = 0; b < sum.blocks; ++b)
+    for (const auto q : blocks.equations(b)) block_of[static_cast<std::size_t>(q)] = b;
+  auto hz = Kokkos::create_mirror_view(z);
+  double worst_diagonal = 0.0, worst_block = 0.0, worst_outside = 0.0;
+  std::vector<double> per_block(static_cast<std::size_t>(sum.blocks), 0.0);
+  std::vector<std::vector<double>> K(n, std::vector<double>(n));
+  for (std::size_t j = 0; j < n; ++j) {
+    Kokkos::deep_copy(x, 0.0);
+    Kokkos::deep_copy(Kokkos::subview(x, std::make_pair(j, j + 1)), 1.0);
+    op.apply(x, y);
+    auto hy = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, y);
+    for (std::size_t i = 0; i < n; ++i) K[i][j] = hy(i);
+  }
+  std::vector<double> condition(static_cast<std::size_t>(sum.blocks));
+  for (int b = 0; b < sum.blocks; ++b) {
+    const auto eqs = blocks.equations(b);
+    Eigen::MatrixXd Kb(static_cast<Eigen::Index>(eqs.size()), static_cast<Eigen::Index>(eqs.size()));
+    for (std::size_t i = 0; i < eqs.size(); ++i)
+      for (std::size_t j = 0; j < eqs.size(); ++j)
+        Kb(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(j)) = K[static_cast<std::size_t>(eqs[i])][static_cast<std::size_t>(eqs[j])];
+    const Eigen::VectorXd ev = Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd>(Kb).eigenvalues();
+    condition[static_cast<std::size_t>(b)] = ev.maxCoeff() / ev.minCoeff();
+    double asym = 0.0, big = 0.0;
+    for (const auto i : blocks.equations(b))
+      for (const auto j : blocks.equations(b)) {
+        asym = std::max(asym, std::abs(K[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)] - K[static_cast<std::size_t>(j)][static_cast<std::size_t>(i)]));
+        big = std::max(big, std::abs(K[static_cast<std::size_t>(i)][static_cast<std::size_t>(j)]));
+      }
+    std::printf("[relax blocks] block %d: %zu equations, K's asymmetry %.1e of its largest entry, condition %.2e\n", b,
+                eqs.size(), asym / big, condition[static_cast<std::size_t>(b)]);
+    EXPECT_LT(asym, 1e-14 * big);
+  }
+  for (std::size_t j = 0; j < n; ++j) {
+    Kokkos::deep_copy(x, 0.0);
+    Kokkos::deep_copy(Kokkos::subview(x, std::make_pair(j, j + 1)), 1.0);
+    blocks.upper(x, y);
+    op.apply(y, x);
+    blocks.lower(x, z);
+    Kokkos::deep_copy(hz, z);
+    for (std::size_t i = 0; i < n; ++i) {
+      const double e = std::abs(hz(i) - (i == j ? 1.0 : 0.0));
+      if (block_of[j] >= 0 && block_of[i] == block_of[j]) per_block[static_cast<std::size_t>(block_of[j])] = std::max(per_block[static_cast<std::size_t>(block_of[j])], e);
+      if (i == j)
+        worst_diagonal = std::max(worst_diagonal, e);
+      else if (block_of[i] >= 0 && block_of[i] == block_of[j])
+        worst_block = std::max(worst_block, e);
+      else
+        worst_outside = std::max(worst_outside, std::abs(hz(i)));
+    }
+  }
+  std::printf("[relax blocks] S^-1 K S^-T: diagonal within %.1e of 1, blocks' off-diagonal %.1e, the largest coupling "
+              "outside a block %.3f\n", worst_diagonal, worst_block, worst_outside);
+  // The inverse factor of a block is exact to about its condition number times the rounding (the pile's block, through
+  // the exact tie's weights of up to 1e2: about 1e10).
+  for (int b = 0; b < sum.blocks; ++b) {
+    std::printf("[relax blocks] block %d: identity within %.1e (condition x eps %.1e)\n", b, per_block[static_cast<std::size_t>(b)],
+                condition[static_cast<std::size_t>(b)] * 2.2e-16);
+    EXPECT_LT(per_block[static_cast<std::size_t>(b)], 1e-15 + 100.0 * condition[static_cast<std::size_t>(b)] * 2.2e-16);
+  }
+  EXPECT_LT(worst_diagonal, 1e-5);
+  EXPECT_LT(worst_block, 1e-5);
+  EXPECT_GT(worst_outside, 0.05);  // groups of one colour probed together would mix columns of this size
+  // The lane layout (a warp a row on GPUs) on this backend: the same bits.
+  {
+    const Vec r("r", n), a1("a1", n), a2("a2", n);
+    auto hr = Kokkos::create_mirror_view(r);
+    for (std::size_t q = 0; q < n; ++q) hr(q) = std::sin(0.7 * static_cast<double>(q) + 0.3);
+    Kokkos::deep_copy(r, hr);
+    const int lanes = blocks.lanes();
+    const int vmax = Kokkos::TeamPolicy<>::vector_length_max();
+    for (const bool lower : {true, false}) {
+      blocks.set_lanes(1);
+      lower ? blocks.lower(r, a1) : blocks.upper(r, a1);
+      blocks.set_lanes(std::min(32, vmax));
+      lower ? blocks.lower(r, a2) : blocks.upper(r, a2);
+      auto h1 = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, a1);
+      auto h2 = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, a2);
+      double worst = 0.0;
+      for (std::size_t q = 0; q < n; ++q) worst = std::max(worst, std::abs(h1(q) - h2(q)));
+      std::printf("[relax blocks] %s with %d lanes against one: %.1e\n", lower ? "S^-1" : "S^-T", std::min(32, vmax), worst);
+      if (femorax::simd_width() == 1) EXPECT_EQ(worst, 0.0);
+      else EXPECT_LT(worst, 1e-12);
+    }
+    blocks.set_lanes(lanes);
+  }
+  const double lambda = blocks.estimate(apply, femorax::simd_width());
+  std::printf("[relax blocks] lambda_max of S^-1 K S^-T (with the safety 1.25): %.4f\n", lambda);
+  EXPECT_GT(lambda, 1.25);  // the unit diagonal: lambda_max >= 1
   fs::remove_all(dir);
 }
 

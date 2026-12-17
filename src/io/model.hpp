@@ -471,6 +471,9 @@ struct AnalysisStep {
   // In memory only (tests): the pieces a relaxation load step starts in (docs/design.md, "General gravity"); 1, the
   // default, is one piece, cut into pieces when it stalls.
   std::int32_t relaxation_pieces = 1;
+  // Relaxation's mass at the start of the stage, a factor on the density scaling's (in memory, tests: a mass too
+  // light makes the pseudo motion diverge, and the stage doubles it until it does not).
+  double relaxation_mass_factor = 1.0;
 };
 
 struct PatternStep { std::int32_t tag = 0; };

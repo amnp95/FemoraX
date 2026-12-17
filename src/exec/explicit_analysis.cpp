@@ -971,6 +971,8 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     st.relaxation_pseudo_steps = ir.relaxation_pseudo_steps;
     st.relaxation_reference = ir.relaxation_reference;
     st.relaxation_pieces = ir.relaxation_pieces;
+    st.relaxation_blocks = ir.relaxation_blocks;
+    st.relaxation_mass_factor = ir.relaxation_mass_factor;
     if (!finite())
       throw io::ModelError("stage \"" + an->name + "\": displacements are not finite at the end of the stage");
     rep.stages.push_back(st);
