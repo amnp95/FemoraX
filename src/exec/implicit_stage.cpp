@@ -71,6 +71,11 @@ void form_residual(const Vec& b, const Vec& f, const Vec& ma, bool inertia, cons
 // Dynamic relaxation's pseudo step (docs/design.md, "Dynamic relaxation for static stages"): FLAC's local damping, a
 // force opposing each equation's motion, a fraction alpha of its unbalanced force:
 // v += dt (r - alpha |r| sign(v)) / m, then u += dt v (the velocity at the half step, as ExplicitDifference).
+// A relaxation load step stalls when its best unbalanced force ratio has not improved by 10 % for as many pseudo steps
+// as it took to get there, and at least this many; it then goes on in pieces, down to this width.
+constexpr std::int64_t kRelaxStallSteps = 2000;
+constexpr double kRelaxSmallestPiece = 1.0 / 64.0;
+
 void relax_update(const Vec& r, const Vec& m, const Vec& v, const Vec& u, double dt, double alpha) {
   Kokkos::parallel_for(
       "relax_update", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(u.extent(0))),
@@ -143,7 +148,7 @@ struct ImplicitStage::Impl {
   // Dynamic relaxation (made at the run's first relaxation stage): the fictitious mass, the pseudo velocity, the
   // initial stiffness's diagonal, and the reference force, the largest unbalanced force at the start of a load step so far in the run: the first
   // relaxation stage starts unloaded, so it is the largest applied force (the elements' weights and the loads).
-  Vec relax_m, relax_v, relax_d;
+  Vec relax_m, relax_v, relax_d, relax_u0, relax_b0;  // relax_u0, relax_b0: the pieces of a stalled load step
   ImplicitStage::PieceHooks hooks;  // a multi-node run's piece; empty otherwise
   std::int64_t n_model = 0;         // the whole model's equations (a piece's own count, n, differs from piece to piece)
   double relax_reference = 0.0;  // the largest unbalanced force at a load step's start so far (relaxation, UnbalanceRatio)
@@ -371,6 +376,8 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
       s.relax_m = Vec("relax_m", static_cast<std::size_t>(s.n));
       s.relax_v = Vec("relax_v", static_cast<std::size_t>(s.n));
       s.relax_d = Vec("relax_d", static_cast<std::size_t>(s.n));
+      s.relax_u0 = Vec("relax_u0", static_cast<std::size_t>(s.n));
+      s.relax_b0 = Vec("relax_b0", static_cast<std::size_t>(s.n));
     }
     relax_op = std::make_unique<MatrixFreeOperator>(force, u, OperatorCoefficients{1.0, 0.0, 0.0, true}, s.os);
     if (pieces) relax_op->set_pieces(s.hooks.sum, s.hooks.pieces);
@@ -398,6 +405,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     }
   };
   std::int64_t relax_steps = 0;
+  std::int64_t relax_pieces = 0;
   double relax_ratio = 0.0;
   double relax_ratio_sum = 0.0;  // the whole unbalanced load over the whole applied load (measurement)
 
@@ -458,58 +466,124 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     if (relax) {
       // From rest: pseudo steps until the largest unbalanced force is below the tolerance times the reference force,
       // checked every 10 steps; the trial state is the last state determination's, committed below.
+      // A load step that stalls (docs/design.md, "General gravity") goes back to its last committed state and goes on in
+      // pieces: each piece relaxes b - (1 - target) b0 from rest (b0 the unbalanced force at the load step's start, the
+      // target the fraction of it balanced at the piece's end) without commits, and a piece that settles is committed.
+      // So the materials see one increment per piece, as a Newton step's, and never the pseudo motion's swings. The
+      // first stall cuts the rest in quarters, a stalled piece is halved, down to 1/64.
       relax_mass();
-      Kokkos::deep_copy(s.relax_v, 0.0);
-      for (std::int64_t pk = 0;; ++pk) {
+      Kokkos::deep_copy(s.relax_u0, u);  // the last committed piece's displacement
+      double done = 0.0;                 // the fraction of b0 balanced and committed
+      double width = 1.0 / static_cast<double>(std::max(1, an.relaxation_pieces));
+      bool have_b0 = false;
+      auto form_b0 = [&] {  // the unbalanced force at the load step's start (u = relax_u0, nothing committed yet)
+        Kokkos::deep_copy(u, s.relax_u0);
         form_unbalance();
-        if (failed_element >= 0) {
-          ok = false;
-          failure = "the element iteration of element " + std::to_string(failed_element) +
-                    " (force-based beam) did not converge";
-          break;
-        }
-        if (pk % 10 == 0) {
-          const double rmax = global_max(max_abs(s.b));
-          if (!std::isfinite(rmax)) {
+        Kokkos::deep_copy(s.relax_b0, s.b);
+        have_b0 = true;
+      };
+      if (width < 1.0) form_b0();
+      while (ok) {
+        const double target = std::min(1.0, done + width);
+        const double scale = -(1.0 - target);
+        double best = std::numeric_limits<double>::infinity(), best_mark = best;
+        std::int64_t best_mark_pk = 0;
+        bool stalled = false;
+        Kokkos::deep_copy(s.relax_v, 0.0);
+        for (std::int64_t pk = 0;; ++pk) {
+          form_unbalance();
+          if (failed_element >= 0) {
             ok = false;
-            failure = "dynamic relaxation diverged (the unbalanced force is not finite after " + std::to_string(pk) +
-                      " pseudo steps)";
+            failure = "the element iteration of element " + std::to_string(failed_element) +
+                      " (force-based beam) did not converge";
             break;
           }
-          if (pk == 0) s.relax_reference = std::max(s.relax_reference, rmax);
-          relax_ratio = s.relax_reference > 0.0 ? rmax / s.relax_reference : 0.0;
-          // Reuse the convergence check so progress adds no device or MPI reductions.
-          if (verbose && pk % 1000 == 0 && (pk > 0 || rep.steps == 0)) {
-            const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
-            std::printf("femorax: %s | load step %lld | pseudo step %lld | unbalanced force ratio %.4e "
-                        "(tolerance %.2e) | stage elapsed %.1f s\n",
-                        an.name.c_str(), static_cast<long long>(rep.steps + 1), static_cast<long long>(pk),
-                        relax_ratio, an.relaxation_tolerance, elapsed);
+          if (target < 1.0) VectorOps::axpy(scale, s.relax_b0, s.b);
+          if (pk % 10 == 0) {
+            const double rmax = global_max(max_abs(s.b));
+            if (!std::isfinite(rmax)) {
+              ok = false;
+              failure = "dynamic relaxation diverged (the unbalanced force is not finite after " + std::to_string(pk) +
+                        " pseudo steps)";
+              break;
+            }
+            if (pk == 0) s.relax_reference = std::max(s.relax_reference, rmax);
+            relax_ratio = s.relax_reference > 0.0 ? rmax / s.relax_reference : 0.0;
+            // Reuse the convergence check so progress adds no device or MPI reductions.
+            if (verbose && pk % 1000 == 0 && (pk > 0 || rep.steps == 0)) {
+              const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+              std::printf("femorax: %s | load step %lld | pseudo step %lld | unbalanced force ratio %.4e "
+                          "(tolerance %.2e) | stage elapsed %.1f s\n",
+                          an.name.c_str(), static_cast<long long>(rep.steps + 1), static_cast<long long>(pk),
+                          relax_ratio, an.relaxation_tolerance, elapsed);
+              std::fflush(stdout);
+            }
+            if (pk == 0 || relax_ratio <= an.relaxation_tolerance || pk >= an.relaxation_max_steps) {
+              const double rsum =
+                  pieces ? s.hooks.pieces->sum(sum_abs_weighted(s.b, s.hooks.pieces->owned)) : sum_abs(s.b);
+              if (pk == 0) s.relax_reference_sum = std::max(s.relax_reference_sum, rsum);
+              relax_ratio_sum = s.relax_reference_sum > 0.0 ? rsum / s.relax_reference_sum : 0.0;
+            }
+            if (relax_ratio <= an.relaxation_tolerance) {
+              relax_steps += pk;
+              break;
+            }
+            if (pk >= an.relaxation_max_steps) {
+              char msg[400];
+              std::snprintf(msg, sizeof(msg),
+                            "dynamic relaxation did not converge in %lld pseudo steps (unbalanced force ratio %.3g, "
+                            "tolerance %.3g; the whole unbalanced load %.3g of the whole applied load, %.4g against "
+                            "%.4g)",
+                            static_cast<long long>(pk), relax_ratio, an.relaxation_tolerance, relax_ratio_sum,
+                            relax_ratio_sum * s.relax_reference_sum, s.relax_reference_sum);
+              failure = msg;
+              relax_steps += pk;
+              ok = false;
+              break;
+            }
+            // A stall: the best ratio not 10 % better for as many pseudo steps as it took to get there (at least
+            // kRelaxStallSteps). A slow but steady balance is never cut: pieces do not make it faster.
+            best = std::min(best, relax_ratio);
+            if (best <= 0.9 * best_mark) {
+              best_mark = best;
+              best_mark_pk = pk;
+            } else if (pk - best_mark_pk > std::max(kRelaxStallSteps, best_mark_pk)) {
+              relax_steps += pk;
+              stalled = true;
+              break;
+            }
+          }
+          relax_update(s.b, s.relax_m, s.relax_v, u, 1.0, an.relaxation_damping);
+        }
+        if (!ok) break;
+        if (stalled) {
+          const double next = width == 1.0 ? 0.25 : 0.5 * width;
+          if (next < kRelaxSmallestPiece) {
+            char msg[300];
+            std::snprintf(msg, sizeof(msg),
+                          "dynamic relaxation stalled at an unbalanced force ratio of %.3g (tolerance %.3g) in a piece "
+                          "of %.4g of the load step, the smallest allowed",
+                          best, an.relaxation_tolerance, width);
+            failure = msg;
+            ok = false;
+            break;
+          }
+          if (verbose) {
+            std::printf("femorax: %s | load step %lld | stalled at an unbalanced force ratio of %.3e; going on from "
+                        "%.4g of it in pieces of %.4g\n",
+                        an.name.c_str(), static_cast<long long>(rep.steps + 1), best, done, next);
             std::fflush(stdout);
           }
-          if (pk == 0 || relax_ratio <= an.relaxation_tolerance || pk >= an.relaxation_max_steps) {
-            const double rsum = pieces ? s.hooks.pieces->sum(sum_abs_weighted(s.b, s.hooks.pieces->owned)) : sum_abs(s.b);
-            if (pk == 0) s.relax_reference_sum = std::max(s.relax_reference_sum, rsum);
-            relax_ratio_sum = s.relax_reference_sum > 0.0 ? rsum / s.relax_reference_sum : 0.0;
-          }
-          if (relax_ratio <= an.relaxation_tolerance) {
-            relax_steps += pk;
-            break;
-          }
-          if (pk >= an.relaxation_max_steps) {
-            char msg[400];
-            std::snprintf(msg, sizeof(msg),
-                          "dynamic relaxation did not converge in %lld pseudo steps (unbalanced force ratio %.3g, "
-                          "tolerance %.3g; the whole unbalanced load %.3g of the whole applied load, %.4g against %.4g)",
-                          static_cast<long long>(pk), relax_ratio, an.relaxation_tolerance, relax_ratio_sum,
-                          relax_ratio_sum * s.relax_reference_sum, s.relax_reference_sum);
-            failure = msg;
-            relax_steps += pk;
-            ok = false;
-            break;
-          }
+          if (!have_b0) form_b0();
+          Kokkos::deep_copy(u, s.relax_u0);
+          width = next;
+          continue;
         }
-        relax_update(s.b, s.relax_m, s.relax_v, u, 1.0, an.relaxation_damping);
+        ++relax_pieces;
+        if (target >= 1.0) break;  // the last piece: committed with the load step
+        force.commit_state();
+        Kokkos::deep_copy(s.relax_u0, u);
+        done = target;
       }
       iterations = 1;
     } else if (linear) {
@@ -657,14 +731,19 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
   if (relax) {
     rep.relaxation_pseudo_steps = relax_steps;
     rep.relaxation_reference = s.relax_reference;
+    rep.relaxation_pieces = relax_pieces;
   }
   if (verbose && rep.steps > 0 && relax) {
-    std::printf("femorax: stage %s: LoadControl, dynamic relaxation, %lld steps, %.0f pseudo steps per step (density "
+    char in_pieces[80] = "";
+    if (relax_pieces > rep.steps)
+      std::snprintf(in_pieces, sizeof(in_pieces), " (stalled: %lld pieces in all)", static_cast<long long>(relax_pieces));
+    std::printf("femorax: stage %s: LoadControl, dynamic relaxation, %lld steps, %.0f pseudo steps per step%s (density "
                 "scaling, lambda_max %.4g; local damping %.2f; unbalanced force ratio %.2g at the end, tolerance %.2g; the "
                 "whole unbalanced load %.2g of the whole applied load, %.4g against %.4g; the largest at a node %.4g "
                 "against %.4g), %.3f s\n",
                 an.name.c_str(), static_cast<long long>(rep.steps),
-                static_cast<double>(relax_steps) / static_cast<double>(rep.steps), relax_lambda, an.relaxation_damping,
+                static_cast<double>(relax_steps) / static_cast<double>(rep.steps), in_pieces, relax_lambda,
+                an.relaxation_damping,
                 relax_ratio, an.relaxation_tolerance, relax_ratio_sum, relax_ratio_sum * s.relax_reference_sum,
                 s.relax_reference_sum, relax_ratio * s.relax_reference, s.relax_reference, rep.seconds);
   } else if (verbose && rep.steps > 0) {

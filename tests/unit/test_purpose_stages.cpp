@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -401,6 +402,149 @@ TEST(PurposeStages, ARecorderFileThatCannotBeCreatedStopsTheRun) {
   } catch (const io::ModelError& e) {
     EXPECT_NE(std::string(e.what()).find("busy.vtkhdf"), std::string::npos) << e.what();
   }
+}
+
+// The plastic basin of Femora's basin example, coarse (docs/design.md, "General gravity"): 8 x 8 bricks of 16 m across,
+// 12 rows of 4 m in six elastic layers, a bowl of soft clay (PressureIndependMultiYield, cohesion 8 kPa) under the
+// surface; sides and base fixed. After the elastic balance the clay is far beyond its strength and must flow until the
+// layers carry the difference: relaxation in one piece stalls near 1e-4. A Node recorder of the surface's centre line.
+Model coarse_basin(const std::string& file) {
+  constexpr int n = 8, rows = 12;
+  auto id = [](int i, int j, int k) { return 1 + i + 10 * j + 100 * k; };
+  Model m;
+  for (int k = 0; k <= rows; ++k)
+    for (int j = 0; j <= n; ++j)
+      for (int i = 0; i <= n; ++i) {
+        const auto t = id(i, j, k);
+        m.nodes.tags.push_back(t);
+        m.nodes.ndf.push_back(3);
+        m.nodes.coords.insert(m.nodes.coords.end(), {-64.0 + 16.0 * i, -64.0 + 16.0 * j, -48.0 + 4.0 * k});
+        if (k == 0 || i == 0 || i == n || j == 0 || j == n)
+          for (int d = 1; d <= 3; ++d) m.fix.node.push_back(t), m.fix.dof.push_back(d);
+      }
+  // Top to bottom: density, Vp, Vs of each 8 m layer (basin.py's LAYERS); the clay from Vs 150, Vp 300 m/s.
+  const double layers[6][3] = {{2.14205, 669.05, 353.10}, {2.14620, 785.25, 414.40}, {2.15035, 886.05, 467.60},
+                               {2.15445, 976.40, 515.30}, {2.15860, 1059.05, 558.95}, {2.16275, 1135.65, 599.40}};
+  for (int l = 0; l < 6; ++l) {
+    const double rho = layers[l][0], vp = layers[l][1], vs = layers[l][2];
+    const double G = rho * vs * vs, poisson = (vp * vp - 2 * vs * vs) / (2 * (vp * vp - vs * vs));
+    m.materials.push_back({l + 1, io::ElasticIsotropicData{2 * G * (1 + poisson), poisson, rho}, {}});
+  }
+  io::PressureIndependMultiYieldData clay;
+  clay.rho = 1.8;
+  clay.refShearModul = 1.8 * 150.0 * 150.0;
+  clay.refBulkModul = 1.8 * (300.0 * 300.0 - 4.0 * 150.0 * 150.0 / 3.0);
+  clay.cohesi = 8.0;
+  clay.peakShearStra = 0.1;
+  m.materials.push_back({7, clay, {}});
+  std::vector<io::ElementGroup> groups(7);
+  for (int g = 0; g < 7; ++g) {
+    groups[static_cast<std::size_t>(g)].id = "g" + std::to_string(g + 1);
+    groups[static_cast<std::size_t>(g)].material = g + 1;
+    const double rho = g < 6 ? layers[g][0] : 1.8;
+    groups[static_cast<std::size_t>(g)].body_force = {0.0, 0.0, -9.81 * rho};
+  }
+  std::int32_t tag = 1;
+  for (int k = 0; k < rows; ++k)
+    for (int j = 0; j < n; ++j)
+      for (int i = 0; i < n; ++i) {
+        const double cx = -56.0 + 16.0 * i, cy = -56.0 + 16.0 * j, cz = -46.0 + 4.0 * k;
+        const bool bowl = std::sqrt(cx * cx + cy * cy + (cz - 70.0) * (cz - 70.0)) <= 85.0;
+        auto& g = groups[static_cast<std::size_t>(bowl ? 6 : (rows - 1 - k) / 2)];
+        g.tags.push_back(tag++);
+        g.connectivity.insert(g.connectivity.end(),
+                              {id(i, j, k), id(i + 1, j, k), id(i + 1, j + 1, k), id(i, j + 1, k), id(i, j, k + 1),
+                               id(i + 1, j, k + 1), id(i + 1, j + 1, k + 1), id(i, j + 1, k + 1)});
+      }
+  for (auto& g : groups)
+    if (!g.tags.empty()) m.elements.push_back(g);
+  io::NodeRecorder nr;
+  nr.file = file;
+  nr.response = io::NodeResponse::Disp;
+  nr.time = true;
+  nr.precision = 17;
+  for (int i = 1; i < n; ++i) nr.nodes.push_back(id(i, n / 2, rows));
+  nr.dofs = {1, 2, 3};
+  m.recorders.push_back({"d", nr, {}});
+  m.process.push_back({"r", "", io::RecorderStep{"d"}});
+  return m;
+}
+
+// The largest difference between two recorder files' last rows over the first's largest value.
+double last_row_difference(const std::string& a, const std::string& b) {
+  const auto ra = rows(a), rb = rows(b);
+  if (ra.empty() || rb.empty() || ra.back().size() != rb.back().size()) return INFINITY;
+  double peak = 0.0, diff = 0.0;
+  for (std::size_t c = 1; c < ra.back().size(); ++c) {
+    peak = std::max(peak, std::abs(ra.back()[c]));
+    diff = std::max(diff, std::abs(ra.back()[c] - rb.back()[c]));
+  }
+  return diff / peak;
+}
+
+// A gravity balance that stalls (the coarse basin's clay after the switch) goes back to its start and goes on in
+// pieces, and converges; its answer agrees with relaxation in 16 and 32 pieces from the start, which agree with each
+// other more closely still (the answer of pieces converges as they get smaller).
+TEST(PurposeStages, AStalledBalanceGoesOnInPiecesAndConverges) {
+  TempDir dir("purpose_pieces_basin");
+  Model a = coarse_basin(dir.file("a.txt"));
+  a.process.push_back({"g", "", io::GravityStep{}});
+  femorax::exec::RunOptions o;
+  o.verbose = false;
+  const auto rep = femorax::exec::run_model(a, o);
+  std::vector<femorax::exec::StageReport> balances;
+  for (const auto& st : rep.stages)
+    if (st.relaxation_pseudo_steps > 0) balances.push_back(st);
+  ASSERT_EQ(balances.size(), 2u);
+  EXPECT_EQ(balances[0].relaxation_pieces, 1);  // the elastic balance does not stall
+  EXPECT_GT(balances[1].relaxation_pieces, 1);  // the balance after the switch does
+  for (const int pieces : {16, 32}) {
+    Model b = coarse_basin(dir.file("b" + std::to_string(pieces) + ".txt"));
+    b.process.push_back({"s1", "", relaxation("gravity g (elastic)", 1.0, 1e-5)});
+    b.process.push_back({"u", "", io::UpdateMaterialStageStep{{7}, 1}});
+    auto plastic = relaxation("gravity g (plastic)", 0.0, 1e-5);
+    plastic.relaxation_pieces = pieces;
+    b.process.push_back({"s2", "", plastic});
+    run(b);
+  }
+  const double adaptive = last_row_difference(dir.file("b32.txt"), dir.file("a.txt"));
+  const double sixteen = last_row_difference(dir.file("b32.txt"), dir.file("b16.txt"));
+  std::printf("coarse basin: adaptive %.3e, 16 pieces %.3e from 32 pieces; pieces %lld, pseudo steps %lld\n", adaptive,
+              sixteen, static_cast<long long>(balances[1].relaxation_pieces),
+              static_cast<long long>(balances[1].relaxation_pseudo_steps));
+  EXPECT_LT(adaptive, 1e-2);
+  EXPECT_LT(sixteen, adaptive);
+}
+
+// A load step relaxed in N pieces is LoadControl in N steps: piece k balances b - (1 - k/N) b0 with b0 the added load,
+// that is the load at k/N of the step, and commits. On the sand column under a surface load that makes it yield, 8
+// pieces give the answer of 8 relaxation load steps of 1/8 within the tolerance, much closer than one piece does.
+TEST(PurposeStages, ALoadStepInPiecesIsLoadControlInAsManySteps) {
+  TempDir dir("purpose_pieces_load");
+  auto model = [&](const std::string& f) {
+    Model m = sand_column(dir.file(f));
+    m.process.push_back({"g", "", io::GravityStep{}});
+    add_surface_load(m, 40.0, true);
+    m.process.push_back({"p", "", io::PatternStep{5}});
+    return m;
+  };
+  Model steps = model("steps.txt");
+  auto eighth = relaxation("load", 0.125, 1e-10);
+  eighth.num_steps = 8;
+  steps.process.push_back({"s", "", eighth});
+  run(steps);
+  for (const int pieces : {8, 1}) {
+    Model m = model("pieces" + std::to_string(pieces) + ".txt");
+    auto load = relaxation("load", 1.0, 1e-10);
+    load.relaxation_pieces = pieces;
+    m.process.push_back({"s", "", load});
+    run(m);
+  }
+  const double eight = last_row_difference(dir.file("steps.txt"), dir.file("pieces8.txt"));
+  const double one = last_row_difference(dir.file("steps.txt"), dir.file("pieces1.txt"));
+  std::printf("sand column: 8 pieces %.3e, one piece %.3e from 8 load steps\n", eight, one);
+  EXPECT_LT(eight, 1e-7);  // the force tolerance 1e-10 seen in the displacements (2.1e-8)
+  EXPECT_GT(one, 100.0 * eight);
 }
 
 // static: the loads in equal steps of pseudo-time (a Linear series: 1/4, 2/4, ... of the load), each at equilibrium,

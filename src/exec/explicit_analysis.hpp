@@ -80,6 +80,7 @@ struct StageReport {
   // ratio at the stage's end (kept for the whole run).
   std::int64_t relaxation_pseudo_steps = 0;
   double relaxation_reference = 0.0;
+  std::int64_t relaxation_pieces = 0;  // the pieces its load steps were balanced in (one each when none stalled)
   // Explicit stages with local time stepping: the levels, the substeps of the fine equations
   // per step, the elements evaluated in the substeps, and the estimated gain over a global step.
   int lts_levels = 1, lts_substeps = 1;

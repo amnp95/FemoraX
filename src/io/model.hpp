@@ -468,6 +468,9 @@ struct AnalysisStep {
   double relaxation_tolerance = 1e-5;
   double relaxation_damping = 0.8;
   std::int64_t relaxation_max_steps = 1000000;
+  // In memory only (tests): the pieces a relaxation load step starts in (docs/design.md, "General gravity"); 1, the
+  // default, is one piece, cut into pieces when it stalls.
+  std::int32_t relaxation_pieces = 1;
 };
 
 struct PatternStep { std::int32_t tag = 0; };

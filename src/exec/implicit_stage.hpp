@@ -71,6 +71,7 @@ struct ImplicitStageReport {
   // against at the end (the largest unbalanced force at a load step's start so far in the run).
   std::int64_t relaxation_pseudo_steps = 0;
   double relaxation_reference = 0.0;
+  std::int64_t relaxation_pieces = 0;  // the pieces the load steps were balanced in (one each when none stalled)
 };
 
 class ImplicitStage {
