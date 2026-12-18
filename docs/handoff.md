@@ -392,7 +392,15 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   caller of `crd_transf_3d_geometry` reads its status, so a beam whose `vecxz` lies along it passes `femorax check`
   (schema 3.3.2 says it is checked) and the run fails in the solver ("Jacobi: N zero diagonal entries") without naming it;
   the fix is a host check naming the element (invalid, exit 4) with a fixture. Sets M and R (jobs 1232304, 1232312) were
-  running at 00:50. Nothing pushed.
+  running at 00:50. Nothing pushed. The full check on 1b4eca4 (this branch's head, docs only since ad091ed) passed too:
+  445 / 457 / 442 / H200 443.
+  **The fix, on the local branch `fix/beam-orientation-check` (merged into dynamic-relaxation on 2026-12-17,
+  approved by the user):** `io::check_beam_geometry` (model_reader.cpp) runs every beam element's transformation through the
+  physics' own `crd_transf_3d_geometry` when the model is read (`read_model`) and on each piece's model in the
+  distributed setup; a zero length or a vecxz along the member is invalid (exit 4), naming the element, its direction
+  and the transformation. Two reader fixtures, a beam case in `parallel.distributed_refused_2`, the schema's sentence
+  (3.3.2: "checked when the model is read"). The full check passed (445 / 457 / 442 / H200 443) and the MPI build's 18
+  parallel tests.
   **2026-12-17, gg node: a general gravity (the user's goal, `/work/08189/amnp95/dev/goals/femorax-general-gravity.md`).**
   The rotated two-pile bent's plastic balance stalled (79 min, a ratio of 1.06e-2) and the plastic basin wandered at
   1e-4 to 2e-4. A study (docs/design.md, "General gravity": committing every pseudo step records the pseudo motion as the

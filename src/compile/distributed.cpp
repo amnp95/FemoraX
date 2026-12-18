@@ -1004,6 +1004,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
   for (const auto x : el) part.elements.push_back(static_cast<std::int64_t>(x));
   part.border_nodes = border;
   out.report = part.report();
+  io::check_beam_geometry(out.model);  // read_model's check of the beams, on this piece's beams and nodes
   out.nodes = block.nodes;
   out.elements = group_offset[G];
   return out;

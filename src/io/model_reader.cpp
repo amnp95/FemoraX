@@ -12,6 +12,8 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "physics/transformations/crd_transf_3d.hpp"
+
 namespace femorax::io {
 
 // ---------------------------------------------------------------------------
@@ -2298,7 +2300,45 @@ void read_file(const std::string& filename, Model& m, const Block* block) {
 Model read_model(const std::string& filename) {
   Model m;
   read_file(filename, m, nullptr);
+  check_beam_geometry(m);
   return m;
+}
+
+void check_beam_geometry(const Model& m) {
+  std::unordered_map<Tag, std::size_t> row;
+  row.reserve(m.nodes.size());
+  for (std::size_t i = 0; i < m.nodes.size(); ++i) row.emplace(m.nodes.tags[i], i);
+  auto vec = [](const double* v) {
+    std::ostringstream o;
+    o << "(" << v[0] << ", " << v[1] << ", " << v[2] << ")";
+    return o.str();
+  };
+  for (const auto& g : m.elements) {
+    if (!is_beam(g.type)) continue;
+    CrdTransf3dParams p{};
+    for (std::size_t d = 0; d < 3; ++d) {
+      p.vecxz[d] = g.beam.vecxz[d];
+      p.nodeIOffset[d] = g.beam.offset_i[d];
+      p.nodeJOffset[d] = g.beam.offset_j[d];
+    }
+    for (std::size_t e = 0; e < g.size(); ++e) {
+      const auto ri = row.find(g.connectivity[2 * e]), rj = row.find(g.connectivity[2 * e + 1]);
+      if (ri == row.end() || rj == row.end()) continue;  // a missing node is reported by the reader's own checks
+      const double* xi = &m.nodes.coords[3 * ri->second];
+      const double* xj = &m.nodes.coords[3 * rj->second];
+      CrdTransf3dGeometry geo{};
+      const int status = crd_transf_3d_geometry(p, xi, xj, geo);
+      const std::string where = "/elements/" + g.id + ": element " + std::to_string(g.tags[e]);
+      if (status == -2)
+        invalid(where + " has zero length: its nodes " + std::to_string(ri->first) + " and " + std::to_string(rj->first) +
+                ", with the joint offsets of transformation " + std::to_string(g.beam.transformation) + ", coincide");
+      if (status == -3)
+        invalid(where + " runs along " + vec(geo.R[0]) + " and the vecxz " + vec(p.vecxz) + " of transformation " +
+                std::to_string(g.beam.transformation) +
+                " is parallel to it, so its local axes are undefined (schema/v0/README.md 3.3.2): give the member a "
+                "transformation whose vecxz is not along it");
+    }
+  }
 }
 
 ModelBlock read_model_block(const std::string& filename, int part, int parts) {
