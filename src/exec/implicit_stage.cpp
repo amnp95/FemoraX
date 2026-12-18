@@ -72,21 +72,26 @@ void form_residual(const Vec& b, const Vec& f, const Vec& ma, bool inertia, cons
 }
 
 // A relaxation load step stalls when its best unbalanced force ratio has not improved by 10 % for as many pseudo steps
-// as it took to get there, and at least this many; it then goes on in pieces, down to this width (the rotated bent at
+// as it took to get there, and at least this many times the square root of the mass factor (a mass s times larger
+// slows every mode by sqrt(s): the same pseudo time); it then goes on in pieces, down to this width (the rotated bent at
 // 60 degrees needed pieces below 1/64 for part of its load path: its OpenSees procedure takes 500 load steps), and
 // pieces this many in a row that settle let the width double again, up to the first stall's quarter.
 constexpr std::int64_t kRelaxStallSteps = 2000;
 constexpr double kRelaxSmallestPiece = 1.0 / 256.0;
 constexpr int kRelaxPiecesBeforeGrowth = 2;
-// A piece whose unbalanced force grows to ten times its start and past twice the reference force (or is not finite)
-// diverges: it starts again from its committed state with twice the mass, up to this factor (docs/design.md, "General
-// gravity"). From rest a stable pseudo motion swings the unbalanced force between about +-the applied load, so twice
-// the reference is out of its reach; without that bound the rotated bent at 30 and 60 degrees read a transient of 0.66
-// (after the sand's switch to its own law, the same at 2 to 16 times the mass) as divergence and ended at 16 times the
-// mass, too slow to converge.
+// The divergence watch: a piece whose unbalanced force grows to ten times its start and past twice the reference force
+// (or is not finite) may diverge. From rest a stable pseudo motion swings the unbalanced force between about +-the
+// applied load, so twice the reference is out of its reach; but a transient can pass it (the rotated bent after the
+// sand's switch to its own law: 2.1 to 2.4 times, at every mass from 1 to 16 times). So the watch only asks: the
+// piece measures lambda_max of the current tangent in the mass's coordinates (kRelaxProbeIterations power iterations
+// on differences of the force) and starts again from its committed state with twice the mass, up to this factor, only
+// when that is above what the mass holds (docs/design.md, "General gravity", "Relaxation that tells a transient from an
+// instability"). Doubling on every trip left the bent with a pile between brick centres at 16 times the mass, its
+// pieces shrinking to 1/256 without converging.
 constexpr double kRelaxDivergence = 10.0;
 constexpr double kRelaxDivergenceRatio = 2.0;
 constexpr double kRelaxLargestMassFactor = 16.0;
+constexpr int kRelaxProbeIterations = 30;
 // The first pseudo steps of a piece are checked for divergence one by one (later every 10, with the convergence): a
 // diverging motion strains the soil so far within a few steps that a multi-yield material's sub-stepping takes minutes.
 constexpr std::int64_t kRelaxWatchedSteps = 100;
@@ -122,6 +127,28 @@ Index scale_mass(const Vec& d, const Vec& m, double scale) {
       },
       Kokkos::Min<Index>(bad));
   return bad == Kokkos::reduction_identity<Index>::min() ? -1 : bad;
+}
+
+// y_q = x_q / sqrt(d_q), 0 where d_q is not positive: relaxation's coordinates with the diagonal mass (density scaling).
+void scale_by_root(const Vec& d, const Vec& x, const Vec& y) {
+  Kokkos::parallel_for(
+      "relax_scale_by_root", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(x.extent(0))),
+      KOKKOS_LAMBDA(const Index q) { y(q) = d(q) > 0.0 ? x(q) / Kokkos::sqrt(d(q)) : 0.0; });
+}
+
+// The power iteration's start vector, as the tie blocks' estimate (exec/relax_blocks.cpp): on a multi-node run's piece
+// from each equation's number in the whole model, so the same on any cut.
+void probe_start(const Vec& x, const solvers::Pieces* pieces) {
+  if (pieces) {
+    const auto g = pieces->global;
+    Kokkos::parallel_for(
+        "relax_probe_start", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(x.extent(0))),
+        KOKKOS_LAMBDA(const Index q) { x(q) = 1.0 + 0.5 * Kokkos::sin(0.618 * static_cast<double>(g(q))); });
+  } else {
+    Kokkos::parallel_for(
+        "relax_probe_start", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(x.extent(0))),
+        KOKKOS_LAMBDA(const Index q) { x(q) = 1.0 + 0.5 * Kokkos::sin(0.618 * static_cast<double>(q)); });
+  }
 }
 
 // The largest |x_q| (a max reduction: the same value whatever the order).
@@ -172,6 +199,7 @@ struct ImplicitStage::Impl {
   // initial stiffness's diagonal, and the reference force, the largest unbalanced force at the start of a load step so far in the run: the first
   // relaxation stage starts unloaded, so it is the largest applied force (the elements' weights and the loads).
   Vec relax_m, relax_v, relax_d, relax_u0, relax_b0;  // relax_u0, relax_b0: the pieces of a stalled load step
+  Vec relax_up, relax_bp;  // the stability check's saved displacement and unbalanced force
   RelaxBlocks relax_blocks;  // the tie blocks of relaxation's mass (exec/relax_blocks.hpp)
   ImplicitStage::PieceHooks hooks;  // a multi-node run's piece; empty otherwise
   std::int64_t n_model = 0;         // the whole model's equations (a piece's own count, n, differs from piece to piece)
@@ -402,6 +430,8 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
       s.relax_d = Vec("relax_d", static_cast<std::size_t>(s.n));
       s.relax_u0 = Vec("relax_u0", static_cast<std::size_t>(s.n));
       s.relax_b0 = Vec("relax_b0", static_cast<std::size_t>(s.n));
+      s.relax_up = Vec("relax_up", static_cast<std::size_t>(s.n));
+      s.relax_bp = Vec("relax_bp", static_cast<std::size_t>(s.n));
     }
     relax_op = std::make_unique<MatrixFreeOperator>(force, u, OperatorCoefficients{1.0, 0.0, 0.0, true}, s.os);
     if (pieces) relax_op->set_pieces(s.hooks.sum, s.hooks.pieces);
@@ -490,6 +520,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
   };
   std::int64_t relax_steps = 0;
   std::int64_t relax_pieces = 0;
+  std::int64_t relax_probes = 0, relax_unstable = 0;  // the divergence watch's stability checks, and those unstable
   double relax_ratio = 0.0;
   double relax_ratio_sum = 0.0;  // the whole unbalanced load over the whole applied load (measurement)
 
@@ -570,10 +601,76 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
         have_b0 = true;
       };
       if (width < 1.0) form_b0();
+      // The divergence watch's question (kRelaxDivergence): is the pseudo motion unstable, or a transient? An
+      // instability grows because the mass no longer holds the current tangent: the pseudo step is stable while
+      // lambda_max of the tangent in the mass's coordinates (D^-1/2 K_t D^-1/2 with the diagonal, S^-1 K_t S^-T with the
+      // tie blocks) is at most what the mass was scaled for. So it is measured: power iteration on differences of the
+      // force, K_t w ~ (f(u + e w) - f(u)) / e, from the estimates' start vector, times their safety 1.25. The step is a
+      // Jacobian-vector product's usual one, e = sqrt(eps) (1 + |u|) / |w| (max norms): u changes by about 1.5e-8 of
+      // 1 + |u|, far above its rounding and far below a change of the materials' branch. A step from the mass instead
+      // (a force change of 1e-6 of the reference along the diagonal) was 1e-15 with tie blocks, whose equations the
+      // diagonal does not describe: the difference was rounding, and an elastic pile read 1,537 for 2.5. A force that is
+      // not finite is unstable without a measurement.
+      // u and the unbalanced force are restored (the trial state is formed again from u). After a transient the piece
+      // measures again only once its unbalanced force has doubled (probe_above): an instability grows on.
+      auto unstable = [&](double rmax, double offset, double& probe_above) -> bool {
+        if (!std::isfinite(rmax)) return true;
+        if (rmax <= probe_above) return false;
+        probe_above = 2.0 * rmax;
+        ++relax_probes;
+        const Vec& x = s.vt;  // free in static stages (Newmark's predictor)
+        const Vec& w = s.at;
+        const Vec& y = s.tmp;
+        Kokkos::deep_copy(s.relax_up, u);
+        Kokkos::deep_copy(s.relax_bp, s.b);
+        probe_start(x, pieces ? s.hooks.pieces : nullptr);
+        const double umax = global_max(max_abs(u));
+        double lambda = 0.0;
+        for (int it = 0; it < kRelaxProbeIterations; ++it) {
+          const double nx = s.ops->norm2(x);
+          if (!(nx > 0.0)) break;
+          VectorOps::axpy(1.0 / nx - 1.0, x, x);  // x /= |x|
+          if (relax_blocks_on) s.relax_blocks.upper(x, w);
+          else scale_by_root(s.relax_d, x, w);
+          const double dw = global_max(max_abs(w));
+          if (!(dw > 0.0)) break;
+          const double e = std::sqrt(std::numeric_limits<double>::epsilon()) * (1.0 + umax) / dw;
+          Kokkos::deep_copy(u, s.relax_up);
+          VectorOps::axpy(e, w, u);
+          form_unbalance();
+          if (offset != 0.0) VectorOps::axpy(offset, s.relax_b0, s.b);
+          VectorOps::copy(s.relax_bp, y);
+          VectorOps::axpy(-1.0, s.b, y);         // b(u) - b(u + e w) = f(u + e w) - f(u)
+          VectorOps::axpy(1.0 / e - 1.0, y, y);  // / e
+          if (relax_blocks_on) s.relax_blocks.lower(y, x);
+          else scale_by_root(s.relax_d, y, x);
+          lambda = s.ops->norm2(x);
+        }
+        Kokkos::deep_copy(u, s.relax_up);
+        form_unbalance();
+        Kokkos::deep_copy(s.b, s.relax_bp);
+        const double held = relax_mass_factor * (relax_blocks_on ? kRelaxBlockSafety : 1.0) * relax_lambda;
+        const bool broke = !(1.25 * lambda <= held);
+        if (broke) ++relax_unstable;
+        if (verbose) {
+          std::printf("femorax: %s | load step %lld | the unbalanced force ratio %.3e passed the divergence watch; "
+                      "lambda_max of the tangent %.4g against %.4g that the mass holds: %s\n",
+                      an.name.c_str(), static_cast<long long>(rep.steps + 1),
+                      s.relax_reference > 0.0 ? rmax / s.relax_reference : 0.0, 1.25 * lambda, held,
+                      broke ? "unstable" : "a transient, going on");
+          std::fflush(stdout);
+        }
+        return broke;
+      };
       while (ok) {
         const double target = std::min(1.0, done + width);
         const double scale = -(1.0 - target);
+        const double offset = target < 1.0 ? scale : 0.0;  // the piece's part of b0 (none in the last piece)
         double best = std::numeric_limits<double>::infinity(), best_mark = best, start_ratio = 0.0;
+        double probe_above = 0.0;
+        const auto stall_steps =
+            static_cast<std::int64_t>(std::llround(static_cast<double>(kRelaxStallSteps) *
+                                                   std::sqrt(std::max(1.0, relax_mass_factor))));
         std::int64_t best_mark_pk = 0;
         bool stalled = false, diverged = false;
         Kokkos::deep_copy(s.relax_v, 0.0);
@@ -588,9 +685,10 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
           if (target < 1.0) VectorOps::axpy(scale, s.relax_b0, s.b);
           if (pk % 10 != 0 && pk < kRelaxWatchedSteps && relax_mass_factor < kRelaxLargestMassFactor) {
             const double rmax = global_max(max_abs(s.b));
-            if (!std::isfinite(rmax) ||
-                (s.relax_reference > 0.0 &&
-                 rmax / s.relax_reference > std::max(kRelaxDivergence * start_ratio, kRelaxDivergenceRatio))) {
+            if ((!std::isfinite(rmax) ||
+                 (s.relax_reference > 0.0 &&
+                  rmax / s.relax_reference > std::max(kRelaxDivergence * start_ratio, kRelaxDivergenceRatio))) &&
+                unstable(rmax, offset, probe_above)) {
               relax_ratio = s.relax_reference > 0.0 ? rmax / s.relax_reference : 0.0;
               relax_steps += pk;
               diverged = true;
@@ -604,12 +702,13 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
             if (pk == 0) start_ratio = relax_ratio;
             if (!std::isfinite(rmax) ||
                 (pk > 0 && relax_ratio > std::max(kRelaxDivergence * start_ratio, kRelaxDivergenceRatio))) {
-              if (relax_mass_factor < kRelaxLargestMassFactor) {  // the piece again with twice the mass
-                relax_steps += pk;
-                diverged = true;
-                break;
-              }
-              if (!std::isfinite(rmax)) {
+              if (relax_mass_factor < kRelaxLargestMassFactor) {
+                if (unstable(rmax, offset, probe_above)) {  // the piece again with twice the mass
+                  relax_steps += pk;
+                  diverged = true;
+                  break;
+                }
+              } else if (!std::isfinite(rmax)) {
                 char msg[200];
                 std::snprintf(msg, sizeof(msg),
                               "dynamic relaxation diverged (the unbalanced force is not finite after %lld pseudo steps, "
@@ -653,12 +752,12 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
               break;
             }
             // A stall: the best ratio not 10 % better for as many pseudo steps as it took to get there (at least
-            // kRelaxStallSteps). A slow but steady balance is never cut: pieces do not make it faster.
+            // kRelaxStallSteps sqrt(mass factor)). A slow but steady balance is never cut: pieces do not make it faster.
             best = std::min(best, relax_ratio);
             if (best <= 0.9 * best_mark) {
               best_mark = best;
               best_mark_pk = pk;
-            } else if (pk - best_mark_pk > std::max(kRelaxStallSteps, best_mark_pk)) {
+            } else if (pk - best_mark_pk > std::max(stall_steps, best_mark_pk)) {
               relax_steps += pk;
               stalled = true;
               break;
@@ -865,14 +964,20 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     rep.relaxation_reference = s.relax_reference;
     rep.relaxation_pieces = relax_pieces;
     rep.relaxation_mass_factor = relax_mass_factor;
+    rep.relaxation_probes = relax_probes;
+    rep.relaxation_unstable = relax_unstable;
   }
   if (verbose && rep.steps > 0 && relax) {
-    char in_pieces[160] = "";
+    char in_pieces[320] = "";
     if (relax_pieces > rep.steps)
       std::snprintf(in_pieces, sizeof(in_pieces), " (stalled: %lld pieces in all)", static_cast<long long>(relax_pieces));
     if (relax_mass_factor != an.relaxation_mass_factor)
       std::snprintf(in_pieces + std::strlen(in_pieces), sizeof(in_pieces) - std::strlen(in_pieces),
                     " (diverged: %g times the mass)", relax_mass_factor);
+    if (relax_probes > relax_unstable)
+      std::snprintf(in_pieces + std::strlen(in_pieces), sizeof(in_pieces) - std::strlen(in_pieces),
+                    " (%lld transients passed the divergence watch, the mass kept)",
+                    static_cast<long long>(relax_probes - relax_unstable));
     std::printf("femorax: stage %s: LoadControl, dynamic relaxation, %lld steps, %.0f pseudo steps per step%s (%s, "
                 "lambda_max %.4g; local damping %.2f; unbalanced force ratio %.2g at the end, tolerance %.2g; the "
                 "whole unbalanced load %.2g of the whole applied load, %.4g against %.4g; the largest at a node %.4g "

@@ -509,9 +509,12 @@ TEST(PurposeStages, AStalledBalanceGoesOnInPiecesAndConverges) {
   }
   const double adaptive = last_row_difference(dir.file("b32.txt"), dir.file("a.txt"));
   const double sixteen = last_row_difference(dir.file("b32.txt"), dir.file("b16.txt"));
-  std::printf("coarse basin: adaptive %.3e, 16 pieces %.3e from 32 pieces; pieces %lld, pseudo steps %lld\n", adaptive,
-              sixteen, static_cast<long long>(balances[1].relaxation_pieces),
-              static_cast<long long>(balances[1].relaxation_pseudo_steps));
+  std::printf("coarse basin: adaptive %.3e, 16 pieces %.3e from 32 pieces; pieces %lld, pseudo steps %lld, stability "
+              "checks %lld (%lld unstable)\n",
+              adaptive, sixteen, static_cast<long long>(balances[1].relaxation_pieces),
+              static_cast<long long>(balances[1].relaxation_pseudo_steps),
+              static_cast<long long>(balances[1].relaxation_probes),
+              static_cast<long long>(balances[1].relaxation_unstable));
   EXPECT_LT(adaptive, 1e-2);
   EXPECT_LT(sixteen, adaptive);
 }
@@ -547,9 +550,10 @@ TEST(PurposeStages, ALoadStepInPiecesIsLoadControlInAsManySteps) {
   EXPECT_GT(one, 100.0 * eight);
 }
 
-// A relaxation whose mass is too light diverges: the stage notices (the unbalanced force grows tenfold), goes back to
-// the load step's start and doubles the mass until the pseudo motion settles, at the answer of the stage's own mass.
-// The column has no ties, so this is the diagonal mass's path (the tie blocks': PileRunOpenSeesInterface).
+// A relaxation whose mass is too light diverges: the stage notices (the unbalanced force grows tenfold), measures the
+// tangent's lambda_max against what the mass holds (unstable: a mass too light is never a transient), goes back to the
+// load step's start and doubles the mass until the pseudo motion settles, at the answer of the stage's own mass. The
+// column has no ties, so this is the diagonal mass's path (the tie blocks': PileRunOpenSeesInterface).
 TEST(PurposeStages, ADivergingRelaxationDoublesItsMass) {
   TempDir dir("purpose_diverge");
   std::vector<femorax::exec::StageReport> stages;
@@ -568,6 +572,9 @@ TEST(PurposeStages, ADivergingRelaxationDoublesItsMass) {
               static_cast<long long>(stages[0].relaxation_pseudo_steps), stages[1].relaxation_mass_factor,
               static_cast<long long>(stages[1].relaxation_pseudo_steps), diff);
   EXPECT_EQ(stages[0].relaxation_mass_factor, 1.0);
+  EXPECT_EQ(stages[0].relaxation_probes, 0);  // its own mass: the watch never trips
+  EXPECT_GT(stages[1].relaxation_unstable, 0);
+  EXPECT_EQ(stages[1].relaxation_probes, stages[1].relaxation_unstable);
   EXPECT_GT(stages[1].relaxation_mass_factor, 0.1);
   EXPECT_LE(stages[1].relaxation_mass_factor, 1.6);
   EXPECT_LT(diff, 1e-8);

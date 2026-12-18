@@ -376,8 +376,10 @@ io::Model drm_column(const std::string& dir, const std::string& drm, double dt, 
 std::string g_only;  // the second argument: run only the cases whose name starts with it
 
 // tol: the largest difference allowed, relative to each record's peak (the Krylov cases: their solves' tolerance).
+// elastic: every material is elastic, so relaxation's divergence watch must find each trip a transient: no stage may
+// end with more mass than it started with.
 int compare(const femorax::parallel::Comm& comm, const std::string& base, const std::string& name, std::size_t records,
-            const std::function<io::Model(const std::string&)>& make, double tol = 1e-10) {
+            const std::function<io::Model(const std::string&)>& make, double tol = 1e-10, bool elastic = false) {
   if (!g_only.empty() && name.rfind(g_only, 0) != 0) return 0;
   int failures = 0;
   const std::string pieces = base + "/" + name + "_pieces", whole = base + "/" + name + "_whole";
@@ -389,10 +391,20 @@ int compare(const femorax::parallel::Comm& comm, const std::string& base, const 
   try {
     femorax::exec::RunOptions o;
     o.verbose = true;
-    femorax::exec::run_model(make(pieces), o);
+    const auto cut = femorax::exec::run_model(make(pieces), o);
     o.verbose = false;
     o.pieces_from_processes = false;
-    femorax::exec::run_model(make(whole), o);
+    const auto one = femorax::exec::run_model(make(whole), o);
+    if (elastic)
+      for (const auto* rep : {&cut, &one})
+        for (const auto& st : rep->stages)
+          if (st.relaxation_unstable > 0 || st.relaxation_mass_factor > 1.0) {
+            std::fprintf(stderr, "%s, stage %s on %s: %lld of %lld stability checks unstable, %g of the mass\n",
+                         name.c_str(), st.name.c_str(), rep == &cut ? "pieces" : "one process",
+                         static_cast<long long>(st.relaxation_unstable), static_cast<long long>(st.relaxation_probes),
+                         st.relaxation_mass_factor);
+            ++failures;
+          }
   } catch (const std::exception& e) {
     std::fprintf(stderr, "rank %d: %s: %s\n", comm.rank(), name.c_str(), e.what());
     std::fflush(stderr);
@@ -514,10 +526,12 @@ int main(int argc, char** argv) {
   // Gravity by relaxation with the pile's tie group as a block of its mass (docs/design.md, "General gravity: tie
   // groups on several processes"), then the push. Relaxation agrees across cuts to its tolerance (1e-6 of the weight):
   // on 2-4 pieces the displacements within 2.5e-7 of the peak, the accelerations within 1.9e-4 (the force relaxation
-  // leaves, over this soft soil's mass, starts the push).
+  // leaves, over this soft soil's mass, starts the push). On 3 pieces its pseudo motion swings past the divergence
+  // watch's threshold in a piece: a transient, which a stability check whose finite difference was rounding took for
+  // an instability (the elastic pile read 600 times too stiff; docs/design.md, "General gravity").
   failures += compare(
       comm, base, "pile_gravity", 201, [&](const std::string& dir) { return pile_block(dir, 2e-5, 200, false, true); },
-      1e-3);
+      1e-3, true);
   // The tie squares the condition of the Krylov solve (about 210 CG iterations a Newton iteration here): the dot
   // products' order differs on pieces, so their accelerations agree to the solve's tolerance, not to rounding.
   failures += compare(

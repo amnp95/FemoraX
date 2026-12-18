@@ -427,6 +427,40 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   edits wait for the user (undo, or a full move to explicit and `model.run()` later). Plan for review: FemoraX lumps
   the mass of consistent-mass elements in explicit stages (implicit stages unchanged; reported; a deviation).
 
+  **2026-12-18, gg node (overnight, the user's plan; `/work/08189/amnp95/femorax_logs/overnight_20261218/plan.md`).**
+  The goal's items 1 and 2 were committed before the night: 5aa4ca5 (explicit stages lump consistent-mass elements),
+  da1061c (relaxation's tie blocks on several processes), 912bdae (docs: the gravity sweep, the plan below). Tonight:
+  - *The basin on SW4's real field* (Femora 235bab98, local): the website's DRM files had x negated by mistake, and
+    OpenSees negates z when it reads an H5DRM file, so OpenSees saw x and z flipped. SW4's field in two copies,
+    `/work/08189/amnp95/drm_inputs/sw4_field/{femorax,opensees}/` (FemoraX's as SW4 wrote it, OpenSees' with z
+    negated; made and checked by `make_sw4_field.py` there). `basin.py` runs FemoraX (purpose stages, `run_case`) and
+    keeps the OpenSees workflow (`--opensees`); the page shows FemoraX's nine runs on the correct field (elastic centre
+    2.10-4.35, plastic 0.60-1.06 horizontal and 1.49-1.88 vertical; the 4 m bricks carry about 4.7 Hz). Logs:
+    `/work/08189/amnp95/femorax_logs/basin_20261218/`.
+  - *The bent* (Femora 21a46b00, local): the script runs FemoraX in purpose stages (soil settled, the bent activated,
+    balanced, shaken explicitly); its OpenSees route writes the earlier Tcl apart from recorders (checked line by line),
+    so the page keeps the OpenSees figures, with a note on why FemoraX differs (penalty 1e9: OpenSees' bent at 1.34 Hz,
+    the exact tie's limit 1.98 Hz; 0.125 m soil only -7 %). design.md: "The rotated two-pile bent against the
+    experiment" and "Plan: the bent's missing flexibility", **for the user's approval**. Logs:
+    `/work/08189/amnp95/femorax_logs/bent_20261218/`.
+  - *Relaxation that tells a transient from an instability* (plan steps 1 and 2, approved for the night): the
+    divergence watch measures the tangent's lambda_max and doubles the mass only when the mass no longer holds it; the
+    stall window in pseudo time. Found by the MPI tests: the first version's finite-difference step came from the
+    diagonal mass and was rounding with tie blocks (fixed before the commit; the pieces test now requires elastic stages
+    to keep their mass). The sweep again on the CPU: every bent model converges, the one that failed in 3.7 min (both its
+    checks found transients, the mass kept); the 0.5 m bent was still running at the commit (design.md, "General
+    gravity", "Built"). The 0.5 m push still fails: it stalls near 1.1e-5 at every piece size, apparently a rounding
+    floor just above the tolerance. Not met: the plan's item 3 (the plastic balances still spread 4.6 times across pile
+    positions at 0 degrees, 8.3 times with 30 degrees): kinetic damping at a stall is the next candidate, **for the
+    user's approval**. Checks: the CPU presets' `scripts/check.sh`, the MPI build's parallel tests; **the H200 check owed**
+    (next gh node).
+  Waiting for the user: the bent interface plan and kinetic damping (approvals); a `tolerance` attribute on purpose
+  `static` steps (a schema question: a push solved by relaxation takes the default 1e-5 today), and whether relaxation
+  should recognise a rounding floor (the same stall at every piece size) and say so; pushes (FemoraX master,
+  Femora main: nothing pushed tonight); the GitHub release page of v0.1.0.7-alpha
+  (`/work/08189/amnp95/femorax_logs/femora_release_20261217/v0.1.0.7-alpha.md`, pre-release); the jupytext question.
+  Morning report: an artifact page (its link in the next docs commit).
+
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
 - `../Femora` and `../OpenSees` are read-only. Femora reaches the venv through a `.pth` file.

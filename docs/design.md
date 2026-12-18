@@ -4111,6 +4111,51 @@ tip on a fixed base was the first case of the rule. Test: `PileRunOpenSeesInterf
 rigid motion of soil and cap moves the pile within 5.2e-13; an explicit run settles at the static answer within
 3.9e-11); docs/deviations.md. Found with it: CentralDifference with damped lumped constraint rows (docs/todo.md 23).
 
+**The rotated two-pile bent against the experiment (2026-12-18; runs, eigen analyses and push tests copied to
+`/work/08189/amnp95/femorax_logs/bent_20261218/`).** Femora's website example (`rotated_two_pile_bent.py`: an aluminum
+bent on two piles in sand, 30 x 30 x 28 m of stdBrick with 1 m spacing, PressureDependMultiYield, the cap's piles tied
+by OpenSees' interface, a 50 s base record) ran with FemoraX at its four angles (19,152 elements, 54,126 equations;
+gravity in purpose stages, then explicit shaking at 5.2e-5 s, 956,591 steps, 78 min per angle with four on one H200).
+- *The free field* is the same in both programs and above the measured one in both: peak accelerations 1.66, 1.79, 2.16
+  and 1.27 times the measured at 0.5, 2.6, 5.88 and 21 m depth. So the soil's own response near the surface is off before
+  any pile.
+- *The bent* is stiffer in FemoraX than in OpenSees and than measured: the bent-top peak at 0 degrees 0.83 g against
+  0.45 g measured (OpenSees' near the measured), its response near 1.5 Hz (the transfer function, 1.46-1.56 Hz) against
+  1.08 Hz measured; the pile moments zig-zag from element to element, 1.5-2 times the measured at 0 degrees (the exact
+  tie with two pile nodes in a brick, "OpenSees' tie against the truth under shaking"); OpenSees' are smooth.
+- *Why:* the example sets `penalty_param=1.0e9` (N/m), and OpenSees' tie is then compliant. OpenSees' `eigen` at small
+  strain (the bent at 0 degrees, elastic gravity first), the first in-plane mode by penalty: 1e7 0.383 Hz, 1e8 0.731, 1e9
+  1.337, 1e10 1.751, 1e12 1.957, 1e14 1.984 (out of plane 0.291 to 0.740 Hz). FemoraX's exact tie is the limit, about
+  1.98 Hz. The penalty's compliance, not the physics, brought OpenSees near the experiment.
+- *Not the mesh:* the cap's lateral stiffness at small strain with FemoraX's exact tie (a static push of 100 kN in two
+  steps after the gravity stages; the soil spacing refined in the central 10 x 10 m square, growing by 1.25 a cell to
+  the example's 1 m): 108.9 MN/m with 1 m bricks (19,152), 96.5 with 0.25 m (86,268), 93.4 with 0.125 m (254,352):
+  converging, the frequency 7.4 % lower at 0.125 m, still far from 1.34 Hz or the measured 1.1 Hz. (0.5 m, 37,296
+  bricks: its elastic push stalls near 1.1e-5, just above the tolerance, at every piece size, apparently a rounding
+  floor of the exact tie on that mesh; "General gravity", "Relaxation that tells a transient from an instability".)
+So FemoraX's bent is the bonded pile's converged answer, and the experiment's flexibility needs physics neither tie has.
+The page keeps OpenSees' figures, with a note (Femora's `rotated-two-pile-bent.md`).
+
+**Plan: the bent's missing flexibility (for the user's approval, 2026-12-18).** No code before the first step's result.
+1. *The free field first* (no code): the soil column alone (the example's layers, a 1 x 1 column, laminar sides) under the
+   base record against the measured free-field channels, in FemoraX. Then the soil's parameters at low confinement (the
+   thesis's measured shear-wave velocities, if reported; PressureDependMultiYield's reference pressure and exponent) until
+   the shallow soil's 1.7-2.2 times is understood. Every pile comparison rests on it.
+2. *Then the bent with the corrected soil*, exact tie: how much of the gap to the measured bent is left.
+3. *If a gap remains, a pile-soil interface with gap and slip* (FemoraX's own; a deviation). Two candidates, both
+   without a penalty in the explicit step:
+   (a) kinematic contact at OpenSees' interface points (the same points and mortar weights as the exact tie): each
+   explicit step predicts the motion without the tie, then each pile's block (its beam DOFs and the soil DOFs it follows,
+   the mass blocks that exist) enforces the tie only at the points in compression and below the friction limit
+   (Coulomb, the sand's friction angle, the normal stress of the soil there), released elsewhere: explicit codes'
+   forward-increment Lagrange multipliers (Carpenter, Taylor & Katona 1991), an active set per step;
+   (b) FemoraX's measured spring ("Embedded piles") with a slider for sand: its table needs the soil's stresses at the
+   switch to plastic (the approved, unbuilt plan "The interface from the model's own stresses"), and it adds the
+   flexibility only on coarse bricks, not the gap.
+   Recommended: (a); its verification: a pile pulled out of and pushed into elastic soil with friction against closed
+   forms, a laterally loaded pile with a gap behind it against a fine solid model with contact (to be found: FemoraX has
+   no solid contact), then the bent.
+
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
 **The problem.** An explicit stage steps every element at the smallest stable step of the
@@ -4883,8 +4928,8 @@ bricks: implicit shaking or lumped bricks, the user's choice).
   local damping removes the slowest mode at a rate of about one over the condition number, and yielding sand next to an
   exactly tied pile softens the slowest modes most.
 
-**Plan: relaxation that tells a transient from an instability (for the user's approval, 2026-12-18).** Not built:
-the goal's rule (a model that does not converge) stops here. No fixed number of the rules is changed to fit a case.
+**Relaxation that tells a transient from an instability (plan approved by the user, 2026-12-18).** No fixed number of
+the rules is changed to fit a case.
 1. *Divergence from the stability bound, not from the force's size.* The pseudo motion is stable when the mass meets the
    density scaling's own bound for the current tangent (each equation's mass at least (1 + alpha) lambda_max D_qq / 4,
    each tie block's at least its stiffness block's). An instability grows without bound; a transient does not, and more
@@ -4903,6 +4948,63 @@ Verification: the unit tests of relaxation unchanged in their answers (a genuine
 small, still doubles it: a new test); the sweep above, every model converged; the converted examples and the basin
 within the tolerance of today's answers; the bent's pile heads against the damped implicit reference; the H200 and the
 MPI pieces. Steps (one commit each): (1) and (2) with their tests; (3) the sweep again, its table here.
+
+**Built (2026-12-18, gg node; the H200 check owed).** Steps 1 and 2 as planned (`unstable` in
+`exec/implicit_stage.cpp`). When the unbalanced force passes the old threshold (or is not finite), 30 power iterations
+on differences of the force measure lambda_max of the current tangent in the mass's coordinates (D^-1/2 K_t D^-1/2, or
+S^-1 K_t S^-T with the tie blocks; the estimate's start vector, the same on any cut; the step of a Jacobian-vector
+product, e = sqrt(eps) (1 + |u|) / |w| in max norms); u and the unbalanced force are restored; the mass doubles only
+when 1.25 lambda passes what it holds. A first version took e from the diagonal mass (a force change of 1e-6 of the
+reference): with tie blocks, whose equations the diagonal does not describe, e was 1e-15, the difference rounding, and
+on 3 processes the elastic pile of `parallel.pieces_mpi_*` (case `pile_gravity`) read lambda 1,537 for 2.48 and doubled
+its mass at a transient; with the step above it reads 2.48235 at every state (1.25 lambda 3.103, the estimate 3.121).
+The test now requires that case's elastic stages to keep their mass. After a transient the piece measures again only
+once its unbalanced force has doubled past the last measured value (an instability grows on). The stall window is 2,000
+sqrt(mass factor) pseudo steps. A stage reports its checks (`relaxation_probes`, `relaxation_unstable`; the summary
+names the transients passed). Tests: the relaxation unit tests give their answers unchanged (the coarse basin makes no
+check; every check of the diverging column finds it unstable, and it doubles as before:
+`PurposeStages.ADivergingRelaxationDoublesItsMass`); the ten converted website examples bit for bit their earlier
+answers, no check; the MPI build's parallel tests; the CPU presets' check. Seen on the way, not changed: an elastic
+model's relaxation has a rounding floor (the pile in `PileRunOpenSeesInterface`: about 1.5e-7 of the reference), and a
+tolerance below it makes a balance stall, which pieces cannot help: started in pieces at a tolerance of 1e-7 the pieces
+shrank to 1/256 and the stage failed (at the default 1e-5 the floor is far below).
+
+The sweep again (the CPU, 36 Grace cores a model, four models at once; the H200's numbers are in the table above this
+plan; pseudo steps of the elastic and the plastic balance, the plastic balance's pieces, its stability checks, the whole
+run):
+
+| model | elastic | plastic | pieces | checks | run |
+|---|---|---|---|---|---|
+| 0 degrees, px 3.809 (the example) | 7,190 | 16,940 | 4 | 0 | 2.7 min |
+| 0 degrees, px 3.809, dy 0.25 | 9,810 | 77,850 | 16 | 0 | 11.0 min |
+| 0 degrees, px 3.809, dy 0.5 | 7,240 | 28,120 | 5 | 0 | 4.0 min |
+| 0 degrees, px 3.5, dy 0.5 (brick centres; failed before) | 7,820 | 33,410 | 5 | 2 transients | 3.7 min |
+| 0 degrees, px 4, dy 0 (brick faces) | 7,280 | 17,560 | 4 | 0 | 2.1 min |
+| 0 degrees, px 3.75, dy 0.25 | 9,840 | 36,400 | 6 | 0 | 4.8 min |
+| 30 degrees, px 3.809 (the example) | 13,190 | 141,110 | 28 | 0 | 18.4 min |
+| 30 degrees, px 3.809, dy 0.25 | 23,140 | 91,360 | 18 | 0 | 13.2 min |
+| 30 degrees, px 3.809, dy 0.5 | 24,840 | 59,880 | 6 | 0 | 7.6 min |
+| 0 degrees, clay | 8,090 | 11,490 | 1 | 0 | 1.7 min |
+| 0 degrees, bricks of 0.5 m | 8,760 | running at this commit | | 1 transient so far | |
+| the basin, plastic, Sites 1, 2, 3 (24 threads) | 880 | 15,130 | 8 | 0 | 23-34 s |
+
+What it shows. (i) The model that failed converges. Its unbalanced force passed the watch twice (2.6 and 5.8 times the
+reference); both checks found a transient (1.25 lambda 6.80 and 6.81 against the 8.44 the mass holds), the mass stayed,
+and 5 pieces followed. Before, every trip doubled the mass, to 16 times, and its pieces shrank to 1/256 without
+converging. (With the first version's step the first check read 9.37 and doubled the mass once: 53,718 pseudo steps.) (ii) Where
+the watch did not fire, the run is the same, bit for bit: the 0 and 30 degree models took the pseudo steps of
+2026-12-17's CPU runs (16,940 and 141,110), the basin those of its earlier runs. (iii) The CPU and the H200 reach the
+same balance by different paths (rounding in yielding sand): 30 degrees took 141,110 pseudo steps on the CPU against
+64,750 on the H200. (iv) Item 3 of the plan is not met: the plastic balances still spread 4.6 times across pile
+positions at 0 degrees (16,940 to 77,850) and 8.3 times with 30 degrees (to 141,110), above the 5 times the plan set. So,
+as the plan says, kinetic damping at a stall is the next candidate, tried on this sweep before any change to the
+default: for the user's approval.
+
+The push on 0.5 m bricks (the stiffness study's missing point) still fails, with no check: its elastic push stalls at
+2.7, 4.3, 1.6, 1.4, then 1.16, 1.13, 1.15 e-5 as the pieces shrink from the whole step to 1/256, apparently a rounding floor of the
+exact tie on that mesh just above the tolerance of 1e-5, which pieces cannot lower. Two questions for the user: a
+`tolerance` attribute on purpose `static` steps (a schema addition; `gravity` has one), and whether relaxation should
+recognise a floor (the same stall at every piece size) and stop saying so, instead of shrinking the pieces.
 
 ## Stages, Femora's export and multi-GPU: decisions with the user (2026-12-01; plans to follow)
 
