@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "compile/batches.hpp"
+#include "solvers/linear_solver.hpp"
 
 namespace femorax::exec {
 
@@ -36,16 +37,30 @@ class RelaxBlocks {
   struct Summary {
     int blocks = 0, largest = 0;
     int too_large = 0, not_positive = 0;  // groups left on the diagonal
+    int shared = 0;                       // groups with an equation another piece holds too (left on the diagonal)
     int colours = 0;                      // groups probed together share no element
     std::int64_t probes = 0;              // operator applications of the probes
     double bytes = 0.0;                   // the inverse factors on the device
   };
 
+  // A run on several processes (docs/design.md, "General gravity: tie groups on several processes"). `shared`: each
+  // local equation another piece holds too; a group with one keeps the diagonal, so a block's update never touches an
+  // equation whose holders must update it alike (the cutter keeps a tie group in one piece, so this is a safeguard).
+  // `max`: the processes' largest value; each process applies the operator (a collective call) as often as the
+  // busiest one, with zero probes. `pieces`: the solvers' hooks, for the estimate's norms and start vector.
+  struct PieceHooks {
+    std::vector<std::int8_t> shared;
+    std::function<double(double)> max;
+    const solvers::Pieces* pieces = nullptr;
+  };
+
   // The groups of c's active constraint rows (at least two equations, at most kMaxBlock), their blocks of K probed
   // through `apply` (the groups of a colour together, one application per column of its largest group), the
   // symmetric part of each factorized. d: K's diagonal over the equations (positive where it matters: the caller
-  // checks). Replaces what an earlier call built.
-  Summary build(const compile::Compiled& c, const Vec& d, const Apply& apply);
+  // checks). Replaces what an earlier call built. With `hooks` (several processes) every process takes part in the
+  // same number of applications and keeps its vectors even without a block, so it can take part in the estimate and
+  // update its equations by the diagonal.
+  Summary build(const compile::Compiled& c, const Vec& d, const Apply& apply, const PieceHooks* hooks = nullptr);
   int count() const { return count_; }
   // Block b's equations, ascending (tests).
   std::vector<std::int32_t> equations(int b) const {
@@ -53,8 +68,9 @@ class RelaxBlocks {
   }
 
   // lambda_max of S^-1 K S^-T: 50 power iterations from a fixed start, times 1.25 (the density scaling's safety),
-  // with the deterministic reductions of the solvers.
-  double estimate(const Apply& apply, int lanes);
+  // with the deterministic reductions of the solvers; with `pieces`, over the whole model (the owned equations' terms,
+  // the start from each equation's number in the whole model: the same estimate on any cut).
+  double estimate(const Apply& apply, int lanes, const solvers::Pieces* pieces = nullptr);
 
   // One pseudo step (above): r the unbalanced force, v the pseudo velocity in S's coordinates, u the displacement.
   void update(const Vec& r, const Vec& v, const Vec& u, double scale, double alpha) const;

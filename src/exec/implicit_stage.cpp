@@ -413,20 +413,41 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
   auto relax_mass = [&] {
     if (stored) force.store_tangents(u, s.os);
     relax_blocks_on = false;
-    // Tie blocks (docs/design.md, "General gravity"), on one process for now: a block's equation shared with another
-    // piece would be updated otherwise by its other holders.
-    if (!pieces && s.c.dofs.num_constrained() > 0) {
+    // Tie blocks (docs/design.md, "General gravity"). On several processes every decision here is the whole model's
+    // (each step below is collective): whether any piece has constraint rows, whether any has a block; each piece's
+    // blocks are its own (the cutter keeps a tie group in one piece; a group with a shared equation keeps the
+    // diagonal), and a piece without a block updates its equations by the diagonal in the blocks' coordinates.
+    const bool rows = global_max(s.c.dofs.num_constrained() > 0 ? 1.0 : 0.0) > 0.0;
+    if (rows) {
       const auto t0 = std::chrono::steady_clock::now();
       relax_op->diagonal(s.relax_d);
       auto apply = [&](const Vec& x, const Vec& y) { relax_op->apply(x, y); };
-      const RelaxBlocks::Summary bs = s.relax_blocks.build(s.c, s.relax_d, apply);
-      if (verbose && bs.too_large + bs.not_positive > 0)
+      RelaxBlocks::PieceHooks block_hooks;
+      if (pieces) {
+        block_hooks.shared.assign(static_cast<std::size_t>(s.n), 0);
+        for (const auto& list : s.c.subdomain.shared)
+          for (const auto q : list) block_hooks.shared[static_cast<std::size_t>(q)] = 1;
+        block_hooks.max = [&](double x) { return s.hooks.max(x); };
+        block_hooks.pieces = s.hooks.pieces;
+      }
+      RelaxBlocks::Summary bs = s.relax_blocks.build(s.c, s.relax_d, apply, pieces ? &block_hooks : nullptr);
+      if (pieces) {  // the whole model's numbers for the summary (each collective, on every process)
+        bs.blocks = static_cast<int>(s.hooks.pieces->sum(bs.blocks));
+        bs.too_large = static_cast<int>(s.hooks.pieces->sum(bs.too_large));
+        bs.not_positive = static_cast<int>(s.hooks.pieces->sum(bs.not_positive));
+        bs.shared = static_cast<int>(s.hooks.pieces->sum(bs.shared));
+        bs.largest = static_cast<int>(global_max(bs.largest));
+        bs.colours = static_cast<int>(global_max(bs.colours));
+        bs.probes = static_cast<std::int64_t>(global_max(static_cast<double>(bs.probes)));
+        bs.bytes = s.hooks.pieces->sum(bs.bytes);
+      }
+      if (verbose && bs.too_large + bs.not_positive + bs.shared > 0)
         std::printf("femorax: %s | %d tie groups keep the diagonal mass (%d of more than %d equations, %d not positive "
-                    "definite)\n",
-                    an.name.c_str(), bs.too_large + bs.not_positive, bs.too_large, RelaxBlocks::kMaxBlock,
-                    bs.not_positive);
-      if (s.relax_blocks.count() > 0) {
-        relax_lambda = s.relax_blocks.estimate(apply, s.lanes);
+                    "definite, %d with an equation of another piece)\n",
+                    an.name.c_str(), bs.too_large + bs.not_positive + bs.shared, bs.too_large, RelaxBlocks::kMaxBlock,
+                    bs.not_positive, bs.shared);
+      if (global_max(s.relax_blocks.count() > 0 ? 1.0 : 0.0) > 0.0) {
+        relax_lambda = s.relax_blocks.estimate(apply, s.lanes, pieces ? s.hooks.pieces : nullptr);
         relax_scale = kRelaxBlockSafety * relax_lambda * (1.0 + an.relaxation_damping) / 4.0;
         relax_blocks_on = true;
         const bool first = rep.relaxation_blocks == 0;

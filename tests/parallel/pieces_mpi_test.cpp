@@ -169,7 +169,7 @@ io::Model column(const std::string& dir, double dt, int steps, io::Integrator in
 // OpenSees' interface in exact form (constraint rows, one exact mass block), alphaM damping, a sudden force and moment at
 // its head; CentralDifference, or Newmark with Newton (`implicit`). The cutter keeps the pile, the bricks around it and
 // its mass block in one piece.
-io::Model pile_block(const std::string& dir, double dt, int steps, bool implicit) {
+io::Model pile_block(const std::string& dir, double dt, int steps, bool implicit, bool gravity = false) {
   constexpr int nx = 6, ny = 6, nz = 8;
   io::Model m;
   auto sid = [&](int i, int j, int k) { return 1 + (i * (ny + 1) + j) * (nz + 1) + k; };
@@ -191,6 +191,7 @@ io::Model pile_block(const std::string& dir, double dt, int steps, bool implicit
   soil.type = io::ElementType::StdBrick;
   soil.material = 1;
   soil.lumped = true;
+  if (gravity) soil.body_force = {0.0, 0.0, -9.81 * 2.0};
   int tag = 1;
   for (int i = 0; i < nx; ++i)
     for (int j = 0; j < ny; ++j)
@@ -250,6 +251,13 @@ io::Model pile_block(const std::string& dir, double dt, int steps, bool implicit
     nr.dofs = {1, 2, 3};
     m.recorders.push_back({name, nr, {}});
     m.process.push_back({std::string("r") + name, "", io::RecorderStep{name}});
+  }
+  if (gravity) {  // the soil's weight balanced by relaxation, the pile's tie group a block of its mass
+    // 1e-6: the exact tie (its condition 4.7e4, weights near 1e2) with this soft soil stops relaxation near 1e-7 of the
+    // reference on one process as on pieces.
+    io::GravityStep g;
+    g.tolerance = 1e-6;
+    m.process.push_back({"gravity", "", g});
   }
   m.process.push_back({"p3", "", io::PatternStep{3}});
   io::AnalysisStep a;
@@ -503,6 +511,13 @@ int main(int argc, char** argv) {
   // agree to that sensitivity, not to the last bits (CPUs: 1.4e-12; the H200 on 3 and 4 pieces: 1.5e-6).
   failures += compare(
       comm, base, "pile_cd", 400, [&](const std::string& dir) { return pile_block(dir, 2e-5, 400, false); }, 1e-5);
+  // Gravity by relaxation with the pile's tie group as a block of its mass (docs/design.md, "General gravity: tie
+  // groups on several processes"), then the push. Relaxation agrees across cuts to its tolerance (1e-6 of the weight):
+  // on 2-4 pieces the displacements within 2.5e-7 of the peak, the accelerations within 1.9e-4 (the force relaxation
+  // leaves, over this soft soil's mass, starts the push).
+  failures += compare(
+      comm, base, "pile_gravity", 201, [&](const std::string& dir) { return pile_block(dir, 2e-5, 200, false, true); },
+      1e-3);
   // The tie squares the condition of the Krylov solve (about 210 CG iterations a Newton iteration here): the dot
   // products' order differs on pieces, so their accelerations agree to the solve's tolerance, not to rounding.
   failures += compare(

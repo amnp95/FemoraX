@@ -4824,7 +4824,18 @@ bricks: implicit shaking or lumped bricks, the user's choice).
   the piles sit in the 1 m soil bricks: at 0 and 90 degrees on a plane of brick faces, at 30 and 60 degrees through the
   bricks off-centre (the exact tie's condition 4.6e3 against 3.5e3); the plastic balance then creeps just above the
   tolerance (stalls at 1.0-2.2e-5) and goes on in more pieces.
-- *Owed:* blocks across pieces (several processes; the cutter already keeps each tie group in one piece).
+- *Tie groups on several processes (2026-12-18).* The cutter keeps a tie group in one piece: a constraint row's
+  constrained node goes with every element at its retained equations' nodes (`compile/partition.cpp`), so a group's
+  equations are held by one piece only. Each piece builds its own blocks from its own rows (a group with an equation
+  that another piece holds keeps the diagonal: a safeguard, counted in the summary). The rest is keeping the
+  processes in step, since every operator application, norm and maximum is a collective call: whether any piece has
+  rows and whether any has a block are the whole model's decisions; every piece applies the operator as often as the
+  piece with the most probes (the others with zero probes, whose products they ignore: their block equations are their
+  own, so other pieces' probes never reach them); the estimate's norms are the whole model's (each equation counted by
+  its owner) and its start vector uses each equation's number in the whole model, so lambda_max is the same on every
+  piece and on any cut; a piece without a block keeps its vectors and updates its equations by the diagonal in the
+  blocks' coordinates (shared equations always by the diagonal, so their holders update them alike). Test:
+  `parallel.pieces_mpi_*`, case `pile_gravity`.
 - *Femora (ff44ac42 on `feat/femorax-export`):* `beam_force` recorders export as VTKHDF `force3D` / `localForce3D`
   recorders of their mesh parts' line elements (before: refused); on the bent each pile's recorder equals the region
   force recorder bit for bit.

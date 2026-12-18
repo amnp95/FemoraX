@@ -112,7 +112,8 @@ bool inverse_cholesky_factor(int nb, const std::vector<double>& A, double* linv)
 
 }  // namespace
 
-RelaxBlocks::Summary RelaxBlocks::build(const compile::Compiled& c, const Vec& d, const Apply& apply) {
+RelaxBlocks::Summary RelaxBlocks::build(const compile::Compiled& c, const Vec& d, const Apply& apply,
+                                        const PieceHooks* hooks) {
   Summary sum;
   const auto& dn = c.dofs;
   const std::int32_t n = dn.num_equations;
@@ -161,9 +162,14 @@ RelaxBlocks::Summary RelaxBlocks::build(const compile::Compiled& c, const Vec& d
       ++sum.too_large;
       continue;
     }
+    if (hooks && !hooks->shared.empty() &&
+        std::any_of(g.begin(), g.end(), [&](std::int32_t q) { return hooks->shared[static_cast<std::size_t>(q)] != 0; })) {
+      ++sum.shared;
+      continue;
+    }
     blocks.push_back(std::move(g));
   }
-  if (blocks.empty()) return sum;
+  if (blocks.empty() && !hooks) return sum;
   std::vector<std::int32_t> block_of(static_cast<std::size_t>(n), -1);
   for (std::size_t b = 0; b < blocks.size(); ++b)
     for (const auto q : blocks[b]) block_of[static_cast<std::size_t>(q)] = static_cast<std::int32_t>(b);
@@ -221,6 +227,19 @@ RelaxBlocks::Summary RelaxBlocks::build(const compile::Compiled& c, const Vec& d
     w_ = Vec("relax_blocks_w", static_cast<std::size_t>(n));
   }
   Kokkos::deep_copy(x_, 0.0);
+  // Several processes: every process applies the operator (a collective call) as often as the busiest one, agreed
+  // before the first application; the others' extra applications have zero probes.
+  std::int64_t busiest = 0;
+  if (hooks) {
+    std::int64_t mine = 0;
+    for (std::int32_t co = 0; co < sum.colours; ++co) {
+      std::size_t widest = 0;
+      for (std::size_t b = 0; b < blocks.size(); ++b)
+        if (colour[b] == co) widest = std::max(widest, blocks[b].size());
+      mine += static_cast<std::int64_t>(widest);
+    }
+    busiest = static_cast<std::int64_t>(hooks->max(static_cast<double>(mine)));
+  }
   std::vector<std::vector<double>> A(blocks.size());
   for (std::size_t b = 0; b < blocks.size(); ++b) A[b].assign(blocks[b].size() * blocks[b].size(), 0.0);
   for (std::int32_t co = 0; co < sum.colours; ++co) {
@@ -265,6 +284,8 @@ RelaxBlocks::Summary RelaxBlocks::build(const compile::Compiled& c, const Vec& d
     }
   }
 
+  for (std::int64_t k = sum.probes; k < busiest; ++k) apply(x_, y_);  // several processes: the busiest one's count
+
   // Each block's symmetric part factorized; a block that is not positive definite keeps the diagonal.
   std::vector<std::int32_t> start{0}, eqs, row_block;
   std::vector<std::int64_t> offset{0};
@@ -300,13 +321,13 @@ RelaxBlocks::Summary RelaxBlocks::build(const compile::Compiled& c, const Vec& d
                : 1;
   hstart_ = start;
   heq_ = eqs;
+  in_block_ = upload("relax_blocks_in_block", in_block);  // also without a block: the diagonal update reads it
   if (count_ == 0) return sum;
   start_ = upload("relax_blocks_start", start);
   eq_ = upload("relax_blocks_eq", eqs);
   row_block_ = upload("relax_blocks_row_block", row_block);
   offset_ = upload("relax_blocks_offset", offset);
   linv_ = upload("relax_blocks_linv", linv);
-  in_block_ = upload("relax_blocks_in_block", in_block);
   return sum;
 }
 
@@ -348,13 +369,20 @@ void RelaxBlocks::update(const Vec& r, const Vec& v, const Vec& u, double scale,
       KOKKOS_LAMBDA(const Index q) { u(q) += w(q); });
 }
 
-double RelaxBlocks::estimate(const Apply& apply, int lanes) {
+double RelaxBlocks::estimate(const Apply& apply, int lanes, const solvers::Pieces* pieces) {
   const auto n = static_cast<std::int64_t>(x_.extent(0));
-  solvers::VectorOps ops(n, lanes);
+  solvers::VectorOps ops(n, lanes, pieces);
   const auto x = x_, y = y_, z = f_;
-  Kokkos::parallel_for(
-      "relax_blocks_estimate_start", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(n)),
-      KOKKOS_LAMBDA(const Index q) { x(q) = 1.0 + 0.5 * Kokkos::sin(0.618 * static_cast<double>(q)); });
+  if (pieces) {
+    const auto g = pieces->global;
+    Kokkos::parallel_for(
+        "relax_blocks_estimate_start", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(n)),
+        KOKKOS_LAMBDA(const Index q) { x(q) = 1.0 + 0.5 * Kokkos::sin(0.618 * static_cast<double>(g(q))); });
+  } else {
+    Kokkos::parallel_for(
+        "relax_blocks_estimate_start", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(n)),
+        KOKKOS_LAMBDA(const Index q) { x(q) = 1.0 + 0.5 * Kokkos::sin(0.618 * static_cast<double>(q)); });
+  }
   double lambda = 0.0;
   for (int k = 0; k < 50; ++k) {
     const double nx = ops.norm2(x);
