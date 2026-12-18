@@ -416,6 +416,16 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   the basin in purpose stages (a proposed diff keeps its OpenSees Tcl identical through the stages' `opensees=`; its
   shaking implicit with the bricks' consistent mass, or explicit with lumped bricks: the user's choice). Proposals and
   logs: `/work/08189/amnp95/femorax_logs/general_gravity_20261217/`.
+  **2026-12-17, later, gh node:** decided with the user: merged `fix/beam-orientation-check` (f6cc910) and the Mac's
+  `experimental/adaptive-gravity` (3595f59, opt-in, off by default); the full check on 3595f59 passed (453 / 466 / 450 /
+  H200 451) and the bent's gravity on the H200 (heads 3.9706 mm; docs/design.md, "General gravity"); master to be
+  pushed to amnp95/FemoraX (the user: only the original repositories, master for FemoraX and GeotechUW `main` for
+  Femora). Why 30 and 60 degrees are slower: the piles' positions in the soil bricks (design.md). Decided: Femora is
+  released as `v0.1.0.7-alpha` (GeotechUW `main` as it is, the last OpenSees-only version; notes in
+  `/work/08189/amnp95/femorax_logs/femora_release_20261217/`), then `feat/femorax-export` with version `0.2.0` goes to
+  GeotechUW `main` after its checks; the bent's website example waits for its FemoraX runs; the basin's uncommitted
+  edits wait for the user (undo, or a full move to explicit and `model.run()` later). Plan for review: FemoraX lumps
+  the mass of consistent-mass elements in explicit stages (implicit stages unchanged; reported; a deviation).
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 

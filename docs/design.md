@@ -4807,8 +4807,18 @@ bricks: implicit shaking or lumped bricks, the user's choice).
   / 3.9916 / 3.9684 mm (no independent reference at 30 and 60 degrees). Femora's plastic basin in purpose stages (its
   bricks' consistent mass kept, the shaking implicit) now takes 8 pieces and 15,130 pseudo steps, its centre 43.336 mm,
   1.1e-3 from 40 pieces (13 pieces and 6.9e-4 before the regrowth). The unit tests' numbers did not change.
-- *Owed:* the H200 check of the block kernels (built and tested on a gg node; their lane layout checked on the CPU,
-  where its vector loops run in order: the same bits); blocks across pieces.
+- *The H200 (2026-12-17, gh node):* the full check on 3595f59 passed (vista-cpu-debug 453, release 466, ubsan 450, the
+  H200 451), the tie-block and relaxation tests included. The bent at 0 degrees through `system.bent_gravity`'s script
+  with the CUDA build: pile heads 3.9706 mm (1.00024 of the damped implicit 3.9696 mm; the CPU 3.9708 mm), the gravity
+  and 0.05 s of shaking in 30 s (154 s on 64 Grace threads); its plastic balance took 21,120 pseudo steps in 4 pieces
+  (the CPU 16,940: the GPU's rounding takes another path to the same balance).
+- *Why 30 and 60 degrees are slower (2026-12-17, three runs):* not the piles' material (the script halves their yield
+  stress at 30 and 60 degrees; swapped, the counts follow the angle: the piles do not yield in gravity), not the
+  orientation (the whole 0-degree model turned by 30 degrees: 7,220 / 17,450 pseudo steps, as at 0 degrees), but where
+  the piles sit in the 1 m soil bricks: at 0 and 90 degrees on a plane of brick faces, at 30 and 60 degrees through the
+  bricks off-centre (the exact tie's condition 4.6e3 against 3.5e3); the plastic balance then creeps just above the
+  tolerance (stalls at 1.0-2.2e-5) and goes on in more pieces.
+- *Owed:* blocks across pieces (several processes; the cutter already keeps each tie group in one piece).
 - *Femora (ff44ac42 on `feat/femorax-export`):* `beam_force` recorders export as VTKHDF `force3D` / `localForce3D`
   recorders of their mesh parts' line elements (before: refused); on the bent each pile's recorder equals the region
   force recorder bit for bit.
