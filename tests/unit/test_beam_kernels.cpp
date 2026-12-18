@@ -2197,6 +2197,63 @@ TEST(BeamKernels, TrussBraceFollowsTheHostRecurrence) {
   }
 }
 
+// Explicit stages lump the mass of beams and braces with -cMass (docs/design.md, "Structures: mass and damping
+// standard"): the braced cantilever with consistent masses and alphaM damping, shaken by CentralDifference and by
+// ExplicitDifference, records the lumped model's bits.
+TEST(BeamKernels, ExplicitStagesLumpTheConsistentMassOfMembers) {
+  auto model = [](bool consistent, femorax::io::Integrator integ, const std::string& file) {
+    Model m = braced_cantilever(false);
+    for (auto& g : m.elements) {
+      if (g.type == femorax::io::ElementType::TrussSection) g.truss.consistent_mass = consistent;
+      else g.beam.consistent_mass = consistent;
+    }
+    femorax::io::RayleighRegion r;
+    r.alphaM = 2.0;
+    for (const auto& g : m.elements) r.elements.insert(r.elements.end(), g.tags.begin(), g.tags.end());
+    m.rayleigh.push_back(r);
+    const double dt = 1e-5;
+    femorax::io::PathSeries ps;
+    ps.tag = 1;
+    ps.dt = dt;
+    for (int k = 0; k <= 300; ++k) ps.values.push_back(std::sin(M_PI * k / 60.0));
+    m.time_series.push_back(ps);
+    m.patterns.push_back({2, 1, 1, 0.0, 1.0, {}});
+    femorax::io::NodeRecorder nr;
+    nr.file = file;
+    nr.response = femorax::io::NodeResponse::Disp;
+    nr.time = true;
+    nr.precision = 17;
+    nr.nodes = m.nodes.tags;
+    nr.dofs = {1, 2, 3, 4, 5, 6};
+    m.recorders.push_back({"d", nr, {}});
+    m.process.push_back({"0", "", femorax::io::RecorderStep{"d"}});
+    m.process.push_back({"1", "", femorax::io::PatternStep{2}});
+    femorax::io::AnalysisStep a;
+    a.name = "shake";
+    a.dt = dt;
+    a.num_steps = 200;
+    a.integrator = integ;
+    m.process.push_back({"2", "", a});
+    return m;
+  };
+  femorax::exec::RunOptions o;
+  o.verbose = false;
+  for (const auto integ : {femorax::io::Integrator::CentralDifference, femorax::io::Integrator::ExplicitDifference}) {
+    SCOPED_TRACE(femorax::io::to_string(integ));
+    const auto fc = temp_file("consistent.txt"), fl = temp_file("lumped.txt");
+    const auto rc = femorax::exec::run_model(model(true, integ, fc), o);
+    const auto rl = femorax::exec::run_model(model(false, integ, fl), o);
+    EXPECT_EQ(rc.explicit_lumped_elements, kElems + 1);
+    EXPECT_EQ(rl.explicit_lumped_elements, 0);
+    std::ifstream a(fc), b(fl);
+    std::stringstream sa, sb;
+    sa << a.rdbuf();
+    sb << b.rdbuf();
+    EXPECT_FALSE(sa.str().empty());
+    EXPECT_EQ(sa.str(), sb.str());
+  }
+}
+
 // Uniform damping on beams and braces (docs/design.md): every element of the braced cantilever in
 // a Uniform damping region (FemoraX's fit), displacement beams, force beams and the truss brace,
 // through the real kernels. A static evaluation equals the undamped model's bit for bit; a

@@ -732,6 +732,13 @@ void InternalForce::commit_state() {
     if (b->active) b->commit_state();
 }
 
+std::int64_t InternalForce::set_explicit_mass(bool lumped) {
+  std::int64_t n = 0;
+  for (auto& b : batches_) n += b->set_explicit_mass(lumped);
+  Kokkos::fence();
+  return n;
+}
+
 bool InternalForce::set_material_stage(std::int32_t material, int stage) {
   bool any = false;
   for (auto& b : batches_) any = b->set_material_stage(material, stage) || any;

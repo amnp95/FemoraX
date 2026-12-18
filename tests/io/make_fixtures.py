@@ -1204,7 +1204,8 @@ CASES = [
      m_purpose("dynamic", {"final_time": np.float64(2.0), "dt": np.float64(0.01)})),
     ("dynamic_safety_above_one", "explicit", "invalid", "'safety' must be in (0, 1]",
      m_purpose("dynamic", {"final_time": np.float64(2.0), "safety": np.float64(1.5)})),
-    ("dynamic_explicit_consistent_mass", "implicit", "unsupported", "an explicit dynamic step",
+    # an explicit dynamic step on consistent-mass bricks: valid, the run lumps their mass for it
+    ("dynamic_explicit_consistent_mass", "implicit", "valid", "",
      m_purpose("dynamic", {"final_time": np.float64(2.0)})),
     # schema 1.18: 64-bit tags
     ("tags_int64", "explicit", "valid", "", m_tags64()),
@@ -1273,7 +1274,7 @@ CASES = [
     ("truss_section_rho_negative", "explicit", "invalid", "'rho' must be finite and >= 0",
      m_truss(attrs={"rho": np.float64(-1.0)})),
     ("truss_section_mixed_ndf", "explicit", "invalid", "DOFs at node", m_truss_mixed_ndf),
-    ("truss_section_consistent_explicit", "explicit", "unsupported", "consistent mass",
+    ("truss_section_consistent_explicit", "explicit", "valid", "",  # lumped by the explicit stage
      m_truss(attrs={"consistent_mass": np.uint8(1)})),
     ("truss_section_aggregator", "implicit", "unsupported", "an Elastic or a Fiber section is supported",
      m_truss(base=m_composite(), section=2)),
@@ -1584,7 +1585,7 @@ CASES = [
     ("hht_integrator", "explicit", "unsupported", 'integrator "HHT"',
      lambda f: explicit_step(f).attrs.__setitem__("integrator", "HHT")),
     ("tcl_action", "explicit", "unsupported", 'process step "tcl"', m_process_kind("tcl")),
-    ("explicit_consistent_mass", "explicit", "unsupported", "consistent mass matrix",
+    ("explicit_consistent_mass", "explicit", "valid", "",  # the explicit stage lumps the mass
      m_consistent),
     ("central_difference_betak", "explicit", "unsupported", "stiffness-proportional damping",
      m_central_betak),

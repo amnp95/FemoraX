@@ -651,6 +651,47 @@ TEST(PurposeStages, AnExplicitDynamicStepTakesItsStepFromTheStableStep) {
   EXPECT_EQ(text(dir.file("a.txt")), text(dir.file("b.txt")));
 }
 
+// Explicit stages lump the mass of bricks that ask for a consistent one, and implicit stages get it back: gravity, an
+// explicit dynamic step, then an implicit one. Through the explicit step the consistent column records the lumped
+// column's bits; in the implicit step the two differ (each its own mass).
+TEST(PurposeStages, ExplicitStagesLumpAConsistentMassAndImplicitOnesKeepIt) {
+  TempDir dir("purpose_explicit_mass");
+  auto model = [&](const std::string& f, bool lumped) {
+    Model m = column(dir.file(f), 20.0);
+    for (auto& g : m.elements) g.lumped = lumped;
+    io::GravityStep g;
+    g.tolerance = 1e-10;
+    m.process.push_back({"g", "", g});
+    m.process.push_back({"p", "", io::PatternStep{5}});
+    io::DynamicStep d;
+    d.final_time = 0.05;
+    m.process.push_back({"d", "", d});
+    io::DynamicStep i;
+    i.final_time = 0.1;
+    i.scheme = io::DynamicScheme::Implicit;
+    i.dt = 0.01;
+    m.process.push_back({"i", "", i});
+    add_surface_load(m, 40.0, false);
+    return m;
+  };
+  femorax::exec::RunOptions o;
+  o.verbose = false;
+  const auto rc = femorax::exec::run_model(model("c.txt", false), o);
+  const auto rl = femorax::exec::run_model(model("l.txt", true), o);
+  EXPECT_EQ(rc.explicit_lumped_elements, nx * ny * nz + nx * ny);
+  EXPECT_EQ(rl.explicit_lumped_elements, 0);
+  ASSERT_EQ(rc.stages.size(), 3u);
+  const auto explicit_steps = static_cast<std::size_t>(rc.stages[1].steps);
+  std::ifstream fc(dir.file("c.txt")), fl(dir.file("l.txt"));
+  std::vector<std::string> lc, ll;
+  for (std::string line; std::getline(fc, line);) lc.push_back(line);
+  for (std::string line; std::getline(fl, line);) ll.push_back(line);
+  ASSERT_EQ(lc.size(), 1 + explicit_steps + 5);  // gravity, the explicit steps, five Newmark steps
+  ASSERT_EQ(ll.size(), lc.size());
+  for (std::size_t n = 0; n < 1 + explicit_steps; ++n) EXPECT_EQ(lc[n], ll[n]) << "row " << n;
+  for (std::size_t n = 1 + explicit_steps; n < lc.size(); ++n) EXPECT_NE(lc[n], ll[n]) << "row " << n;
+}
+
 // An implicit dynamic step: Newmark (average acceleration) with Newton and the unbalance-ratio test, the same bits as
 // the detailed stage, and within its tolerance of a tight NormDispIncr test.
 TEST(PurposeStages, AnImplicitDynamicStepIsNewmarkWithNewton) {

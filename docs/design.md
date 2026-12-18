@@ -977,6 +977,12 @@ rotational, as nodal masses (`line_meshpart_base.py`: rho A L / 2 (L / 2)^2 per 
    starts, naming the node and the DOF. Negative masses are refused.
 6. The run summary reports the element mass and the additional mass separately, so a double
    count is visible at once.
+7. Explicit stages use every element's lumped mass (added 2026-12-17, decided with the user): an element that asks for
+   a consistent one (stdBrick without `-lumped`, Femora's default; beams and trusses with `-cMass`) is switched to its
+   lumped form for each explicit stage (`InternalForce::set_explicit_mass`: the batches' parameter sets on the device,
+   so its nodal masses, alphaM force, stable step, ground-motion and DRM loads are the lumped element's, bit for bit) and
+   back for implicit and static stages, which keep the consistent mass. The run summary names how many elements are
+   lumped. So a Femora model with default bricks runs `gravity()` then explicit `dynamic()` unchanged (docs/deviations.md).
 
 **Femora's export.** For FemoraX: the element densities and sections, and only the real
 additional masses as nodal masses (FemoraX computes the element masses). For OpenSees: the

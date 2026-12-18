@@ -269,19 +269,9 @@ void check_supported(const Model& m, const Capabilities& caps) {
     }
   }
 
-  // Explicit stages need every element's mass lumped (OpenSees would solve with the full mass matrix).
-  auto require_lumped = [&](const std::string& stage, const std::string& where, const std::string& advice) {
-    for (const auto& g : m.elements) {
-      const bool lumped = is_beam(g.type)                         ? !g.beam.consistent_mass
-                          : g.type == ElementType::TrussSection ? !g.truss.consistent_mass
-                                                                : g.lumped;
-      if (!lumped) {
-        unsupported(stage + " (" + where + ") with element group /elements/" + g.id +
-                    ", which uses a consistent mass matrix: explicit stages need lumped mass (stdBrick -lumped, or "
-                    "SSPbrick); " + advice);
-      }
-    }
-  };
+  // Explicit stages use every element's lumped mass, also where the model asks for a consistent one (the run lumps
+  // it for those stages: docs/design.md, "Structures: mass and damping standard"; OpenSees would solve with the
+  // consistent mass, docs/deviations.md).
   for (const auto& s : m.process) {
     const std::string where = "/process/" + s.id;
     // The purpose stages (schema 1.17): gravity and static run as static stages, dynamic as an explicit or implicit
@@ -292,8 +282,6 @@ void check_supported(const Model& m, const Capabilities& caps) {
     if (const auto* d = std::get_if<DynamicStep>(&s.step)) {
       if (d->scheme == DynamicScheme::Implicit) {
         if (!caps.implicit) unsupported("an implicit dynamic step (" + where + ") is available from milestone 1b");
-      } else {
-        require_lumped("an explicit dynamic step", where, "use the implicit scheme (scheme = \"implicit\" with a dt)");
       }
       continue;
     }
@@ -319,7 +307,6 @@ void check_supported(const Model& m, const Capabilities& caps) {
       throw ModelError(where + ": " + to_string(a->integrator) +
                        " requires the Linear algorithm, as in OpenSees");
     }
-    require_lumped(to_string(a->integrator), where, "OpenSees would solve with the full mass matrix");
     if (a->integrator == Integrator::CentralDifference) {
       for (const auto& r : m.rayleigh) {
         if (r.betaK != 0.0 || r.betaKinit != 0.0 || r.betaKcomm != 0.0) {

@@ -313,7 +313,7 @@ metadata. FemoraX forms its own batches from these groups.
 | attr `integration_points` | int32 | Gauss-Legendre points; builds run 2 to 5 (another count is unsupported: use more elements) |
 | attr `density` | float64 *(optional)* | mass per volume (>= 0): FemoraX computes the beam's lumped mass from the section, `rho A L / 2` per translation and the rotary inertia `rho (Iy + Iz) L / 2`, `rho Iy L / 2`, `rho Iz L / 2` per rotation (docs/design.md, "Structures") |
 | attr `mass_per_length` | float64 *(optional)* | OpenSees' `-mass` (>= 0): the translational mass per length; the rotary inertia from `mass_per_length / A` (OpenSees gives the rotations no mass: docs/deviations.md). Not with `density` |
-| attr `consistent_mass` | uint8 *(optional)* | `1`: `-cMass`, the consistent mass (implicit stages only; explicit stages need lumped mass) |
+| attr `consistent_mass` | uint8 *(optional)* | `1`: `-cMass`, the consistent mass (implicit and static stages; explicit stages lump it) |
 | `tags` | `[M]` int32 | element tags |
 | `connectivity` | `[M, 2]` int32 | node tags I and J; both nodes must have `ndf = 6` |
 
@@ -360,7 +360,7 @@ Small displacements: the bar's direction is its initial one.
 | attr `type` | string | `"trussSection"` |
 | attr `section` | int32 | tag of a `/sections` group |
 | attr `rho` | float64 *(optional, default 0)* | mass per length (`-rho`), finite and >= 0; on the translations only |
-| attr `consistent_mass` | uint8 *(optional, default 0)* | `-cMass`: the consistent mass (implicit stages only) |
+| attr `consistent_mass` | uint8 *(optional, default 0)* | `-cMass`: the consistent mass (implicit and static stages; explicit stages lump it) |
 | attr `do_rayleigh` | uint8 *(optional, default 0)* | `-doRayleigh`: without it the bar adds no Rayleigh damping force, whatever its damping region's factors (OpenSees' default) |
 | `tags` | `[M]` int32 | element tags |
 | `connectivity` | `[M, 2]` int32 | node tags I and J; every node of one group has the same `ndf` (the writer makes one group per `ndf`) |
@@ -761,10 +761,11 @@ studies and for cases where the automatic choice needs overriding.
 
 Rules for explicit stages (decided for milestone 1a):
 
-- `ExplicitDifference`: every element must have lumped mass (stdBrick with `lumped = 1`,
-  or SSPbrick). Consistent mass is rejected: OpenSees would solve with the full mass
-  matrix, so the explicit result would differ.
-- `CentralDifference`: lumped mass and `betaK = betaKinit = betaKcomm = 0` in every damping
+- Explicit stages use every element's lumped mass. An element that asks for a consistent mass (stdBrick without
+  `lumped`, a beam or truss with `consistent_mass`) is lumped for them; implicit and static stages keep its consistent
+  mass (since 2026-12-17; before, such models were rejected in explicit stages; docs/deviations.md: OpenSees would
+  solve with the full mass matrix).
+- `CentralDifference`: `betaK = betaKinit = betaKcomm = 0` in every damping
   region, so the OpenSees system matrix `M/dt^2 + C/(2*dt)` is diagonal. Anything else is
   rejected until 1b adds the solver.
 - At the start of each explicit stage, `dt` is checked against the stable step, including
@@ -785,8 +786,8 @@ A purpose step says what a stage is for; each backend decides how (docs/design.m
 
 Rules checked by the reader: `plastic` is 0 or 1; `tolerance` in (0, 1); `steps` > 0; `final_time` finite; `dt` > 0, and
 only with the implicit scheme; `safety` in (0, 1], and only with the explicit scheme. Checked when the step runs:
-`final_time` after the current time. Checked by `check_supported`: an explicit `dynamic` step needs every element's mass
-lumped, as the explicit `analysis` steps do.
+`final_time` after the current time. An explicit `dynamic` step uses every element's lumped mass, as the explicit
+`analysis` steps do (an element that asks for a consistent mass is lumped for it).
 
 How FemoraX runs them (`src/io/purpose_stages.hpp`):
 

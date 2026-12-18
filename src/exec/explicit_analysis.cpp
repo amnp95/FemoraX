@@ -949,6 +949,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
   auto run_implicit = [&](const io::AnalysisStep& stage) {
     const auto* an = &stage;
     check_stiffness_damping(model, c, *an);
+    force.set_explicit_mass(false);  // the model's own mass (consistent where it asks for it)
     if (!implicit) {
       implicit = std::make_unique<ImplicitStage>(force, c, u, v_rec, a, choice.settings);
       if (pieces) implicit->set_pieces(implicit_hooks);
@@ -1016,6 +1017,15 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     st.dt = an->dt;
     check_stiffness_damping(model, c, *an);
     check_masses(c, *an);
+    {  // Explicit stages lump the mass of the elements whose model asks for a consistent one.
+      const auto n = force.set_explicit_mass(true);
+      const auto total = pieces ? static_cast<std::int64_t>(comm.sum(static_cast<double>(n))) : n;
+      if (total > 0 && rep.explicit_lumped_elements == 0 && opt.verbose)
+        std::printf("femorax: stage %s: %lld elements ask for a consistent mass; explicit stages use their lumped mass "
+                    "(implicit and static stages keep the consistent one)\n",
+                    an->name.c_str(), static_cast<long long>(total));
+      rep.explicit_lumped_elements = total;
+    }
     const bool ed = an->integrator == io::Integrator::ExplicitDifference;
     const ExplicitScheme scheme = ed ? ExplicitScheme::ExplicitDifference : ExplicitScheme::CentralDifference;
     // Batches whose stable step cannot change keep it for the whole stage: computed once

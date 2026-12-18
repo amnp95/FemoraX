@@ -94,6 +94,9 @@ struct RunReport {
   std::string force_settings, force_settings_source;
   double compile_seconds = 0, setup_seconds = 0, total_seconds = 0;
   std::int64_t equations = 0, elements = 0, records = 0;
+  // Elements whose model mass is consistent and which explicit stages ran with their lumped mass (0 without an
+  // explicit stage or without such elements; docs/design.md, "Structures: mass and damping standard").
+  std::int64_t explicit_lumped_elements = 0;
   std::int64_t device_bytes_estimate = 0, device_bytes_free = -1;
   std::vector<StageReport> stages;
 };

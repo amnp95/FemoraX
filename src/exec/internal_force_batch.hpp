@@ -99,6 +99,10 @@ struct InternalForce::Batch {
   // updateMaterialStage for the parameter sets of model material `material` (an index into
   // model.materials); returns whether any set of this batch uses it.
   virtual bool set_material_stage(std::int32_t material, int stage) = 0;
+  // Explicit stages lump the mass of elements whose model asks for a consistent one (docs/design.md, "Structures:
+  // mass and damping standard"): `lumped` true switches them to their lumped form, false restores the model's mass.
+  // Returns the elements of this batch whose model mass is consistent.
+  virtual std::int64_t set_explicit_mass(bool lumped) = 0;
   virtual void drm_forces(bool cached, const Vec& coords, Index N, const Kokkos::View<Index*, Space>& elems,
                           const Kokkos::View<std::uint32_t*, Space>& masks,
                           const Kokkos::View<Index*, Space>& node_slot, const Vec& du, const Vec& da,
@@ -127,6 +131,9 @@ struct TypedBatch final : InternalForce::Batch {
 
   std::vector<kernels::DevParams<Elem>> host_params;
   std::vector<std::int32_t> param_material;
+  std::vector<char> consistent_set;  // per parameter set: the model asks for a consistent mass
+  std::int64_t consistent_elements = 0;
+  bool mass_lumped = false;          // set_explicit_mass(true) is in effect
 
   TypedBatch(const compile::Batch& hb, std::int64_t slot_offset, bool cache, const Vec& coords,
              Index N) {
@@ -144,6 +151,17 @@ struct TypedBatch final : InternalForce::Batch {
       param_material.push_back(p.material);
     }
     b.params = upload("batch_params", ps);
+    {
+      using P = typename Elem::Params;
+      for (const auto& hp : ps) {
+        bool consistent = false;
+        if constexpr (requires(P q) { q.massType = 0; }) consistent = hp.p.massType == 0;  // stdBrick
+        else if constexpr (requires(P q) { q.cMass = 0; }) consistent = hp.p.cMass != 0;   // beams, trusses
+        consistent_set.push_back(consistent ? 1 : 0);
+      }
+      for (std::int32_t e = 0; e < hb.count; ++e)
+        if (consistent_set[static_cast<std::size_t>(hb.param[static_cast<std::size_t>(e)])]) ++consistent_elements;
+    }
     kernels::init_state<Elem>(b);
     if constexpr (kBound) {
       omega_ref = Vec("batch_reference_omega_sq", static_cast<std::size_t>(Elem::NSTABILITY_REFERENCE) * b.padded);
@@ -551,6 +569,21 @@ struct TypedBatch final : InternalForce::Batch {
       (void)stage;
       return false;
     }
+  }
+  std::int64_t set_explicit_mass(bool lumped) override {
+    if (consistent_elements == 0 || lumped == mass_lumped) return consistent_elements;
+    using P = typename Elem::Params;
+    for (std::size_t i = 0; i < host_params.size(); ++i) {
+      if (!consistent_set[i]) continue;
+      if constexpr (requires(P q) { q.massType = 0; }) host_params[i].p.massType = lumped ? 1 : 0;
+      else if constexpr (requires(P q) { q.cMass = 0; }) host_params[i].p.cMass = lumped ? 0 : 1;
+    }
+    auto m = Kokkos::create_mirror_view(b.params);
+    for (std::size_t i = 0; i < host_params.size(); ++i) m(i) = host_params[i];
+    Kokkos::deep_copy(b.params, m);
+    upload_replay_params();
+    mass_lumped = lumped;
+    return consistent_elements;
   }
   bool constant_tangent() const override { return Elem::Material::CONSTANT_TANGENT; }
 

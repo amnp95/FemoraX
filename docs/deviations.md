@@ -297,7 +297,7 @@ its peak (tolerance 5e-4). CPU and CUDA builds reproduced the event sequence exa
   coupling to the base nodes.
 - Effect on results: FemoraX does not match OpenSees for CentralDifference with lumped
   stdBrick elements; it matches ExplicitDifference and the physics. Consistent-mass models
-  are refused in explicit stages anyway.
+  run their explicit stages with the lumped mass (the next entry but one).
 - Also in Newmark: see the next entry.
 - Test: `tests/system/soil_column/make_models.py <dir> 2 2 10 1.0 2.5e-4 --integrator
   CentralDifference` (and the same with `ExplicitDifference --mass-damping-only`), compared
@@ -326,6 +326,26 @@ its peak (tolerance 5e-4). CPU and CUDA builds reproduced the event sequence exa
   (`lumped=False`), and the system tests against OpenSees use consistent mass.
 - Test: to come with the Newmark step (lumped against OpenSees with nodal masses and
   massless elements, which is the same model).
+
+### Explicit stages — a consistent mass is lumped for them (decided with the user, 2026-12-17)
+- OpenSees: `SRC/analysis/integrator/ExplicitDifference.cpp`, `CentralDifference.cpp`,
+  `SRC/element/brick/Brick.cpp` (`getMass`, `formInertiaTerms`), `DispBeamColumn3d.cpp`, `ForceBeamColumn3d.cpp`,
+  `TrussSection.cpp` (`-cMass`), commit 955ceb0
+- Difference: an explicit stage of a model whose elements ask for a consistent mass (stdBrick without `-lumped`, the
+  default in Femora; beams and trusses with `-cMass`) runs with those elements' lumped mass: their nodal masses, their
+  alphaM damping force, the stable step, the ground-motion and DRM loads. Implicit and static stages of the same run keep
+  the consistent mass. OpenSees solves its explicit integrators with the mass the elements give, so with a consistent
+  mass it solves a full mass matrix every step (and with `system Diagonal` it fails). Before, FemoraX refused such
+  models in explicit stages.
+- Why: explicit integration is a diagonal update; a consistent mass would need a linear solve per step, which takes the
+  point out of an explicit stage. Every explicit code lumps. The user's Femora models keep their bricks' default mass and
+  run gravity (relaxation, which uses no mass) then explicit shaking without a change.
+- Effect on results: an explicit stage of a consistent-mass model gives the lumped-mass model's result, bit for bit (a
+  modelling difference from the consistent mass of the order of the mesh's discretization error: 2 % on the 2x2x10
+  column above); implicit stages are unchanged.
+- Test: `InternalForce.ExplicitStagesLumpAConsistentMass`,
+  `PurposeStages.ExplicitStagesLumpAConsistentMassAndImplicitOnesKeepIt`,
+  `BeamKernels.ExplicitStagesLumpTheConsistentMassOfMembers`.
 
 ### Stage end time — the Tcl loop's rounding of getTime
 - OpenSees: `SRC/tcl/commands.cpp` (`getTime` prints the domain time with `"%f"`);

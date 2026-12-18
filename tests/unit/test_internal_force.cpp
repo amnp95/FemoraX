@@ -288,6 +288,40 @@ TEST(InternalForce, PaddingIsInert) {
  }
 }
 
+// Explicit stages lump the mass of bricks that ask for a consistent one (docs/design.md, "Structures: mass and damping
+// standard"): with the switch on, a consistent-mass column's force (its alphaM damping reads the mass) is the lumped
+// column's, bit for bit; switched off, the consistent column's own again. Every kernel variant.
+TEST(InternalForce, ExplicitStagesLumpAConsistentMass) {
+  femorax::testing::ColumnSpec s;
+  s.nx = 3;
+  s.ny = 2;
+  s.nz = 10;
+  s.lumped = false;
+  const auto mc = femorax::testing::soil_column(s);
+  s.lumped = true;
+  const auto ml = femorax::testing::soil_column(s);
+  CompileOptions co;
+  co.build_coloring = true;
+  const Compiled cc = compile_model(mc, co), cl = compile_model(ml, co);
+  InternalForce kc(cc, femorax::exec::GeometryCache::Off), kl(cl, femorax::exec::GeometryCache::Off);
+  const auto u = random_vector(static_cast<std::size_t>(kc.num_equations()), 1e-3, 5);
+  const auto v = random_vector(static_cast<std::size_t>(kc.num_equations()), 1e-2, 6);
+  EXPECT_EQ(kl.set_explicit_mass(true), 0);  // nothing to lump
+  for (Layout l : {Layout::Flat, Layout::Team}) {
+    for (Scatter sc : {Scatter::Colored, Scatter::Gather}) {
+      SCOPED_TRACE(static_cast<int>(l) * 10 + static_cast<int>(sc));
+      const auto consistent = run(kc, u, v, l, sc, 2);
+      EXPECT_EQ(kc.set_explicit_mass(true), 3 * 2 * 10);
+      const auto lumped = run(kc, u, v, l, sc, 2), reference = run(kl, u, v, l, sc, 2);
+      EXPECT_EQ(std::memcmp(lumped.data(), reference.data(), lumped.size() * sizeof(double)), 0);
+      EXPECT_NE(std::memcmp(lumped.data(), consistent.data(), lumped.size() * sizeof(double)), 0);
+      EXPECT_EQ(kc.set_explicit_mass(false), 3 * 2 * 10);
+      const auto back = run(kc, u, v, l, sc, 2);
+      EXPECT_EQ(std::memcmp(back.data(), consistent.data(), back.size() * sizeof(double)), 0);
+    }
+  }
+}
+
 TEST(InternalForce, RenumberingChangesOnlyTheRounding) {
   const auto m = column();
   const Compiled off = compile_model(m, CompileOptions{Renumbering::Off, 1});

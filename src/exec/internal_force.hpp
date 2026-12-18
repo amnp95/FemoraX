@@ -168,6 +168,11 @@ class InternalForce {
   // updateMaterialStage: sets the stage of model material `material` (index into
   // model.materials) in every parameter set that uses it. Returns false if none does.
   bool set_material_stage(std::int32_t material, int stage);
+  // Explicit stages lump the mass of elements whose model asks for a consistent one (stdBrick without -lumped, beams
+  // and trusses with -cMass; docs/design.md, "Structures: mass and damping standard"): `lumped` true switches them to
+  // their lumped form, false restores the model's mass for implicit and static stages. Returns the number of elements
+  // of this piece whose model mass is consistent.
+  std::int64_t set_explicit_mass(bool lumped);
 
   // Element output for recorders (VTKHDF): select_elements fixes the elements (by tag) and their
   // output rows, once; element_output writes, for the current u and the committed state, each
