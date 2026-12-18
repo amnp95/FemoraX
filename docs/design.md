@@ -4840,6 +4840,70 @@ bricks: implicit shaking or lumped bricks, the user's choice).
   recorders of their mesh parts' line elements (before: refused); on the bent each pile's recorder equals the region
   force recorder bit for bit.
 
+- *The sweep (2026-12-18, gh node; the H200, the CUDA build of 3595f59, whose gravity code is the committed one):*
+  gravity on models nobody tuned the rules on, Femora's experimental bent through `model.export` with one change each
+  (`/scratch/08189/amnp95/femorax_sweep_20261218/make_bent.py`): the piles moved inside the 1 m soil bricks (`px`: the
+  piles' distance from the bent's centre, 3.809 m in the example; `dy`: both piles and the cap moved across it), the
+  bent turned to 30 degrees, PressureIndependMultiYield clay in place of the sand, and soil bricks of half the size. The
+  elastic balance, then the plastic one (pseudo steps; pieces when it stalled):
+
+  | model | elastic | plastic | pieces | time | converged |
+  |---|---|---|---|---|---|
+  | 0 degrees, px 3.809 (the example) | 7,270 | 21,120 | 4 | 30 s | yes |
+  | 0 degrees, px 3.809, dy 0.25 | 9,800 | 73,340 | 14 | 80 s | yes |
+  | 0 degrees, px 3.809, dy 0.5 | 6,340 | 25,720 | 5 | 33 s | yes |
+  | 0 degrees, px 3.5, dy 0.5 (brick centres) | 7,820 | stalled at 4.7e-5 | 1/256 | 67 s | **no** |
+  | 0 degrees, px 4, dy 0 (brick faces) | 6,350 | 17,500 | 4 | 25 s | yes |
+  | 0 degrees, px 3.75, dy 0.25 | 9,770 | 35,290 | 6 | 44 s | yes |
+  | 30 degrees, px 3.809 (the example) | 12,920 | 64,750 | 8 | 75 s | yes |
+  | 30 degrees, px 3.809, dy 0.25 | 21,540 | 86,800 | 13 | 104 s | yes |
+  | 30 degrees, px 3.809, dy 0.5 | 24,230 | 75,780 | 6 | 99 s | yes |
+  | 0 degrees, clay | 8,010 | 11,610 | 1 | 19 s | yes |
+  | 0 degrees, bricks of 0.5 m (8 times the bricks) | 8,770 | 142,557 | 7 | 13.4 min | yes |
+
+  The basin, plastic, built by its website script at each of its three sites (the release build of da1061c, 24 Grace
+  threads): 880 pseudo steps for
+  the elastic balance and 15,130 in 8 pieces for the plastic one at every site, the same balance (the DRM wave starts
+  after gravity), 63-64 s each. The ten converted website examples (the braced frame, the four site-response columns,
+  the embankment, staged construction, the RC fiber column, the elastic and the plastic basin; the same build, 12
+  threads): 200 to 2,660 pseudo steps
+  per balance, no stall except the plastic basin's, every answer bit for bit that of their tie-block runs of 2026-12-17
+  (the plastic basin within 3.9e-4 of its peak displacement: since the regrowth of pieces it takes 8 pieces where it took
+  13).
+
+  So the rules converge on 10 of the 11 bent models, but not on every pile position, and the spread across positions
+  (17,500 to 86,800 plastic pseudo steps, 5.0 times) is at the limit the goal set. Two kinds of trouble:
+  (i) *a transient read as a divergence.* In the failed model and in the model of small bricks the unbalanced force
+  rose to 2.1-2.4 times the reference within the first pseudo steps after the sand's switch, at every mass from 1 to 16
+  times (2.43, 2.40, 2.13, 2.13 in the failed one): a motion that more mass does not stop is no instability, yet each
+  time the rule doubled the mass. At 16 times the mass every mode is 4 times slower (frequencies go as one over the
+  square root of the mass), the stall window's minimum of 2,000 pseudo steps is a quarter as long in pseudo time, the
+  balance stalls again and again, and the pieces shrink to 1/256: the failure, and the 13 minutes of the small bricks. The other nine never tripped the rule.
+  (ii) *slow plastic balances.* Without a false trip the plastic balance still took 4 to 14 pieces in most positions:
+  local damping removes the slowest mode at a rate of about one over the condition number, and yielding sand next to an
+  exactly tied pile softens the slowest modes most.
+
+**Plan: relaxation that tells a transient from an instability (for the user's approval, 2026-12-18).** Not built:
+the goal's rule (a model that does not converge) stops here. No fixed number of the rules is changed to fit a case.
+1. *Divergence from the stability bound, not from the force's size.* The pseudo motion is stable when the mass meets the
+   density scaling's own bound for the current tangent (each equation's mass at least (1 + alpha) lambda_max D_qq / 4,
+   each tie block's at least its stiffness block's). An instability grows without bound; a transient does not, and more
+   mass does not remove it. So when the unbalanced force passes today's threshold, the run measures lambda_max of the
+   scaled current tangent at the trial state (a power iteration on differences of the force kernel,
+   (f(u + e v) - f(u)) / e, about 30 force evaluations, the cost of 30 pseudo steps; the trial state is formed again by
+   the next pseudo step) and doubles the mass only when the bound is broken; otherwise it goes on. A force that is not
+   finite still doubles the mass at once.
+2. *The stall window in pseudo time.* A mass s times larger slows every mode by sqrt(s), so the window's minimum becomes
+   2,000 sqrt(s) pseudo steps (the same pseudo time as 2,000 at the base mass). With item 1 the mass stays at its base
+   in every model above, so this only keeps the stall rule consistent where the mass must grow.
+3. *Then measure again* (this sweep, the examples, the basin): if the plastic balances still spread more than 5 times
+   across pile positions, the next candidate is kinetic damping at a stall (Cundall's: the velocities set to zero at
+   each peak of the kinetic energy, no parameter), tried on the same sweep before any change to the default.
+Verification: the unit tests of relaxation unchanged in their answers (a genuine instability, a mass deliberately too
+small, still doubles it: a new test); the sweep above, every model converged; the converted examples and the basin
+within the tolerance of today's answers; the bent's pile heads against the damped implicit reference; the H200 and the
+MPI pieces. Steps (one commit each): (1) and (2) with their tests; (3) the sweep again, its table here.
+
 ## Stages, Femora's export and multi-GPU: decisions with the user (2026-12-01; plans to follow)
 
 **Stages by purpose.** Femora states what a stage is for; each backend decides how. Three kinds: *geostatic* (the
