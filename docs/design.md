@@ -4985,20 +4985,21 @@ run):
 | 30 degrees, px 3.809, dy 0.25 | 23,140 | 91,360 | 18 | 0 | 13.2 min |
 | 30 degrees, px 3.809, dy 0.5 | 24,840 | 59,880 | 6 | 0 | 7.6 min |
 | 0 degrees, clay | 8,090 | 11,490 | 1 | 0 | 1.7 min |
-| 0 degrees, bricks of 0.5 m | 8,760 | running at this commit | | 1 transient so far | |
+| 0 degrees, bricks of 0.5 m (144 cores) | 8,760 | 35,110 | 5 | 1 transient | 13.3 min |
 | the basin, plastic, Sites 1, 2, 3 (24 threads) | 880 | 15,130 | 8 | 0 | 23-34 s |
 
 What it shows. (i) The model that failed converges. Its unbalanced force passed the watch twice (2.6 and 5.8 times the
 reference); both checks found a transient (1.25 lambda 6.80 and 6.81 against the 8.44 the mass holds), the mass stayed,
 and 5 pieces followed. Before, every trip doubled the mass, to 16 times, and its pieces shrank to 1/256 without
-converging. (With the first version's step the first check read 9.37 and doubled the mass once: 53,718 pseudo steps.) (ii) Where
-the watch did not fire, the run is the same, bit for bit: the 0 and 30 degree models took the pseudo steps of
-2026-12-17's CPU runs (16,940 and 141,110), the basin those of its earlier runs. (iii) The CPU and the H200 reach the
-same balance by different paths (rounding in yielding sand): 30 degrees took 141,110 pseudo steps on the CPU against
-64,750 on the H200. (iv) Item 3 of the plan is not met: the plastic balances still spread 4.6 times across pile
-positions at 0 degrees (16,940 to 77,850) and 8.3 times with 30 degrees (to 141,110), above the 5 times the plan set. So,
-as the plan says, kinetic damping at a stall is the next candidate, tried on this sweep before any change to the
-default: for the user's approval.
+converging. (With the first version's step the first check read 9.37 and doubled the mass once: 53,718 pseudo steps.)
+The bent on 0.5 m bricks, whose plastic balance took 142,557 pseudo steps on the H200 before (every trip doubling the
+mass, to 16 times), takes 35,110 on the CPU: its one trip a transient, the mass kept. (ii) Where the watch did not fire,
+the run is the same, bit for bit: the 0 and 30 degree models took the pseudo steps of 2026-12-17's CPU runs (16,940 and
+141,110), the basin those of its earlier runs. (iii) The CPU and the H200 reach the same balance by different paths
+(rounding in yielding sand): 30 degrees took 141,110 pseudo steps on the CPU against 64,750 on the H200. (iv) Item 3 of
+the plan is not met: the plastic balances still spread 4.6 times across pile positions at 0 degrees (16,940 to 77,850)
+and 8.3 times with 30 degrees (to 141,110), above the 5 times the plan set. So, as the plan says, kinetic damping at a
+stall is the next candidate, tried on this sweep before any change to the default: for the user's approval.
 
 The push on 0.5 m bricks (the stiffness study's missing point) still fails, with no check: its elastic push stalls at
 2.7, 4.3, 1.6, 1.4, then 1.16, 1.13, 1.15 e-5 as the pieces shrink from the whole step to 1/256, apparently a rounding floor of the

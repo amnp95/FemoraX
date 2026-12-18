@@ -448,8 +448,8 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
     stall window in pseudo time. Found by the MPI tests: the first version's finite-difference step came from the
     diagonal mass and was rounding with tie blocks (fixed before the commit; the pieces test now requires elastic stages
     to keep their mass). The sweep again on the CPU: every bent model converges, the one that failed in 3.7 min (both its
-    checks found transients, the mass kept); the 0.5 m bent was still running at the commit (design.md, "General
-    gravity", "Built"). The 0.5 m push still fails: it stalls near 1.1e-5 at every piece size, apparently a rounding
+    checks found transients, the mass kept); the 0.5 m bent in 35,110 pseudo steps (142,557 on the H200 before)
+    (design.md, "General gravity", "Built"). The 0.5 m push still fails: it stalls near 1.1e-5 at every piece size, apparently a rounding
     floor just above the tolerance. Not met: the plan's item 3 (the plastic balances still spread 4.6 times across pile
     positions at 0 degrees, 8.3 times with 30 degrees): kinetic damping at a stall is the next candidate, **for the
     user's approval**. Checks: the CPU presets' `scripts/check.sh`, the MPI build's parallel tests; **the H200 check owed**
@@ -459,7 +459,7 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   should recognise a rounding floor (the same stall at every piece size) and say so; pushes (FemoraX master,
   Femora main: nothing pushed tonight); the GitHub release page of v0.1.0.7-alpha
   (`/work/08189/amnp95/femorax_logs/femora_release_20261217/v0.1.0.7-alpha.md`, pre-release); the jupytext question.
-  Morning report: an artifact page (its link in the next docs commit).
+  Morning report: artifact XmowDVExvD6WJqQMbvXvGS (https://claude.ai/artifact/XmowDVExvD6WJqQMbvXvGS).
 
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
