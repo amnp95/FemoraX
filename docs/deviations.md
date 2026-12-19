@@ -847,8 +847,9 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   bit for bit, and 0.52 of the peak away from its own `General` run of the same layer (the 4 x 4 x 3 m box of
   `system.pml_vs_stored_opensees`); FemoraX's `Box` run equals its `General` run bit for bit (the 8 x 8 x 8 m box with a
   layer of 3 elements). To compare FemoraX with OpenSees on a Femora model, write the OpenSees model with `General`
-  (one reference point and normal per element) or fix OpenSees (to report upstream: the centre belongs in `setDomain`,
-  as the comment there says).
+  (one reference point and normal per element; Femora's OpenSees export does) or fix OpenSees (to report upstream: the
+  centre belongs in `setDomain`, as the comment there says; `tests/reference/opensees_issues/`, issue 8, with a
+  standalone script and the patch, and issues 9-12 for the errors below).
 - Test: `system.pml_vs_stored_opensees` (OpenSees' stored `Box` run against FemoraX's run without stretching: 3.3e-8 of
   the peak; OpenSees' `Box` against its `General` run: 0.52); `Pml3d.BoxFrameFollowsTheElementsCentre`.
 

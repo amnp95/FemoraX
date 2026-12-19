@@ -2,7 +2,8 @@
 
 Issues 1-4: OpenSees TransformationConstraintHandler, four silently wrong constraint
 patterns. Issue 5: Newmark with stdBrick `-lumped`. Issue 6: SSPbrick's mass and body force
-on distorted elements. Issue 7: PressureDependMultiYield's global pAtm (all below the table).
+on distorted elements. Issue 7: PressureDependMultiYield's global pAtm. Issues 8-12: the PML
+element (all below the table). Then other errors found later, without a script yet.
 
 Standalone examples for the OpenSees developers. Each is a few nodes in 2D, every free
 node held by unit springs (`zeroLength`) to its own fixed ground node, one unit load, and
@@ -63,7 +64,143 @@ Suggested fixes: warn or error on patterns 1-4; for 2-3, resolve chains to the f
 retained node before building the DOF groups; for 4, either apply the fix to the retained
 node's group or reject it.
 
+## Issues 8-12: PML3DVISCOUS (`element PML`), found 2026-12-19
+
+Files: `SRC/element/PML/PML3DVISCOUS.cpp`, `SRC/element/PML/pml_3d.f`. Issue 8 matters for every Femora model with a
+PML; 9 and 10 only with mass-proportional damping in the layer; 11 and 12 are small. Only 8 has a script: the others are
+plain from the code (FemoraX's comparison measures their effect, `docs/deviations.md`, "PML3DVISCOUS"). The patches are
+sketches for a report, not tested builds.
+
+### 8. PML3DVISCOUS: the Box mesh type stretches nothing
+
+**What happens.** A PML element must know where it sits in the layer (on a side face, an edge or a corner of the box)
+to know in which directions to absorb. With `Box`, OpenSees finds this by comparing the element's centre with the box.
+The centre is computed in a block that is commented out (`OPS_PML3DVISCOUS`, lines 307-327, "THIS SHOULD BE DONE IN
+setDomain()"), so every element is classified with the centre (0, 0, 0). For the boxes Femora writes (centred at
+x = y = 0, top at z = 0) the origin is inside the box: every element gets a normal of zero and no stretching. The layer
+is then plain elastic soil in the PML formulation, with only its Rayleigh damping and its fixed outer faces.
+
+**Fix.** The block was probably commented out because `OPS_GetNodeCrd` exists for the Tcl interpreter only
+(`SRC/api/elementAPI_TCL.cpp`; OpenSeesPy has none), so uncommenting it would break OpenSeesPy's link. Do what the
+comment says: keep the box parameters in the element and classify it in `setDomain`, where the nodes are known.
+
+```diff
+ // PML3DVISCOUS.h: two members
++	bool   isBox;           // meshType Box: classified in setDomain
++	double boxParams[6];    // XC YC ZC L W H
+
+ // OPS_PML3DVISCOUS: pass the box to the element instead of classifying here
+-		OPS_PML3DVISCOUS_Box(boxParams, elementCenter, Xref, Normal);
++		isBox = true;   // and hand boxParams to the constructor (one more argument)
+
+ // PML3DVISCOUS::setDomain, after the coordinates are read
++	if (isBox) {
++		double center[3] = {0.0, 0.0, 0.0};
++		for (int i = 0; i < PML3DVISCOUS_NUM_NODES; i++)
++			for (int j = 0; j < 3; j++) center[j] += coords[i * 3 + j] / PML3DVISCOUS_NUM_NODES;
++		double X[3], N[3];
++		OPS_PML3DVISCOUS_Box(boxParams, center, X, N);
++		xref = X[0]; yref = X[1]; zref = X[2];
++		nx = N[0]; ny = N[1]; nz = N[2];
++	}
+```
+
+The element's `sendSelf` / `recvSelf` must carry the two new members (or the classified `xref`, `nx`, ...) for
+OpenSeesSP. Until then, writing `General` with each element's own reference point and normal (what the Box rule would
+give from the element's real centre) gives the intended layer; Femora's OpenSees export does this.
+
+**How to show it.** `8_pml_box_stretches_nothing.tcl`: one layer element defined three times at the same place (Box;
+General with the reference point and normal the Box rule should give; Box with `-alphabeta 0 0`), a pulse at a top
+corner, 20 Newmark steps. Box moves as the unstretched element (to 1e-15), not as the General one (-2.1e-3 against
+3.0e-4 m). After the fix it prints `correct`. On a whole box: `tests/system/pml/make_pml_box.py` writes the three
+variants (OpenSees' Box run 0.52 of the peak away from its General run).
+
+### 9. PML3DVISCOUS: `int c5` truncates a term of the second time integral to zero
+
+**What happens.** In `update` the element integrates its displacements twice in time (ubar, ubarbar) with the extended
+Newmark rule. The last coefficient is declared an integer:
+
+```cpp
+    int c5 = dt * dt * dt * dt * keisi;   // line 914
+```
+
+dt^4 keisi is far below 1 for any practical step, so `c5` is always 0 and the trial acceleration's term is lost.
+
+**Fix.** `double c5 = dt * dt * dt * dt * keisi;`
+
+### 10. PML3DVISCOUS: `commitState` never commits ubarbar
+
+**What happens.** `commitState` copies ubar into its committed copy ubart, but not ubarbar into ubarbart (lines
+1101-1104). So ubarbart stays 0 and the second integral never accumulates: each step's ubarbar is only that step's
+increment. (`revertToLastCommit` does copy ubarbar back, so the omission is not intended.)
+
+**Fix.**
+
+```diff
+ 	for (int i = 0; i < PML3DVISCOUS_NUM_DOF; i++) {
+ 		ubart(i) = ubar(i);
++		ubarbart(i) = ubarbar(i);
+ 	}
+```
+
+**Effect of 9 and 10.** ubarbar enters the force only through the matrix H = alphaM M_d, so both act only with
+mass-proportional Rayleigh damping in the layer. With Femora's 10 % frequency Rayleigh damping (alphaM 0.249) they
+change the response by about 1e-5 of the peak over 100-200 steps; the error grows with alphaM and with time.
+
+### 11. PML3DVISCOUS: for m >= 3 the integration loop reads 37 points that were never set
+
+**What happens.** In `pml_3d.f` the 27-point rule is set up first (line 109, `n_points = 27` from the node count), and
+only afterwards is `n_points` changed to 64 for m >= 3 (lines 137-141). The loop over the points then runs to 64, and
+points 28-64 were never written (zero in the build checked, so the element still integrates with 27 points; with
+another compiler they could be anything). Femora writes m = 2, which is not affected.
+
+**Fix.** Choose `n_points` from `afp` (PROPS(16)) before `call abq_UEL_3D_integrationpoints(...)`: move lines 137-141
+above line 109.
+
+### 12. PML3DVISCOUS: single-precision Gauss points
+
+**What happens.** The 27-point rule's constants (`abq_UEL_3D_integrationpoints`, lines 747-752) are written as
+`x1D(1) = -0.7745966692` (no `D0`: a single-precision literal) with truncated weights (`0.888888888D0`). Every matrix
+entry is off by about 1e-7 relative; responses by about 1e-8 of the peak. Harmless for engineering, but it makes
+comparisons with other codes stop at 1e-8.
+
+**Fix.**
+
+```fortran
+            x1D(1) = -dsqrt(0.6D0)
+            x1D(2) = 0.D0
+            x1D(3) = dsqrt(0.6D0)
+            w1D(1) = 5.D0/9.D0
+            w1D(2) = 8.D0/9.D0
+            w1D(3) = 5.D0/9.D0
+```
+
+(and the same care for the 64-point rule's constants).
+
+### PML3DVISCOUS, minor
+
+The `-Newmark` option's error message says "gamma, beta, dt, alpha_f", but the option reads gamma, beta, eta and keisi.
+
+## Other OpenSees errors found while porting (no standalone script yet; details in `docs/deviations.md`)
+
+- **HardeningMaterial:** an elastic trial does not reset the trial plastic strain and `revertToLastCommit` does
+  nothing, so a plastic Newton iterate followed by an elastic one commits the plastic iterate's plastic strain.
+- **H5DRMLoadPattern:** every z displacement and acceleration read from the file is negated while the station
+  coordinates are not, and the coordinate transformation moves the stations but never turns the motions.
+- **EmbeddedBeamInterfaceP:** a surface point whose Newton search does not converge is taken as inside the brick with
+  coordinates outside [-1, 1], and its shape functions are then silently those of the previous point; one command's
+  element takes the first pile's local axes for every pile.
+- **ElasticBeam3d** (section form): `Avy` and `Avz` uninitialized, so Femora's elastic cantilever tutorial fails.
+- **DispBeamColumn3d with Uniform damping:** PDelta's geometric stiffness is formed from the undamped basic force, an
+  inexact tangent (Newton then stops at the tolerance instead of converging quadratically).
+
 ## Output at commit 955ceb0
+
+### 8_pml_box_stretches_nothing.tcl
+```
+loaded corner, x displacement: Box -0.002120313983253571  General 0.00030335653215891992  no stretching -0.0021203139832535675
+WRONG: the Box element moves as the unstretched one, not as the General element it should equal
+```
 
 ### 7_pdmy_global_patm.tcl
 ```
