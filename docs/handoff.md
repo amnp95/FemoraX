@@ -1,5 +1,18 @@
 # Handoff: where FemoraX stands (updated 2026-11-11)
 
+## PML (goal set by the user, 2026-12-19): done 2026-12-19
+
+OpenSees' `element PML` (PML3DVISCOUS) ported (d006d5c; docs/design.md, "PML"): implicit stages as OpenSees, explicit
+stages with FemoraX's own staggered scheme, schema 1.20, OpenSees' five errors fixed and recorded (docs/deviations.md).
+Femora: `PML3DElement.export` (0d2e435c) and the two PML examples migrated to purpose stages (5f2588ed), both local, not
+pushed; the pages wait in the docs preview artifact (9kUUt6XrzH2RK96ZXmAknM). The morning report: artifact
+D73JFNY8mtzQ1R9t3kvPmR (sources and data in /work/08189/amnp95/femorax_logs/pml_20261219/).
+Open, for the user: reporting OpenSees' errors upstream; Femora's OpenSees export writes `Box` (no absorber in
+OpenSees: `General` would fix it); the examples' beam density (explicit stages need it; the bent's first peak 6.6 -> 7.9 mm);
+the bent's 0.16 m cap beams (its step 9.0e-6 s). Not built: PML on several processes, with CentralDifference, a benchmark
+of the PML kernel (rule 7 owes one; a PML step costs about 4 times a Rayleigh-layer step), a better lumping for coarse
+meshes at high frequency.
+
 ## Goal (set by the user, 2026-12-01): a multi-node FemoraX
 
 Work on without waiting, session after session, until FemoraX runs one model on several GPUs / nodes. The path
