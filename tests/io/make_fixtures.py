@@ -276,6 +276,36 @@ def m_truss(base=None, version=None, attrs=None, connectivity=((9001, 9003),), s
     return m
 
 
+def m_pml(version=None, attrs=None, ndf=9, material=1):
+    """An element group "pml" of type PML (schema 1.20): one hexahedron on new nodes 9501-9508 with
+    `ndf` DOFs, material `material`, thickness 3, the General mesh type. `attrs`: attribute changes
+    (None removes one)."""
+    def m(f):
+        nodes = f["nodes"]
+        new = np.arange(9501, 9509, dtype=np.int32)
+        cube = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]],
+                        dtype=np.float64) + np.array([60.0, 0.0, -5.0])
+        replace(nodes, "tags", np.concatenate([nodes["tags"][...], new]))
+        replace(nodes, "coords", np.concatenate([nodes["coords"][...], cube]))
+        replace(nodes, "ndf", np.concatenate([nodes["ndf"][...], np.full(8, ndf, dtype=np.int32)]))
+        g = f["elements"].create_group("pml")
+        g.attrs["type"] = "PML"
+        g.attrs["material"] = np.int32(material)
+        g.attrs["thickness"] = np.float64(3.0)
+        g.attrs["mesh_type"] = "General"
+        g.attrs["mesh_parameters"] = np.array([60.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+        for k, v in (attrs or {}).items():
+            if v is None:
+                del g.attrs[k]
+            else:
+                g.attrs[k] = v
+        g.create_dataset("tags", data=np.array([9500], dtype=np.int32))
+        g.create_dataset("connectivity", data=new.reshape(1, 8))
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+    return m
+
+
 def m_truss_mixed_ndf(f):
     """A truss from a soil node (3 DOFs) to a beam node (6 DOFs)."""
     m_beam()(f)
@@ -1127,7 +1157,7 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 20)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 21)),
     # schema 1.9: the nodes of a Rayleigh region
     ("rayleigh_nodes", "explicit", "valid", "", m_rayleigh_nodes()),
     ("rayleigh_nodes_in_1_8_file", "explicit", "invalid", "was added in schema 1.9", m_rayleigh_nodes(version=[1, 8])),
@@ -1262,13 +1292,35 @@ CASES = [
     ("plain_pattern_in_1_7_file", "implicit", "invalid", "was added in schema 1.8", m_plain(version=[1, 7])),
     ("plain_pattern_no_series", "implicit", "invalid", "time_series", m_plain(pattern={"time_series": None})),
     ("plain_pattern_unknown_series", "implicit", "invalid", "time series 8 does not exist", m_plain(ts=8)),
-    ("plain_pattern_path_series", "implicit", "unsupported", "a Plain pattern with the Path time series",
-     m_plain(series_type="Path")),
+    ("plain_pattern_path_series", "implicit", "valid", "", m_plain(series_type="Path")),
     ("plain_pattern_no_value", "implicit", "invalid", "value", m_plain(drop="value")),
     ("plain_pattern_lengths_differ", "implicit", "invalid", "must have the same length", m_plain(dof=(3,))),
     ("plain_pattern_unknown_node", "implicit", "invalid", "node", m_plain(node=[987654, 987655])),
     ("plain_pattern_dof_4", "implicit", "invalid", "is out of range (1 to 3)", m_plain(dof=(4, 1))),
     ("plain_pattern_value_nan", "implicit", "invalid", "value", m_plain(value=(float("nan"), 1.0))),
+    # schema 1.20: the element type PML
+    ("pml", "explicit", "valid", "", m_pml()),
+    ("pml_box_alphabeta_newmark", "implicit", "valid", "",
+     m_pml(attrs={"mesh_type": "Box", "mesh_parameters": np.array([0.0, 0.0, 0.0, 40.0, 20.0, 15.0]),
+                  "alpha0": np.float64(12.0), "beta0": np.float64(900.0),
+                  "newmark": np.array([0.5, 0.25, 1.0 / 12.0, 1.0 / 48.0])})),
+    ("pml_m_R_Cp", "explicit", "valid", "",
+     m_pml(attrs={"m": np.float64(3.0), "R": np.float64(1e-6), "Cp": np.float64(350.0)})),
+    ("pml_in_1_19_file", "explicit", "invalid", "was added in schema 1.20", m_pml(version=[1, 19])),
+    ("pml_node_ndf_3", "explicit", "invalid", "needs 9 DOFs", m_pml(ndf=3)),
+    ("pml_thickness_zero", "explicit", "invalid", "thickness", m_pml(attrs={"thickness": np.float64(0.0)})),
+    ("pml_mesh_type", "explicit", "invalid", "must be \"General\" or \"Box\"",
+     m_pml(attrs={"mesh_type": "Sphere"})),
+    ("pml_box_size", "explicit", "invalid", "L, W and H must be > 0",
+     m_pml(attrs={"mesh_type": "Box", "mesh_parameters": np.array([0.0, 0.0, 0.0, 40.0, 0.0, 15.0])})),
+    ("pml_alpha_without_beta", "explicit", "invalid", "give alpha0 and beta0 together",
+     m_pml(attrs={"alpha0": np.float64(12.0)})),
+    ("pml_alphabeta_and_m", "explicit", "invalid", "not both",
+     m_pml(attrs={"alpha0": np.float64(12.0), "beta0": np.float64(900.0), "m": np.float64(2.0)})),
+    ("pml_R_one", "explicit", "invalid", "must be in (0, 1)", m_pml(attrs={"R": np.float64(1.0)})),
+    ("pml_no_mesh_parameters", "explicit", "invalid", "mesh_parameters", m_pml(attrs={"mesh_parameters": None})),
+    ("pml_central_difference", "explicit", "unsupported", "CentralDifference",
+     lambda f: (m_pml()(f), explicit_step(f).attrs.__setitem__("integrator", "CentralDifference"))),
     # schema 1.7: the element type trussSection
     ("truss_section", "explicit", "valid", "", m_truss()),
     ("truss_section_options", "implicit", "valid", "",

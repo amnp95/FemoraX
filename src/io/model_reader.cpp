@@ -27,6 +27,7 @@ const char* to_string(ElementType t) {
     case ElementType::ForceBeamColumn: return "forceBeamColumn";
     case ElementType::TrussSection: return "trussSection";
     case ElementType::PileSpring: return "pileSpring";
+    case ElementType::PML: return "PML";
   }
   return "?";
 }
@@ -55,7 +56,8 @@ bool has_material_stage(const NDMaterial& m) {
 int node_count(ElementType t) {
   switch (t) {
     case ElementType::StdBrick:
-    case ElementType::SSPbrick: return 8;
+    case ElementType::SSPbrick:
+    case ElementType::PML: return 8;
     case ElementType::DispBeamColumn:
     case ElementType::ForceBeamColumn:
     case ElementType::TrussSection: return 2;
@@ -224,6 +226,14 @@ bool at_least_1_18(const Model& m) { return m.version.major == 1 && m.version.mi
 void require_1_18(const Model& m, const std::string& what) {
   if (!at_least_1_18(m)) {
     invalid(what + " was added in schema 1.18, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
+// An item schema 1.20 added (the element type PML).
+void require_1_20(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 20)) {
+    invalid(what + " was added in schema 1.20, but the file declares " + std::to_string(m.version.major) + "." +
             std::to_string(m.version.minor));
   }
 }
@@ -893,8 +903,69 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
     else if (type == "dispBeamColumn") eg.type = ElementType::DispBeamColumn;
     else if (type == "forceBeamColumn") eg.type = ElementType::ForceBeamColumn;
     else if (type == "trussSection") eg.type = ElementType::TrussSection;
+    else if (type == "PML") eg.type = ElementType::PML;
     else unsupported("element type " + quoted(type) + " in " + g.path(),
-                     "stdBrick, SSPbrick, dispBeamColumn, forceBeamColumn, trussSection");
+                     "stdBrick, SSPbrick, dispBeamColumn, forceBeamColumn, trussSection, PML");
+
+    if (eg.type == ElementType::PML) {
+      // OpenSees' `element PML tag n1..n8 matTag thick Box|General p1..p6 [-Newmark g b e k]
+      // [-alphabeta a0 b0 | -m m -R R [-Cp Cp]]` (schema 1.20).
+      require_1_20(m, g.path() + " (type \"PML\")");
+      eg.material = g.attr_int("material");
+      auto& pm = eg.pml;
+      pm.thickness = g.attr_double("thickness");
+      if (!(std::isfinite(pm.thickness) && pm.thickness > 0.0)) invalid(g.attr_item("thickness") + " must be finite and > 0");
+      const std::string mt = g.attr_string("mesh_type");
+      if (mt == "General") pm.mesh_type = 0;
+      else if (mt == "Box") pm.mesh_type = 1;
+      else invalid(g.attr_item("mesh_type") + " must be \"General\" or \"Box\", not " + quoted(mt));
+      const auto mp = g.attr_double_array("mesh_parameters", 6);
+      require_finite(mp, g.attr_item("mesh_parameters"));
+      for (int i = 0; i < 6; ++i) pm.mesh_parameters[static_cast<std::size_t>(i)] = mp[static_cast<std::size_t>(i)];
+      if (pm.mesh_type == 1 && !(mp[3] > 0.0 && mp[4] > 0.0 && mp[5] > 0.0))
+        invalid(g.attr_item("mesh_parameters") + ": the Box's L, W and H must be > 0");
+      const auto a0 = g.opt_attr_double("alpha0");
+      const auto b0 = g.opt_attr_double("beta0");
+      if (a0.has_value() != b0.has_value()) invalid(g.path() + ": give alpha0 and beta0 together");
+      const bool given_mr = g.has_attr("m") || g.has_attr("R") || g.has_attr("Cp");
+      if (a0 && given_mr) invalid(g.path() + ": give alpha0 and beta0, or m, R and Cp, not both");
+      if (a0) {
+        require_finite(*a0, g.attr_item("alpha0"));
+        require_finite(*b0, g.attr_item("beta0"));
+        if (!(*a0 >= 0.0 && *b0 >= 0.0)) invalid(g.path() + ": alpha0 and beta0 must be >= 0");
+        pm.alpha_beta = true;
+        pm.alpha0 = *a0;
+        pm.beta0 = *b0;
+      }
+      if (const auto v = g.opt_attr_double("m")) {
+        if (!(std::isfinite(*v) && *v > 0.0)) invalid(g.attr_item("m") + " must be finite and > 0");
+        pm.m = *v;
+      }
+      if (const auto v = g.opt_attr_double("R")) {
+        if (!(std::isfinite(*v) && *v > 0.0 && *v < 1.0)) invalid(g.attr_item("R") + " must be in (0, 1)");
+        pm.R = *v;
+      }
+      if (const auto v = g.opt_attr_double("Cp")) {
+        if (!(std::isfinite(*v) && *v > 0.0)) invalid(g.attr_item("Cp") + " must be finite and > 0");
+        pm.Cp = *v;
+      }
+      if (g.has_attr("newmark")) {
+        const auto nm = g.attr_double_array("newmark", 4);
+        require_finite(nm, g.attr_item("newmark"));
+        if (!(nm[0] > 0.0 && nm[1] > 0.0)) invalid(g.attr_item("newmark") + ": gamma and beta must be > 0");
+        for (int i = 0; i < 4; ++i) pm.newmark[static_cast<std::size_t>(i)] = nm[static_cast<std::size_t>(i)];
+      }
+      auto tags = g.dataset_tags("tags");
+      auto conn = g.dataset_tags("connectivity", 8);
+      if (conn.rows() != tags.rows()) invalid(g.path() + ": tags and connectivity must have the same number of rows");
+      eg.tags = std::move(tags.data);
+      eg.connectivity = std::move(conn.data);
+      eg.meta = read_meta(g);
+      g.finish();
+      if (block) block->out->element_begin.push_back(0), block->out->elements.push_back(static_cast<std::int64_t>(eg.size()));
+      m.elements.push_back(std::move(eg));
+      continue;
+    }
 
     if (eg.type == ElementType::TrussSection) {
       // `element trussSection tag i j secTag [-rho rho] [-cMass flag] [-doRayleigh flag]` (schema 1.7).
@@ -1925,7 +1996,7 @@ void validate(Model& m, bool whole = true) {
     if (!(beam ? sections : materials).count(g.material)) {
       invalid(where + (beam ? ": section " : ": material ") + std::to_string(g.material) + " does not exist");
     }
-    const int need_ndf = g.type == ElementType::TrussSection ? g.truss.node_ndf : beam ? 6 : 3;
+    const int need_ndf = g.type == ElementType::TrussSection ? g.truss.node_ndf : g.type == ElementType::PML ? 9 : beam ? 6 : 3;
     const int nn = node_count(g);
     for (std::size_t e = 0; e < g.size(); ++e) {
       const auto tag = g.tags[e];
@@ -2211,10 +2282,9 @@ void validate(Model& m, bool whole = true) {
   for (const auto& p : m.plain_patterns) {
     const std::string where = "/patterns/" + std::to_string(p.tag);
     patterns.insert(p.tag);
-    if (series.count(p.series))
-      unsupported("a Plain pattern with the Path time series " + std::to_string(p.series) + " in " + where,
-                  "Constant and Linear time series");
-    if (!simple.count(p.series)) invalid(where + ": time series " + std::to_string(p.series) + " does not exist");
+    // A Path series too (evaluated on the host each step, as OpenSees' PathSeries / PathTimeSeries).
+    if (!simple.count(p.series) && !series.count(p.series))
+      invalid(where + ": time series " + std::to_string(p.series) + " does not exist");
     for (std::size_t r = 0; r < p.node.size(); ++r) {
       const int ndf = ndf_of(p.node[r], where + "/node");
       if (ndf >= 0 && (p.dof[r] < 1 || p.dof[r] > ndf))

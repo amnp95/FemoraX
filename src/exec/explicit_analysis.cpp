@@ -30,6 +30,7 @@
 #include "exec/runtime.hpp"
 #include "exec/tcl_time.hpp"
 #include "exec/implicit_stage.hpp"
+#include "exec/pml_explicit.hpp"
 #include "io/h5.hpp"
 #include "io/purpose_stages.hpp"
 
@@ -67,9 +68,12 @@ KOKKOS_INLINE_FUNCTION double ground_load(double m, int dof_q, const Vec& accel,
 // --- ExplicitDifference ----------------------------------------------------------------
 // newStep: Utdot += dt * Utdotdot; Ut += dt * Utdot  (Vector::addVector(1.0, x, dt)).
 // dtv: the step the velocity takes, dt except where the step changes (a dynamic purpose step: the mean of the two).
-void ed_predict(const Vec& u, const Vec& vh, const Vec& a, double dt, double dtv, Index neq) {
+// skip: equations advanced elsewhere (the PML's stress equations, PmlExplicit::stress_step).
+void ed_predict(const Vec& u, const Vec& vh, const Vec& a, double dt, double dtv, Index neq, const CVec& skip = CVec()) {
+  const bool has_skip = skip.extent(0) > 0;
   Kokkos::parallel_for(
       "ed_predict", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, neq), KOKKOS_LAMBDA(const Index q) {
+        if (has_skip && skip(q)) return;
         vh(q) += a(q) * dtv;
         u(q) += vh(q) * dt;
       });
@@ -1172,6 +1176,19 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     if (ed) Kokkos::deep_copy(Kokkos::subview(v_elem, eqs), v_rec);  // Utdot = committed velocity
     else Kokkos::deep_copy(um, Kokkos::subview(u, eqs));             // Utm1 = Ut ("assuming Ut-1 = Ut")
     const double c2 = 0.5 / dt, c3 = 1.0 / (dt * dt);
+    // PML elements: their explicit scheme (exec/pml_explicit.hpp) with ExplicitDifference.
+    PmlExplicit pml(c, force);
+    if (pml.active()) {
+      if (!ed)
+        throw io::UnsupportedComponent("unsupported component: PML elements in stage \"" + an->name +
+                                       "\" with CentralDifference: the PML's explicit scheme runs with "
+                                       "ExplicitDifference (docs/design.md, \"PML\")");
+      if (lts) throw io::ModelError("stage \"" + an->name + "\": local time stepping does not support PML elements");
+      if (pieces)
+        throw io::UnsupportedComponent("unsupported component: PML elements on several processes (not yet)");
+      pml.set_dt(dt, m);
+    }
+    const CVec ed_skip = pml.correct_skip(blocks.in_block);
     if (ed) prepare_mass_blocks(c, blocks, 0.0, 0.0, an->name);
     else prepare_mass_blocks(c, blocks, c3, c2, an->name);
     const double t0 = now();
@@ -1290,17 +1307,21 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
         cd_lts_finish(z, un, u, um, v_rec, a, m, cm, c2, dt, n);
         time += dt;
       } else if (ed) {
-        ed_predict(u, v_elem, a, dt, 0.5 * (dt_prev + dt), n);
+        ed_predict(u, v_elem, a, dt, 0.5 * (dt_prev + dt), n, pml.stress_equations());
         dt_prev = dt;
         time += dt;
         motions.evaluate(time);
         force.step = StepContext{time, dt, 1};
         motions.load_factors(time, force.step);
+        if (pml.active()) {
+          pml.stress_step(force, choice.settings, u, v_elem, a, v_rec, dt);  // the PML's stresses, phase 2
+          force.step.pml_phase = 1;
+        }
         force.compute(choice.settings);
         motions.apply_drm(time, force.f);
         if (exchange) exchange->sum(force.f);  // pieces: every holder's force on the shared equations
-        ed_correct(force.f, m, mg, eq_dof, motions.accel(), motions.dof(), motions.num_active(), v_elem, a,
-                   v_rec, dt, n, blocks.in_block);
+        ed_correct(force.f, pml.active() ? pml.mass() : m, mg, eq_dof, motions.accel(), motions.dof(),
+                   motions.num_active(), v_elem, a, v_rec, dt, n, ed_skip);
         ed_block(blocks, force.f, eq_dof, motions.accel(), motions.dof(), motions.num_active(), v_elem, a, v_rec,
                  dt);
       } else {
@@ -1347,6 +1368,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
           if ((purpose->final_time - time) / static_cast<double>(rest) > dtc) ++rest;  // never above the stable step
           const double was = dt;
           dt = (purpose->final_time - time) / static_cast<double>(rest);
+          pml.set_dt(dt, m);
           n_steps = k + rest;
           st.dt_changes += 1;
           st.min_dt = std::min(st.min_dt > 0.0 ? st.min_dt : was, dt);

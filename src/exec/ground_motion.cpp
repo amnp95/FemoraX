@@ -98,11 +98,28 @@ GroundMotions::GroundMotions(const io::Model& m) {
 void GroundMotions::set_plain_loads(const io::Model& m, const std::vector<std::vector<double>>& loads) {
   for (std::size_t k = 0; k < m.plain_patterns.size(); ++k) {
     const auto& p = m.plain_patterns[k];
-    Plain pl{p.tag, false, 1.0, p.factor, upload("plain_load", loads[k])};
+    Plain pl;
+    pl.tag = p.tag;
+    pl.linear = false;
+    pl.series_factor = 1.0;
+    pl.fact = p.factor;
+    pl.load = upload("plain_load", loads[k]);
     for (const auto& c : m.simple_series)
       if (c.tag == p.series) {
         pl.linear = c.linear;
         pl.series_factor = c.factor;
+      }
+    for (const auto& c : m.time_series)
+      if (c.tag == p.series) {
+        pl.series_factor = c.factor;
+        pl.path = c.values;
+        if (c.dt) {
+          pl.path_dt = *c.dt;
+          if (c.prepend_zero) pl.path.insert(pl.path.begin(), 0.0);  // PathSeries constructor
+          pl.path_use_last = c.use_last;
+        } else {
+          pl.path_time = c.time;
+        }
       }
     plain_.push_back(pl);
   }
@@ -118,7 +135,49 @@ void GroundMotions::load_factors(double t, StepContext& step) const {
 double GroundMotions::plain_factor(std::size_t k, double t) const {
   const Plain& p = plain_[static_cast<std::size_t>(active_plain_[k])];
   if (p.constant) return p.held;
+  if (!p.path.empty()) return p.fact * host_path_factor(p, t);
   return p.fact * p.series_factor * (p.linear ? t : 1.0);
+}
+
+// A Path series' value at t on the host: OpenSees' PathSeries::getFactor (uniform spacing) or
+// PathTimeSeries::getFactor (a time array), as path_uniform / path_time above.
+double GroundMotions::host_path_factor(const Plain& p, double t) {
+  const double cFactor = p.series_factor;
+  const auto& path = p.path;
+  if (p.path_time.empty()) {
+    if (t < 0.0) return 0.0;
+    const double incr = t / p.path_dt;
+    const long long incr1 = static_cast<long long>(std::floor(incr)), incr2 = incr1 + 1;
+    const long long size = static_cast<long long>(path.size());
+    if (incr2 >= size) return p.path_use_last ? cFactor * path.back() : 0.0;
+    const double value1 = path[static_cast<std::size_t>(incr1)], value2 = path[static_cast<std::size_t>(incr2)];
+    return cFactor * (value1 + (value2 - value1) * (incr - static_cast<double>(incr1)));
+  }
+  const auto& time = p.path_time;
+  int& loc = p.path_loc;
+  double time1 = time[static_cast<std::size_t>(loc)];
+  if (t < time1 && loc == 0) return 0.0;
+  if (t == time1) return cFactor * path[static_cast<std::size_t>(loc)];
+  const int size = static_cast<int>(time.size()), sizem1 = size - 1, sizem2 = size - 2;
+  if (t > time1 && loc == sizem1) return 0.0;
+  double time2 = time[static_cast<std::size_t>(loc + 1)];
+  if (t > time2) {
+    while (t > time2 && loc < sizem2) {
+      ++loc;
+      time1 = time2;
+      time2 = time[static_cast<std::size_t>(loc + 1)];
+    }
+    if (t > time2) return 0.0;
+  } else if (t < time1) {
+    while (t < time1 && loc > 0) {
+      --loc;
+      time2 = time1;
+      time1 = time[static_cast<std::size_t>(loc)];
+    }
+    if (t < time1) return 0.0;
+  }
+  const double value1 = path[static_cast<std::size_t>(loc)], value2 = path[static_cast<std::size_t>(loc + 1)];
+  return cFactor * (value1 + (value2 - value1) * (t - time1) / (time2 - time1));
 }
 
 void GroundMotions::load_const(double t) {

@@ -52,6 +52,7 @@ add_executable(femorax_unit_tests
   unit/test_section_aggregator.cpp
   unit/test_parallel_section.cpp
   unit/test_truss_section_3d.cpp
+  unit/test_pml_3d.cpp
   unit/test_beam_output.cpp
   unit/test_beam_loads.cpp
   unit/test_beam_kernels.cpp
@@ -440,6 +441,22 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
            COMMAND ${PROJECT_SOURCE_DIR}/tests/system/braced_frame/braced_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_braced_frame
                    ${femorax_pile_tol})
+  # PML (schema 1.20): OpenSees' element PML around a soil box, implicit against stored OpenSees runs
+  # (and OpenSees' Box mesh type, which stretches nothing), explicit against a wide box without a layer,
+  # and a long undamped explicit run (tests/system/pml/pml_check.sh). Not in Debug builds (debug, UBSan,
+  # ASan), where its 12,000 explicit steps pass the timeout (2026-12-19); the unit tests cover the element.
+  if(femorax_device_build OR NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+    if(femorax_device_build)
+      set(femorax_pml_tol 1e-6)
+    else()
+      set(femorax_pml_tol 1e-7)
+    endif()
+    add_test(NAME system.pml_vs_stored_opensees
+             COMMAND ${PROJECT_SOURCE_DIR}/tests/system/pml/pml_check.sh
+                     $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_pml
+                     ${femorax_pml_tol})
+    set_tests_properties(system.pml_vs_stored_opensees PROPERTIES TIMEOUT 900)
+  endif()
   # Femora's SteelConcentricallyBracedFrame3D example (fiber force beams, truss braces, diaphragms
   # with floor masses, gravity by nodal loads, the global rayleigh command), its first 10 s,
   # against stored OpenSees node histories (tests/system/femora_frame/frame_check.sh).

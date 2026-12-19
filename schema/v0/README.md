@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.19
+# FemoraX model file, schema version 1.20
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04; 1.18 approved 2026-12-11; 1.19 approved 2026-12-18**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04; 1.18 approved 2026-12-11; 1.19 approved 2026-12-18; 1.20 approved 2026-12-19**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -75,6 +75,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.17 | stages by purpose: the process steps `gravity`, `static`, `dynamic` (section 3.11.1) |
 | 1.18 | 64-bit node and element tags: every dataset of node or element tags, and a rigid diaphragm's `master`, may be `int32` or `int64` (section 2); VTKHDF recorders of a region (attr `region`, a `/regions` name) or of nodes (`nodes`: stations; section 3.10) |
 | 1.19 | an optional `tolerance` on the purpose `static` step (section 3.11.1) |
+| 1.20 | the element type `PML` (OpenSees' `element PML`, PML3DVISCOUS; section 3.4.4) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -370,6 +371,35 @@ A build refuses what it cannot run, with a message (today: nodes with other than
 section that is not Elastic or Fiber; with `do_rayleigh`, Rayleigh stiffness damping in an
 explicit stage, as on every beam).
 
+### 3.4.4 `PML` groups *(1.20)*
+
+`element PML <tag> <n1> .. <n8> <matTag> <thick> Box|General <p1> .. <p6> [-Newmark gamma beta eta keisi]
+[-alphabeta alpha0 beta0 | -m m -R R [-Cp Cp]]` (OpenSees' PML3DVISCOUS, what Femora's absorber writes): a
+hybrid displacement-stress perfectly matched layer of 8-node hexahedra. Every node has `ndf` = 9: the three
+displacements, then the time integrals of the six stresses (11 22 33 12 13 23). The layer's nodes are its own,
+tied to the soil's interface nodes by `equalDOF` 1 2 3. Rayleigh regions apply as in OpenSees: alphaM, and
+the largest of the three stiffness factors.
+
+| Item | Shape, type | Meaning |
+|---|---|---|
+| attr `type` | string | `"PML"` |
+| attr `material` | int32 | tag of an ElasticIsotropic `/materials/nd` group |
+| attr `thickness` | float64 > 0 | the layer's thickness |
+| attr `mesh_type` | string | `"Box"` or `"General"` |
+| attr `mesh_parameters` | `[6]` float64 | Box: XC YC ZC (the box's top centre) L W H (each > 0), each element classified by its centre against the box; General: Xref Yref Zref n1 n2 n3, the reference point and outward normal of every element of the group |
+| attr `m` | float64 *(optional, default 2)* | the stretch profile's exponent, > 0 |
+| attr `R` | float64 *(optional, default 1e-8)* | the target reflection, in (0, 1) |
+| attr `Cp` | float64 *(optional)* | the reference P-wave speed, > 0; default: the material's |
+| attr `alpha0`, `beta0` | float64 *(optional, together)* | the stretch profile's scales, >= 0, in place of `m`, `R` and `Cp` |
+| attr `newmark` | `[4]` float64 *(optional, default 0.5 0.25 1/12 1/48)* | the element's gamma, beta, eta and keisi (implicit stages) |
+| `tags` | `[M]` int32 | element tags |
+| `connectivity` | `[M, 8]` int32 | node tags, in stdBrick's order |
+
+Without `alpha0` and `beta0`: alpha0 = (m + 1) / 2 log10(1 / R), beta0 = (m + 1) Cp / (2 thickness)
+log10(1 / R) (OpenSees' formulas). A build refuses what it cannot run, with a message (today: a material other
+than ElasticIsotropic; CentralDifference in a stage with PML elements; several processes; static stages with
+active PML elements).
+
 ### 3.5 `/mass` *(optional)*
 
 One row per nonzero nodal mass DOF (`mass <node> m1 m2 ...`).
@@ -539,8 +569,8 @@ array). FemoraX ports both, with their interpolation and end-of-record behaviour
 
 **Constant and Linear** *(1.8)*: `timeSeries Constant <tag> [-factor f]` (the value `f` at every
 time) and `timeSeries Linear <tag> [-factor f]` (the value `f t`): attr `type` = `"Constant"` or
-`"Linear"`, attr `factor` float64 *(optional, default 1)*, no datasets. They are the series of
-Plain patterns; a UniformExcitation needs a Path series.
+`"Linear"`, attr `factor` float64 *(optional, default 1)*, no datasets. They serve Plain patterns
+(which take Path series too); a UniformExcitation needs a Path series.
 
 ### 3.9 `/patterns/<tag>` *(optional)*
 
@@ -564,7 +594,7 @@ ground, as in OpenSees.
 | Item | Shape, type | Meaning |
 |---|---|---|
 | attr `type` | string | `"Plain"` |
-| attr `time_series` | int32 | a Constant or Linear time series (a Path series is unsupported for now) |
+| attr `time_series` | int32 | a time series: Constant, Linear or Path (a Path series since FemoraX's reader of 1.20; the file format is unchanged) |
 | attr `factor` | float64 *(optional, default 1)* | `-fact` |
 | `node` | `[K]` int32 *(optional since 1.11 when the pattern has element loads)* | the loaded node of each row |
 | `dof` | `[K]` int32 *(as `node`)* | its DOF, 1-based, within the node's `ndf` |

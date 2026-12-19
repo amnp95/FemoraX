@@ -68,6 +68,9 @@ struct StepContext {
   double dT = 0.0;  // the step size (trial time - committed time)
   int dynamic = 0;  // 1 in Transient stages
   double load[kLoadSlots] = {0.0, 0.0, 0.0, 0.0};
+  // The PML's phase (physics/elements/pml_3d.hpp): 0 in implicit and static stages; in explicit stages
+  // 1 for the displacement rows at t(n+1), 2 for the stress rows at t(n+1/2). Other elements ignore it.
+  int pml_phase = 0;
 };
 
 // An element's damping: the Rayleigh factors of its region, and the step context, which the

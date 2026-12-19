@@ -25,6 +25,7 @@ add_library(femorax_exec
   internal_force.cpp
   matrix_free_operator.cpp
   pieces.cpp
+  pml_explicit.cpp
   runtime.cpp)
 add_library(femorax::exec ALIAS femorax_exec)
 target_include_directories(femorax_exec PUBLIC

@@ -831,3 +831,72 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   ("BandGenLinLapackSolver::solve() - non-finite value in matrix A"); to report to OpenSees.
 - Test: Femora's `test_elastic_beam_columns_are_written_as_displacement_beams` (the export);
   `system.femora_direct_export` (the tutorial exported directly and run: the tip deflection against the closed form).
+
+### PML3DVISCOUS — the Box mesh type classifies each element by its own centre (2026-12-19; schema 1.20)
+- OpenSees: `SRC/element/PML/PML3DVISCOUS.cpp` (`OPS_PML3DVISCOUS`), commit 955ceb0: the element's centre, which the
+  Box mesh type compares with the box to decide which faces, edges or corner the element belongs to (and so its
+  reference point and normal), is computed in a block that is commented out (`/* ... */`, lines 309-327), so every
+  element is classified with the centre (0, 0, 0).
+- Difference: FemoraX classifies each element by the mean of its nodes' coordinates, as the code intends.
+- Why: with the centre at the origin the classification has nothing to do with the element. For the boxes Femora writes
+  (the regular domain centred at x = y = 0 with its top at z = 0, so the origin is the centre of its top face) every
+  element gets the type of the box's interior: a normal of zero, no stretching anywhere. OpenSees' layer is then an
+  elastic layer of the hybrid formulation, with only its Rayleigh damping (Femora's 5-10 %) and its fixed outer faces
+  to absorb.
+- Effect on results: in OpenSees, `Box` gives exactly the run of the same layer without stretching (`-alphabeta 0 0`),
+  bit for bit, and 0.52 of the peak away from its own `General` run of the same layer (the 4 x 4 x 3 m box of
+  `system.pml_vs_stored_opensees`); FemoraX's `Box` run equals its `General` run bit for bit (the 8 x 8 x 8 m box with a
+  layer of 3 elements). To compare FemoraX with OpenSees on a Femora model, write the OpenSees model with `General`
+  (one reference point and normal per element) or fix OpenSees (to report upstream: the centre belongs in `setDomain`,
+  as the comment there says).
+- Test: `system.pml_vs_stored_opensees` (OpenSees' stored `Box` run against FemoraX's run without stretching: 3.3e-8 of
+  the peak; OpenSees' `Box` against its `General` run: 0.52); `Pml3d.BoxFrameFollowsTheElementsCentre`.
+
+### PML3DVISCOUS — ubarbar, the second time integral, is integrated and committed (2026-12-19; schema 1.20)
+- OpenSees: `SRC/element/PML/PML3DVISCOUS.cpp` (`update`, `commitState`), commit 955ceb0: the extended Newmark update of
+  the second time integral is `ubarbar = ubarbart + ... + atpdt * c5` with `int c5 = dt * dt * dt * dt * keisi`
+  (line 914): the integer truncates dt^4 keisi to 0 for every practical step; and `commitState` copies `ubar` into
+  `ubart` but never `ubarbar` into `ubarbart`, so every step adds its increment to the value of the start of the
+  analysis (`revertToLastCommit` does copy it back).
+- Difference: FemoraX keeps `c5` a double and commits ubarbar with ubar.
+- Why: both are coding errors; ubarbar is the time integral of ubar, and the element's last matrix (H = alphaM M_d)
+  acts on it.
+- Effect on results: none without mass-proportional damping in the layer (H = 0): FemoraX and OpenSees agree within
+  1.1e-8 of the peak there (the quadrature constants, below). With Femora's frequency Rayleigh damping (10 %, alphaM
+  0.249) 1.1e-5 of the peak over 100 steps (the 4 x 4 x 3 m box) and 5.8e-6 over 200 steps (an 8 x 8 x 8 m box):
+  small, because H is the smallest term of the layer; it grows with alphaM and with time.
+- Test: `system.pml_vs_stored_opensees` (`general_a0`: 1.1e-8; `general`: 1.1e-5).
+
+### PML3DVISCOUS — exact Gauss points, and 64 of them when m >= 3 (2026-12-19; schema 1.20)
+- OpenSees: `SRC/element/PML/pml_3d.f`, commit 955ceb0: the 27-point rule's points and weights are single-precision
+  literals with truncated weights (`abq_UEL_3D_integrationpoints`); for m >= 3 the code calls the rule with
+  `n_points = 27` (line 109) and only then sets `n_points = 64` (line 140), so it loops over 64 points of which the
+  last 37 were never written (zero coordinates and weights in the build checked): it integrates with the 27-point rule.
+- Difference: FemoraX uses the exact Gauss-Legendre constants, 27 points for m < 3 and 64 for m >= 3, as the code
+  intends. `Pml3d::Params::quadrature = 1` (tests only) reproduces OpenSees' rule.
+- Why: the single-precision constants put a relative error of about 1e-7 into every matrix; with m >= 3 the stretch
+  profile is a polynomial of degree m + 1 the 27 points do not integrate exactly.
+- Effect on results: about 1e-7 of each matrix entry for m < 3 (responses within about 1e-8: the test above); for m = 3,
+  a few times 1e-3 of the matrices. Femora writes m = 2.
+- Test: `Pml3d.MatricesAreOpenSees` (OpenSees' rule: every matrix within 1e-13 of OpenSees' own, six elements, m = 2
+  and 3), `Pml3d.ExactQuadratureIsCloseToOpenSees`.
+
+### PML3DVISCOUS — explicit stages with FemoraX's own scheme (2026-12-19; schema 1.20)
+- OpenSees: `SRC/element/PML/PML3DVISCOUS.cpp`, commit 955ceb0: the element integrates its own time integrals with the
+  extended Newmark parameters and the integrator's trial acceleration; the forms with a mass-like M and the integrals
+  were written for Newmark.
+- Difference: in an ExplicitDifference stage FemoraX advances the layer with its own staggered scheme (docs/design.md,
+  "PML"): the displacements at the steps, their velocity and the stress integrals at the half steps, the stress rate at
+  the steps, every mass-like matrix of the layer (M_x and N_x) lumped by row sums and each node's six stress rows solved
+  together. CentralDifference with PML elements is refused.
+- Why: no linear solve and the explicit stable step of the soil (the layer's attenuation enters only through the
+  trapezoidal velocity terms, so it never limits the step); the regular domain is unchanged (ExplicitDifference's
+  leapfrog). Lumping only M_a and N_a (the matrices the scheme inverts) and keeping the others consistent gave the
+  layer growing modes (e-fold in about 15 ms in a 3-layer box at any step size), so all are lumped.
+- Effect on results: in an 8 x 8 x 8 m box with a layer of 3 elements under a 10 Hz Ricker force the explicit layer is
+  as close to a box 19 times wider (no reflection) as the implicit, consistent one: 0.061 / 0.103 / 0.015 of each
+  response's peak in the three thirds of 0.4 s against 0.044 / 0.117 / 0.017 (the implicit run's soil lumped as the
+  explicit run's; the same box without a layer: 0.39 / 1.12 / 0.92). At 25 Hz, where the 1 m elements hold about 3 per shortest wavelength, the lumped layer reflects more
+  (0.11 / 0.56 / 0.27 against 0.04 / 0.21 / 0.19 implicit, consistent); the implicit layer lumped the same way gives
+  the explicit results within 7e-4. Without damping the motion dies out (30,000 steps: 5e-8 of the peak at 15 s).
+- Test: `system.pml_vs_stored_opensees` (explicit against the stored wide box; 12,000 steps without damping).

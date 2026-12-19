@@ -85,14 +85,20 @@ class GroundMotions {
   Kokkos::View<int*, Space> time_loc_;  // PathTimeSeries::currentTimeLoc, per active pattern
   std::vector<DrmLoad*> drm_;
   struct Plain {
-    std::int32_t tag;
-    bool linear;
-    double series_factor, fact;
+    std::int32_t tag = 0;
+    bool linear = false;
+    double series_factor = 1.0, fact = 1.0;
     Kokkos::View<double*, Space> load;  // [num_equations]
     bool constant = false;
     double held = 0.0;
+    // A Path series (host copy; empty values: Constant or Linear).
+    std::vector<double> path, path_time;
+    double path_dt = 0.0;
+    bool path_use_last = false;
+    mutable int path_loc = 0;  // PathTimeSeries' currentTimeLoc
   };
   std::vector<Plain> plain_;
+  static double host_path_factor(const Plain& p, double t);
   std::vector<int> active_plain_;  // indices into plain_
   std::vector<std::int32_t> load_slot_pattern_;  // element loads: each slot's pattern (index into plain_)
 };

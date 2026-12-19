@@ -4156,6 +4156,78 @@ The page keeps OpenSees' figures, with a note (Femora's `rotated-two-pile-bent.m
    forms, a laterally loaded pile with a gap behind it against a fine solid model with contact (to be found: FemoraX has
    no solid contact), then the bent.
 
+## PML: OpenSees' element PML, implicit and explicit (goal set by the user, 2026-12-19; schema 1.20)
+
+**What Femora writes** (its absorbing layer, `PML3DElement`): `element PML <tag> <8 nodes> <matTag> <thick> Box XC YC
+ZC L W H -Newmark 0.5 0.25 1/12 1/48 -m 2 -R 1e-8`, the layer's nodes with 9 DOFs (the three displacements, then the
+time integrals S of the six stresses), tied to the soil's interface nodes by `equalDOF 1 2 3`, the outer faces fixed in
+all 9 DOFs, a Rayleigh region on the layer. OpenSees runs it as PML3DVISCOUS (W. Zhang, E. Taciroglu, A. Pakzad,
+P. Arduino; Fathi, Poursartip and Kallivokas' hybrid displacement-stress PML, symmetric form, with Rayleigh damping in
+the layer): `M d'' + C d' + K d + G dbar + H dbarbar = f`, d = [u; S], the matrices of `pml_3d.f` (27 Gauss points) and
+OpenSees' extended Newmark (gamma, beta, eta, keisi) for the two time integrals.
+
+**Decided with the user (2026-12-19):** implicit stages identical to OpenSees (the reference); explicit stages are the
+main deliverable (FemoraX's production solver), with a scheme of FemoraX's own, verified against the implicit run, a
+large-domain reference and long runs; OpenSees' bugs fixed and recorded (docs/deviations.md, "PML3DVISCOUS"; the user
+may report them upstream); schema 1.20 as approved (`schema/v0/README.md` 3.4.4); Femora's export of the element; then
+Femora's two pile examples with PML run on FemoraX.
+
+**OpenSees' errors found reading and running it (955ceb0):** (1) the Box mesh type's element centre is computed in a
+commented-out block, so every element is classified as if its centre were the origin: for Femora's boxes no element
+stretches at all (shown by a run: OpenSees' Box run equals its run without stretching bit for bit); (2) `int c5`
+truncates dt^4 keisi to 0; (3) `commitState` never commits ubarbar; (4) for m >= 3 `pml_3d.f` sets up 27 points and
+loops over 64 (37 unset: it integrates with 27); (5) the 27-point constants are single precision. (2) and (3) act only
+through H = alphaM M_d.
+
+**The element** (`physics/elements/pml_3d.hpp`, `Pml3d`): 8 nodes x 9 DOFs, one "point" whose state is the committed
+u, v, a, dbar, dbarbar (360 doubles a buffer); the matrices applied point by point without forming them (`combine`; the
+test-only `form_matrices` forms them for the comparison with OpenSees' own); an ElasticIsotropic layer only (as
+OpenSees); alpha = alphaM, beta = max(betaK, betaK0, betaKc) of the element's region.
+- *Implicit* (phase 0 of `StepContext::pml_phase`): the force K d + C d' + G dbar + H dbarbar at the trial state, dbar
+  and dbarbar from the committed state and the trial acceleration (Newmark's relation with the element's own beta), the
+  operator cK (K + eta dt / beta G + keisi dt^2 / beta H) + cC C + cM M through the element-operator path (GMRES: the
+  matrices are not symmetric as a whole).
+- *Explicit* (ExplicitDifference only; `exec/pml_explicit.{hpp,cpp}`): a staggered scheme. u at the steps t(n), its
+  velocity at t(n + 1/2); S at t(n + 1/2), sigma = S' at t(n). Every mass-like matrix (M_x, N_x) lumped by row sums,
+  the A matrices consistent. Each step: (i) the displacement equations' predictor (the stress equations skipped); (ii)
+  phase 2, the PML elements alone (`compute_subset`): the stress rows f_S = N_b sigma^n + N_c S^{n+1/2} + N_d
+  Sbar^{n+1/2} - A_e^T v^{n+1/2} - A_p^T u^{n+1/2} - A_w^T ubar^{n+1/2}, then per node sigma' = -((W_a + dt/2 W_b) C)^-1
+  f_S (a 6 x 6 block, fixed DOFs removed), sigma += dt sigma', S += dt sigma; (iii) phase 1, the full force: the PML
+  displacement rows from S^{n+1}, the lagged beta A_eu sigma', ubar, ubarbar and Sbar by the trapezoidal rule; (iv) the
+  corrector with m + dt/2 rho (W_b + alpha W_a) on the PML's displacement equations. In the regular domain it is
+  ExplicitDifference itself; the layer's attenuation enters through the trapezoidal terms only, so the stable step is
+  the soil's (the StdBrick bound of the layer's nodes, betaK = max beta). Lumping only M_a and N_a (consistent M_b ..
+  M_d against the lumped left-hand side) gave growing modes (e-fold in about 15 ms in a 3-layer box at any step); a
+  nodal quadrature of the lumped matrices (the stretch at the nodes) was no better. Refused with a message: CentralDifference,
+  several processes, local time stepping, a stress DOF tied to another DOF.
+
+**Plain patterns take Path series** (needed for the tests' Ricker force; `GroundMotions`, OpenSees' PathSeries and
+PathTimeSeries on the host).
+
+**Verification (2026-12-19, Vista gg, CPU):**
+- Matrices: OpenSees' own matrices through a reference driver (`tests/reference/drivers/pml_element.cpp`, six elements:
+  faces, edges, corners, skewed, damped, m = 3) within 1e-13 with OpenSees' rule; the matrix-free products against the
+  formed matrices; symmetry, rigid motion, the lumped weights (`test_pml_3d`).
+- Implicit against OpenSees (Lamb's problem, a vertical Ricker force on a soil box, `tests/system/pml/make_pml_box.py`):
+  without mass-proportional damping in the layer within 1.1e-8 of the peak (a 4 x 4 x 3 m box, 100 steps; an 8 x 8 x 8 m
+  box, 200 steps), with Femora's 10 % within 1.1e-5 and 5.8e-6 (OpenSees' ubarbar errors).
+- Explicit against a box 19 times wider without a layer (10 Hz, 1 m elements, a layer of 3 elements, 0.4 s): within
+  0.061 / 0.103 / 0.015 of each response's peak in the three thirds of the run, the implicit consistent layer on the
+  same lumped soil 0.044 / 0.117 / 0.017, the box without a layer 0.39 / 1.12 / 0.92; Box and General give the same bits. At 25 Hz (3 elements per
+  shortest wavelength) the lumped layer reflects more (0.11 / 0.56 / 0.27 against 0.04 / 0.21 / 0.19), and the implicit
+  layer lumped the same way gives the explicit run within 7e-4: the lumping, not the scheme. More layers help at 25 Hz
+  (5: 0.08 / 0.46 / 0.25; 8: 0.06 / 0.33 / 0.25).
+- Long runs: 30,000 steps with and without damping, the motion dies out to 5e-8 of the peak (15 s) at 0.5 and 1 ms.
+- `system.pml_vs_stored_opensees`: the three implicit cases against stored OpenSees runs, OpenSees' Box run against
+  FemoraX's run without stretching, the explicit layer against the stored wide box, 12,000 undamped steps.
+  The same numbers on the H200 (2026-12-19).
+- Femora's two PML examples, explicit (their beams given a density of 2,400 kg/m3: an explicit stage needs mass on
+  every free DOF). The dynamic pile (12 s; stable step 8.15e-5 s): against the same pile in a box 3 x 6 times as wide
+  with the same PML, the pile head within 0.047 / 0.064 / 0.057 of the peak over 0-1 / 1-3 / 3-12 s, against 0.30 / 0.41 /
+  0.40 for the 95 % Rayleigh layers and 0.51 / 1.07 / 1.11 for fixed faces; after 8 s the pile moves 0.09 mm (Rayleigh
+  layers 1.09 mm, fixed faces 8.56 mm of an 8.6 mm peak). The two-pile bent (4 s): stable, its stable step 9.0e-6 s set
+  by the cap's 0.16 m beams. A PML step costs about 4 times a Rayleigh-layer step there (no benchmark or tuning yet).
+
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
 **The problem.** An explicit stage steps every element at the smallest stable step of the

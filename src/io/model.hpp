@@ -24,7 +24,7 @@ struct SchemaVersion {
 // with a minor version up to this one, and the 0.x files (up to 0.7) except their H5DRM
 // patterns: 1.0 changed what an H5DRM pattern means (the DRM file is read in its own frame,
 // with no flip of z; schema/v0/README.md).
-inline constexpr SchemaVersion reader_schema_version{1, 19};
+inline constexpr SchemaVersion reader_schema_version{1, 20};
 inline constexpr int last_v0_minor = 7;
 
 // Femora's own identifiers, kept for messages only (never used to resolve references).
@@ -156,7 +156,7 @@ const char* material_type_name(const NDMaterial& m);
 bool has_material_stage(const NDMaterial& m);
 
 // ---------------------------------------------------------------------------
-enum class ElementType { StdBrick, SSPbrick, DispBeamColumn, ForceBeamColumn, TrussSection, PileSpring };
+enum class ElementType { StdBrick, SSPbrick, DispBeamColumn, ForceBeamColumn, TrussSection, PileSpring, PML };
 // The pile-soil spring (docs/design.md, "Embedded piles"): made by the compile step's setup, in memory only.
 inline constexpr int kPileSpringNodes = 16;     // pile nodes of the spring element's smallest size class
 inline constexpr int kPileSpringMaxNodes = 64;  // and of its largest (classes 16, 32, 64)
@@ -207,6 +207,19 @@ struct ElementGroup {
   // A pile spring's size class (pile nodes; the element has twice as many nodes: the pile's, then
   // their shadows). Set by the compile step's setup.
   int pile_class = kPileSpringNodes;
+  // PML (schema 1.20; OpenSees' `element PML` in 3D, PML3DVISCOUS; docs/design.md, "PML"): 8 nodes of
+  // 9 DOFs, an ElasticIsotropic material, the layer's thickness, the mesh type and its 6 parameters
+  // (General: Xref Yref Zref n1 n2 n3; Box: XC YC ZC L W H), the stretch profile from m, R and Cp (Cp < 0:
+  // the material's P-wave speed) or given as alpha0 and beta0, and the extended Newmark parameters.
+  struct Pml {
+    double thickness = 0.0;
+    int mesh_type = 1;  // 0 General, 1 Box
+    std::array<double, 6> mesh_parameters{};
+    double m = 2.0, R = 1.0e-8, Cp = -1.0;
+    bool alpha_beta = false;  // alpha0 and beta0 given
+    double alpha0 = 0.0, beta0 = 0.0;
+    std::array<double, 4> newmark{0.5, 0.25, 1.0 / 12.0, 1.0 / 48.0};  // gamma beta eta keisi
+  } pml;
   std::vector<Tag> tags;                // [M]
   std::vector<Tag> connectivity;        // [M * node_count(group)], node tags
   Metadata meta;

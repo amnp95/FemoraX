@@ -28,6 +28,7 @@
 #include "physics/elements/std_brick.hpp"
 #include "physics/materials/elastic_isotropic.hpp"
 #include "physics/elements/pile_spring_element.hpp"
+#include "physics/elements/pml_3d.hpp"
 #include "physics/materials/no_material.hpp"
 #include "physics/materials/pressure_depend_multi_yield.hpp"
 #include "physics/materials/pressure_independ_multi_yield.hpp"
@@ -508,10 +509,44 @@ struct PileSpringEntry {
   }
 };
 
+// PML (schema 1.20; docs/design.md, "PML"): OpenSees' `element PML` in 3D (PML3DVISCOUS), with an
+// ElasticIsotropic layer only (takes), as OpenSees. alpha_0 and beta_0 from m, R and Cp unless given.
+struct Pml3dEntry {
+  template <class Mat>
+  using Element = Pml3d;
+  static constexpr io::ElementType type = io::ElementType::PML;
+  static constexpr MaterialKind kind = MaterialKind::NDMaterial3D;
+  static constexpr const char* name = "PML";
+  template <class Mat>
+  static constexpr bool takes = std::is_same_v<Mat, ElasticIsotropic>;
+  template <class Mat>
+  static Pml3d::Params params(const io::ElementGroup& g, const typename Mat::Params& mp) {
+    Pml3d::Params p{};
+    p.mat = mp;
+    const auto& pm = g.pml;
+    p.PML_L = pm.thickness;
+    p.meshType = pm.mesh_type;
+    for (int i = 0; i < 6; ++i) p.mesh[i] = pm.mesh_parameters[static_cast<std::size_t>(i)];
+    p.m = pm.m;
+    if (pm.alpha_beta) {
+      p.alpha0 = pm.alpha0;
+      p.beta0 = pm.beta0;
+    } else {
+      const double Cp = pm.Cp > 0.0 ? pm.Cp : Pml3d::p_wave_speed(mp);
+      Pml3d::alpha_beta(pm.thickness, pm.m, pm.R, Cp, p.alpha0, p.beta0);
+    }
+    p.gamma = pm.newmark[0];
+    p.beta = pm.newmark[1];
+    p.eta = pm.newmark[2];
+    p.keisi = pm.newmark[3];
+    return p;
+  }
+};
+
 using Elements = TypeList<StdBrickEntry, SSPbrickEntry, DispBeam3dEntry<2>, DispBeam3dEntry<3>, DispBeam3dEntry<4>,
                           DispBeam3dEntry<5>, ForceBeam3dEntry<3>, ForceBeam3dEntry<4>, ForceBeam3dEntry<5>,
                           ForceBeam3dEntry<6>, ForceBeam3dEntry<7>, TrussSection3dEntry<3>, TrussSection3dEntry<6>, PileSpringEntry<16>,
-                          PileSpringEntry<32>, PileSpringEntry<64>>;
+                          PileSpringEntry<32>, PileSpringEntry<64>, Pml3dEntry>;
 
 // Whether an element entry is paired with a material entry at all (an entry may narrow its
 // materials with `takes`; every other pair of matching kinds is formed).

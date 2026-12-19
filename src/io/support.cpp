@@ -259,6 +259,13 @@ void check_supported(const Model& m, const Capabilities& caps) {
           unsupported("trussSection with section " + std::to_string(g.material) + " (element group " + g.id +
                       "): an Elastic or a Fiber section is supported (a truss uses the axial response only)");
     }
+    if (g.type == ElementType::PML) {
+      for (const auto& mat : m.materials)
+        if (!is_section(mat) && mat.tag == g.material && !std::holds_alternative<ElasticIsotropicData>(mat.data))
+          unsupported("PML with material " + std::to_string(g.material) + " (" + material_type_name(mat) +
+                      ", element group " + g.id + "): a PML layer is linear; ElasticIsotropic is supported, as in "
+                      "OpenSees");
+    }
     if (g.type == ElementType::ForceBeamColumn) {
       if (g.beam.transf == 2)
         unsupported("the Corotational transformation (element group " + g.id +
@@ -308,6 +315,10 @@ void check_supported(const Model& m, const Capabilities& caps) {
                        " requires the Linear algorithm, as in OpenSees");
     }
     if (a->integrator == Integrator::CentralDifference) {
+      for (const auto& g : m.elements)
+        if (g.type == ElementType::PML)
+          unsupported("CentralDifference (" + where + ") with PML elements (element group " + g.id +
+                      "): the PML's explicit scheme runs with ExplicitDifference (docs/design.md, \"PML\")");
       for (const auto& r : m.rayleigh) {
         if (r.betaK != 0.0 || r.betaKinit != 0.0 || r.betaKcomm != 0.0) {
           unsupported("CentralDifference (" + where + ") with stiffness-proportional damping in "
