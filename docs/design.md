@@ -5925,7 +5925,8 @@ Correctness is checked against physics first and OpenSees second.
   ForceBeamColumn, Truss, ASDEmbeddedNodeElement3D, embedded node contact,
   ZeroLengthContactASDimplex.
 - nD materials: ElasticIsotropic, DruckerPrager, J2CyclicBoundingSurface,
-  LinearElasticGGmax, PressureDependMultiYield, PressureIndependMultiYield.
+  PressureDependMultiYield, PressureIndependMultiYield (LinearElasticGGmax removed from Femora,
+  2026-12-19).
 - Uniaxial materials: Elastic, Steel01.
 - Sections: Elastic, Uniaxial, Fiber, Aggregator, Parallel (WFSection2d and RC dropped 2026-11-22:
   "Aggregator and Parallel sections"),
