@@ -593,6 +593,8 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
       double width = 1.0 / static_cast<double>(std::max(1, an.relaxation_pieces));
       const double widest = std::min(width, 0.25);  // the width pieces grow back to after a stall
       int settled_in_row = 0;
+      // The stalls at the current start of the pieces (since the last committed piece): for the failure's message.
+      std::vector<std::pair<double, double>> stalls_here;  // (best ratio, piece width)
       bool have_b0 = false;
       auto form_b0 = [&] {  // the unbalanced force at the load step's start (u = relax_u0, nothing committed yet)
         Kokkos::deep_copy(u, s.relax_u0);
@@ -784,6 +786,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
         }
         if (stalled) {
           const double next = width == 1.0 ? 0.25 : 0.5 * width;
+          stalls_here.emplace_back(best, width);
           if (next < kRelaxSmallestPiece) {
             char msg[300];
             std::snprintf(msg, sizeof(msg),
@@ -791,6 +794,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
                           "of %.4g of the load step, the smallest allowed",
                           best, an.relaxation_tolerance, width);
             failure = msg;
+            failure += relaxation_floor_hint(stalls_here, an.relaxation_tolerance);
             ok = false;
             break;
           }
@@ -811,6 +815,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
         force.commit_state();
         Kokkos::deep_copy(s.relax_u0, u);
         done = target;
+        stalls_here.clear();
         if (width < widest && ++settled_in_row >= kRelaxPiecesBeforeGrowth) {
           width = std::min(widest, 2.0 * width);
           settled_in_row = 0;
@@ -1002,6 +1007,20 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
                 recovery, rep.seconds);
   }
   return rep;
+}
+
+std::string relaxation_floor_hint(const std::vector<std::pair<double, double>>& stalls, double tolerance) {
+  if (stalls.size() < 3) return "";
+  double lo = std::numeric_limits<double>::infinity(), hi = 0.0;
+  for (const auto& [r, w] : stalls) lo = std::min(lo, r), hi = std::max(hi, r);
+  if (!(hi <= 10.0 * tolerance)) return "";
+  char more[400];
+  std::snprintf(more, sizeof(more),
+                "; at this point of the load path it stalled %zu times, at ratios from %.3g to %.3g, as the pieces "
+                "shrank from %.4g to %.4g: most likely the model's rounding limit, which smaller pieces cannot "
+                "lower; a tolerance above %.3g on this step lets it pass",
+                stalls.size(), lo, hi, stalls.front().second, stalls.back().second, hi);
+  return more;
 }
 
 }  // namespace femorax::exec

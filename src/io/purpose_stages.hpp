@@ -26,7 +26,7 @@ inline constexpr std::int32_t kPurposeSubsteps = 4;
 AnalysisStep gravity_balance(const GravityStep& g, const std::string& name, double load_increment);
 
 // A static step: `steps` LoadControl steps of 1 / steps, each by Newton with the matrix-free Krylov solve (the
-// UnbalanceRatio test) or by dynamic relaxation at its default tolerance.
+// UnbalanceRatio test) or by dynamic relaxation, at the step's tolerance (schema 1.19) or the solution's default.
 AnalysisStep static_loading(const StaticStep& s, const std::string& name);
 
 // The number of equal steps of at most `dt_max` that span `span` (a span within rounding of a multiple of dt_max takes

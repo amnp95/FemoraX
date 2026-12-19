@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.18
+# FemoraX model file, schema version 1.19
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04; 1.18 approved 2026-12-11**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04; 1.18 approved 2026-12-11; 1.19 approved 2026-12-18**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -74,6 +74,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.16 | staged construction: optional `/regions/<name>` (section 3.12) and the process steps `activate`, `deactivate` (section 3.11) |
 | 1.17 | stages by purpose: the process steps `gravity`, `static`, `dynamic` (section 3.11.1) |
 | 1.18 | 64-bit node and element tags: every dataset of node or element tags, and a rigid diaphragm's `master`, may be `int32` or `int64` (section 2); VTKHDF recorders of a region (attr `region`, a `/regions` name) or of nodes (`nodes`: stations; section 3.10) |
+| 1.19 | an optional `tolerance` on the purpose `static` step (section 3.11.1) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -781,10 +782,10 @@ A purpose step says what a stage is for; each backend decides how (docs/design.m
 | `kind` | Attributes | Meaning |
 |---|---|---|
 | `gravity` | `plastic` uint8 *(optional, 1)*; `tolerance` float64 *(optional, 1e-5)* | Brings the model to rest under the loads active at this point (element body forces and the active patterns), then holds them (`loadConst`) and sets the time to 0. With `plastic` = 1, materials with an elastic stage that are still elastic are balanced first, then switched to their own law and balanced again. FemoraX balances by dynamic relaxation; `tolerance` is the largest unbalanced force over the largest applied force |
-| `static` | `steps` int32 > 0; `solution` string *(optional: `"newton"` (default) or `"relaxation"`)* | Applies loads in `steps` equal steps: pseudo-time from t to t + 1, the patterns following their own time series (LoadControl at 1 / `steps`); loads held before stay; the loads are held after it |
+| `static` | `steps` int32 > 0; `solution` string *(optional: `"newton"` (default) or `"relaxation"`)*; `tolerance` float64 *(optional, since 1.19: 1e-8 with Newton, 1e-5 with relaxation)* | Applies loads in `steps` equal steps: pseudo-time from t to t + 1, the patterns following their own time series (LoadControl at 1 / `steps`); loads held before stay; the loads are held after it. `tolerance` is the largest unbalanced force over the largest force applied so far at which a load step has converged |
 | `dynamic` | `final_time` float64; `scheme` string *(optional: `"explicit"` (default) or `"implicit"`)*; `dt` float64 *(required for implicit)*; `safety` float64 *(optional, 0.9)* | Runs from the current time to `final_time`. Explicit: ExplicitDifference at `safety` times the stable step FemoraX computes; implicit: Newmark (average acceleration) with Newton, at `dt` |
 
-Rules checked by the reader: `plastic` is 0 or 1; `tolerance` in (0, 1); `steps` > 0; `final_time` finite; `dt` > 0, and
+Rules checked by the reader: `plastic` is 0 or 1; `tolerance` in (0, 1) (on `static` only in 1.19 files and later); `steps` > 0; `final_time` finite; `dt` > 0, and
 only with the implicit scheme; `safety` in (0, 1], and only with the explicit scheme. Checked when the step runs:
 `final_time` after the current time. An explicit `dynamic` step uses every element's lumped mass, as the explicit
 `analysis` steps do (an element that asks for a consistent mass is lumped for it).
@@ -796,8 +797,8 @@ How FemoraX runs them (`src/io/purpose_stages.hpp`):
   stage still elastic switched to their own law and a second balance at the same loads; then `loadConst` and the time
   0. Dynamic relaxation's other settings are its defaults (section 3.11).
 - `static`: `steps` LoadControl steps of 1 / `steps`, each by Newton with the matrix-free Krylov solve or by dynamic
-  relaxation at its default tolerance; then `loadConst` (the time stays at t + 1). Newton's test is FemoraX's own: the
-  largest unbalanced force at most 1e-8 times the largest unbalanced force at the start of a step so far in the run (the
+  relaxation at the step's `tolerance` (default 1e-5); then `loadConst` (the time stays at t + 1). Newton's test is
+  FemoraX's own: the largest unbalanced force at most `tolerance` (default 1e-8) times the largest unbalanced force at the start of a step so far in the run (the
   measure dynamic relaxation converges on), in at most 25 iterations.
 - `dynamic`, explicit: ExplicitDifference in equal steps of at most `safety` times the stable step at the start of the
   stage, ending at `final_time`. When the periodic re-check finds the stable step lower (a material stiffening), the

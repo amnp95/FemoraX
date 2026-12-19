@@ -1127,7 +1127,7 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 19)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 20)),
     # schema 1.9: the nodes of a Rayleigh region
     ("rayleigh_nodes", "explicit", "valid", "", m_rayleigh_nodes()),
     ("rayleigh_nodes_in_1_8_file", "explicit", "invalid", "was added in schema 1.9", m_rayleigh_nodes(version=[1, 8])),
@@ -1183,6 +1183,13 @@ CASES = [
     ("static_steps_zero", "implicit", "invalid", "'steps' must be positive", m_purpose("static", {"steps": np.int32(0)})),
     ("static_unknown_solution", "implicit", "invalid", 'must be "newton" or "relaxation"',
      m_purpose("static", {"steps": np.int32(4), "solution": "krylov"})),
+    # schema 1.19: a static step's tolerance
+    ("static_tolerance", "implicit", "valid", "",
+     m_purpose("static", {"steps": np.int32(4), "solution": "relaxation", "tolerance": np.float64(2e-5)})),
+    ("static_tolerance_in_1_18_file", "implicit", "invalid", "was added in schema 1.19",
+     m_purpose("static", {"steps": np.int32(4), "tolerance": np.float64(2e-5)}, version=[1, 18])),
+    ("static_tolerance_one", "implicit", "invalid", "'tolerance' must be in (0, 1)",
+     m_purpose("static", {"steps": np.int32(4), "tolerance": np.float64(1.0)})),
     ("dynamic_explicit", "explicit", "valid", "", m_purpose("dynamic", {"final_time": np.float64(2.0)})),
     ("dynamic_explicit_safety", "explicit", "valid", "",
      m_purpose("dynamic", {"final_time": np.float64(2.0), "scheme": "explicit", "safety": np.float64(0.5)})),

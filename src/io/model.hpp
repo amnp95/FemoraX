@@ -24,7 +24,7 @@ struct SchemaVersion {
 // with a minor version up to this one, and the 0.x files (up to 0.7) except their H5DRM
 // patterns: 1.0 changed what an H5DRM pattern means (the DRM file is read in its own frame,
 // with no flip of z; schema/v0/README.md).
-inline constexpr SchemaVersion reader_schema_version{1, 18};
+inline constexpr SchemaVersion reader_schema_version{1, 19};
 inline constexpr int last_v0_minor = 7;
 
 // Femora's own identifiers, kept for messages only (never used to resolve references).
@@ -510,9 +510,12 @@ struct GravityStep {
 };
 // static: the loads applied in `steps` equal steps of pseudo-time from t to t + 1 (LoadControl at 1 / steps), each
 // solved by Newton with the matrix-free Krylov solve or by dynamic relaxation; the loads are held after it.
+// `tolerance` (schema 1.19): the largest unbalanced force over the largest force applied so far at which a load step
+// has converged; 0: the solution's default (Newton 1e-8, relaxation 1e-5).
 struct StaticStep {
   std::int32_t steps = 1;
   StaticSolution solution = StaticSolution::Krylov;
+  double tolerance = 0.0;
 };
 // dynamic: from the current time to final_time, explicit (ExplicitDifference at `safety` times the stable step FemoraX
 // computes) or implicit (Newmark, average acceleration, with Newton at about dt).

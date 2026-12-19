@@ -44,6 +44,8 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "compile/batches.hpp"
 #include "exec/ground_motion.hpp"
@@ -53,6 +55,15 @@
 #include "solvers/linear_solver.hpp"
 
 namespace femorax::exec {
+
+// What a relaxation load step that stalled down to its smallest piece adds to its failure message: when it stalled at
+// least three times at one point of the load path (`stalls`: each stall's best ratio and piece width, since the last
+// committed piece) and never more than ten times the tolerance, the balance has most likely reached the model's
+// rounding limit, which smaller pieces cannot lower, and only a larger tolerance lets it pass (the bent's push on 0.5 m
+// bricks: 1.16, 1.13, 1.15e-5 at tolerance 1e-5). Otherwise nothing. Said when the step fails, never decided earlier: a
+// balance that stalled as close to the tolerance three times in a row went on with smaller pieces (the bent at 60
+// degrees, docs/design.md, "General gravity").
+std::string relaxation_floor_hint(const std::vector<std::pair<double, double>>& stalls, double tolerance);
 
 struct ImplicitStageReport {
   std::int64_t steps = 0;

@@ -42,8 +42,10 @@ AnalysisStep static_loading(const StaticStep& s, const std::string& name) {
   a.solution = s.solution;
   if (s.solution == StaticSolution::Krylov) {
     a.test_type = TestType::UnbalanceRatio;
-    a.test_tol = kPurposeNewtonTolerance;
+    a.test_tol = s.tolerance > 0.0 ? s.tolerance : kPurposeNewtonTolerance;
     a.test_max_iter = kPurposeNewtonIterations;
+  } else if (s.tolerance > 0.0) {
+    a.relaxation_tolerance = s.tolerance;
   }
   return a;
 }

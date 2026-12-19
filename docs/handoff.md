@@ -462,6 +462,22 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
   (`/work/08189/amnp95/femorax_logs/femora_release_20261217/v0.1.0.7-alpha.md`, pre-release); the jupytext question.
   Morning report: artifact XmowDVExvD6WJqQMbvXvGS (https://claude.ai/artifact/XmowDVExvD6WJqQMbvXvGS).
 
+  **2026-12-18, day (gg node; the user approved the report's three decisions).** (1) The bent's plan, step 1 (the soil
+  alone against the measured free field, no code): a 1 m column reproduces the 3D model's free field; a Latin hypercube
+  and then differential evolution fit the sand's parameters (one sand, PressureDependMultiYield, Rayleigh or Uniform
+  damping) to the four buried sensors: the score from 1.16 (the example's sand) to about 0.47; step 2, the bent on the
+  first fit (0.62): the top's peak 0.505 g against 0.452 g measured (0.83 g before), its resonance 1.46 Hz against
+  1.08 Hz (2.22 Hz before). Scripts, runs and figures: `/work/08189/amnp95/femorax_logs/bent_freefield_20261218/`;
+  the searches' trials in `/scratch/08189/amnp95/bent_sand_de/`. (3) Schema 1.19 (a `static` step's `tolerance`) and the
+  rounding-limit message of relaxation (design.md, "General gravity", "Both decided"). (2) Kinetic damping: deferred by
+  the user as a future idea (not started). The bent on the chosen sand (the Uniform-damping fit, Uniform 5.47 % over
+  0.54-8.46 Hz on the soil), 14 pile elements per pile on the soil layers (the zig-zag gone; stable step 5.81e-5 ->
+  7.23e-5 s) and the bent's Uniform damping at 6 % over 0.5-15 Hz: top peak 0.418 g against 0.452 g measured, the
+  ringing after 30 s mostly gone, the moment at the top gauge within 5 %, 13-35 % low below the ground; still 1.44 Hz
+  against 1.08 Hz. The experiment's moment gauges are measured from the ground surface (Shin 2007, Figures 4.4, 5.18,
+  5.23): the -1.15 m shift in Femora's example postprocessor (`THESIS_MOMENT_ELEVATION_CORRECTION`) is wrong, not yet
+  removed (the user's decision). Femora 38790543 (local): `model.analysis.static(tolerance=...)`, writing schema 1.19.
+
 ## Working rules agreed with the user (beyond CLAUDE.md)
 
 - `../Femora` and `../OpenSees` are read-only. Femora reaches the venv through a `.pth` file.

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "exec/explicit_analysis.hpp"
+#include "exec/implicit_stage.hpp"
 #include "io/h5.hpp"
 #include "io/model.hpp"
 #include "io/purpose_stages.hpp"
@@ -67,8 +68,15 @@ TEST(PurposeStages, TheDetailedStagesTheyRunAs) {
   EXPECT_EQ(*st.num_steps, 4);
   EXPECT_EQ(st.solution, io::StaticSolution::Krylov);
   EXPECT_EQ(*st.test_type, io::TestType::UnbalanceRatio);
+  EXPECT_EQ(*st.test_tol, io::kPurposeNewtonTolerance);
   s.solution = io::StaticSolution::Relaxation;
   EXPECT_EQ(io::static_loading(s, "push").solution, io::StaticSolution::Relaxation);
+  EXPECT_EQ(io::static_loading(s, "push").relaxation_tolerance, 1e-5);
+  // The step's tolerance (schema 1.19) replaces the solution's default.
+  s.tolerance = 2e-5;
+  EXPECT_EQ(io::static_loading(s, "push").relaxation_tolerance, 2e-5);
+  s.solution = io::StaticSolution::Krylov;
+  EXPECT_EQ(*io::static_loading(s, "push").test_tol, 2e-5);
 
   io::GravityStep g;
   g.tolerance = 1e-7;
@@ -480,6 +488,28 @@ double last_row_difference(const std::string& a, const std::string& b) {
     diff = std::max(diff, std::abs(ra.back()[c] - rb.back()[c]));
   }
   return diff / peak;
+}
+
+// A balance that stalls down to its smallest piece adds a hint to its failure when it stalled at one point at least
+// three times and never above ten times the tolerance: the model's rounding limit. The stalls are those of the bent's
+// push on 0.5 m bricks at tolerance 1e-5 (its log of 2026-12-18), whose step failed at pieces of 1/256.
+TEST(PurposeStages, AStallAtTheRoundingLimitSaysSo) {
+  using femorax::exec::relaxation_floor_hint;
+  const std::vector<std::pair<double, double>> push = {{4.259e-5, 0.25},       {1.597e-5, 0.125},
+                                                       {1.413e-5, 0.0625},     {1.161e-5, 0.03125},
+                                                       {1.134e-5, 0.015625},   {1.147e-5, 0.0078125},
+                                                       {1.003e-5, 0.00390625}};
+  const std::string hint = relaxation_floor_hint(push, 1e-5);
+  EXPECT_NE(hint.find("rounding limit"), std::string::npos) << hint;
+  EXPECT_NE(hint.find("stalled 7 times, at ratios from 1e-05 to 4.26e-05"), std::string::npos) << hint;
+  EXPECT_NE(hint.find("from 0.25 to 0.003906"), std::string::npos) << hint;
+  EXPECT_NE(hint.find("a tolerance above 4.26e-05"), std::string::npos) << hint;
+  // Fewer than three stalls at the point: no hint.
+  EXPECT_EQ(relaxation_floor_hint({push.end() - 2, push.end()}, 1e-5), "");
+  // A balance far above the tolerance has not reached a rounding limit (the pile building's plastic stage without an
+  // equilibrium stalled near 1.4e-3): no hint.
+  EXPECT_EQ(relaxation_floor_hint({{1.4e-3, 0.25}, {1.5e-3, 0.125}, {1.4e-3, 0.0625}}, 1e-5), "");
+  EXPECT_EQ(relaxation_floor_hint({{1.2e-5, 0.25}, {1.1e-4, 0.125}, {1.1e-5, 0.0625}}, 1e-5), "");
 }
 
 // A gravity balance that stalls (the coarse basin's clay after the switch) goes back to its start and goes on in

@@ -228,6 +228,14 @@ void require_1_18(const Model& m, const std::string& what) {
   }
 }
 
+// An item schema 1.19 added (a purpose static step's tolerance).
+void require_1_19(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 19)) {
+    invalid(what + " was added in schema 1.19, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
 void require_1_16(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 16)) {
     invalid(what + " was added in schema 1.16, but the file declares " + std::to_string(m.version.major) + "." +
@@ -1779,7 +1787,7 @@ GravityStep read_gravity(Group& g) {
   return s;
 }
 
-StaticStep read_static(Group& g) {
+StaticStep read_static(Group& g, const Model& m) {
   StaticStep s;
   s.steps = g.attr_int("steps");
   if (s.steps < 1) invalid(g.attr_item("steps") + " must be positive");
@@ -1787,6 +1795,11 @@ StaticStep read_static(Group& g) {
     if (*v == "newton") s.solution = StaticSolution::Krylov;
     else if (*v == "relaxation") s.solution = StaticSolution::Relaxation;
     else invalid(g.attr_item("solution") + " must be \"newton\" or \"relaxation\"");
+  }
+  if (auto t = g.opt_attr_double("tolerance")) {
+    require_1_19(m, g.attr_item("tolerance"));
+    if (!(std::isfinite(*t) && *t > 0.0 && *t < 1.0)) invalid(g.attr_item("tolerance") + " must be in (0, 1)");
+    s.tolerance = *t;
   }
   return s;
 }
@@ -1849,7 +1862,7 @@ void read_process(Group& root, Model& m, const Block* block = nullptr) {
     } else if (kind == "gravity" || kind == "static" || kind == "dynamic") {
       require_1_17(m, g.path() + " (kind " + quoted(kind) + ")");
       if (kind == "gravity") s.step = read_gravity(g);
-      else if (kind == "static") s.step = read_static(g);
+      else if (kind == "static") s.step = read_static(g, m);
       else s.step = read_dynamic(g);
     } else unsupported("process step " + quoted(kind) + " in " + g.path(),
                      "analysis, pattern, recorder, set_time, load_const, wipe_analysis, update_material_stage, "

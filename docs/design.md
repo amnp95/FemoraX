@@ -5007,6 +5007,23 @@ exact tie on that mesh just above the tolerance of 1e-5, which pieces cannot low
 `tolerance` attribute on purpose `static` steps (a schema addition; `gravity` has one), and whether relaxation should
 recognise a floor (the same stall at every piece size) and stop saying so, instead of shrinking the pieces.
 
+**Both decided with the user (2026-12-18) and built the same day.** (i) Schema 1.19, approved with this text:
+`static` steps take an optional `tolerance` float64, the largest unbalanced force over the largest force applied so
+far at which a load step has converged, in (0, 1); without it 1e-8 with Newton and 1e-5 with relaxation, as before
+(`io::StaticStep::tolerance`; the reader, 1.0 to 1.18 still read; three fixtures; the writer's version;
+`schema/v0/README.md` 3.11.1). Femora's `model.analysis.static()` does not write it yet (Femora's side, to be asked).
+(ii) The floor is named in the failure message, not found by an earlier stop. Checked against every relaxation log of
+2026-12-16 to 18 with stalls (103 logs): a rule that stops a load step after three stalls at one point within 1.5
+times each other and below ten times the tolerance fires on the failed 0.5 m push (at 0.25 of its load step, where it
+then failed), but also on the same push's first run (before the divergence watch) at 0.75 of its load step, where after
+five stalls (2.72, 2.09, 1.09, 1.57, 1.27e-5) a piece settled and the step went on; and the bent at 60 degrees stalled
+at 1.05, 1.85, 1.48e-5 at one point and converged. So an early stop could refuse a balance that still progresses: a
+step still goes down to 1/256, and when it fails there its message adds, if it stalled at least three times at that
+point and never above ten times the tolerance, the stalls' range, the pieces it tried and the tolerance that lets it
+pass (`exec::relaxation_floor_hint`; test `PurposeStages.AStallAtTheRoundingLimitSaysSo`, the push's own stalls). No
+run that converges changes.
+Kinetic damping at a stall (item 3 of the plan above) is deferred by the user as a future idea (2026-12-18): not built.
+
 ## Stages, Femora's export and multi-GPU: decisions with the user (2026-12-01; plans to follow)
 
 **Stages by purpose.** Femora states what a stage is for; each backend decides how. Three kinds: *geostatic* (the

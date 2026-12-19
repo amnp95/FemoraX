@@ -17,7 +17,7 @@ from __future__ import annotations
 import h5py
 import numpy as np
 
-SCHEMA_VERSION = (1, 18)
+SCHEMA_VERSION = (1, 19)
 
 _ALLOWED = (np.int32, np.int64, np.uint8, np.float64)
 # The names of the datasets and attributes that hold node or element tags, the only ones that may be int64 (schema 1.18,
