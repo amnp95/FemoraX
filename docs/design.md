@@ -4949,7 +4949,7 @@ small, still doubles it: a new test); the sweep above, every model converged; th
 within the tolerance of today's answers; the bent's pile heads against the damped implicit reference; the H200 and the
 MPI pieces. Steps (one commit each): (1) and (2) with their tests; (3) the sweep again, its table here.
 
-**Built (2026-12-18, gg node; the H200 check owed).** Steps 1 and 2 as planned (`unstable` in
+**Built (2026-12-18, gg node; checked on the H200 the same evening).** Steps 1 and 2 as planned (`unstable` in
 `exec/implicit_stage.cpp`). When the unbalanced force passes the old threshold (or is not finite), 30 power iterations
 on differences of the force measure lambda_max of the current tangent in the mass's coordinates (D^-1/2 K_t D^-1/2, or
 S^-1 K_t S^-T with the tie blocks; the estimate's start vector, the same on any cut; the step of a Jacobian-vector

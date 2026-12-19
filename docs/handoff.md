@@ -452,8 +452,9 @@ full record; this file adds what they do not say yet. Read it after `CLAUDE.md`.
     (design.md, "General gravity", "Built"). The 0.5 m push still fails: it stalls near 1.1e-5 at every piece size, apparently a rounding
     floor just above the tolerance. Not met: the plan's item 3 (the plastic balances still spread 4.6 times across pile
     positions at 0 degrees, 8.3 times with 30 degrees): kinetic damping at a stall is the next candidate, **for the
-    user's approval**. Checks: the CPU presets' `scripts/check.sh`, the MPI build's parallel tests; **the H200 check owed**
-    (next gh node).
+    user's approval**. Checks: the CPU presets' `scripts/check.sh`, the MPI build's parallel tests; the H200 the same
+    evening on gh node c634-012, run over ssh from the gg session: the full `scripts/check.sh` on ff44646 (vista-cpu-debug
+    456, release 469, ubsan 453, vista-cuda-hopper90 454) and the CUDA + MPI build's 18 parallel tests, all passed.
   Waiting for the user: the bent interface plan and kinetic damping (approvals); a `tolerance` attribute on purpose
   `static` steps (a schema question: a push solved by relaxation takes the default 1e-5 today), and whether relaxation
   should recognise a rounding floor (the same stall at every piece size) and say so; pushes (FemoraX master,
