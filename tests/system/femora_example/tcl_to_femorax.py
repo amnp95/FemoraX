@@ -39,6 +39,8 @@ several partitions are kept once (their coordinates must agree). Recognised:
   element ASDEmbeddedNodeElement tag C R1 R2 R3 R4 [-rot] [-K K] [-KP KP]   (schema 1.2: the
       node embedded in the tetrahedron of its four corners, an exact tie; -K and -KP are
       OpenSees' penalty and have no counterpart; -p and the triangle form are refused)
+  element EmbeddedNodeContact tag C R1 R2 R3 R4 Kn Kt mu [-orient x y z] [-intType 0|1]   (schema 1.21:
+      one group per Kn, Kt, mu and intType, each element's normal in orient; the 2D form is refused)
   fixX / fixY / fixZ coordinate dofs... -tol tol
   fix node flags...
   region tag -ele ... -rayleigh alphaM betaK betaKinit betaKcomm    (inside eval "...")
@@ -352,6 +354,7 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
     beams: list[tuple[int, list[int], tuple]] = []
     trusses: list[tuple[int, list[int], tuple]] = []
     pmls: list[tuple[int, list[int], tuple]] = []
+    contacts: list[tuple[int, list[int], tuple, tuple]] = []  # tag, nodes, (Kn, Kt, mu, intType), normal
     masses: list[tuple[int, int, float]] = []       # (node, dof 1-based, value)
     elements: list[tuple[int, list[int], int, tuple[float, float, float]]] = []
     ties: list[tuple[int, int, list[int]]] = []
@@ -550,6 +553,21 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
             if len(nodes_) != 5:
                 raise Unsupported(s + " (FemoraX: a node and four corners)")
             embedded.append((nodes_[0], nodes_[1:], rot))
+        elif head == "element" and tok[1] == "EmbeddedNodeContact":
+            # element EmbeddedNodeContact tag C R1 R2 R3 R4 Kn Kt mu [-orient x y z] [-intType 0|1] (schema 1.21)
+            if len(tok) < 11:
+                raise Unsupported(s + " (FemoraX: the 3D form, a node and four corners)")
+            rest = tok[11:]
+            normal, int_type = (1.0, 0.0, 0.0), 0
+            while rest:
+                if rest[0] == "-orient" and len(rest) >= 4:
+                    normal, rest = tuple(float(x) for x in rest[1:4]), rest[4:]
+                elif rest[0] in ("-intType", "-int_type") and len(rest) >= 2:
+                    int_type, rest = int(rest[1]), rest[2:]
+                else:
+                    raise Unsupported(s)
+            contacts.append((int(tok[2]), [int(x) for x in tok[3:8]],
+                             (float(tok[8]), float(tok[9]), float(tok[10]), int_type), normal))
         elif head == "rigidLink":
             if tok[1] not in ("beam", "bar") or len(tok) != 4:
                 raise Unsupported(s)
@@ -842,7 +860,7 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
         steps.append((kind, {}, {"elements": w.i32(tags)}))
         process[pos:pos] = steps
     return dict(materials=materials, nodes=[(t, *x) for t, x in nodes.items()], node_ndf=node_ndf, sections=sections, fiber_sections=fiber_sections, composite_sections=composite_sections, uniaxial=uniaxial,
-                transfs=transfs, beams=beams, trusses=trusses, pmls=pmls, masses=masses, elements=elements, ties=ties,
+                transfs=transfs, beams=beams, trusses=trusses, pmls=pmls, contacts=contacts, masses=masses, elements=elements, ties=ties,
                 rigid_links=rigid_links, diaphragms=diaphragms, embedded=embedded,
                 fixes=fixes, node_fixes=node_fixes, regions=regions, node_only_regions=node_only_regions, global_rayleigh=global_rayleigh, simple_series=simple_series, plain_patterns=plain_patterns, uniform_defs=uniform_defs, uniform_regions=uniform_regions, series=series, pattern=pattern, drm=drm, recorder=recorder, vtk_recorders=vtk_recorders,
                 node_recorders=node_recorders, process=process, pile_faces=pile_faces)
@@ -1020,6 +1038,18 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
             attrs[name] = w.f64(list(value)) if name == "newmark" else w.f64(value)
         groups[f"pml{pi:06d}"] = w.node(attrs=attrs, data={"tags": w.i32([e for e, _ in els]),
                                                           "connectivity": w.i32([c for _, c in els])})
+    # EmbeddedNodeContact (schema 1.21): one group per (Kn, Kt, mu, intType), each element's normal in orient
+    # (normalized by the reader). Contacts join no damping region and no recorder: they have no mass, and FemoraX's
+    # VTKHDF recorders leave them out, as OpenSees' recorder.
+    ckeys = sorted({k for (_e, _c, k, _n) in m.get("contacts", [])})
+    for ci, key in enumerate(ckeys):
+        kn, kt, mu, int_type = key
+        els = [(e, c, n) for (e, c, k, n) in m["contacts"] if k == key]
+        attrs = {"type": "EmbeddedNodeContact", "Kn": w.f64(kn), "Kt": w.f64(kt), "mu": w.f64(mu),
+                 "int_type": w.i32(int_type)}
+        groups[f"contact{ci:06d}"] = w.node(attrs=attrs, data={"tags": w.i32([e for e, _c, _n in els]),
+                                                              "connectivity": w.i32([c for _e, c, _n in els]),
+                                                              "orient": w.f64([list(n) for _e, _c, n in els])})
     bkeys = sorted({k for (_e, _c, k) in m["beams"]}, key=str)
     for bi, key in enumerate(bkeys):
         nip, sec, tr, mpl, cmass, kind, iters, tol = key
