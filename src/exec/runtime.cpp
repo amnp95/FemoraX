@@ -4,10 +4,40 @@
 
 #include <Kokkos_Core.hpp>
 
+#include <cstdlib>
 #include <string>
 #include <type_traits>
 
 namespace femorax {
+
+namespace {
+std::string g_thread_pinning;  // set once, at start-up (Runtime), before Kokkos
+
+// Kokkos reminds on every start that OMP_PROC_BIND is not set. When the user has set neither OMP_PROC_BIND nor
+// OMP_PLACES, OpenMP's own default (threads not pinned) is kept and the reminder left out: OMP_PROC_BIND=false is
+// that default, and OpenMP has read its settings already (libgomp, at program start) or reads "false" as its
+// default anyway (libomp, at its first parallel region). The choice is reported by `femorax info` and the run
+// summary instead (docs/release.md, "Thread pinning"). A user's own settings are kept as they are.
+struct PinningDefault {
+  PinningDefault() {
+    const char* bind = std::getenv("OMP_PROC_BIND");
+    const char* places = std::getenv("OMP_PLACES");
+#if defined(__APPLE__)
+    g_thread_pinning = "not available on macOS";
+#else
+    if (bind)
+      g_thread_pinning = std::string(bind) + (places ? std::string(", places ") + places : std::string());
+    else if (places)
+      g_thread_pinning = std::string("places ") + places;
+    else
+      g_thread_pinning = "off";
+#endif
+#if !defined(_WIN32)
+    if (!bind && !places) setenv("OMP_PROC_BIND", "false", 0);
+#endif
+  }
+};
+}  // namespace
 
 // The processes start before Kokkos and end after it (docs/design.md, "Multi-node: the plan"); Kokkos maps each
 // process to its node's GPU by its local rank.
@@ -18,6 +48,7 @@ struct MpiGuard {
 
 struct Runtime::Impl {
   MpiGuard mpi;
+  PinningDefault pinning;  // before Kokkos starts
   Kokkos::ScopeGuard guard;
   Impl(int& argc, char* argv[]) : mpi(argc, argv), guard(argc, argv) {}
 };
@@ -49,6 +80,14 @@ std::vector<std::string> enabled_execution_spaces() {
 std::string default_execution_space() { return Kokkos::DefaultExecutionSpace::name(); }
 
 int default_concurrency() { return Kokkos::DefaultExecutionSpace().concurrency(); }
+
+std::string thread_pinning() {
+#ifdef KOKKOS_ENABLE_OPENMP
+  if constexpr (std::is_same_v<Kokkos::DefaultExecutionSpace, Kokkos::OpenMP>)
+    return g_thread_pinning.empty() ? std::string("unknown") : g_thread_pinning;
+#endif
+  return {};
+}
 
 int simd_width() {
   // Kokkos has no public warp-size query (TeamPolicy::vector_length_max() is an upper bound

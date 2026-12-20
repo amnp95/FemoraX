@@ -38,6 +38,19 @@ linked into the program, built from pinned sources by `scripts/wheel_deps.sh`:
 The wheels are built for the base instruction set (no AVX2/AVX-512/SVE), as the TACC presets
 behind every published timing are.
 
+### Thread pinning
+
+Kokkos prints a four-line reminder on every start when `OMP_PROC_BIND` is not set. With neither
+`OMP_PROC_BIND` nor `OMP_PLACES` set, FemoraX sets `OMP_PROC_BIND=false` before Kokkos starts
+(`exec/runtime.cpp`): OpenMP's own default, threads not pinned, so the run is unchanged and the
+reminder is left out, as PyTorch and NumPy leave pinning to the user without a message. The state
+is reported instead: `femorax info` (`thread pinning: off (...)`, the setting, or `not available on
+macOS`, which has no pinning), the run summary (`device OpenMP (8 threads, pinning off)`) and
+Femora's `fm.info()`. Femora's installation page says when to pin: `OMP_PROC_BIND=spread
+OMP_PLACES=threads` on a large server running one analysis (the published TACC timings pin). Not
+pinning is the safe default: two pinned runs on one computer can share cores and each run at half
+speed. A user's own settings are kept as they are.
+
 ## Building the wheels
 
 Linux (each processor type on its own machine), in the manylinux_2_28 image with Apptainer:

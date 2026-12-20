@@ -53,6 +53,11 @@ int cmd_info() {
               femorax::default_execution_space().c_str(), femorax::default_concurrency(),
               femorax::simd_width());
   std::printf("MPI: %s\n", femorax::parallel::Comm::world().with_mpi() ? "enabled" : "disabled");
+  const std::string pinning = femorax::thread_pinning();
+  if (pinning == "off")
+    std::printf("thread pinning: off (for the best speed on large servers: OMP_PROC_BIND=spread OMP_PLACES=threads)\n");
+  else if (!pinning.empty())
+    std::printf("thread pinning: %s\n", pinning.c_str());
   return 0;
 }
 

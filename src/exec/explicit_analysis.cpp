@@ -904,9 +904,13 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
   }
   rep.setup_seconds = now() - t_setup;
   if (opt.verbose) {
-    std::printf("femorax: %lld elements, %lld equations, force kernel %s (%s), device %s\n",
+    const std::string pinning = thread_pinning();
+    const std::string threads = pinning.empty() ? std::string()
+                                                : " (" + std::to_string(default_concurrency()) + " threads, pinning " +
+                                                      pinning + ")";
+    std::printf("femorax: %lld elements, %lld equations, force kernel %s (%s), device %s%s\n",
                 static_cast<long long>(rep.elements), static_cast<long long>(neq), rep.force_settings.c_str(),
-                rep.force_settings_source.c_str(), default_execution_space().c_str());
+                rep.force_settings_source.c_str(), default_execution_space().c_str(), threads.c_str());
     // Uniform damping: the fit, what it gives over the band, and how to switch (docs/design.md).
     for (const auto& r : model.uniform) {
       const auto fl = registry::uniform_damping_filters(r);

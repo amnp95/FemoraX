@@ -37,4 +37,10 @@ int simd_width();
 // Kokkos version as "major.minor.patch".
 std::string kokkos_version();
 
+// How the host threads are pinned to cores, as the environment chose it (OMP_PROC_BIND, OMP_PLACES):
+// "off" when neither is set, the setting otherwise, "not available on macOS" there (macOS has no thread
+// pinning). Empty when the default execution space is not OpenMP. Reported by `femorax info` and the run
+// summary; with neither set the program sets OMP_PROC_BIND=false itself (docs/release.md, "Thread pinning").
+std::string thread_pinning();
+
 }  // namespace femorax
