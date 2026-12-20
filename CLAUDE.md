@@ -1,6 +1,6 @@
 # FemoraX
 
-GPU-native finite element solver for dynamic geotechnical and soil-structure analysis.
+GPU-native finite element solver for dynamic soil-structure interaction (SSI) analysis.
 FemoraX is the solver backend for Femora (separate repo: GeotechUW/Femora). Femora builds
 the model; FemoraX runs it on GPU or CPU through Kokkos.
 

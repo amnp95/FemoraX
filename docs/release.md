@@ -62,7 +62,15 @@ apptainer exec --cleanenv manylinux_2_28_$(uname -m).sif scripts/build_wheel.sh 
 ```
 
 `--cleanenv` matters: without it TACC's `CC=nvc` reaches the container. Vista builds the
-aarch64 wheel, Lonestar6 or Stampede3 the x86-64 wheel. About 10 minutes on 64 cores.
+aarch64 wheel, Lonestar6 or Stampede3 the x86-64 wheel. About 10 minutes on 64 cores; set
+`--env JOBS=64` (the session's `OMP_NUM_THREADS=1` makes `nproc` say 1, and 120 compiles at once
+ran a 256 GB node out of memory).
+
+On Lonestar6 put the work dir on the node's local disk (`/tmp`), not on `/scratch`: there `ar`
+fails on some object files with "error reading ...: Cannot allocate memory" (2026-12-20,
+`internal_force_pairs_2.cpp.o`, twice, also in a fresh build folder), while the same file
+archives from `/tmp`. The first x86-64 wheel (0.0.1) was built on `/scratch` before it showed.
+Lonestar6's `/scratch` is also slow at many small files: HDF5's build took 12 minutes there.
 
 macOS (Apple Silicon), with only Xcode's command-line tools and python3:
 
