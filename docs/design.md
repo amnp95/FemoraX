@@ -6142,5 +6142,7 @@ Correctness is checked against physics first and OpenSees second.
   definite) and GMRES (otherwise), chosen from the declared tangent symmetry; Jacobi, then
   Chebyshev and matrix-free multigrid; Eigen in tests only; hypre optional; no Trilinos.
 - Details of the HDF5 schema v0.
-- FemoraX license. Code ported from OpenSees is a derivative work, and the OpenSees license
-  covers educational, research and non-profit use; settle this before the first public release.
+- FemoraX license: settled with the user, 2026-12-20. FemoraX is research software under OpenSees'
+  terms (noncommercial educational, research and non-profit use; `COPYRIGHT`), since code ported
+  from OpenSees is a derivative work; the ported files are listed there with OpenSees' notice.
+  Femora stays Apache 2.0: the two are separate programs, and FemoraX ships as its own package.

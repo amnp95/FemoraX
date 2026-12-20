@@ -1,0 +1,126 @@
+FemoraX
+Copyright (c) 2026 The FemoraX Authors. All Rights Reserved.
+
+FemoraX is research software. It is distributed for educational, research and non-profit use, on the same terms as
+OpenSees, from which parts of it are derived.
+
+The FemoraX Authors grant permission, without fee and without a written license agreement, for (a) use, reproduction,
+modification, and distribution of this software and its documentation by educational, research, and non-profit
+entities for noncommercial purposes only; and (b) use, reproduction and modification of this software by other
+entities for internal purposes only. The above copyright notice, this paragraph and the following three paragraphs
+must appear in all copies and modifications of the software and/or documentation.
+
+Permission to incorporate this software into products for commercial distribution may be obtained by contacting the
+FemoraX Authors through https://github.com/amnp95/FemoraX. Permission to incorporate the parts derived from OpenSees
+must also be obtained from the University of California (see the OpenSees copyright notice below).
+
+The end-user understands that the program was developed for research purposes and is advised not to rely exclusively
+on the program for any reason.
+
+IN NO EVENT SHALL THE FEMORAX AUTHORS BE LIABLE TO ANY PARTY FOR DIRECT, INDIRECT, SPECIAL, INCIDENTAL, OR
+CONSEQUENTIAL DAMAGES, INCLUDING LOST PROFITS, ARISING OUT OF THE USE OF THIS SOFTWARE AND ITS DOCUMENTATION, EVEN IF
+THE FEMORAX AUTHORS HAVE BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGE. THE FEMORAX AUTHORS SPECIFICALLY DISCLAIM ANY
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+PURPOSE. THE SOFTWARE AND ACCOMPANYING DOCUMENTATION, IF ANY, PROVIDED HEREUNDER IS PROVIDED "AS IS". THE FEMORAX
+AUTHORS HAVE NO OBLIGATION TO PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
+
+
+Parts derived from OpenSees
+---------------------------
+
+Parts of FemoraX are ported from OpenSees (https://github.com/OpenSees/OpenSees, commit 955ceb0 unless a file states
+otherwise) or written to reproduce its algorithms. Every such file names its OpenSees source in its comments. These
+parts remain subject to the OpenSees copyright notice, reproduced in full below. They are:
+
+Elements
+  src/physics/elements/std_brick.hpp                        SRC/element/brick/Brick.cpp
+  src/physics/elements/ssp_brick.hpp                        SRC/element/UWelements/SSPbrick.cpp
+  src/physics/elements/disp_beam_3d.hpp                     SRC/element/dispBeamColumn/DispBeamColumn3d.cpp
+  src/physics/elements/force_beam_3d.hpp                    SRC/element/forceBeamColumn/ForceBeamColumn3d.cpp,
+                                                            LobattoBeamIntegration.cpp
+  src/physics/elements/beam_common_3d.hpp                   DispBeamColumn3d.cpp, ForceBeamColumn3d.cpp
+  src/physics/elements/truss_section_3d.hpp                 SRC/element/truss/TrussSection.cpp
+  src/physics/elements/pml_3d.hpp                           SRC/element/PML/PML3DVISCOUS.cpp, pml_3d.f
+  src/physics/elements/embedded_node_contact.hpp            SRC/element/CEqElement/EmbeddedNodeContact.{h,cpp}
+                                                            (OpenSees pull request #1828)
+  src/compile/embedded_beam_interface.{hpp,cpp}             SRC/element/UWelements/EmbeddedBeamInterfaceP.cpp,
+                                                            Tcl_generateInterfacePoints.cpp
+
+Materials and sections
+  src/physics/materials/elastic_isotropic.hpp               SRC/material/nD/ElasticIsotropicThreeDimensional.cpp
+  src/physics/materials/pressure_depend_multi_yield.hpp     SRC/material/nD/soil/PressureDependMultiYield.cpp,
+                                                            MultiYieldSurface.cpp, T2Vector.cpp
+  src/physics/materials/pressure_independ_multi_yield.hpp   SRC/material/nD/soil/PressureIndependMultiYield.cpp,
+                                                            MultiYieldSurface.cpp, T2Vector.cpp
+  src/physics/common/t2_vector.hpp                          SRC/material/nD/soil/T2Vector.cpp
+  src/physics/materials/uniaxial/elastic_uniaxial.hpp       SRC/material/uniaxial/ElasticMaterial.cpp
+  src/physics/materials/uniaxial/elastic_pp.hpp             SRC/material/uniaxial/ElasticPPMaterial.cpp
+  src/physics/materials/uniaxial/hardening.hpp              SRC/material/uniaxial/HardeningMaterial.cpp
+  src/physics/materials/uniaxial/steel01.hpp                SRC/material/uniaxial/Steel01.cpp
+  src/physics/materials/uniaxial/steel02.hpp                SRC/material/uniaxial/Steel02.cpp
+  src/physics/materials/uniaxial/concrete01.hpp             SRC/material/uniaxial/Concrete01.cpp
+  src/physics/materials/uniaxial/concrete02.hpp             SRC/material/uniaxial/Concrete02.cpp
+  src/physics/materials/uniaxial/ent.hpp                    SRC/material/uniaxial/ENTMaterial.cpp
+  src/physics/sections/elastic_section_3d.hpp               SRC/material/section/ElasticSection3d.cpp
+  src/physics/sections/fiber_section_3d.hpp                 SRC/material/section/FiberSection3d.cpp
+  src/physics/sections/section_aggregator.hpp               SRC/material/section/SectionAggregator.cpp
+  src/physics/sections/parallel_section.hpp                 SRC/material/section/ParallelSection.cpp
+  src/physics/transformations/crd_transf_3d.hpp             SRC/coordTransformation/LinearCrdTransf3d.cpp,
+                                                            PDeltaCrdTransf3d.cpp
+
+Damping
+  src/physics/damping/uniform_damping.hpp                   SRC/damping/UniformDamping.cpp
+  src/compile/uniform_damping_fit.hpp                       UniformDamping::Initialize
+
+Analysis, loads and output
+  src/exec/explicit_analysis.hpp                            SRC/analysis/integrator/CentralDifference.cpp,
+                                                            ExplicitDifference.cpp
+  src/exec/implicit_stage.hpp                               Newmark.cpp, LoadControl.cpp, NewtonRaphson.cpp,
+                                                            ModifiedNewton.cpp, Linear.cpp
+  src/compile/dof_numbering.{hpp,cpp}                       TransformationConstraintHandler (an emulation, to check
+                                                            the constraint handling against it)
+  src/exec/ground_motion.{hpp,cpp}                          SRC/domain/pattern/PathSeries.cpp, PathTimeSeries.cpp
+  src/exec/drm_load.hpp, src/io/drm_file.hpp                SRC/domain/pattern/drm/H5DRMLoadPattern.cpp
+  src/exec/recorders.hpp                                    NodeRecorder.cpp, Recorder.cpp, DataFileStream.cpp
+  src/io/vtkhdf_writer.{hpp,cpp}                            SRC/recorder/VTKHDF_Recorder.cpp
+  src/physics/common/small_dense.hpp                        Matrix::Invert (the operation order)
+
+The reference drivers in tests/reference/ call OpenSees' own classes to produce reference data; they are built against
+an OpenSees source tree that is not part of FemoraX.
+
+
+OpenSees copyright notice
+-------------------------
+
+Copyright @ 1999-2020 The Regents of the University of California (The Regents). All Rights Reserved.
+
+The Regents grants permission, without fee and without a written license agreement, for (a) use, 
+reproduction, modification, and distribution of this software and its documentation by educational, 
+research, and non-profit entities for noncommercial purposes only; and (b) use, reproduction and 
+modification of this software by other entities for internal purposes only. The above copyright 
+notice, this paragraph and the following three paragraphs must appear in all copies and modifications 
+of the software and/or documentation.
+
+
+Permission to incorporate this software into products for commercial distribution may be obtained 
+by contacting the University of California 
+Office of Technology Licensing 
+2150 Shattuck Avenue #510, 
+Berkeley, CA 94720-1620, 
+(510) 643-7201.
+
+This software program and documentation are copyrighted by The Regents of the University of California. 
+The Regents does not warrant that the operation of the program will be uninterrupted or error-free. The 
+end-user understands that the program was developed for research purposes and is advised not to rely 
+exclusively on the program for any reason.
+
+IN NO EVENT SHALL REGENTS BE LIABLE TO ANY PARTY FOR DIRECT, INDIRECT, SPECIAL, INCIDENTAL, OR CONSEQUENTIAL 
+DAMAGES, INCLUDING LOST PROFITS, ARISING OUT OF THE USE OF THIS SOFTWARE AND ITS DOCUMENTATION, EVEN IF REGENTS 
+HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.  REGENTS GRANTS NO EXPRESS OR IMPLIED LICENSE IN ANY PATENT 
+RIGHTS OF REGENTS BUT HAS IMPLEMENTED AN INDIVIDUAL CONTRIBUTOR LICENSE AGREEMENT FOR THE OPENSEES PROJECT AT 
+THE UNIVERISTY OF CALIFORNIA, BERKELEY TO BENEFIT THE END USER.
+
+REGENTS SPECIFICALLY DISCLAIMS ANY WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY 
+AND FITNESS FOR A PARTICULAR PURPOSE. THE SOFTWARE AND ACCOMPANYING DOCUMENTATION, IF ANY, PROVIDED HEREUNDER IS PROVIDED 
+"AS IS". REGENTS HAS NO OBLIGATION TO PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
+
