@@ -302,8 +302,8 @@ process, of a region or of stations); F1 (17 jobs on Vista, 143 node-hours: weak
 efficiency 0.93 / 0.97; 500 million fully plastic SSPbrick on 50 and 64 gh and 20 and 32 gg nodes, 11.9 min on 64 gh;
 stdBrick 128 million on 64 gh and 160 million on 32 gg; OpenSees and OpenSeesMP on one node); B and C on Femora's branch
 `feat/femorax-export` (the user's fork); F2 (Femora's performance page, 3e7882d4); D (the full check on 3abe0d0, Femora's suite,
-the milestone review). The user's Mac branches (FemoraX `macos`, `experimental/adaptive-gravity`; Femora
-`verification-readable`) are on GitHub, not merged. The next milestone: to be decided with the user (docs/handoff.md,
+the milestone review). The user's Mac branches are merged into master (FemoraX `macos` 2026-12-15, dc668ee;
+`experimental/adaptive-gravity` 2026-12-17, 3595f59). The next milestone: to be decided with the user (docs/handoff.md,
 "Next"). Before it, the
 multi-node goal (set 2026-12-01): activation and deactivation done
 (schema 1.16, 2026-12-02); explicit, implicit and relaxation stages across processes built and
