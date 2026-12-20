@@ -469,6 +469,143 @@ struct Pml3d {
     }
   }
 
+  // Precomputed operators. The layer is linear, so every matrix is constant and an element's force
+  // and operator need only these numbers, built once from its coordinates and parameters by
+  // precompute (the launch layer keeps them per element when they fit, value[k * nElements + e];
+  // otherwise each evaluation builds them again with the same function, so both give the same bits):
+  //   A[l][a][b][k] = sum w det N_b dN_a/dx_k L_l(k)  (l = e, p, w; L(0) = L12, L(1) = L02, L(2) = L01),
+  //   W[x][a]       = sum w det coef_x N_a            (the lumped weights; x = a, b, c, d),
+  //   C[x][a][b]    = sum w det coef_x N_a N_b        (M_x over rho, and N_x over the compliance).
+  // The force then costs no Gauss points: about 2,000 multiply-adds a phase instead of 27 points'
+  // shape functions, Jacobians and stretch profiles.
+  static constexpr int PRE_A = 0, PRE_W = PRE_A + 3 * 8 * 8 * 3, PRE_C = PRE_W + 4 * 8;
+  static constexpr int NPRECOMPUTED = PRE_C + 4 * 8 * 8;  // 864 doubles
+  FEMORAX_HD static constexpr int pre_a(int l, int a, int b, int k) { return PRE_A + ((l * 8 + a) * 8 + b) * 3 + k; }
+  FEMORAX_HD static constexpr int pre_w(int x, int a) { return PRE_W + x * 8 + a; }
+  FEMORAX_HD static constexpr int pre_c(int x, int a, int b) { return PRE_C + (x * 8 + a) * 8 + b; }
+
+  FEMORAX_HD static void precompute(const Params& p, const double (*xe)[NDM], double* out) {
+    for (int i = 0; i < NPRECOMPUTED; ++i) out[i] = 0.0;
+    const Frame fr = frame(p, xe);
+    const int np = num_points(p);
+    for (int kint = 0; kint < np; ++kint) {
+      Point g;
+      point(p, fr, xe, kint, g);
+      const double (*Ls[3])[3] = {g.Le, g.Lp, g.Lw};
+      for (int l = 0; l < 3; ++l) {
+        const double Lk[3] = {Ls[l][1][2], Ls[l][0][2], Ls[l][0][1]};
+        for (int a = 0; a < 8; ++a)
+          for (int b = 0; b < 8; ++b) {
+            const double wn = g.wd * g.N[b];
+            for (int k = 0; k < 3; ++k) out[pre_a(l, a, b, k)] += wn * g.dN[a][k] * Lk[k];
+          }
+      }
+      const double cf[4] = {g.ca, g.cb, g.cc, g.cd};
+      for (int x = 0; x < 4; ++x)
+        for (int a = 0; a < 8; ++a) {
+          out[pre_w(x, a)] += g.wd * cf[x] * g.N[a];
+          for (int b = 0; b < 8; ++b) out[pre_c(x, a, b)] += g.wd * cf[x] * g.N[a] * g.N[b];
+        }
+    }
+  }
+  FEMORAX_HD static void precompute(const Params& p, const double (*xe)[NDM], Strided<double> out) {
+    double pc[NPRECOMPUTED];
+    precompute(p, xe, pc);
+    for (int i = 0; i < NPRECOMPUTED; ++i) out[i] = pc[i];
+  }
+
+  // combine with the precomputed operators c: the same terms, summed per element instead of per point.
+  FEMORAX_HD static void combine_pre(const Params& p, const Rayleigh& damp, Strided<const double> c, const Terms& t,
+                                     int lump, double sflip, int which, double* y) {
+    const Compliance cp = compliance(p);
+    const double alpha = damp.alphaM;
+    const double beta = max_beta(damp);
+    const double rho = p.mat.rho;
+    for (int i = 0; i < NDOF; ++i) y[i] = 0.0;
+    auto at = [&](int k, int q) { return t.x[k] ? t.w[k] * t.x[k][q] : 0.0; };
+    if (which & 1) {
+      // M_a (xM + alpha xC) + M_b (xC + alpha xK) + M_c (xK + alpha xG) + M_d (xG + alpha xH), per component.
+      for (int a = 0; a < 8; ++a)
+        for (int d = 0; d < 3; ++d) {
+          double sum = 0.0;
+          for (int k = 0; k < 4; ++k) {
+            if (lump & (1 << k)) {
+              const int q = dof(a, d);
+              sum += c[pre_w(k, a)] * (at(k, q) + alpha * at(k + 1, q));
+            } else {
+              for (int b = 0; b < 8; ++b) {
+                const int q = dof(b, d);
+                sum += c[pre_c(k, a, b)] * (at(k, q) + alpha * at(k + 1, q));
+              }
+            }
+          }
+          y[dof(a, d)] += rho * sum;
+        }
+      // A_e (beta xM_S + xC_S) + A_p (beta xC_S + xK_S) + A_w (beta xK_S + xG_S)
+      for (int b = 0; b < 8; ++b) {
+        double S[3][6];
+        for (int s = 0; s < 6; ++s) {
+          const int q = dof(b, 3 + s);
+          S[0][s] = beta * at(0, q) + at(1, q);
+          S[1][s] = beta * at(1, q) + at(2, q);
+          S[2][s] = beta * at(2, q) + at(3, q);
+        }
+        for (int a = 0; a < 8; ++a)
+          for (int l = 0; l < 3; ++l) {
+            const double gx = c[pre_a(l, a, b, 0)], gy = c[pre_a(l, a, b, 1)], gz = c[pre_a(l, a, b, 2)];
+            const double* sl = S[l];
+            y[dof(a, 0)] += gx * sl[0] + gy * sl[3] + gz * sl[4];
+            y[dof(a, 1)] += gy * sl[1] + gx * sl[3] + gz * sl[5];
+            y[dof(a, 2)] += gz * sl[2] + gx * sl[4] + gy * sl[5];
+          }
+      }
+    }
+    if (which & 2) {
+      // A_e^T xC + A_p^T xK + A_w^T xG - (N_a xM + N_b xC + N_c xK + N_d xG) on the stress rows
+      for (int a2 = 0; a2 < 8; ++a2) {
+        double e[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        for (int a = 0; a < 8; ++a)
+          for (int l = 0; l < 3; ++l) {
+            const double ux = at(l + 1, dof(a, 0)), uy = at(l + 1, dof(a, 1)), uz = at(l + 1, dof(a, 2));
+            const double gx = c[pre_a(l, a, a2, 0)], gy = c[pre_a(l, a, a2, 1)], gz = c[pre_a(l, a, a2, 2)];
+            e[0] += gx * ux;
+            e[1] += gy * uy;
+            e[2] += gz * uz;
+            e[3] += gy * ux + gx * uy;
+            e[4] += gz * ux + gx * uz;
+            e[5] += gz * uy + gy * uz;
+          }
+        double Sn[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0}, CSn[6];
+        for (int s = 0; s < 6; ++s)
+          for (int k = 0; k < 4; ++k) {
+            if (lump & (1 << k)) {
+              Sn[s] += c[pre_w(k, a2)] * at(k, dof(a2, 3 + s));
+            } else {
+              for (int b = 0; b < 8; ++b) Sn[s] += c[pre_c(k, a2, b)] * at(k, dof(b, 3 + s));
+            }
+          }
+        apply_compliance(cp, Sn, CSn);
+        for (int s = 0; s < 6; ++s) y[dof(a2, 3 + s)] += sflip * (e[s] - CSn[s]);
+      }
+    }
+  }
+
+  // combine_diagonal with the precomputed operators.
+  FEMORAX_HD static void combine_diagonal_pre(const Params& p, const Rayleigh& damp, Strided<const double> c,
+                                              const double* w, bool lumped, double sflip, double* y) {
+    const Compliance cp = compliance(p);
+    const double alpha = damp.alphaM;
+    for (int a = 0; a < 8; ++a) {
+      double X[4];
+      for (int k = 0; k < 4; ++k) X[k] = lumped ? c[pre_w(k, a)] : c[pre_c(k, a, a)];
+      const double cu = w[0] * X[0] + w[1] * (X[1] + alpha * X[0]) + w[2] * (X[2] + alpha * X[1]) +
+                        w[3] * (X[3] + alpha * X[2]) + w[4] * alpha * X[3];
+      const double cs = w[0] * X[0] + w[1] * X[1] + w[2] * X[2] + w[3] * X[3];
+      for (int d = 0; d < 3; ++d) y[dof(a, d)] = p.mat.rho * cu;
+      for (int s = 0; s < 6; ++s) y[dof(a, 3 + s)] = -sflip * cs * (s < 3 ? cp.diag : cp.shear);
+    }
+  }
+
   // The implicit integrals at the trial state (PML3DVISCOUS::update with the trial acceleration from
   // Newmark's relation with the element's beta), ubarbar accumulated (OpenSees drops both of its
   // last terms: docs/deviations.md).
@@ -496,6 +633,16 @@ struct Pml3d {
   FEMORAX_HD static void compute(const Params& p, const Rayleigh& damp, const double (*xe)[NDM], const double* ue,
                                  const double* ve, PointArray<const double> committed, PointArray<double> trial,
                                  double* fe, double (*Ke)[NDOF]) {
+    double pc[NPRECOMPUTED];
+    precompute(p, xe, pc);
+    compute_pre<WantK>(p, damp, Strided<const double>{pc, 1}, xe, ue, ve, committed, trial, fe, Ke);
+  }
+  // compute with the element's precomputed operators (pre); xe only for the dense tangent (WantK).
+  template <bool WantK>
+  FEMORAX_HD static void compute_pre(const Params& p, const Rayleigh& damp, Strided<const double> pre,
+                                     const double (*xe)[NDM], const double* ue, const double* ve,
+                                     PointArray<const double> committed, PointArray<double> trial, double* fe,
+                                     double (*Ke)[NDOF]) {
     const Strided<const double> c = committed.point(0);
     const Strided<double> tr = trial.point(0);
     const double dt = damp.step.dT;
@@ -517,7 +664,7 @@ struct Pml3d {
       t.x[2] = ue;
       t.x[3] = dyn ? ubar : nullptr;
       t.x[4] = dyn ? ubarbar : nullptr;
-      combine(p, damp, xe, t, p.lumped ? kLumpAll : 0, 1.0, 3, fe);
+      combine_pre(p, damp, pre, t, p.lumped ? kLumpAll : 0, 1.0, 3, fe);
       for (int i = 0; i < NDOF; ++i) {
         tr[ST_U + i] = ue[i];
         tr[ST_V + i] = dyn ? ve[i] : 0.0;
@@ -584,14 +731,15 @@ struct Pml3d {
     if (phase == 1) {
       // The displacement rows without the inertia of u (solved by the time loop): xM holds only
       // sigma' on the stress DOFs, which enters through beta A_eu.
-      combine(p, damp, xe, t, kLumpAll, 1.0, 1, fe);
+      combine_pre(p, damp, pre, t, kLumpAll, 1.0, 1, fe);
     } else {
-      combine(p, damp, xe, t, kLumpAll, -1.0, 2, fe);
+      combine_pre(p, damp, pre, t, kLumpAll, -1.0, 2, fe);
     }
     if constexpr (WantK) {
       for (int i = 0; i < NDOF; ++i)
         for (int j = 0; j < NDOF; ++j) Ke[i][j] = 0.0;
     }
+    (void)xe;
   }
 
   // K_eff = K + eta dt/beta G + keisi dt^2/beta H (PML3DVISCOUS::getTangentStiff), as a dense matrix
@@ -620,12 +768,18 @@ struct Pml3d {
   FEMORAX_HD static void operator_apply(const Params& p, const Rayleigh& damp, const OperatorCoefficients& k,
                                         const double (*xe)[NDM], const double*, const double* x,
                                         PointArray<const double>, PointArray<double>, bool diagonal, double* y) {
+    double pc[NPRECOMPUTED];
+    precompute(p, xe, pc);
+    operator_apply_pre(p, damp, k, Strided<const double>{pc, 1}, x, diagonal, y);
+  }
+  FEMORAX_HD static void operator_apply_pre(const Params& p, const Rayleigh& damp, const OperatorCoefficients& k,
+                                            Strided<const double> pre, const double* x, bool diagonal, double* y) {
     const double dt = damp.step.dT;
     const bool dyn = damp.step.dynamic != 0 && dt > 0.0;
     const double w[5] = {k.mass, k.damping, k.stiffness, dyn ? k.stiffness * p.eta * dt / p.beta : 0.0,
                          dyn ? k.stiffness * dt * dt * p.keisi / p.beta : 0.0};
     if (diagonal) {
-      combine_diagonal(p, damp, xe, w, p.lumped != 0, 1.0, y);
+      combine_diagonal_pre(p, damp, pre, w, p.lumped != 0, 1.0, y);
       return;
     }
     Terms t;
@@ -633,7 +787,7 @@ struct Pml3d {
       t.x[i] = w[i] != 0.0 ? x : nullptr;
       t.w[i] = w[i];
     }
-    combine(p, damp, xe, t, p.lumped ? kLumpAll : 0, 1.0, 3, y);
+    combine_pre(p, damp, pre, t, p.lumped ? kLumpAll : 0, 1.0, 3, y);
   }
 
   // The lumped mass per DOF: rho W_a on the displacements, W_a times the compliance's diagonal on the

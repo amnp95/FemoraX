@@ -142,7 +142,10 @@ InternalForce::InternalForce(const compile::Compiled& c, GeometryCache cache)
   // Geometry cache size, and whether to build it.
   registry::for_each_pair([&]<class E, class M>(int index) {
     using Elem = typename E::template Element<typename M::Material>;
-    if constexpr (Elem::GEOMETRY_CACHEABLE) {
+    if constexpr (PrecomputedElement<Elem>) {
+      for (const auto& hb : c.batches)
+        if (hb.pair == index) cache_bytes_ += static_cast<std::int64_t>(Elem::NPRECOMPUTED) * hb.padded * 8;
+    } else if constexpr (Elem::GEOMETRY_CACHEABLE) {
       for (const auto& hb : c.batches)
         if (hb.pair == index)
           cache_bytes_ += (static_cast<std::int64_t>(Elem::NGEOM) * Elem::NGP + element_constant_count<Elem>()) *
@@ -168,7 +171,8 @@ InternalForce::InternalForce(const compile::Compiled& c, GeometryCache cache)
     const auto& hb = c.batches[i];
     bool cacheable = false;
     registry::for_each_pair([&]<class E, class M>(int index) {
-      if (index == hb.pair) cacheable = E::template Element<typename M::Material>::GEOMETRY_CACHEABLE;
+      using Elem = typename E::template Element<typename M::Material>;
+      if (index == hb.pair) cacheable = Elem::GEOMETRY_CACHEABLE || PrecomputedElement<Elem>;
     });
     batches_.push_back(factory[static_cast<std::size_t>(hb.pair)](hb, offsets[i], has_cache_ && cacheable, coords_,
                                                                   nnodes_));

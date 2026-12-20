@@ -9,9 +9,18 @@ pushed; the pages wait in the docs preview artifact (9kUUt6XrzH2RK96ZXmAknM). Th
 D73JFNY8mtzQ1R9t3kvPmR (sources and data in /work/08189/amnp95/femorax_logs/pml_20261219/).
 Open, for the user: reporting OpenSees' errors upstream; Femora's OpenSees export writes `Box` (no absorber in
 OpenSees: `General` would fix it); the examples' beam density (explicit stages need it; the bent's first peak 6.6 -> 7.9 mm);
-the bent's 0.16 m cap beams (its step 9.0e-6 s). Not built: PML on several processes, with CentralDifference, a benchmark
-of the PML kernel (rule 7 owes one; a PML step costs about 4 times a Rayleigh-layer step), a better lumping for coarse
-meshes at high frequency.
+the bent's 0.16 m cap beams (its step 9.0e-6 s). Not built: PML on several processes, with CentralDifference, a better
+lumping for coarse meshes at high frequency.
+Since (2026-12-19, evening): the PML kernel applies per-element precomputed operators (3.9x on the H200, the pile example
+0.85 -> 0.30 ms a step; docs/design.md, "The PML's precomputed operators"); Femora's absorber writes `General` per region
+(3117aaf3: OpenSees then agrees with FemoraX within 5.8e-6 of the peak; with `Box` up to 23 % off) and the bent's cap has
+five elements a side (its step 7.8e-5 s); OpenSees' PML errors in tests/reference/opensees_issues (cf307e6). With 5 %
+Uniform damping in the soil the PML needs no damping of its own (stable undamped, alphaM only and with Femora's Rayleigh;
+the pile head within 0.85 % between them). The big box with Rayleigh layers (to show their answer depends on the box;
+the PML's moves by 6 % from the box 3 x 6 times as large) is not to be run: the user declined it.
+Femora's pages (uncommitted on Femora's main, shown in the docs preview artifact): clickable plot legends, the incident
+wave as a Femora plot, a 3D mesh viewer and a to-scale section and plan of the two PML examples, and the dynamic pile's
+three boundaries in one movie (`scripts/dynamic_pile_movie.py`).
 
 ## Goal (set by the user, 2026-12-01): a multi-node FemoraX
 

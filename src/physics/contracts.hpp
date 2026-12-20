@@ -395,6 +395,19 @@ concept ElementTermElement =
       { E::element_term_entry(p, c, j, j) } -> std::same_as<double>;
     };
 
+// An element whose force and own operator apply constant per-element operators (a linear element
+// such as the PML): NPRECOMPUTED doubles built once by precompute(p, xe, out) from its coordinates and
+// parameters. The launch layer keeps them per element when they fit (value[k * nElements + e], the
+// element-constants array) and calls compute_pre / operator_apply_pre with them; otherwise the
+// element's own compute / operator_apply build them in every evaluation with the same function, so
+// both give the same bits.
+template <class E>
+concept PrecomputedElement =
+    detail::is_constexpr_int<decltype(E::NPRECOMPUTED)> && (E::NPRECOMPUTED > 0) &&
+    requires(const typename E::Params& p, const double (*xe)[E::NDM], Strided<double> out) {
+      { E::precompute(p, xe, out) } -> std::same_as<void>;
+    };
+
 // Whether the element's "initial stiffness" (betaKinit damping) is its current tangent, as
 // SSPbrick::getInitialStiff returns getTangentStiff. Optional trait; false when absent.
 template <class E>

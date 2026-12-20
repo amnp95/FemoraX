@@ -180,6 +180,41 @@ TEST(Pml3d, MatrixFreeEqualsTheMatrices) {
     double dg[72];
     Pml3d::combine_diagonal(c.p, c.d, c.xe, w, false, 1.0, dg);
     for (int i = 0; i < 72; ++i) EXPECT_NEAR(dg[i], r[i][i], 1e-14 * max_abs(r));
+
+    // The precomputed operators (what the kernels apply) give the same combination, consistent and
+    // lumped, the same diagonals and the same lumped weights, to rounding.
+    std::vector<double> pre(Pml3d::NPRECOMPUTED);
+    Pml3d::precompute(c.p, c.xe, pre.data());
+    const Strided<const double> pc{pre.data(), 1};
+    for (const int lump : {0, Pml3d::kLumpAll}) {
+      for (const double sflip : {1.0, -1.0}) {
+        Mat72 a = zeros(), b = zeros();
+        for (int j = 0; j < 72; ++j) {
+          double x[72] = {}, out[72], outp[72];
+          x[j] = 1.0;
+          Pml3d::Terms t;
+          for (int k = 0; k < 5; ++k) {
+            t.x[k] = x;
+            t.w[k] = w[k];
+          }
+          Pml3d::combine(c.p, c.d, c.xe, t, lump, sflip, 3, out);
+          Pml3d::combine_pre(c.p, c.d, pc, t, lump, sflip, 3, outp);
+          for (int i = 0; i < 72; ++i) {
+            a[i][j] = out[i];
+            b[i][j] = outp[i];
+          }
+        }
+        EXPECT_LT(rel_diff(b, a), 1e-14);
+      }
+      double d1[72], d2[72];
+      Pml3d::combine_diagonal(c.p, c.d, c.xe, w, lump != 0, 1.0, d1);
+      Pml3d::combine_diagonal_pre(c.p, c.d, pc, w, lump != 0, 1.0, d2);
+      for (int i = 0; i < 72; ++i) EXPECT_NEAR(d2[i], d1[i], 1e-14 * max_abs(r));
+    }
+    double W[4][8];
+    Pml3d::lumped_weights(c.p, c.xe, W);
+    for (int k = 0; k < 4; ++k)
+      for (int a = 0; a < 8; ++a) EXPECT_EQ(pre[static_cast<std::size_t>(Pml3d::pre_w(k, a))], W[k][a]);
   }
 }
 

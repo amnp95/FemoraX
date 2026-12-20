@@ -61,6 +61,19 @@
 //                                          element, its vector lanes over the fibers). Traffic adds the
 //                                          fiber state: 10 doubles per fiber and point, committed
 //                                          read and trial written.
+//   explicit_force_pml/<m>^3/{phase1,phase2}
+//                                          OpenSees' PML element (PML3DVISCOUS, docs/design.md, "PML")
+//                                          alone: an m^3 block (m = n / 2) of 1 m elements beside a
+//                                          side face (General, normal +x, the layer m thick), 9-DOF
+//                                          nodes, Femora's 10 % frequency Rayleigh damping, the base
+//                                          fixed, in the explicit scheme's two evaluations: phase 2 (the
+//                                          stress rows) and phase 1 (the displacement rows). The default
+//                                          force settings. Traffic: u, v, f, the maps (8 nodes + 72
+//                                          equations + 1 parameter index), the coordinates, the gather's
+//                                          slots, the element state the phase reads (144 doubles in phase
+//                                          2, 288 in phase 1) and writes (phase 1: 360), and the
+//                                          precomputed operators a phase reads (608 doubles: A and the
+//                                          lumped weights) when the batch keeps them.
 // Compulsory traffic per call: u, v, the element maps (8 nodes + 24 equations + 1 parameter
 // index, int32), f (zeroed, then read-modify-written once per equation), and either the
 // coordinates (recompute) or the geometry cache (cached); the gather scatter adds its slots
@@ -522,7 +535,78 @@ void register_pile_springs(Registry& registry, const Options& options) {
   }
 }
 
+void register_pml(Registry& registry, const Options& options) {
+  const int n = std::max(2, options.side() / 2);
+  const int NX = n + 1;
+  auto tag = [&](int i, int j, int k) { return 1 + i + NX * (j + NX * k); };
+  io::Model m;
+  for (int k = 0; k < NX; ++k)
+    for (int j = 0; j < NX; ++j)
+      for (int i = 0; i < NX; ++i) {
+        m.nodes.tags.push_back(tag(i, j, k));
+        m.nodes.ndf.push_back(9);
+        m.nodes.coords.insert(m.nodes.coords.end(), {double(i), double(j), double(k - n)});
+      }
+  m.materials.push_back({1, io::ElasticIsotropicData{2.0e8, 0.25, 2000.0}, {}});
+  io::ElementGroup g;
+  g.id = "pml";
+  g.type = io::ElementType::PML;
+  g.material = 1;
+  g.pml.thickness = n;
+  g.pml.mesh_type = 0;  // General: the reference point on the face x = 0, the normal +x
+  g.pml.mesh_parameters = {0.0, 0.0, 0.0, 1.0, 0.0, 0.0};
+  io::RayleighRegion damping;
+  damping.id = "000000";
+  damping.alphaM = 0.248839;  // Femora's frequency Rayleigh, 10 % at 0.2 and 20 Hz
+  damping.betaK = 1.57579e-3;
+  int etag = 1;
+  for (int k = 0; k < n; ++k)
+    for (int j = 0; j < n; ++j)
+      for (int i = 0; i < n; ++i) {
+        g.tags.push_back(etag);
+        damping.elements.push_back(etag++);
+        for (int c : {tag(i, j, k), tag(i + 1, j, k), tag(i + 1, j + 1, k), tag(i, j + 1, k), tag(i, j, k + 1),
+                      tag(i + 1, j, k + 1), tag(i + 1, j + 1, k + 1), tag(i, j + 1, k + 1)})
+          g.connectivity.push_back(c);
+      }
+  m.elements.push_back(g);
+  m.rayleigh = {damping};
+  for (int j = 0; j < NX; ++j)
+    for (int i = 0; i < NX; ++i)
+      for (int d = 1; d <= 9; ++d) {
+        m.fix.node.push_back(tag(i, j, 0));
+        m.fix.dof.push_back(d);
+      }
+  compile::CompileOptions co;
+  co.renumbering = compile::Renumbering::RCM;
+  co.simd_width = simd_width();
+  const auto compiled = std::make_shared<compile::Compiled>(compile::compile_model(m, co));
+  auto k = std::make_shared<exec::InternalForce>(*compiled, exec::GeometryCache::On);
+  k->fill(1e-4, 1e-3);
+  const std::int64_t neq = compiled->dofs.num_equations, nel = k->num_elements(), N = compiled->dofs.num_nodes();
+  const auto v = k->resolve(exec::default_force_settings());
+  for (const int phase : {2, 1}) {
+    std::int64_t bytes = 2 * neq * 8 + 3 * neq * 8 + nel * 81 * 4 + 3 * N * 8 + nel * 8 * (phase == 1 ? 288 + 360 : 144);
+    if (k->geometry_cache_bytes() > 0) bytes += nel * 608 * 8;  // the precomputed operators kept
+    if (v.scatter == exec::Scatter::Gather) bytes += 2 * nel * 72 * 8 + nel * 72 * 8 + neq * 8;
+    registry.add({.name = "explicit_force_pml/" + std::to_string(n) + "^3/phase" + std::to_string(phase),
+                  .unit = "call",
+                  .bytes = bytes,
+                  .items = nel,
+                  .run =
+                      [k, v, phase] {
+                        k->step.dT = 7.0e-5;
+                        k->step.dynamic = 1;
+                        k->step.pml_phase = phase;
+                        k->compute(v);
+                      },
+                  .gated = true,
+                  .bound = "compute"});
+  }
+}
+
 void register_explicit(Registry& registry, const Options& options) {
+  register_pml(registry, options);
   register_constraints(registry, options);
   register_pile_springs(registry, options);
   register_beams(registry, options);

@@ -4228,6 +4228,18 @@ PathTimeSeries on the host).
   layers 1.09 mm, fixed faces 8.56 mm of an 8.6 mm peak). The two-pile bent (4 s): stable, its stable step 9.0e-6 s set
   by the cap's 0.16 m beams. A PML step costs about 4 times a Rayleigh-layer step there (no benchmark or tuning yet).
 
+**The PML's precomputed operators (2026-12-19, the user: "we can optimize it a lot").** The layer is linear, so every
+matrix of an element is constant: its force and its operator need only A_e, A_p, A_w (3 x 8 x 8 x 3 values), the lumped
+weights (4 x 8) and the consistent mass-like blocks over rho (4 x 8 x 8): 864 doubles (6.9 KB) an element, built once by
+`Pml3d::precompute` and applied by `compute_pre` and `operator_apply_pre` without Gauss points (`PrecomputedElement` in
+`contracts.hpp`). A batch keeps them in its element-constants array when the geometry cache would be kept (the same memory
+check, counted in its bytes); otherwise every evaluation builds them with the same function. Results move at rounding
+only: the combination within 1e-14 of the Gauss-point one (`Pml3d.MatrixFreeEqualsTheMatrices`), the pile example's
+displacements within 1.7e-11 of the peak over every point and step. `explicit_force_pml/20^3` (8,000 elements, a new
+benchmark): on 72 Grace threads the stress pass 882 -> 171 us and the displacement pass 1,108 -> 260 us; on the H200 105
+and 161 us after (nsys on the pile example: the PML kernel 368 -> 95 us a launch). The pile example's step: 24 Grace
+threads 1.50 -> 0.93 ms, the H200 0.85 -> 0.30 ms (the 12 s run 138 -> 49 s).
+
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
 **The problem.** An explicit stage steps every element at the smallest stable step of the

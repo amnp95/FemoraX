@@ -188,8 +188,15 @@ struct TypedBatch final : InternalForce::Batch {
       }
       t.constant = upload("batch_constant_tangent", d);
     }
-    if constexpr (!Elem::GEOMETRY_CACHEABLE) (void)cache;
-    else if (cache) {
+    if constexpr (PrecomputedElement<Elem>) {
+      // Precomputed operators, kept when the geometry cache would be (the same memory check).
+      if (cache) {
+        b.constants = Vec("batch_precomputed", static_cast<std::size_t>(Elem::NPRECOMPUTED) * b.padded);
+        kernels::fill_precomputed<Elem>(b, coords, N);
+      }
+    } else if constexpr (!Elem::GEOMETRY_CACHEABLE) {
+      (void)cache;
+    } else if (cache) {
       b.geometry = Vec("batch_geometry", static_cast<std::size_t>(Elem::NGEOM) * Elem::NGP * b.padded);
       kernels::fill_geometry<Elem>(b, coords, N);
       if constexpr (ElementTermElement<Elem>) {

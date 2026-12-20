@@ -198,6 +198,67 @@ void fill_constants(const DevBatch<Elem>& b, const Vec& coords, Index N) {
   }
 }
 
+// Precomputed operators on the device (PrecomputedElement), by the same function the element uses
+// when it builds them in an evaluation.
+template <class Elem>
+void fill_precomputed(const DevBatch<Elem>& b, const Vec& coords, Index N) {
+  if constexpr (PrecomputedElement<Elem>) {
+    const auto node = b.node, param = b.param;
+    const auto params = b.params;
+    const auto c = b.constants;
+    const Index P = b.padded;
+    Kokkos::parallel_for(
+        "element_precompute", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
+        KOKKOS_LAMBDA(const Index e) {
+          double xe[Elem::NNODE][Elem::NDM];
+          for (int a = 0; a < Elem::NNODE; ++a) {
+            const Index n = node(a * P + e);
+            for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = coords(d * N + n);
+          }
+          Elem::precompute(params(param(e)).p, xe, Strided<double>{c.data() + e, P});
+        });
+  } else {
+    (void)b;
+    (void)coords;
+    (void)N;
+  }
+}
+
+// The force of one element without a geometry cache: with its precomputed operators when the batch
+// keeps them (PrecomputedElement), otherwise its own compute. A function, not code inside the kernel
+// lambda: nvcc cannot capture inside if constexpr.
+template <class Elem>
+KOKKOS_INLINE_FUNCTION void flat_force(const DevParams<Elem>& pr, const StepContext& step, const Vec& cst, Index e,
+                                       Index P, const double (*xe)[Elem::NDM], const double* ue, const double* ve,
+                                       PointArray<const double> sc, PointArray<double> st, double* fe) {
+  if constexpr (PrecomputedElement<Elem>) {
+    if (cst.extent(0) > 0) {
+      Elem::template compute_pre<false>(pr.p, with_step(pr.damp, step), constants_of(cst, e, P), xe, ue, ve, sc, st,
+                                        fe, nullptr);
+      return;
+    }
+  }
+  (void)cst, (void)e, (void)P;
+  Elem::template compute<false>(pr.p, with_step(pr.damp, step), xe, ue, ve, sc, st, fe, nullptr);
+}
+
+// The element's own operator (or its diagonal), with its precomputed operators when the batch keeps them.
+template <class Elem>
+KOKKOS_INLINE_FUNCTION void own_operator(const DevParams<Elem>& pr, const StepContext& step,
+                                         const OperatorCoefficients& k, const Vec& cst, Index e, Index P,
+                                         const double (*xel)[Elem::NDM], const double* ue, const double* xv,
+                                         PointArray<const double> sc, PointArray<double> st, bool diagonal,
+                                         double* ye) {
+  if constexpr (PrecomputedElement<Elem>) {
+    if (cst.extent(0) > 0) {
+      Elem::operator_apply_pre(pr.p, with_step(pr.damp, step), k, constants_of(cst, e, P), xv, diagonal, ye);
+      return;
+    }
+  }
+  (void)cst, (void)e, (void)P;
+  Elem::operator_apply(pr.p, with_step(pr.damp, step), k, xel, ue, xv, sc, st, diagonal, ye);
+}
+
 // The cached-geometry force of one element (compute_with on the cache). A function, not code
 // inside the kernel lambda: nvcc cannot capture inside if constexpr, and elements without a
 // geometry cache (beams) never take this path (the dispatch instantiates Cached only for
@@ -250,9 +311,7 @@ void launch_flat(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
             const Index n = node(a * P + e);
             for (int d = 0; d < NDM; ++d) xe[a][d] = coords(d * N + n);
           }
-          Elem::template compute<false>(pr.p, with_step(pr.damp, step), xe, ue, ve, state_of<Elem>(sc, e, P),
-                                        state_of<Elem>(st, e, P),
-                                        fe, nullptr);
+          flat_force<Elem>(pr, step, cst, e, P, xe, ue, ve, state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P), fe);
         }
         for (int k = 0; k < NDOF; ++k)
           emit(out, f, slots, base + static_cast<std::int64_t>(k) * P + e, eq(k * P + e), fe[k]);
@@ -346,6 +405,7 @@ void launch_element_operator(const DevBatch<Elem>& b, const Vec& coords, Index N
   const Vec uref = b.u_ref;  // staged construction: the displacement at activation (empty: none)
   const bool has_uref = uref.extent(0) > 0;
   const auto params = b.params;
+  const auto cst = b.constants;  // precomputed operators (PrecomputedElement), when kept
   const auto sc = b.state[b.current], st = b.state[1 - b.current];
   const Index P = b.padded;
   const std::int64_t base = b.slot_offset;
@@ -377,8 +437,8 @@ void launch_element_operator(const DevBatch<Elem>& b, const Vec& coords, Index N
         // helper (found on the H200, 2026-11-22: the host compilers accept the direct form).
         const bool done = use_stored && element_operator_stored<Elem>(pr, step, k, xel, stored, e, P, xv, Diagonal, ye);
         if (!done)
-          Elem::operator_apply(pr.p, with_step(pr.damp, step), k, xel, ue, xv, state_of<Elem>(sc, e, P),
-                               state_of<Elem>(st, e, P), Diagonal, ye);
+          own_operator<Elem>(pr, step, k, cst, e, P, xel, ue, xv, state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P),
+                             Diagonal, ye);
         for (int kk = 0; kk < NDOF; ++kk)
           emit(out, y, slots, base + static_cast<std::int64_t>(kk) * P + e, eq(kk * P + e), ye[kk]);
       });
