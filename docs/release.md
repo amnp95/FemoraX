@@ -96,21 +96,25 @@ recorded value **bit for bit** as the TACC build (`vista-cpu-release`, GCC 13; 1
 in the same solver time (braced frame 16.8 s against 17.6 s, block contact 29.9 s against
 31.5 s). The two fixes it took: the thread-safe HDF5 and the static OpenMP (above).
 
-## Uploading (the user's PyPI account)
+## Releasing (GitHub Actions and Trusted Publishing)
 
-```bash
-python -m pip install twine
-python -m twine upload --repository testpypi dist/femorax-*.whl   # first to TestPyPI
-python -m twine upload dist/femorax-*.whl                         # then PyPI
-```
+Every release is built and uploaded by GitHub, with no tokens:
 
-`femorax` first, then `femora` (built with `python -m build` in Femora: a wheel and a source
-distribution). Bump the version in both: `project(FemoraX VERSION ...)` in `CMakeLists.txt` and
-`version` plus the `femorax==` pin in Femora's `pyproject.toml`.
+1. Set the version in both repositories: `project(FemoraX VERSION ...)` in `CMakeLists.txt`, and
+   `version` plus the `femorax==` pin in Femora's `pyproject.toml`.
+2. FemoraX: push the tag `vX.Y.Z`. `.github/workflows/wheels.yml` builds the wheels with
+   cibuildwheel (the same scripts as by hand) on GitHub's Linux x86-64, Linux ARM and Apple
+   Silicon machines, tests each one, and uploads them to PyPI.
+3. When `femorax X.Y.Z` is on PyPI: Femora, push the tag `vX.Y.Z` to GeotechUW/Femora; its
+   `.github/workflows/release.yml` builds the wheel and the source distribution and uploads them.
 
-## Later: GitHub Actions
+PyPI trusts these uploads through its Trusted Publishers (set once by the PyPI account's owner):
+`femorax` from `amnp95/FemoraX`, workflow `wheels.yml`; `femora` from `GeotechUW/Femora`, workflow
+`release.yml`; no environment. PyPI never accepts a file twice: a broken release is fixed with the
+next version. Started by hand (Run workflow), `wheels.yml` builds and tests without uploading.
+FemoraX's repository is private: its runs use the account's limited minutes (macOS minutes count
+ten times); Femora's are public and unlimited. GPU wheels compile there too later; their tests
+need a GPU (TACC).
 
-The same scripts run under cibuildwheel on GitHub's Linux x86-64, Linux ARM and macOS machines
-on a version tag, test each wheel and upload them with PyPI's Trusted Publishing (no tokens).
-Unlimited for public repositories; limited minutes for private ones (macOS minutes count ten
-times). GPU wheels compile there too; their tests need a GPU (TACC).
+By hand, if GitHub is not available: the build commands above, then `twine upload` of the wheels
+(`femorax` first) with an "Entire account" PyPI token, entered at twine's prompt.
