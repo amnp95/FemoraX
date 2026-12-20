@@ -96,6 +96,7 @@ struct InternalForce::Batch {
   virtual void commit_state() = 0;
   virtual void set_step(const StepContext& s) = 0;
   virtual void set_nodal_share(const Vec& share) = 0;  // the equations' nodal-mass shares
+  virtual void set_assembled_mass(const Vec& mass) = 0;  // the equations' assembled lumped masses
   // updateMaterialStage for the parameter sets of model material `material` (an index into
   // model.materials); returns whether any set of this batch uses it.
   virtual bool set_material_stage(std::int32_t material, int stage) = 0;
@@ -539,7 +540,12 @@ struct TypedBatch final : InternalForce::Batch {
     const auto n = static_cast<std::size_t>(Elem::NDOF) * static_cast<std::size_t>(b.padded);
     if (slots.extent(0) >= first + n) Kokkos::deep_copy(Kokkos::subview(slots, std::pair{first, first + n}), 0.0);
   }
-  void set_nodal_share(const Vec& share) override { b.nodal_share = share; }
+  void set_nodal_share(const Vec& share) override {
+    if constexpr (!kernels::kAssembledMassInStep<Elem>) b.nodal_share = share;
+  }
+  void set_assembled_mass(const Vec& mass) override {
+    if constexpr (kernels::kAssembledMassInStep<Elem>) b.nodal_share = mass;
+  }
   void set_step(const StepContext& s) override { b.step = s; }
   bool set_material_stage(std::int32_t material, int stage) override {
     using MP = typename Elem::Material::Params;

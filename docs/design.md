@@ -4240,6 +4240,21 @@ benchmark): on 72 Grace threads the stress pass 882 -> 171 us and the displaceme
 and 161 us after (nsys on the pile example: the PML kernel 368 -> 95 us a launch). The pile example's step: 24 Grace
 threads 1.50 -> 0.93 ms, the H200 0.85 -> 0.30 ms (the 12 s run 138 -> 49 s).
 
+## EmbeddedNodeContact: penalty contact of an embedded node (agreed with the user, 2026-12-19; schema 1.21)
+
+The user's OpenSees element (pull request #1828, 326aaf6), which Femora's embedded-node interface writes with
+`contact=True`: an embedded node (a block's surface node) against the host tetrahedron it lies in, a penalty
+Mohr-Coulomb law (Kn in compression only, Kt, mu; stick, slip, separation), implicit with a numerical tangent or IMPL-EX.
+Ported as `physics/elements/embedded_node_contact.hpp` (3-DOF nodes; 2D and 4- or 6-DOF nodes not yet): one point
+whose state is the committed contact state (11 doubles), no mass, the force B^T sig, the operator B^T C B (the initial
+operator OpenSees' diag(Kn, Kt, Kt) when the gap is closed), through the generic element-operator path as the pile
+spring. IMPL-EX's commit-time correction is computed in each update and written as the trial state. Each element's
+normal enters its parameter set (the reader splits a group's normals into distinct values). The stable step takes the
+nodes' assembled lumped masses, shared among the contact elements on each node (`ASSEMBLED_MASS_IN_STEP`,
+`InternalForce::set_assembled_masses`). Refused on several processes for now. Femora writes the elements as
+`EmbeddedNodeContact` groups with each element's normal from its orient map. Verification and the open question of
+contact rattling: docs/deviations.md ("EmbeddedNodeContact"), docs/todo.md 25.
+
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
 **The problem.** An explicit stage steps every element at the smallest stable step of the

@@ -29,6 +29,7 @@
 #include "physics/materials/elastic_isotropic.hpp"
 #include "physics/elements/pile_spring_element.hpp"
 #include "physics/elements/pml_3d.hpp"
+#include "physics/elements/embedded_node_contact.hpp"
 #include "physics/materials/no_material.hpp"
 #include "physics/materials/pressure_depend_multi_yield.hpp"
 #include "physics/materials/pressure_independ_multi_yield.hpp"
@@ -543,10 +544,31 @@ struct Pml3dEntry {
   }
 };
 
+// EmbeddedNodeContact (schema 1.21; OpenSees pull request #1828): an embedded node against its host
+// tetrahedron, with the material without data the reader adds. The group gives Kn, Kt, mu and the
+// integration; each element's normal enters its parameter set (compile/batches.cpp).
+struct EmbeddedNodeContactEntry {
+  template <class Mat>
+  using Element = EmbeddedNodeContact;
+  static constexpr io::ElementType type = io::ElementType::EmbeddedNodeContact;
+  static constexpr MaterialKind kind = MaterialKind::None;
+  static constexpr const char* name = "EmbeddedNodeContact";
+  template <class Mat>
+  static EmbeddedNodeContact::Params params(const io::ElementGroup& g, const typename Mat::Params&) {
+    EmbeddedNodeContact::Params p{};
+    p.Kn = g.contact.Kn;
+    p.Kt = g.contact.Kt;
+    p.mu = g.contact.mu;
+    p.use_implex = g.contact.int_type;
+    return p;
+  }
+};
+
 using Elements = TypeList<StdBrickEntry, SSPbrickEntry, DispBeam3dEntry<2>, DispBeam3dEntry<3>, DispBeam3dEntry<4>,
                           DispBeam3dEntry<5>, ForceBeam3dEntry<3>, ForceBeam3dEntry<4>, ForceBeam3dEntry<5>,
                           ForceBeam3dEntry<6>, ForceBeam3dEntry<7>, TrussSection3dEntry<3>, TrussSection3dEntry<6>, PileSpringEntry<16>,
-                          PileSpringEntry<32>, PileSpringEntry<64>, Pml3dEntry>;
+                          PileSpringEntry<32>, PileSpringEntry<64>, Pml3dEntry,
+                          EmbeddedNodeContactEntry>;
 
 // Whether an element entry is paired with a material entry at all (an entry may narrow its
 // materials with `takes`; every other pair of matching kinds is formed).

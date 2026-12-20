@@ -233,6 +233,8 @@ class InternalForce {
   void set_row_activity(const std::vector<std::int8_t>& slot_active);
   // The nodal masses and their shares after compile::assemble_masses changed them.
   void refresh_masses(const compile::Compiled& c);
+  // The equations' assembled lumped masses for the stable step of elements that take them.
+  void set_assembled_masses(const compile::Compiled& c);
   // The equations' activity (compile::Compiled::equation_active). An inactive equation is an identity row of the
   // operator (and 1 on its diagonal), so implicit and static stages leave it where it is once its residual is zeroed.
   void set_equation_activity(const std::vector<std::int8_t>& eq_active);

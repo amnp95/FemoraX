@@ -306,6 +306,40 @@ def m_pml(version=None, attrs=None, ndf=9, material=1):
     return m
 
 
+def m_contact(version=None, attrs=None, ndf=3, orient=None, flat=False):
+    """An element group "contact" of type EmbeddedNodeContact (schema 1.21): the pull request's tetrahedron on new
+    nodes 9601-9604 with the embedded node 9605 inside it, `ndf` DOFs at the embedded node, Kn = Kt = 1e4, mu 0.5.
+    `attrs`: attribute changes (None removes one); `orient`: the orient dataset; `flat`: a corner on the others'
+    plane (a degenerate tetrahedron)."""
+    def m(f):
+        nodes = f["nodes"]
+        new = np.arange(9601, 9606, dtype=np.int32)
+        xyz = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [0.2, 0.2, 0.2]], dtype=np.float64)
+        if flat:
+            xyz[3] = [1.0, 1.0, 0.0]
+        xyz += np.array([70.0, 0.0, -5.0])
+        replace(nodes, "tags", np.concatenate([nodes["tags"][...], new]))
+        replace(nodes, "coords", np.concatenate([nodes["coords"][...], xyz]))
+        replace(nodes, "ndf", np.concatenate([nodes["ndf"][...], np.array([3, 3, 3, 3, ndf], dtype=np.int32)]))
+        g = f["elements"].create_group("contact")
+        g.attrs["type"] = "EmbeddedNodeContact"
+        g.attrs["Kn"] = np.float64(1.0e4)
+        g.attrs["Kt"] = np.float64(1.0e4)
+        g.attrs["mu"] = np.float64(0.5)
+        for k, v in (attrs or {}).items():
+            if v is None:
+                del g.attrs[k]
+            else:
+                g.attrs[k] = v
+        g.create_dataset("tags", data=np.array([9600], dtype=np.int32))
+        g.create_dataset("connectivity", data=np.array([[9605, 9601, 9602, 9603, 9604]], dtype=np.int32))
+        if orient is not None:
+            g.create_dataset("orient", data=np.array([orient], dtype=np.float64))
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+    return m
+
+
 def m_truss_mixed_ndf(f):
     """A truss from a soil node (3 DOFs) to a beam node (6 DOFs)."""
     m_beam()(f)
@@ -1157,7 +1191,7 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 21)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 22)),
     # schema 1.9: the nodes of a Rayleigh region
     ("rayleigh_nodes", "explicit", "valid", "", m_rayleigh_nodes()),
     ("rayleigh_nodes_in_1_8_file", "explicit", "invalid", "was added in schema 1.9", m_rayleigh_nodes(version=[1, 8])),
@@ -1321,6 +1355,17 @@ CASES = [
     ("pml_no_mesh_parameters", "explicit", "invalid", "mesh_parameters", m_pml(attrs={"mesh_parameters": None})),
     ("pml_central_difference", "explicit", "unsupported", "CentralDifference",
      lambda f: (m_pml()(f), explicit_step(f).attrs.__setitem__("integrator", "CentralDifference"))),
+    # schema 1.21: the element type EmbeddedNodeContact
+    ("contact", "implicit", "valid", "", m_contact()),
+    ("contact_implex_orient", "explicit", "valid", "",
+     m_contact(attrs={"int_type": np.int32(1)}, orient=[0.0, 0.0, 2.0])),
+    ("contact_in_1_20_file", "implicit", "invalid", "was added in schema 1.21", m_contact(version=[1, 20])),
+    ("contact_Kn_zero", "implicit", "invalid", "Kn", m_contact(attrs={"Kn": np.float64(0.0)})),
+    ("contact_mu_negative", "implicit", "invalid", "mu", m_contact(attrs={"mu": np.float64(-0.1)})),
+    ("contact_int_type", "implicit", "invalid", "int_type", m_contact(attrs={"int_type": np.int32(2)})),
+    ("contact_zero_normal", "implicit", "invalid", "zero normal", m_contact(orient=[0.0, 0.0, 0.0])),
+    ("contact_degenerate", "implicit", "invalid", "degenerate host tetrahedron", m_contact(flat=True)),
+    ("contact_node_ndf_6", "implicit", "unsupported", "3-DOF nodes", m_contact(ndf=6)),
     # schema 1.7: the element type trussSection
     ("truss_section", "explicit", "valid", "", m_truss()),
     ("truss_section_options", "implicit", "valid", "",

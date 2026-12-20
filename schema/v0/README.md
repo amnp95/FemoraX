@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.20
+# FemoraX model file, schema version 1.21
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04; 1.18 approved 2026-12-11; 1.19 approved 2026-12-18; 1.20 approved 2026-12-19**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04; 1.18 approved 2026-12-11; 1.19 approved 2026-12-18; 1.20 and 1.21 approved 2026-12-19**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -76,6 +76,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.18 | 64-bit node and element tags: every dataset of node or element tags, and a rigid diaphragm's `master`, may be `int32` or `int64` (section 2); VTKHDF recorders of a region (attr `region`, a `/regions` name) or of nodes (`nodes`: stations; section 3.10) |
 | 1.19 | an optional `tolerance` on the purpose `static` step (section 3.11.1) |
 | 1.20 | the element type `PML` (OpenSees' `element PML`, PML3DVISCOUS; section 3.4.4) |
+| 1.21 | the element type `EmbeddedNodeContact` (OpenSees pull request #1828; section 3.4.5) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -399,6 +400,26 @@ Without `alpha0` and `beta0`: alpha0 = (m + 1) / 2 log10(1 / R), beta0 = (m + 1)
 log10(1 / R) (OpenSees' formulas). A build refuses what it cannot run, with a message (today: a material other
 than ElasticIsotropic; CentralDifference in a stage with PML elements; several processes; static stages with
 active PML elements).
+
+### 3.4.5 `EmbeddedNodeContact` groups *(1.21)*
+
+OpenSees' `element EmbeddedNodeContact` (pull request #1828): penalty Mohr-Coulomb contact (stick, slip,
+separation) between an embedded node and the host tetrahedron it lies in.
+
+| Item | Shape, type | Meaning |
+|---|---|---|
+| attr `type` | string | `"EmbeddedNodeContact"` |
+| attr `Kn`, `Kt` | float64 > 0 | the normal and tangential penalty stiffness (force per length) |
+| attr `mu` | float64 >= 0 | the friction coefficient |
+| attr `int_type` | int32 *(optional, default 0)* | `0` implicit, `1` IMPL-EX |
+| `tags` | `[M]` int32 | element tags |
+| `connectivity` | `[M, 5]` int32 | the embedded node, then the four corners of its host tetrahedron; every node with `ndf` = 3 |
+| `orient` | `[M, 3]` float64 *(optional)* | each element's contact normal, pointing from the host towards the embedded node; default global x; normalized by the reader |
+
+The group has no material attribute. Invalid (exit 4): `Kn` or `Kt` not positive, `mu` negative, a zero normal, a
+degenerate tetrahedron. Unsupported (exit 3): nodes with other than 3 DOFs. A build refuses what it cannot run,
+with a message (today: several processes). VTKHDF recorders leave these elements out of their cells, as OpenSees'
+recorder does.
 
 ### 3.5 `/mass` *(optional)*
 

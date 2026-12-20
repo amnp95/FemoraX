@@ -40,7 +40,8 @@ struct DevBatch {
   Kokkos::View<Index*, Space> node, eq, param, color_elements;
   std::vector<Index> color_start;  // host: launch bounds per color
   // Equation space: each equation's share of the nodal masses (compile::Compiled::
-  // nodal_mass_share), read by the stable step of elements with NODAL_MASS_IN_STEP.
+  // nodal_mass_share), read by the stable step of elements with NODAL_MASS_IN_STEP; for elements
+  // with ASSEMBLED_MASS_IN_STEP each equation's assembled lumped mass.
   Vec nodal_share;
   Kokkos::View<DevParams<Elem>*, Space> params;
   // Geometry cache, per Gauss point: value[k * (NGP * padded) + e * NGP + gp], k < NGEOM.
@@ -631,11 +632,19 @@ inline constexpr bool kNodalMassInStep = [] {
   else return false;
 }();
 
+// Or with its nodes' assembled lumped masses (ASSEMBLED_MASS_IN_STEP: EmbeddedNodeContact, whose penalty acts
+// on the masses of the elements around it; the batch then holds those masses in nodal_share).
+template <class Elem>
+inline constexpr bool kAssembledMassInStep = [] {
+  if constexpr (requires { Elem::ASSEMBLED_MASS_IN_STEP; }) return Elem::ASSEMBLED_MASS_IN_STEP;
+  else return false;
+}();
+
 template <class Elem>
 KOKKOS_INLINE_FUNCTION double element_dt(const DevParams<Elem>& pr, ExplicitScheme scheme, const double (*xe)[Elem::NDM],
                                          PointArray<const double> committed, const Vec& share,
                                          const Kokkos::View<Index*, Space>& eq, Index e, Index P) {
-  if constexpr (kNodalMassInStep<Elem>) {
+  if constexpr (kNodalMassInStep<Elem> || kAssembledMassInStep<Elem>) {
     double extra[Elem::NDOF];
     for (int k = 0; k < Elem::NDOF; ++k) {
       const Index q = eq(k * P + e);

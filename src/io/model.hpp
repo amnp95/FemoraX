@@ -24,7 +24,7 @@ struct SchemaVersion {
 // with a minor version up to this one, and the 0.x files (up to 0.7) except their H5DRM
 // patterns: 1.0 changed what an H5DRM pattern means (the DRM file is read in its own frame,
 // with no flip of z; schema/v0/README.md).
-inline constexpr SchemaVersion reader_schema_version{1, 20};
+inline constexpr SchemaVersion reader_schema_version{1, 21};
 inline constexpr int last_v0_minor = 7;
 
 // Femora's own identifiers, kept for messages only (never used to resolve references).
@@ -156,7 +156,7 @@ const char* material_type_name(const NDMaterial& m);
 bool has_material_stage(const NDMaterial& m);
 
 // ---------------------------------------------------------------------------
-enum class ElementType { StdBrick, SSPbrick, DispBeamColumn, ForceBeamColumn, TrussSection, PileSpring, PML };
+enum class ElementType { StdBrick, SSPbrick, DispBeamColumn, ForceBeamColumn, TrussSection, PileSpring, PML, EmbeddedNodeContact };
 // The pile-soil spring (docs/design.md, "Embedded piles"): made by the compile step's setup, in memory only.
 inline constexpr int kPileSpringNodes = 16;     // pile nodes of the spring element's smallest size class
 inline constexpr int kPileSpringMaxNodes = 64;  // and of its largest (classes 16, 32, 64)
@@ -220,6 +220,16 @@ struct ElementGroup {
     double alpha0 = 0.0, beta0 = 0.0;
     std::array<double, 4> newmark{0.5, 0.25, 1.0 / 12.0, 1.0 / 48.0};  // gamma beta eta keisi
   } pml;
+  // EmbeddedNodeContact (schema 1.21; OpenSees pull request #1828): an embedded node and the four corners of
+  // its host tetrahedron, all with 3 DOFs, a penalty Mohr-Coulomb contact. The material is a material without
+  // data that the reader adds. Each element's contact normal (host towards the embedded node, normalized as
+  // OpenSees does) is one of `orients`, by `orient_of` (one index per element).
+  struct Contact {
+    double Kn = 0.0, Kt = 0.0, mu = 0.0;
+    int int_type = 0;  // 0 implicit, 1 IMPL-EX
+    std::vector<std::array<double, 3>> orients;
+    std::vector<std::int32_t> orient_of;
+  } contact;
   std::vector<Tag> tags;                // [M]
   std::vector<Tag> connectivity;        // [M * node_count(group)], node tags
   Metadata meta;

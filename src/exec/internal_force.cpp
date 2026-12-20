@@ -234,6 +234,7 @@ InternalForce::InternalForce(const compile::Compiled& c, GeometryCache cache)
       for (auto& b : batches_) b->set_nodal_share(share);
     }
   }
+  set_assembled_masses(c);
   Kokkos::fence();
 }
 
@@ -436,6 +437,31 @@ void InternalForce::refresh_masses(const compile::Compiled& c) {
     const Vec share = upload("nodal_mass_share", c.nodal_mass_share);
     for (auto& b : batches_) b->set_nodal_share(share);
   }
+  set_assembled_masses(c);
+}
+
+// The equations' assembled lumped masses, shared equally among the EmbeddedNodeContact elements on each equation
+// (an edge node of a block carries one contact element per face), for those elements' stable step; the slots'
+// entries 0. Only uploaded when such a batch exists.
+void InternalForce::set_assembled_masses(const compile::Compiled& c) {
+  bool wanted = false;
+  for (const auto& hb : c.batches) wanted |= hb.element == io::ElementType::EmbeddedNodeContact;
+  if (!wanted) return;
+  std::vector<double> count(static_cast<std::size_t>(nslots_), 0.0);
+  for (const auto& hb : c.batches) {
+    if (hb.element != io::ElementType::EmbeddedNodeContact) continue;
+    const auto P = static_cast<std::size_t>(hb.padded);
+    for (std::size_t e = 0; e < static_cast<std::size_t>(hb.count); ++e)
+      for (std::size_t k = 0; k < static_cast<std::size_t>(hb.ndof); ++k) {
+        const std::int32_t q = hb.eq[k * P + e];
+        if (q >= 0 && static_cast<std::size_t>(q) < count.size()) count[static_cast<std::size_t>(q)] += 1.0;
+      }
+  }
+  std::vector<double> mass(static_cast<std::size_t>(nslots_), 0.0);
+  for (std::size_t q = 0; q < c.lumped_mass.size() && q < mass.size(); ++q)
+    mass[q] = count[q] > 0.0 ? c.lumped_mass[q] / count[q] : c.lumped_mass[q];
+  const Vec m = upload("assembled_mass", mass);
+  for (auto& b : batches_) b->set_assembled_mass(m);
 }
 
 void InternalForce::expand_slots(const Vec& x) const {

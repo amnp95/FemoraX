@@ -382,8 +382,8 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
       b.eq.assign(static_cast<std::size_t>(b.ndof) * P, -1);
       b.param.assign(P, 0);
 
-      // (group, region, uniform, element load)
-      std::map<std::tuple<std::int32_t, std::int32_t, std::int32_t, std::int32_t>, std::int32_t> param_of;
+      // (group, region, uniform, element load, contact normal)
+      std::map<std::tuple<std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t>, std::int32_t> param_of;
       for (std::int32_t e = 0; e < b.count; ++e) {
         const auto [gi, ei] = where[list[e]];
         const auto& g = m.elements[gi];
@@ -392,8 +392,9 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
         const std::int32_t region = rit == region_of.end() ? -1 : rit->second;
         const std::int32_t uregion = uniform_region(g.tags[ei]);
         const std::int32_t eload = load_index(g.tags[ei]);
-        const auto [pit, fresh] =
-            param_of.emplace(std::make_tuple(gi, region, uregion, eload), static_cast<std::int32_t>(b.params.size()));
+        const std::int32_t orient = g.contact.orient_of.empty() ? -1 : g.contact.orient_of[ei];
+        const auto [pit, fresh] = param_of.emplace(std::make_tuple(gi, region, uregion, eload, orient),
+                                                   static_cast<std::int32_t>(b.params.size()));
         if (fresh) {
           ParamSet ps;
           ps.group = gi;
@@ -404,9 +405,14 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
             ps.damping = Rayleigh{r.alphaM, r.betaK, r.betaKinit, r.betaKcomm};
           }
           // The element's own Params; a loaded beam takes its element load.
+          // An EmbeddedNodeContact takes its element's normal.
           auto with_load = [&](auto ep) {
             if constexpr (requires { ep.load.slot; }) {
               if (eload >= 0) ep.load = beam_loads[static_cast<std::size_t>(eload)];
+            }
+            if constexpr (requires { ep.orient[2]; ep.use_implex; }) {
+              if (orient >= 0)
+                for (int j = 0; j < 3; ++j) ep.orient[j] = g.contact.orients[static_cast<std::size_t>(orient)][static_cast<std::size_t>(j)];
             }
             return registry::ParamBlob::of(ep);
           };

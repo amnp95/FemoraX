@@ -288,3 +288,25 @@ Recorded 2026-11-09 from the review of milestone 2 so far. Not being worked on n
     every explicit stage), naming the element group and the two ways out (ExplicitDifference, or alphaM only). No test or
     system comparison ran the combination (the whole CPU release suite passed unchanged).
     Test: `ExplicitStage.CentralDifferenceRefusesStiffnessDamping`.
+
+25. **Open (found 2026-12-19): contact rattling in Femora's embedded block example at 150 kN.** The lateral load passes
+    the base friction (mu W about 98 kN), so after about 0.65 s the block slides and its displacement at 1 s is not a
+    stable number in either program: OpenSees built from the pull request gives 110.6-118.7 mm for its gravity tests
+    (EnergyIncr 1e-8 to 1e-14, and Newton), FemoraX 115.5-122.0 mm in 11 of 16 runs with the step nudged by parts per
+    million or the gravity tolerance changed, and 140.3 +- 0.4 mm in the other 5. The cause, from the contacts' local
+    gaps recorded every 1e-4 s (`/scratch/08189/amnp95/femorax_contact_20261219/cc/`): a few block-corner nodes rattle
+    on their penalty springs (0.04 t on 1e8 kN/m: a period of about 1.3e-4 s), undamped. The gap passing +-1e-7 m:
+    OpenSees 2,409 times (busiest contact 35, 888), FemoraX's 118 mm run 2,181 (contact 36, 920), its 140 mm run 12. The
+    two FemoraX runs follow each other within 1e-7 m to 0.56 s, then split on a bottom corner contact. So the element
+    behaves as OpenSees' does, and the amount of rattling, which depends on tiny differences, decides how fast the block
+    slides. A second, small difference: OpenSees balances gravity in 10 load steps, so side contacts that end in
+    tension open during gravity (10 open at t = 0); FemoraX's relaxation balances in one load step with every contact
+    closed (IMPL-EX decides at the commit) and releases them when the lateral stage starts (a 5e-6 m jolt in the first
+    20 ms against OpenSees' 3e-6 m). With 80 kN (no sliding) the two programs agree within 0.11 % and every FemoraX
+    variant gives the same answer. Remedies to try, with the user (none changes the element): numerical damping
+    (implicit Newmark with gamma 0.6, beta 0.3025: damps the rattling at about 8 kHz, not the block's motion), betaK on
+    the block's bricks, a smaller Kn, gravity in several load steps for models with IMPL-EX contacts. Test of a remedy:
+    both programs and the nudged FemoraX runs land on one sliding distance.
+    Found later (2026-12-19): these runs used IMPL-EX, whose one-step lag can itself feed a fast contact oscillation in
+    an explicit stage (docs/deviations.md, "EmbeddedNodeContact"); the first remedy to try is the same runs with
+    `int_type` 0 (Femora's default since then).

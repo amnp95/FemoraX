@@ -88,7 +88,9 @@ io::VtkhdfMesh build_mesh(const io::Model& m, const Selection& sel, std::vector<
   if (sel.kind != Kind::Nodes)
     for (const auto& g : m.elements) {
       const int nn = io::node_count(g);
-      // OpenSees' vtktypes: VTK_LINE for the beams and the truss, VTK_HEXAHEDRON for the bricks.
+      // OpenSees' vtktypes: VTK_LINE for the beams and the truss, VTK_HEXAHEDRON for the bricks; an element type
+      // without one (EmbeddedNodeContact) is not in the file, as in OpenSees.
+      if (g.type == io::ElementType::EmbeddedNodeContact) continue;
       const std::uint8_t vtk = io::uses_section(g.type) ? io::kVtkLine : io::kVtkHexahedron;
       for (std::size_t e = 0; e < g.tags.size(); ++e) all[g.tags[e]] = {g.connectivity.data() + e * nn, nn, vtk};
     }
@@ -182,6 +184,7 @@ PieceVtkhdf::Local piece_vtkhdf(const io::Model& m, const compile::Compiled& c, 
     }
   } else {
     for (const auto& b : c.batches) {
+      if (b.element == io::ElementType::EmbeddedNodeContact) continue;  // no VTK type, as in OpenSees
       const auto padded = b.tag.size();
       const std::uint8_t vtk = io::uses_section(b.element) ? io::kVtkLine : io::kVtkHexahedron;
       for (std::size_t e = 0; e < padded; ++e) {

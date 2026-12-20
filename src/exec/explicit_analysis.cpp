@@ -709,6 +709,7 @@ void check_pieces(const io::Model& model, const RunOptions& opt) {
   if (opt.local_time_stepping) refuse("local time stepping");
   for (const auto& g : model.elements)
     if (g.type == io::ElementType::PileSpring) refuse("FemoraX's pile spring (a developer option)");
+    else if (g.type == io::ElementType::EmbeddedNodeContact) refuse("EmbeddedNodeContact elements");
 }
 
 namespace {

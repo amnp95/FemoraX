@@ -901,3 +901,37 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   (0.11 / 0.56 / 0.27 against 0.04 / 0.21 / 0.19 implicit, consistent); the implicit layer lumped the same way gives
   the explicit results within 7e-4. Without damping the motion dies out (30,000 steps: 5e-8 of the peak at 15 s).
 - Test: `system.pml_vs_stored_opensees` (explicit against the stored wide box; 12,000 steps without damping).
+
+### EmbeddedNodeContact — IMPL-EX's correction in the update, the gap from activation, the stable step (2026-12-19; schema 1.21)
+- OpenSees: the user's pull request #1828 (amnp95/OpenSees, branch EmbeddedNodeContact, 326aaf6:
+  `SRC/element/CEqElement/EmbeddedNodeContact.cpp`), the 3D form with 3-DOF nodes. Ported in
+  `physics/elements/embedded_node_contact.hpp` with OpenSees' names, the same law and the same numerical tangent.
+- Differences:
+  - IMPL-EX's implicit correction: OpenSees runs it in `commitState()`; FemoraX commits by swapping state buffers, so
+    every update computes the correction from the committed state at the same strain and writes it as the trial state.
+    The committed state is the same.
+  - The initial gap: OpenSees subtracts the nodes' displacements when the element is created; FemoraX's elements take
+    their displacements from their activation (stress-free activation), so the gap is the geometric one at the start.
+  - The stable step: the element has no mass. Its bound is max(Kn, Kt) sum_i w_i^2 / m_i (w = 1, -N_1..-N_4) with
+    each node's assembled lumped mass shared equally among the contact elements on it: exact for one contact with equal
+    masses on a node's DOFs, a bound among the contacts, but not a strict bound of the assembled model (the bricks'
+    bounds use their own share of the same nodes). OpenSees' explicit schemes take the user's step. On Femora's
+    embedded block example the stage takes 2.0e-5 s (0.9 of 2.24e-5 s; the example's OpenSees step is 1e-5 s); giving
+    each element its node's whole mass went unstable there (edge nodes carry a contact element per face).
+  - VTKHDF recorders leave the elements out of their cells, as OpenSees' recorder (no VTK cell type).
+  - IMPL-EX in explicit stages: its contact state lags one step (it is decided at the commit), and in an explicit stage
+    that lag feeds energy into the contact's own oscillation when that oscillation spans only a few steps. In Femora's
+    four-case foundation example (soil nodes of 0.016 t on Kn = 1e8 kN/m: about 3 steps a period) the base-only cases
+    diverged near 0.6 s at 0.9 of the stable step (2.38e-5 s) with IMPL-EX; they ran with IMPL-EX at half the step
+    (`safety` 0.45) and with the in-step law (`int_type` 0) at the full step, the three within 3e-5 of the peak (top
+    slide 0.761 mm). FemoraX does not change the law per stage; Femora's contact interfaces default to `int_type` 0 since
+    2026-12-19 (Femora b90af6d0), and OpenSees' implicit gravity, which does not converge with 0 there (the contacts
+    chatter between Newton iterations), keeps 1 in the examples' OpenSees instructions.
+- Evidence: the pull request's own closed-form checks T1 to T3 (compression, stick, slip, unloading, reverse slip,
+  separation; the IMPL-EX path within its tolerance; a linear field gives no force), the operator against the force's
+  derivative, the stable step against the eigenvalue (`test_embedded_node_contact`). Femora's embedded block example
+  (45 contacts, IMPL-EX, Kn = Kt = 1e8, explicit) against OpenSees built from the pull request, with 80 kN on the
+  block's top (no sliding): the block-top displacement within 0.11 % of the peak at OpenSees' step and 0.5 % at
+  FemoraX's own, the rocking within 0.02 %; six FemoraX runs with the step and the gravity tolerance changed give the
+  same answer to three digits. With the example's 150 kN the block slides and both programs scatter (docs/todo.md 25).
+
