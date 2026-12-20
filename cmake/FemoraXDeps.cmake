@@ -45,7 +45,22 @@ endif()
 # ---------------------------------------------------------------------------
 # HDF5 (C library, system package libhdf5-dev): model reader and recorders.
 # ---------------------------------------------------------------------------
+if(HDF5_USE_STATIC_LIBRARIES)
+  find_package(ZLIB REQUIRED)  # a static HDF5 (the pip wheels) names ZLIB::ZLIB in its link interface
+endif()
 find_package(HDF5 REQUIRED COMPONENTS C)
+# FemoraX calls HDF5 from several threads (the H5DRM prefetch and the recorders' writer), which needs a
+# thread-safe HDF5: without it the first pip wheel failed to create a recorder file in an H5DRM run.
+foreach(_femorax_dir IN LISTS HDF5_INCLUDE_DIRS)
+  if(EXISTS "${_femorax_dir}/H5pubconf.h")
+    file(STRINGS "${_femorax_dir}/H5pubconf.h" _femorax_threadsafe REGEX "^#[ \t]*define[ \t]+H5_HAVE_THREADSAFE[ \t]+1")
+    if(NOT _femorax_threadsafe)
+      message(WARNING "The HDF5 in ${_femorax_dir} is not thread-safe; runs with H5DRM loads and recorders "
+                      "can fail. Use an HDF5 built with thread safety (HDF5_ENABLE_THREADSAFE, --enable-threadsafe).")
+    endif()
+    break()
+  endif()
+endforeach()
 
 # ---------------------------------------------------------------------------
 # Python for tools and tests: the project's virtual environment (.venv, with numpy and

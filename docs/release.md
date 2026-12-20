@@ -1,0 +1,95 @@
+# Releasing Femora and FemoraX on PyPI
+
+Decided with the user (2026-12-20): `pip install femora` installs Femora and the tested CPU
+solver, like PyTorch and JAX. Two packages, one version number:
+
+- `femora`: Python only, one wheel for every platform, Apache 2.0. It depends on
+  `femorax==<the same version>` on the platforms the solver is built for (Linux x86-64 and
+  aarch64, Apple Silicon); elsewhere it installs without it and still writes OpenSees models.
+  Femora finds the program through `femorax.executable()` (`src/femora/io/run_model.py`), after
+  `FEMORA_FEMORAX`.
+- `femorax`: the `femorax` program in a small Python package (`python/femorax/`,
+  `pyproject.toml`), under OpenSees' terms (`COPYRIGHT`). One wheel per platform, tagged
+  `py3-none-<platform>`: the program does not depend on the Python version. No source
+  distribution: users never compile. CPU only, OpenMP inside, no MPI (multi-node runs are built
+  from source on the cluster).
+- Later: `femora[cuda]` adds `femorax-cuda12` (one program per GPU generation, chosen at run
+  time; each about 160 MB compressed, above PyPI's default 100 MB limit); ROCm when it is
+  tested on AMD hardware.
+
+## What is in a wheel
+
+`site-packages/femorax/bin/femorax` (the program), `femorax/__init__.py` (`executable()`),
+`femorax/_launcher.py` (the `femorax` command that pip puts on the PATH). The dependencies are
+linked into the program, built from pinned sources by `scripts/wheel_deps.sh`:
+
+- HDF5 1.14.6, static and **thread-safe**: FemoraX reads H5DRM files and writes recorders from
+  different threads. The first wheel (non-thread-safe HDF5) failed to create the recorder file
+  of Femora's DRM box; CMake now warns about a non-thread-safe HDF5 in any build.
+- Eigen 3.4.0 (headers).
+- OpenMP linked statically: on Linux GCC 14's `libgomp.a` (the shared libgomp of the
+  manylinux_2_28 image is GCC 8's, and with it Femora's braced frame ran 1.7 times slower:
+  30 s against 17 s on 16 Grace cores); on macOS LLVM 19.1.7's `libomp.a` (Apple's compiler
+  has none).
+- Linux: the program needs only libraries the manylinux_2_28 rules allow (glibc 2.28 or newer,
+  libstdc++, libgcc_s, zlib): Ubuntu 20.04+, Debian 10+, RHEL/Rocky/Alma 8+; `auditwheel` checks
+  it. macOS: 11 or newer, only the system's libraries.
+
+The wheels are built for the base instruction set (no AVX2/AVX-512/SVE), as the TACC presets
+behind every published timing are.
+
+## Building the wheels
+
+Linux (each processor type on its own machine), in the manylinux_2_28 image with Apptainer:
+
+```bash
+module load tacc-apptainer
+apptainer pull manylinux_2_28_$(uname -m).sif docker://quay.io/pypa/manylinux_2_28_$(uname -m)
+apptainer exec --cleanenv manylinux_2_28_$(uname -m).sif scripts/build_wheel.sh <work dir>
+```
+
+`--cleanenv` matters: without it TACC's `CC=nvc` reaches the container. Vista builds the
+aarch64 wheel, Lonestar6 or Stampede3 the x86-64 wheel. About 10 minutes on 64 cores.
+
+macOS (Apple Silicon), with only Xcode's command-line tools and python3:
+
+```bash
+scripts/build_wheel_macos.sh ~/femorax-wheel
+```
+
+It builds the dependencies (about 10 minutes the first time), the wheel, then installs it in a
+fresh environment and runs the example models (`ALL CHECKS PASSED` at the end).
+
+## Checking a wheel
+
+1. A fresh environment on every Python from 3.9 to 3.14: `femorax --version`,
+   `python -m femorax info`, `femorax.executable()`.
+2. Femora's examples run with the wheel's program (`FEMORA_FEMORAX=$(python -c "import
+   femorax; print(femorax.executable())")`) and with a TACC build; every recorded value
+   compared, and the run times.
+
+First Linux aarch64 wheel (2026-12-20, Vista gh, 16 threads): installs and runs on Python 3.9
+to 3.14; seven Femora examples (layered and nonlinear soil columns, the braced frame, the
+cantilever, the DRM box, staged construction, the embedded block with contact) give every
+recorded value **bit for bit** as the TACC build (`vista-cpu-release`, GCC 13; 16 result files),
+in the same solver time (braced frame 16.8 s against 17.6 s, block contact 29.9 s against
+31.5 s). The two fixes it took: the thread-safe HDF5 and the static OpenMP (above).
+
+## Uploading (the user's PyPI account)
+
+```bash
+python -m pip install twine
+python -m twine upload --repository testpypi dist/femorax-*.whl   # first to TestPyPI
+python -m twine upload dist/femorax-*.whl                         # then PyPI
+```
+
+`femorax` first, then `femora` (built with `python -m build` in Femora: a wheel and a source
+distribution). Bump the version in both: `project(FemoraX VERSION ...)` in `CMakeLists.txt` and
+`version` plus the `femorax==` pin in Femora's `pyproject.toml`.
+
+## Later: GitHub Actions
+
+The same scripts run under cibuildwheel on GitHub's Linux x86-64, Linux ARM and macOS machines
+on a version tag, test each wheel and upload them with PyPI's Trusted Publishing (no tokens).
+Unlimited for public repositories; limited minutes for private ones (macOS minutes count ten
+times). GPU wheels compile there too; their tests need a GPU (TACC).
