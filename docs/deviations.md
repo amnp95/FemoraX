@@ -275,6 +275,41 @@ without the retry, while displacement agrees within 1.9e-6, stress within 1.9e-5
 within 4.8e-5, the surface PGA within 6.0e-6 and the 5 % surface spectrum within 4.1e-5 of
 its peak (tolerance 5e-4). CPU and CUDA builds reproduced the event sequence exactly.
 
+**Proposed, not applied (2026-12-21; waits for the user's approval): MSVC builds.** The same
+PressureDependMultiYield test would allow 3e-12 (instead of 1e-14) when compiled with MSVC
+(`_MSC_VER`, the `windows` preset and the Windows wheel), for the same reason as Intel's: Windows'
+C runtime (UCRT) has its own `pow` and `exp`.
+
+*Evidence (Windows 11, VS 2022, MSVC 19.40, UCRT; branch `windows`).*
+- The build uses MSVC's default `/fp:precise`: no `/fp:` or `/arch:` option in any compile
+  command (`build.ninja`), so no `/fp:contract`, no `/fp:fast`, and SSE2 code with no FMA
+  instruction (`dumpbin /disasm`: 0 `vfmadd`/`vfmsub`/`vfnmadd`/`vfnmsub` in
+  `femorax_unit_tests.exe` and `femorax.exe`). Multiply-adds are not contracted.
+- 27 of the 32 files are bit for bit; 5 differ (203,404 of 208,152 values bit for bit), first at
+  step 40 (backbone, random reversals), 46 (dense Ottawa, tension), 76 (dense Ottawa, cyclic
+  1e-3), 107 (dense Ottawa, random reversals) and 132 (dense Monterey, random reversals). The
+  largest difference, 1.39e-12 of the file's largest value, is in dense Ottawa, random reversals,
+  and grows with the step after the first difference (its first: `sig4` at step 107,
+  14.889795944778776 against OpenSees' 14.889795944778777); the other four stay below 6.2e-14.
+- The cause, found by logging every `pow`, `exp`, `log`, `sin`, `cos` and `asin` call of the 32
+  paths and evaluating each with glibc 2.35 (WSL, Ubuntu 22.04): 43 distinct calls of `pow(x, 0.5)`,
+  `pow(x, 0.7)` and `exp(x)` return a different last bit, every one an argument whose exact result
+  lies within 0.012 ULP of the midpoint between two doubles, where the two libraries round opposite
+  ways (sometimes MSVC is the correctly rounded one, sometimes glibc). In the worst file the first
+  output difference (step 107) comes from the dilatancy rule's
+  `std::exp(dilateParam2 * cumuDilateStrainOcta)` (`pressure_depend_multi_yield.hpp`):
+  `exp(0.021338414018725157)` is 0x1.0585760fd552fp+0 from UCRT (0.509 ULP from the exact value)
+  and 0x1.0585760fd5530p+0 from glibc (0.491 ULP); with glibc's value for that one call the first
+  difference moves to step 170 (the next such call). In the tension path it is
+  `pow(0.4267449850272821, 0.5)` at step 46: 0x1.4e77bab2d0777p-1 from UCRT (correctly rounded),
+  0x1.4e77bab2d0778p-1 from glibc (0.5005 ULP). With glibc's values for the 43 calls, all 32 files
+  are bit for bit with OpenSees on MSVC: nothing else differs.
+- Why 3e-12 and not 1e-13: the material's history (surface centres, accumulated strains)
+  carries a last-bit difference into every later step, where it grows (the worst file from
+  1 ULP at step 107 to 1.39e-12 later in the path); 3e-12 leaves about twice the observed
+  largest value, as 1e-13 does for Intel's 5.8e-14 and 6.2e-14. Every other unit test
+  (OpenSees comparisons included) passes on MSVC at its usual tolerance.
+
 ### CentralDifference with lumped stdBrick — lumped mass in the residual too
 - OpenSees: `SRC/analysis/integrator/CentralDifference.cpp`,
   `SRC/analysis/integrator/TransientIntegrator.cpp` (`formEleResidual`),
