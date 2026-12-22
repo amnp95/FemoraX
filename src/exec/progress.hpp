@@ -2,9 +2,27 @@
 // Progress records for Femora (`femorax run --progress`; docs/design.md, "Progress for Femora"). One line on standard
 // output per record, in the format Femora's OpenSees scripts print and femora.runtime turns into progress bars:
 //
+//   FEMORA_PROGRESS|MODEL|<key>=<value>|...
 //   FEMORA_PROGRESS|START|<stage>|<total>|<unit>|<initial>|<process step>
 //   FEMORA_PROGRESS|UPDATE|<stage>|<current>|<total>|<unit>
-//   FEMORA_PROGRESS|END|<stage>|<current>|<total>|<unit>
+//   FEMORA_PROGRESS|END|<stage>|<current>|<total>|<unit>|<key>=<value>|...
+//   FEMORA_PROGRESS|DONE|<key>=<value>|...
+//   FEMORA_PROGRESS|LOG|<line>
+//
+// MODEL gives the model's size, memory and device once, before the stages; END the stage's numbers (its method, steps,
+// step size, ...), from which Femora writes the stage's summary; DONE the run's totals. LOG carries one of FemoraX's
+// own lines that these records stand for on Femora's screen (the model's line, a stage's summary, the run's totals):
+// Femora writes it to run.log only, so run.log reads as a run without records. The fields:
+//
+//   MODEL  elements, equations, memory (bytes the run needs on its device), free (bytes free there at the start, 0 when
+//          unknown), device (Kokkos' execution space: OpenMP, Threads, Serial, Cuda, HIP, SYCL), threads
+//   END    method: explicit, implicit or relaxation; seconds (wall time), steps, and
+//          explicit:   scheme, dt (the last step), stable (the stable step at the start), smallest (the smallest
+//                      stable step seen), shortened (how often the step was shortened), min_dt
+//          implicit:   scheme (the integrator), algorithm, newton and krylov (iterations per step and per Newton
+//                      iteration), solver, retries, substepped
+//          relaxation: pseudo_steps, pieces, ratio (the unbalanced force ratio at the end), tolerance
+//   DONE   seconds, records
 //
 // The unit: "s" (a dynamic stage: simulated time, from the stage's start to its end), "step" (a static stage solved by
 // Newton: load steps) or "%" (a static stage solved by dynamic relaxation: how far its unbalanced force has fallen
@@ -12,11 +30,45 @@
 // /process. An update leaves at most twice a second of wall time; a stage's END always leaves, with its last value.
 // Only a Progress made with `enabled` prints (the first process's).
 #include <chrono>
+#include <cstdarg>
+#include <concepts>
 #include <cstdio>
 #include <string>
 #include <string_view>
 
+#if defined(__GNUC__)
+#define FEMORAX_PRINTF_LIKE(fmt_index, first_arg) __attribute__((format(printf, fmt_index, first_arg)))
+#else
+#define FEMORAX_PRINTF_LIKE(fmt_index, first_arg)
+#endif
+
 namespace femorax::exec {
+
+// `key=value` fields of a record, '|' between them: field("steps", 1894).field("dt", 1.05e-4).str().
+class Fields {
+ public:
+  Fields& field(const char* key, const std::string& value) {
+    if (!text_.empty()) text_ += '|';
+    text_ += key;
+    text_ += '=';
+    for (char ch : value) text_ += (ch == '|' || ch == '\n' || ch == '\r') ? ' ' : ch;
+    return *this;
+  }
+  Fields& field(const char* key, const char* value) { return field(key, std::string(value)); }
+  Fields& field(const char* key, double value) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.10g", value);
+    return field(key, std::string(buf));
+  }
+  template <std::integral T>
+  Fields& field(const char* key, T value) {
+    return field(key, std::to_string(static_cast<long long>(value)));
+  }
+  const std::string& str() const { return text_; }
+
+ private:
+  std::string text_;
+};
 
 class Progress {
  public:
@@ -44,10 +96,24 @@ class Progress {
     record("UPDATE", current);
     last_ = now;
   }
-  void end(double current) {
+  // The stage's last value and its numbers, as `key=value` fields separated by '|'.
+  void end(double current, const std::string& fields = "") {
     if (!enabled_ || !running_) return;
-    record("END", current);
+    std::printf("FEMORA_PROGRESS|END|%s|%s|%s|%s%s%s\n", stage_.c_str(), value(current).c_str(), value(total_).c_str(),
+                unit_, fields.empty() ? "" : "|", fields.c_str());
     running_ = false;
+  }
+  // A MODEL or DONE record: `key=value` fields separated by '|'.
+  void fields(const char* event, const std::string& fields) const {
+    if (enabled_) std::printf("FEMORA_PROGRESS|%s|%s\n", event, fields.c_str());
+  }
+  // One of FemoraX's own lines, as printf: a LOG record with progress records, the line itself without.
+  void line(const char* format, ...) const FEMORAX_PRINTF_LIKE(2, 3) {
+    if (enabled_) std::fputs("FEMORA_PROGRESS|LOG|", stdout);
+    va_list args;
+    va_start(args, format);
+    std::vprintf(format, args);
+    va_end(args);
   }
 
  private:

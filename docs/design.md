@@ -5993,27 +5993,37 @@ geometry cache kept a job holds 2 million per H200 and 5 million per gg node. En
 
 ## Progress for Femora (asked by the user, 2026-12-22)
 
-Femora's `model.run()` shows each stage of a run as a progress bar, as it does for OpenSees runs, whose Tcl scripts print
-`FEMORA_PROGRESS` records that `femora.runtime` turns into bars. `femorax run --progress` prints the same records
-(`src/exec/progress.hpp`), one line each on standard output, which leaves line by line also through a pipe (`main`):
+Femora's `model.run()` shows a run as a tree (asked by the user the same day): the model's size, the solver's setup
+messages, then a branch per stage with its progress bar and its summary. Femora's OpenSees scripts print
+`FEMORA_PROGRESS` records that `femora.runtime` turns into bars; `femorax run --progress` prints the same records and
+more (`src/exec/progress.hpp`), one line each on standard output, which leaves line by line also through a pipe
+(`main`):
 
+    FEMORA_PROGRESS|MODEL|<key>=<value>|...
     FEMORA_PROGRESS|START|<stage>|<total>|<unit>|<initial>|<process step>
     FEMORA_PROGRESS|UPDATE|<stage>|<current>|<total>|<unit>
-    FEMORA_PROGRESS|END|<stage>|<current>|<total>|<unit>
+    FEMORA_PROGRESS|END|<stage>|<current>|<total>|<unit>|<key>=<value>|...
+    FEMORA_PROGRESS|DONE|<key>=<value>|...
+    FEMORA_PROGRESS|LOG|<line>
 
 - *Units:* a dynamic stage (explicit or implicit) in simulated seconds, from its start to its end time; a static stage
   solved by Newton in load steps; a stage solved by dynamic relaxation in percent of its balance: over its load steps
   and pieces, how far the unbalanced force has fallen from the piece's start towards the tolerance, on a log scale
   (relaxation's convergence is about exponential in pseudo steps, so the percent grows about evenly). A purpose
   `gravity` step is two stages, `(elastic)` and `(plastic)`.
-- *The process step* is the stage's group name in `/process`, so Femora can number its stages and draw the run's tree.
+- *The process step* is the stage's group name in `/process`, so Femora can number its stages.
+- *Numbers, not text:* MODEL gives the model's size, memory and device, END the stage's numbers (steps, step size,
+  stable step, iterations, wall time) and DONE the run's totals, as `key=value` fields (listed in `progress.hpp`).
+  Femora writes its summaries from them, so rewording a FemoraX line never breaks Femora's screen.
+- *LOG* carries FemoraX's own line that a record stands for (the model's line, a stage's summary, the run's totals):
+  Femora writes it to `run.log` only, and keeps no record there, so `run.log` reads as a run without `--progress`.
+  A pile interface's report is a LOG line too, with a short line for the screen.
 - *Cost:* a clock read per step; an update at most twice a second; relaxation's from the check every 10 pseudo steps
   (no reduction added). Only the first process prints.
 - *The periodic lines the bars replace* are left out with `--progress`: relaxation's line every 1,000 pseudo steps and
-  an explicit stage's line at each shortening of its step (the stage summary counts them). Without `--progress` the
-  output is unchanged.
-- Femora's OpenSees records have no END; FemoraX's closes the bar before the stage's summary line.
-Tests: `app.run_progress.*`.
+  an explicit stage's line at each shortening of its step (END counts them). Without `--progress` the output is
+  unchanged.
+Tests: `app.run_progress.*` (FemoraX); `tests/results/test_run.py` (Femora's tree).
 
 ## Model file (the contract with Femora)
 

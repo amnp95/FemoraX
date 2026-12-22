@@ -270,6 +270,9 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
   Impl& s = *impl_;
   ImplicitStageReport rep;
   const auto t_start = std::chrono::steady_clock::now();
+  // Lines that Femora's progress records stand for go to its log only (exec/progress.hpp).
+  const Progress no_progress;
+  const Progress& out = s.progress ? *s.progress : no_progress;
   const bool is_static = an.type == io::AnalysisType::Static;
   InternalForce& force = s.force;
   const Vec& u = s.u;
@@ -494,8 +497,8 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
         bs.bytes = s.hooks.pieces->sum(bs.bytes);
       }
       if (verbose && bs.too_large + bs.not_positive + bs.shared > 0)
-        std::printf("femorax: %s | %d tie groups keep the diagonal mass (%d of more than %d equations, %d not positive "
-                    "definite, %d with an equation of another piece)\n",
+        out.line("femorax: %s | %d tie groups keep the diagonal mass (%d of more than %d equations, %d not positive "
+                 "definite, %d with an equation of another piece)\n",
                     an.name.c_str(), bs.too_large + bs.not_positive + bs.shared, bs.too_large, RelaxBlocks::kMaxBlock,
                     bs.not_positive, bs.shared);
       if (global_max(s.relax_blocks.count() > 0 ? 1.0 : 0.0) > 0.0) {
@@ -505,8 +508,8 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
         const bool first = rep.relaxation_blocks == 0;
         rep.relaxation_blocks = std::max<std::int64_t>(rep.relaxation_blocks, bs.blocks);
         if (verbose && first) {
-          std::printf("femorax: %s | relaxation's mass: %d tie blocks (the largest %d equations, %.1f MB; %d colours, "
-                      "%lld probes), lambda_max %.4g, %.2f s\n",
+          out.line("femorax: %s | relaxation's mass: %d tie blocks (the largest %d equations, %.1f MB; %d colours, "
+                   "%lld probes), lambda_max %.4g, %.2f s\n",
                       an.name.c_str(), bs.blocks, bs.largest, bs.bytes / 1e6, bs.colours,
                       static_cast<long long>(bs.probes), relax_lambda,
                       std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
@@ -1010,7 +1013,6 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     ++rep.steps;
     if (s.progress) s.progress->update(progress_value());
   }
-  if (s.progress) s.progress->end(progress_value());
   if (!is_static) Kokkos::deep_copy(s.v_committed, v);
   Kokkos::fence();
   rep.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
@@ -1021,6 +1023,28 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     rep.relaxation_mass_factor = relax_mass_factor;
     rep.relaxation_probes = relax_probes;
     rep.relaxation_unstable = relax_unstable;
+  }
+  // The stage's END record with its numbers; its summary line goes to run.log.
+  if (s.progress) {
+    Fields f;
+    if (relax)
+      f.field("method", "relaxation")
+          .field("steps", rep.steps)
+          .field("pseudo_steps", relax_steps)
+          .field("pieces", relax_pieces)
+          .field("ratio", relax_ratio)
+          .field("tolerance", an.relaxation_tolerance);
+    else
+      f.field("method", "implicit")
+          .field("scheme", io::to_string(an.integrator))
+          .field("algorithm", linear ? "Linear" : modified ? "ModifiedNewton" : "Newton")
+          .field("steps", rep.steps)
+          .field("newton", static_cast<double>(rep.newton_iterations) / std::max<std::int64_t>(1, rep.commits))
+          .field("krylov", static_cast<double>(rep.krylov_iterations) / std::max<std::int64_t>(1, rep.newton_iterations))
+          .field("solver", rep.solver)
+          .field("retries", rep.retries)
+          .field("substepped", rep.substepped);
+    s.progress->end(progress_value(), f.field("seconds", rep.seconds).str());
   }
   if (verbose && rep.steps > 0 && relax) {
     char in_pieces[320] = "";
@@ -1033,7 +1057,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
       std::snprintf(in_pieces + std::strlen(in_pieces), sizeof(in_pieces) - std::strlen(in_pieces),
                     " (%lld transients passed the divergence watch, the mass kept)",
                     static_cast<long long>(relax_probes - relax_unstable));
-    std::printf("femorax: stage %s: LoadControl, dynamic relaxation, %lld steps, %.0f pseudo steps per step%s (%s, "
+    out.line("femorax: stage %s: LoadControl, dynamic relaxation, %lld steps, %.0f pseudo steps per step%s (%s, "
                 "lambda_max %.4g; local damping %.2f; unbalanced force ratio %.2g at the end, tolerance %.2g; the "
                 "whole unbalanced load %.2g of the whole applied load, %.4g against %.4g; the largest at a node %.4g "
                 "against %.4g), %.3f s\n",
@@ -1048,7 +1072,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     if (rep.retries > 0 || rep.substepped > 0)
       std::snprintf(recovery, sizeof(recovery), "; recovery: %lld retries, %lld steps split into substeps",
                     static_cast<long long>(rep.retries), static_cast<long long>(rep.substepped));
-    std::printf("femorax: stage %s: %s, %s, %lld steps, %.2f Newton and %.1f %s+%s iterations per step%s%s, %.3f s\n",
+    out.line("femorax: stage %s: %s, %s, %lld steps, %.2f Newton and %.1f %s+%s iterations per step%s%s, %.3f s\n",
                 an.name.c_str(), io::to_string(an.integrator),
                 linear ? "Linear" : modified ? "ModifiedNewton" : "Newton",
                 static_cast<long long>(rep.steps), static_cast<double>(rep.newton_iterations) / rep.commits,

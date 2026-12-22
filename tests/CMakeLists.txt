@@ -257,13 +257,15 @@ add_test(NAME app.run_progress.explicit
          WORKING_DIRECTORY "${_progress_dir}/explicit")
 set_tests_properties(app.run_progress.explicit PROPERTIES FIXTURES_REQUIRED io_fixtures
   ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false"
-  PASS_REGULAR_EXPRESSION "FEMORA_PROGRESS\\|START\\|frequency_sweep\\|10\\|s\\|0\\|000004\n.*FEMORA_PROGRESS\\|END\\|frequency_sweep\\|10\\|10\\|s\n")
+  PASS_REGULAR_EXPRESSION "FEMORA_PROGRESS\\|MODEL\\|elements=[0-9]+\\|equations=[0-9]+\\|memory=[0-9]+\\|free=[0-9]+\\|device=[A-Za-z]+\\|threads=[0-9]+\nFEMORA_PROGRESS\\|LOG\\|femorax: [0-9]+ elements.*FEMORA_PROGRESS\\|START\\|frequency_sweep\\|10\\|s\\|0\\|000004\n.*FEMORA_PROGRESS\\|END\\|frequency_sweep\\|10\\|10\\|s\\|method=explicit\\|scheme=[A-Za-z]+\\|steps=[0-9]+\\|dt=[^|]+\\|stable=[^|]+\\|smallest=[^|]+\\|shortened=0\\|min_dt=[^|]+\\|seconds=[^|]+\nFEMORA_PROGRESS\\|LOG\\|femorax: stage frequency_sweep: .*FEMORA_PROGRESS\\|DONE\\|seconds=[^|]+\\|records=[0-9]+\n"
+  FAIL_REGULAR_EXPRESSION "(^|\n)femorax: (stage|done)")
 add_test(NAME app.run_progress.relaxation
          COMMAND femorax run ${FEMORAX_IO_FIXTURES}/relaxation_static.femorax.h5 --progress
          WORKING_DIRECTORY "${_progress_dir}/relaxation")
 set_tests_properties(app.run_progress.relaxation PROPERTIES FIXTURES_REQUIRED io_fixtures
   ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false"
-  PASS_REGULAR_EXPRESSION "FEMORA_PROGRESS\\|START\\|gravity\\|100\\|%\\|0\\|000000\n.*FEMORA_PROGRESS\\|END\\|gravity\\|100\\|100\\|%\n")
+  PASS_REGULAR_EXPRESSION "FEMORA_PROGRESS\\|START\\|gravity\\|100\\|%\\|0\\|000000\n.*FEMORA_PROGRESS\\|END\\|gravity\\|100\\|100\\|%\\|method=relaxation\\|steps=10\\|pseudo_steps=[0-9]+\\|pieces=[0-9]+\\|ratio=[^|]+\\|tolerance=1e-05\\|seconds=[^|]+\n.*FEMORA_PROGRESS\\|END\\|frequency_sweep\\|10\\|10\\|s\\|method=implicit\\|scheme=Newmark\\|algorithm=Linear\\|steps=10000\\|newton=1\\|krylov=[^|]+\\|solver=cg\\|retries=0\\|substepped=0\\|seconds=[^|]+\n"
+  FAIL_REGULAR_EXPRESSION "(^|\n)femorax: (stage|done)")
 add_test(NAME app.run_progress.off
          COMMAND femorax run ${FEMORAX_IO_FIXTURES}/relaxation_static.femorax.h5
          WORKING_DIRECTORY "${_progress_dir}/off")

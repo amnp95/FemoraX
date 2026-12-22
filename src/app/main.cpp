@@ -21,6 +21,7 @@
 #include "modes.hpp"
 #include "femorax_version.hpp"
 #include "exec/explicit_analysis.hpp"
+#include "exec/progress.hpp"
 #include "compile/distributed.hpp"
 #include "parallel/comm.hpp"
 #include "io/model_reader.hpp"
@@ -234,10 +235,16 @@ int main(int argc, char* argv[]) {
         femorax::io::check_supported(m, build_capabilities());
         r = femorax::exec::run_model(m, opt);
       }
+      // With progress records Femora writes these lines to run.log only, and the run's totals end its screen.
+      const femorax::exec::Progress progress(opt.progress && first);
+      progress.fields("DONE", femorax::exec::Fields()
+                                  .field("seconds", r.total_seconds)
+                                  .field("records", r.records)
+                                  .str());
       if (opt.verbose && first) {
-        std::printf("femorax: done in %.3f s (compile %.3f s, setup %.3f s), %lld records written\n",
-                    r.total_seconds, r.compile_seconds, r.setup_seconds, static_cast<long long>(r.records));
-        std::printf("femorax: %lld equations, %lld elements; device memory estimate %.3f GB (%s free at start); "
+        progress.line("femorax: done in %.3f s (compile %.3f s, setup %.3f s), %lld records written\n",
+                      r.total_seconds, r.compile_seconds, r.setup_seconds, static_cast<long long>(r.records));
+        progress.line("femorax: %lld equations, %lld elements; device memory estimate %.3f GB (%s free at start); "
                     "force settings %s (%s)\n",
                     static_cast<long long>(r.equations), static_cast<long long>(r.elements),
                     static_cast<double>(r.device_bytes_estimate) / 1e9,

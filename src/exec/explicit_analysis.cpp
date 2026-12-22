@@ -737,11 +737,16 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     io::Model tied = model;
     const double t0 = now();
     const auto faces = compile::add_embedded_beam_interfaces(tied);
+    // With Femora's progress records the full line goes to its log, a short one to its screen (exec/progress.hpp).
+    const Progress progress(opt.progress);
     if (opt.verbose)
       for (const auto& f : faces) {
-        std::printf("femorax: pile interface %s (OpenSees' EmbeddedBeamInterfaceP, exact): %d points, %d beam nodes, "
-                    "%d soil nodes, the tie's condition %.1e, setup %.2f s\n",
-                    f.name.c_str(), f.points, f.beam_nodes, f.solid_nodes, f.condition, now() - t0);
+        progress.line("femorax: pile interface %s (OpenSees' EmbeddedBeamInterfaceP, exact): %d points, %d beam nodes, "
+                      "%d soil nodes, the tie's condition %.1e, setup %.2f s\n",
+                      f.name.c_str(), f.points, f.beam_nodes, f.solid_nodes, f.condition, now() - t0);
+        if (progress.enabled())
+          std::printf("femorax: Pile interface %s: %d points tie %d pile nodes to %d soil nodes\n", f.name.c_str(),
+                      f.points, f.beam_nodes, f.solid_nodes);
         for (const auto& w : f.warnings) std::printf("femorax: warning: %s\n", w.c_str());
       }
     return run_model(tied, opt);
@@ -825,6 +830,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
   rep.compile_seconds = now() - t_start;
   rep.equations = pieces ? c.subdomain.global_equations : c.dofs.num_equations;
 
+  Progress progress(opt.progress);  // Femora's progress records (exec/progress.hpp)
   // Memory check before allocating anything on the device.
   const std::int64_t neq = c.dofs.num_equations;
   rep.device_bytes_estimate = estimate_device_bytes(model, c);
@@ -843,6 +849,14 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
   rep.force_settings_source = choice.source;
   rep.elements = force.num_elements();
   if (pieces) rep.elements = static_cast<std::int64_t>(comm.sum(static_cast<double>(rep.elements)));
+  progress.fields("MODEL", Fields()
+                               .field("elements", rep.elements)
+                               .field("equations", rep.equations)
+                               .field("memory", rep.device_bytes_estimate)
+                               .field("free", std::max<std::int64_t>(0, rep.device_bytes_free))
+                               .field("device", default_execution_space())
+                               .field("threads", default_concurrency())
+                               .str());
 
   Vec m = upload("lumped_mass", c.lumped_mass);
   Vec cm = upload("lumped_alpha_mass", c.lumped_alpha_mass);
@@ -915,7 +929,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
       threads = " (" + std::to_string(default_concurrency()) + " threads, pinning " + pinning + ")";
     else if (!source.empty())
       threads = " (" + std::to_string(default_concurrency()) + " threads, " + source.substr(0, source.find(';')) + ")";
-    std::printf("femorax: %lld elements, %lld equations, force kernel %s (%s), device %s%s\n",
+    progress.line("femorax: %lld elements, %lld equations, force kernel %s (%s), device %s%s\n",
                 static_cast<long long>(rep.elements), static_cast<long long>(neq), rep.force_settings.c_str(),
                 rep.force_settings_source.c_str(), default_execution_space().c_str(), threads.c_str());
     // Uniform damping: the fit, what it gives over the band, and how to switch (docs/design.md).
@@ -948,7 +962,6 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
   }
 
   double time = 0.0;  // the domain time
-  Progress progress(opt.progress);  // Femora's progress records (exec/progress.hpp)
   std::unique_ptr<ImplicitStage> implicit;  // created at the first implicit stage
   ImplicitStage::RelaxationReference relaxation_reference;  // kept when the stage object is made again
   // Each material's stage (updateMaterialStage): 0 elastic, 1 plastic; the multi-yield materials start elastic.
@@ -1021,9 +1034,11 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     run_implicit(io::gravity_balance(g, switched.empty() ? name : name + " (elastic)", 1.0));
     if (!switched.empty()) {
       for (const auto i : switched) set_stage(i, 1);
-      if (opt.verbose)
-        std::printf("femorax: stage %s: %zu materials switched to their own law (updateMaterialStage 1)\n", name.c_str(),
-                    switched.size());
+      if (opt.verbose) {
+        progress.line("femorax: stage %s: %zu materials switched to their own law (updateMaterialStage 1)\n",
+                      name.c_str(), switched.size());
+        if (progress.enabled()) std::printf("femorax: %zu materials switched to their own law\n", switched.size());
+      }
       run_implicit(io::gravity_balance(g, name + " (plastic)", 0.0));
     }
     motions.load_const(time);
@@ -1040,10 +1055,14 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     {  // Explicit stages lump the mass of the elements whose model asks for a consistent one.
       const auto n = force.set_explicit_mass(true);
       const auto total = pieces ? static_cast<std::int64_t>(comm.sum(static_cast<double>(n))) : n;
-      if (total > 0 && rep.explicit_lumped_elements == 0 && opt.verbose)
-        std::printf("femorax: stage %s: %lld elements ask for a consistent mass; explicit stages use their lumped mass "
-                    "(implicit and static stages keep the consistent one)\n",
-                    an->name.c_str(), static_cast<long long>(total));
+      if (total > 0 && rep.explicit_lumped_elements == 0 && opt.verbose) {
+        progress.line("femorax: stage %s: %lld elements ask for a consistent mass; explicit stages use their lumped "
+                      "mass (implicit and static stages keep the consistent one)\n",
+                      an->name.c_str(), static_cast<long long>(total));
+        if (progress.enabled())
+          std::printf("femorax: %lld elements ask for a consistent mass: explicit stages use their lumped mass\n",
+                      static_cast<long long>(total));
+      }
       rep.explicit_lumped_elements = total;
     }
     const bool ed = an->integrator == io::Integrator::ExplicitDifference;
@@ -1432,7 +1451,17 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     st.steps = k;
     st.seconds = now() - t0;
     rep.stages.push_back(st);
-    progress.end(time);
+    progress.end(time, Fields()
+                           .field("method", "explicit")
+                           .field("scheme", st.integrator)
+                           .field("steps", st.steps)
+                           .field("dt", st.dt)
+                           .field("stable", st.critical_dt)
+                           .field("smallest", st.min_critical_dt)
+                           .field("shortened", st.dt_changes)
+                           .field("min_dt", st.min_dt)
+                           .field("seconds", st.seconds)
+                           .str());
     if (opt.verbose) {
       char limit[96];
       if (st.min_critical_dt < st.critical_dt) {
@@ -1440,11 +1469,11 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
       } else {
         std::snprintf(limit, sizeof(limit), "stable step %.6g", st.critical_dt);
       }
-      std::printf("femorax: stage %s: %s, %lld steps of %.6g (%s), %.3f s (%.3f ms/step)\n", st.name.c_str(),
+      progress.line("femorax: stage %s: %s, %lld steps of %.6g (%s), %.3f s (%.3f ms/step)\n", st.name.c_str(),
                   st.integrator.c_str(), static_cast<long long>(st.steps), st.dt, limit, st.seconds,
                   st.steps ? 1e3 * st.seconds / st.steps : 0.0);
       if (st.dt_changes > 0)
-        std::printf("femorax: stage %s: the step was shortened %lld times as the stable step fell, to %.6g at the "
+        progress.line("femorax: stage %s: the step was shortened %lld times as the stable step fell, to %.6g at the "
                     "least (the safety factor %.3g kept)\n",
                     st.name.c_str(), static_cast<long long>(st.dt_changes), st.min_dt, purpose ? purpose->safety : 1.0);
       if (lts)
@@ -1518,12 +1547,15 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
         if (opt.verbose) {
           std::size_t n_on = 0;
           for (const auto x : batch_active) n_on += x ? 1 : 0;
-          std::printf("femorax: process step %s: %s %s%s%zu elements named; %zu of %zu batches active; %d equations "
-                      "changed activity\n",
-                      step.id.c_str(), act->activate ? "activate" : "deactivate",
-                      act->region.empty() ? "" : ("region " + act->region + ", ").c_str(), "",
-                      act->elements.size() + (act->region.empty() ? 0 : model.regions.at(act->region).size()), n_on,
-                      batch_active.size(), nchanged);
+          const std::size_t named =
+              act->elements.size() + (act->region.empty() ? 0 : model.regions.at(act->region).size());
+          progress.line("femorax: process step %s: %s %s%s%zu elements named; %zu of %zu batches active; %d equations "
+                        "changed activity\n",
+                        step.id.c_str(), act->activate ? "activate" : "deactivate",
+                        act->region.empty() ? "" : ("region " + act->region + ", ").c_str(), "", named, n_on,
+                        batch_active.size(), nchanged);
+          if (progress.enabled())
+            std::printf("femorax: %zu elements %s\n", named, act->activate ? "activated" : "deactivated");
         }
       }
     } else if (const auto* r = std::get_if<io::RecorderStep>(&step.step)) {
