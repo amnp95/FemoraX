@@ -100,6 +100,29 @@
       }
     },
     {
+      "name": "windows-cuda",
+      "displayName": "Windows CUDA, Ampere 8.6 (RTX 30-series laptop), MSVC, release",
+      "description": "CUDA 13.1 or newer (CUDA 12.5's cudafe++ crashes on C++20 with MSVC 14.40). No nvcc_wrapper on Windows: Kokkos and FemoraX's Kokkos sources are compiled as CMake's CUDA language, MSVC the host compiler; host code Serial.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "cl",
+        "Kokkos_ENABLE_SERIAL": "ON",
+        "Kokkos_ENABLE_OPENMP": "OFF",
+        "Kokkos_ENABLE_CUDA": "ON",
+        "Kokkos_ENABLE_COMPILE_AS_CMAKE_LANGUAGE": "ON",
+        "Kokkos_ARCH_AMPERE86": "ON",
+        "FEMORAX_BUILD_TESTS": "ON",
+        "FEMORAX_WERROR": "ON"
+      }
+    },
+    {
       "name": "s3-base",
       "hidden": true,
       "inherits": "cpu-base",
@@ -311,6 +334,10 @@
       "configurePreset": "windows"
     },
     {
+      "name": "windows-cuda",
+      "configurePreset": "windows-cuda"
+    },
+    {
       "name": "cpu-asan",
       "configurePreset": "cpu-asan"
     },
@@ -404,6 +431,16 @@
       "configurePreset": "windows",
       "output": {
         "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-cuda",
+      "configurePreset": "windows-cuda",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "jobs": 2
       }
     },
     {
