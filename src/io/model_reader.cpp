@@ -6,6 +6,9 @@
 #include <cmath>
 
 #include <sys/stat.h>
+#if defined(_WIN32) && !defined(S_ISREG)  // MSVC's <sys/stat.h> has the flags, not the macro
+#define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
+#endif
 #include <map>
 #include <set>
 #include <sstream>

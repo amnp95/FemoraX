@@ -16,6 +16,14 @@ option(FEMORAX_BUILD_BENCHMARKS "Build the benchmark suite" ON)
 option(FEMORAX_USE_SYSTEM_KOKKOS "Use an installed Kokkos (must be the pinned version)" OFF)
 option(FEMORAX_ENABLE_MPI "Several processes (multi-GPU, multi-node) through MPI; off: one process" OFF)
 
+if(MSVC)
+  # M_PI and friends from <cmath>; UTF-8 sources; no min/max macros from <windows.h>; /bigobj for
+  # the translation units that instantiate many kernels (internal_force.cpp passes the default
+  # limit of 2^16 sections).
+  add_compile_definitions(_USE_MATH_DEFINES NOMINMAX)
+  add_compile_options(/utf-8 /bigobj)
+endif()
+
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(FemoraXWarnings)
 include(FemoraXDeps)

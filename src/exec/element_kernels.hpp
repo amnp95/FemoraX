@@ -554,8 +554,10 @@ void launch_team(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
           if (Cached) {  // a constant (template argument); nvcc cannot capture inside if constexpr
             Elem::point_load_geometry(gp, cache_of<Elem>(geo, e, P).point(gp), s);
           } else {
-            double xl[NDM][NNODE];
-            Elem::local_coords(reinterpret_cast<const double(*)[NDM]>(g), xl);
+            // Elem::NDM, not the local NDM: MSVC does not see an enclosing function's constexpr
+            // local as a constant inside a nested lambda (C2131).
+            double xl[Elem::NDM][Elem::NNODE];
+            Elem::local_coords(reinterpret_cast<const double(*)[Elem::NDM]>(g), xl);
             Elem::point_geometry(xl, gp, s);
           }
           double D0[NSTRESS][NSTRESS];
@@ -580,8 +582,8 @@ void launch_team(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
             if (Cached) {
               element_term_initial<Elem>(pr, cached_geometry<Elem>(geo, cst, e, P), g + S::U, g + S::V, g + S::R0);
             } else {
-              double xl[NDM][NNODE];
-              Elem::local_coords(reinterpret_cast<const double(*)[NDM]>(g), xl);
+              double xl[Elem::NDM][Elem::NNODE];  // Elem::NDM: as above (MSVC)
+              Elem::local_coords(reinterpret_cast<const double(*)[Elem::NDM]>(g), xl);
               element_term_initial<Elem>(pr, Elem::recomputed_geometry(xl, pr.p), g + S::U, g + S::V, g + S::R0);
             }
           });

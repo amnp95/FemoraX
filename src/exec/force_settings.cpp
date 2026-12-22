@@ -1,11 +1,14 @@
 #include "exec/force_settings.hpp"
 
 #include <Kokkos_Core.hpp>
+#if !defined(_WIN32)
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -178,7 +181,11 @@ std::string tune_key(const compile::Compiled& c) {
 
 std::string machine_key() {
   char host[256] = {};
+#if defined(_WIN32)
+  if (const char* c = std::getenv("COMPUTERNAME"); c && *c) std::snprintf(host, sizeof(host), "%s", c);
+#else
   gethostname(host, sizeof(host) - 1);
+#endif
   return std::string(host) + "," + default_execution_space() + std::to_string(default_concurrency()) +
          ",simd" + std::to_string(simd_width()) + ",femorax" + version_string;
 }

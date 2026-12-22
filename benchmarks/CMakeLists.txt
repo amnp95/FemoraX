@@ -1,3 +1,9 @@
+# MSVC: the few POSIX functions the tests and benchmarks use (getpid, gethostname, setenv).
+if(MSVC)
+  include_directories(SYSTEM "${PROJECT_SOURCE_DIR}/cmake/msvc_compat")
+  add_compile_options("/FI${PROJECT_SOURCE_DIR}/cmake/msvc_compat/unistd.h")
+endif()
+
 # Benchmark suite. Build it in a Release tree (cpu-release); timings from Debug trees are
 # meaningless, and benchmarks/check.py refuses them.
 # Benchmark-only Kokkos kernels (bandwidth and FP64 references, timing): not solver code.

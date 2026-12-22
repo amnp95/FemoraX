@@ -1,3 +1,9 @@
+# MSVC: the few POSIX functions the tests and benchmarks use (getpid, gethostname, setenv).
+if(MSVC)
+  include_directories(SYSTEM "${PROJECT_SOURCE_DIR}/cmake/msvc_compat")
+  add_compile_options("/FI${PROJECT_SOURCE_DIR}/cmake/msvc_compat/unistd.h")
+endif()
+
 include(GoogleTest)
 
 # Eigen: test-only reference solver (docs/design.md, "Linear solvers"; docs/dependencies.md).
@@ -152,7 +158,12 @@ foreach(header IN LISTS FEMORAX_PHYSICS_HEADERS)
 endforeach()
 add_library(femorax_physics_standalone OBJECT ${purity_sources})
 target_link_libraries(femorax_physics_standalone PRIVATE femorax::physics)  # no Kokkos
-target_compile_options(femorax_physics_standalone PRIVATE -fno-exceptions -fno-rtti)
+if(MSVC)
+  target_compile_options(femorax_physics_standalone PRIVATE /EHs-c- /GR-)
+  target_compile_definitions(femorax_physics_standalone PRIVATE _HAS_EXCEPTIONS=0)
+else()
+  target_compile_options(femorax_physics_standalone PRIVATE -fno-exceptions -fno-rtti)
+endif()
 femorax_set_warnings(femorax_physics_standalone)
 
 # ---------------------------------------------------------------------------

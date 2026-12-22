@@ -68,6 +68,8 @@ endforeach()
 # ---------------------------------------------------------------------------
 if(EXISTS "${PROJECT_SOURCE_DIR}/.venv/bin/python")
   set(_femorax_default_python "${PROJECT_SOURCE_DIR}/.venv/bin/python")
+elseif(EXISTS "${PROJECT_SOURCE_DIR}/.venv/Scripts/python.exe")  # a Windows virtual environment
+  set(_femorax_default_python "${PROJECT_SOURCE_DIR}/.venv/Scripts/python.exe")
 else()
   set(_femorax_default_python "")
 endif()

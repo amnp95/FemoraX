@@ -8,6 +8,7 @@
 //   - a ring of bricks closed with a half turn (a Moebius band) is reported as twisted.
 
 #include <gtest/gtest.h>
+#include <algorithm>
 
 #include <array>
 #include <cmath>

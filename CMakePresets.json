@@ -54,6 +54,20 @@
       }
     },
     {
+      "name": "windows",
+      "displayName": "Windows CPU (Serial), MSVC, release",
+      "inherits": "cpu-release",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "Kokkos_ENABLE_OPENMP": "OFF",
+        "CMAKE_CXX_COMPILER": "cl"
+      }
+    },
+    {
       "name": "cpu-asan",
       "displayName": "CPU (Serial + OpenMP), AddressSanitizer + UBSan",
       "inherits": "cpu-base",
@@ -292,6 +306,10 @@
       "configurePreset": "macos-openmp"
     },
     {
+      "name": "windows",
+      "configurePreset": "windows"
+    },
+    {
       "name": "cpu-asan",
       "configurePreset": "cpu-asan"
     },
@@ -376,6 +394,13 @@
     {
       "name": "macos-openmp",
       "configurePreset": "macos-openmp",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows",
+      "configurePreset": "windows",
       "output": {
         "outputOnFailure": true
       }

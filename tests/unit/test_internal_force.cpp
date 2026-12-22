@@ -432,7 +432,7 @@ TEST(ForceSettings, ChoiceOrderOverrideThenSavedThenTuned) {
   InternalForce k(c, femorax::exec::GeometryCache::On);
   const auto cache = std::filesystem::temp_directory_path() / "femorax_test_autotune.txt";
   std::filesystem::remove(cache);
-  setenv("FEMORAX_TUNE_CACHE", cache.c_str(), 1);
+  setenv("FEMORAX_TUNE_CACHE", cache.string().c_str(), 1);
   unsetenv("FEMORAX_FORCE_SETTINGS");
   const auto first = femorax::exec::choose_force_settings(k, c);
   EXPECT_EQ(first.source, "tuned");
