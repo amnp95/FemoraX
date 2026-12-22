@@ -6,7 +6,8 @@
 #    4 x 4 x 3 m with a layer of 2 elements, 100 steps (regenerate with
 #      python make_pml_box.py <dir>/<case> --half 2 --depth 3 --layers 2 --t-end 0.1 --dt 1e-3 <options>
 #    and `<OpenSees.sh> pml.tcl` in each case's folder; copy disp.txt as opensees_<case>.txt and the Tcls'
-#    sha256 to tests/reference/data/system/pml/):
+#    sha256 to tests/reference/data/system/pml/; the force's Ricker series are stored there too, as
+#    ricker_f<f0>_dt<dt>_t<t-end>.txt: a new one is the ricker.txt of a run without --ricker on Linux):
 #    - general_a0 (--alpha-m 0): no mass-proportional damping in the layer, so OpenSees' two errors in
 #      ubarbar (docs/deviations.md, "PML") have no effect: within TOL;
 #    - general (the layer's Rayleigh damping as Femora writes it): within 1e-4, the size of those errors here;
@@ -28,14 +29,19 @@ CONV=$HERE/../femora_example/tcl_to_femorax.py
 rm -rf "$W"
 mkdir -p "$W"
 cd "$W"
-small="--half 2 --depth 3 --layers 2 --t-end 0.1 --dt 1e-3"
+# The Ricker force's values come from stored files (made by make_pml_box.py on Linux; their SHA-256 are the
+# ricker.txt lines of tcl.sha256), so the inputs do not depend on the platform's exp (Windows' differs in the
+# last bit from glibc's).
+small="--half 2 --depth 3 --layers 2 --t-end 0.1 --dt 1e-3 --ricker $DATA/ricker_f25_dt1e-3_t0.1.txt"
+wave="--t-end 0.4 --dt 5e-4 --f0 10 --ricker $DATA/ricker_f10_dt5e-4_t0.4.txt"
 "$PY" "$HERE/make_pml_box.py" general_a0 $small --alpha-m 0 > /dev/null
 "$PY" "$HERE/make_pml_box.py" general $small > /dev/null
 "$PY" "$HERE/make_pml_box.py" box $small --pml Box > /dev/null
 "$PY" "$HERE/make_pml_box.py" nostretch $small --no-stretch > /dev/null
-"$PY" "$HERE/make_pml_box.py" layer --t-end 0.4 --dt 5e-4 --f0 10 > /dev/null
-"$PY" "$HERE/make_pml_box.py" nolayer --pml none --t-end 0.4 --dt 5e-4 --f0 10 > /dev/null
-"$PY" "$HERE/make_pml_box.py" long --t-end 6 --dt 5e-3 --f0 10 --alpha-m 0 --beta-k 0 > /dev/null
+"$PY" "$HERE/make_pml_box.py" layer $wave > /dev/null
+"$PY" "$HERE/make_pml_box.py" nolayer --pml none $wave > /dev/null
+"$PY" "$HERE/make_pml_box.py" long --t-end 6 --dt 5e-3 --f0 10 --alpha-m 0 --beta-k 0 \
+  --ricker "$DATA/ricker_f10_dt5e-3_t6.txt" > /dev/null
 if ! sha256sum --quiet -c "$DATA/tcl.sha256"; then
   echo "pml: the stored references are out of date (a Tcl changed); regenerate them"
   exit 1

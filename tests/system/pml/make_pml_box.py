@@ -3,7 +3,7 @@
 
     make_pml_box.py <out_dir> [--half 4] [--depth 8] [--h 1] [--layers 3] [--pml General|Box|none]
                     [--damping 0.10] [--f0 25] [--t-end 0.3] [--dt 0.001] [--alpha-m A --beta-k B]
-                    [--no-stretch]
+                    [--no-stretch] [--ricker <file>]
 
 Lamb's problem in a box: elastic soil (Vs 200 m/s, nu 0.25, rho 2000) in stdBrick elements over
 [-half, half]^2 x [-depth, 0], a vertical Ricker force (f0, t0 = 1.2 / f0) on the top centre node.
@@ -15,7 +15,9 @@ that with `--pml General` each element gets its own reference point and normal (
 classifies every element as if its centre were the origin: docs/deviations.md, "PML"). With
 `--pml none` the box is the soil alone, its outer faces fixed (a large box is the reference). With
 `--no-stretch` the layer's elements get `-alphabeta 0.0 0.0` (no stretching: what OpenSees' Box mesh type
-gives every element).
+gives every element). With `--ricker` the force's values are read from a stored file (one value per step,
+tests/reference/data/system/pml/ricker_*.txt) instead of computed: math.exp is the platform's C library's,
+whose last bits differ (Windows against glibc), and the stored OpenSees runs check the inputs' SHA-256.
 
 Recorders: the vertical and radial displacement of surface nodes at 0, 1, 2, 3 m from the source and
 of the node 3 m below it (Node recorder, `disp.txt`). Newmark (0.5, 0.25) with Newton, Femora's
@@ -40,6 +42,7 @@ ap.add_argument("--t-end", type=float, default=0.3)
 ap.add_argument("--dt", type=float, default=0.001)
 ap.add_argument("--force", type=float, default=1.0e6)
 ap.add_argument("--no-stretch", action="store_true")
+ap.add_argument("--ricker", help="the force's values, one per step, from this file (made by this script on Linux)")
 o = ap.parse_args()
 out = Path(o.out)
 out.mkdir(parents=True, exist_ok=True)
@@ -139,10 +142,15 @@ else:
 t0 = 1.2 / o.f0
 nt = round(o.t_end / o.dt)
 times = [n * o.dt for n in range(nt + 1)]
-vals = []
-for t in times:
-    a = (math.pi * o.f0 * (t - t0)) ** 2
-    vals.append((1 - 2 * a) * math.exp(-a))
+if o.ricker:
+    vals = [float(v) for v in Path(o.ricker).read_text(encoding="utf-8").split()]
+    if len(vals) != len(times):
+        raise SystemExit(f"{o.ricker}: {len(vals)} values, {len(times)} steps")
+else:
+    vals = []
+    for t in times:
+        a = (math.pi * o.f0 * (t - t0)) ** 2
+        vals.append((1 - 2 * a) * math.exp(-a))
 (out / "ricker.txt").write_text("\n".join(f"{v:.17g}" for v in vals) + "\n", newline="\n")
 (out / "ricker_time.txt").write_text("\n".join(f"{t:.17g}" for t in times) + "\n", newline="\n")
 L.append("timeSeries Path 1 -filePath ricker.txt -fileTime ricker_time.txt -factor 1.0")
