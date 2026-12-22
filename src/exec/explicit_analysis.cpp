@@ -905,9 +905,12 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
   rep.setup_seconds = now() - t_setup;
   if (opt.verbose) {
     const std::string pinning = thread_pinning();
-    const std::string threads = pinning.empty() ? std::string()
-                                                : " (" + std::to_string(default_concurrency()) + " threads, pinning " +
-                                                      pinning + ")";
+    // OpenMP: the threads and their pinning; Kokkos' Threads backend (Windows): the threads.
+    std::string threads;
+    if (!pinning.empty())
+      threads = " (" + std::to_string(default_concurrency()) + " threads, pinning " + pinning + ")";
+    else if (!host_threads_source().empty())
+      threads = " (" + std::to_string(default_concurrency()) + " threads)";
     std::printf("femorax: %lld elements, %lld equations, force kernel %s (%s), device %s%s\n",
                 static_cast<long long>(rep.elements), static_cast<long long>(neq), rep.force_settings.c_str(),
                 rep.force_settings_source.c_str(), default_execution_space().c_str(), threads.c_str());

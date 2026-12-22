@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <string>
 
 namespace {
@@ -41,6 +42,9 @@ TEST(Runtime, ReportsEveryEnabledBackend) {
 #ifdef KOKKOS_ENABLE_OPENMP
   EXPECT_TRUE(has_space("OpenMP"));
 #endif
+#ifdef KOKKOS_ENABLE_THREADS
+  EXPECT_TRUE(has_space("Threads"));
+#endif
 #ifdef KOKKOS_ENABLE_CUDA
   EXPECT_TRUE(has_space("Cuda"));
 #endif
@@ -58,10 +62,20 @@ TEST(Runtime, DefaultSpaceMatchesTheBuild) {
   EXPECT_EQ(femorax::default_execution_space(), "SYCL");
 #elif defined(KOKKOS_ENABLE_OPENMP)
   EXPECT_EQ(femorax::default_execution_space(), "OpenMP");
+#elif defined(KOKKOS_ENABLE_THREADS)
+  EXPECT_EQ(femorax::default_execution_space(), "Threads");
 #else
   EXPECT_EQ(femorax::default_execution_space(), "Serial");
 #endif
   EXPECT_GE(femorax::default_concurrency(), 1);
+}
+
+// Kokkos' Threads backend (Windows) takes its thread count from OMP_NUM_THREADS, as OpenMP does
+// (src/exec/runtime.cpp); ctest sets it for every case.
+TEST(Runtime, ThreadsBackendTakesOmpNumThreads) {
+  const std::string source = femorax::host_threads_source();
+  if (source != "OMP_NUM_THREADS") GTEST_SKIP() << "not the Threads backend with OMP_NUM_THREADS: " << source;
+  EXPECT_EQ(femorax::default_concurrency(), std::atoi(std::getenv("OMP_NUM_THREADS")));
 }
 
 TEST(Runtime, ReductionAgreesAcrossBackends) {

@@ -43,4 +43,10 @@ std::string kokkos_version();
 // summary; with neither set the program sets OMP_PROC_BIND=false itself (docs/release.md, "Thread pinning").
 std::string thread_pinning();
 
+// Where the thread count of Kokkos' Threads backend came from: "OMP_NUM_THREADS", "every hardware thread; ...",
+// "KOKKOS_NUM_THREADS" or "--kokkos-num-threads". Empty when the default execution space is not Threads (the
+// Windows builds use it; OpenMP takes its count from OMP_NUM_THREADS itself). Reported by `femorax info` and the
+// run summary.
+std::string host_threads_source();
+
 }  // namespace femorax

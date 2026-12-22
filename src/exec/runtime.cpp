@@ -5,13 +5,61 @@
 #include <Kokkos_Core.hpp>
 
 #include <cstdlib>
+#include <cstring>
 #include <string>
+#include <thread>
 #include <type_traits>
 
 namespace femorax {
 
 namespace {
-std::string g_thread_pinning;  // set once, at start-up (Runtime), before Kokkos
+std::string g_thread_pinning;        // set once, at start-up (Runtime), before Kokkos
+std::string g_host_threads_source;   // the Threads backend: where its thread count came from (set with the pinning)
+
+// Sets an environment variable unless it is set already (Windows has no setenv).
+void set_env_default(const char* name, const char* value) {
+  if (std::getenv(name)) return;
+#if defined(_WIN32)
+  _putenv_s(name, value);
+#else
+  setenv(name, value, 0);
+#endif
+}
+
+// Kokkos' Threads backend (the Windows builds': MSVC's OpenMP is too old for Kokkos) starts one thread unless told
+// otherwise (its default asks hwloc, which FemoraX does not build). FemoraX gives it what OpenMP would take:
+// OMP_NUM_THREADS when set (its first value), otherwise every hardware thread. Kokkos' own settings win
+// (--kokkos-num-threads, then KOKKOS_NUM_THREADS); the count is handed over as KOKKOS_NUM_THREADS.
+struct ThreadsDefault {
+  ThreadsDefault(int argc, char* argv[]) {
+#if defined(KOKKOS_ENABLE_THREADS)
+    if constexpr (std::is_same_v<Kokkos::DefaultHostExecutionSpace, Kokkos::Threads>) {
+      for (int i = 1; i < argc; ++i)
+        if (std::strncmp(argv[i], "--kokkos-num-threads", 20) == 0) {
+          g_host_threads_source = "--kokkos-num-threads";
+          return;
+        }
+      if (std::getenv("KOKKOS_NUM_THREADS")) {
+        g_host_threads_source = "KOKKOS_NUM_THREADS";
+        return;
+      }
+      int n = 0;
+      if (const char* omp = std::getenv("OMP_NUM_THREADS")) n = std::atoi(omp);
+      if (n >= 1) {
+        g_host_threads_source = "OMP_NUM_THREADS";
+      } else {
+        n = static_cast<int>(std::thread::hardware_concurrency());
+        if (n < 1) n = 1;
+        g_host_threads_source = "every hardware thread; OMP_NUM_THREADS sets the count";
+      }
+      set_env_default("KOKKOS_NUM_THREADS", std::to_string(n).c_str());
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
+  }
+};
 
 // Kokkos reminds on every start that OMP_PROC_BIND is not set. When the user has set neither OMP_PROC_BIND nor
 // OMP_PLACES, OpenMP's own default (threads not pinned) is kept and the reminder left out: OMP_PROC_BIND=false is
@@ -49,8 +97,9 @@ struct MpiGuard {
 struct Runtime::Impl {
   MpiGuard mpi;
   PinningDefault pinning;  // before Kokkos starts
+  ThreadsDefault threads;  // before Kokkos starts
   Kokkos::ScopeGuard guard;
-  Impl(int& argc, char* argv[]) : mpi(argc, argv), guard(argc, argv) {}
+  Impl(int& argc, char* argv[]) : mpi(argc, argv), threads(argc, argv), guard(argc, argv) {}
 };
 
 Runtime::Runtime(int& argc, char* argv[]) : impl_(std::make_unique<Impl>(argc, argv)) {}
@@ -64,6 +113,9 @@ std::vector<std::string> enabled_execution_spaces() {
 #endif
 #ifdef KOKKOS_ENABLE_OPENMP
   spaces.emplace_back(Kokkos::OpenMP::name());
+#endif
+#ifdef KOKKOS_ENABLE_THREADS
+  spaces.emplace_back(Kokkos::Threads::name());
 #endif
 #ifdef KOKKOS_ENABLE_CUDA
   spaces.emplace_back(Kokkos::Cuda::name());
@@ -85,6 +137,14 @@ std::string thread_pinning() {
 #ifdef KOKKOS_ENABLE_OPENMP
   if constexpr (std::is_same_v<Kokkos::DefaultExecutionSpace, Kokkos::OpenMP>)
     return g_thread_pinning.empty() ? std::string("unknown") : g_thread_pinning;
+#endif
+  return {};
+}
+
+std::string host_threads_source() {
+#ifdef KOKKOS_ENABLE_THREADS
+  if constexpr (std::is_same_v<Kokkos::DefaultExecutionSpace, Kokkos::Threads>)
+    return g_host_threads_source.empty() ? std::string("unknown") : g_host_threads_source;
 #endif
   return {};
 }

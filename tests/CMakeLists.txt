@@ -113,13 +113,20 @@ add_test(NAME unit.MemoryEstimate.WithinTenPercentOfTheAllocatedPeak
 set_tests_properties(unit.MemoryEstimate.WithinTenPercentOfTheAllocatedPeak PROPERTIES
   RUN_SERIAL TRUE ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
 
-# OpenMP release builds: the whole binary again with 1 and 8 threads (thread-count
-# dependence). Not in Debug builds (debug, UBSan, ASan): there every case already ran on its
-# own, and the repeats cost most of their test time (single-threaded UBSan: 23 minutes).
-if(Kokkos_ENABLE_OPENMP AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+# Threaded release builds (OpenMP; Kokkos' Threads backend on Windows): the whole binary again
+# with 1 and 8 threads (thread-count dependence). Not in Debug builds (debug, UBSan, ASan): there
+# every case already ran on its own, and the repeats cost most of their test time
+# (single-threaded UBSan: 23 minutes). The Threads backend gets its count through
+# OMP_NUM_THREADS, as users set it (src/exec/runtime.cpp).
+if((Kokkos_ENABLE_OPENMP OR Kokkos_ENABLE_THREADS) AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
   foreach(nthreads 1 8)
-    add_test(NAME unit_all.threads${nthreads}
-             COMMAND femorax_unit_tests --kokkos-num-threads=${nthreads})
+    if(Kokkos_ENABLE_OPENMP)
+      add_test(NAME unit_all.threads${nthreads}
+               COMMAND femorax_unit_tests --kokkos-num-threads=${nthreads})
+    else()
+      add_test(NAME unit_all.threads${nthreads} COMMAND femorax_unit_tests)
+      set_tests_properties(unit_all.threads${nthreads} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=${nthreads}")
+    endif()
     # The 8-thread run alone on the machine, for the same reason.
     if(nthreads GREATER 1)
       set_tests_properties(unit_all.threads${nthreads} PROPERTIES RUN_SERIAL TRUE)
@@ -177,6 +184,9 @@ set(expected_spaces "Serial")
 if(Kokkos_ENABLE_OPENMP)
   string(APPEND expected_spaces ".*OpenMP")
 endif()
+if(Kokkos_ENABLE_THREADS)
+  string(APPEND expected_spaces ".*Threads")
+endif()
 if(Kokkos_ENABLE_CUDA)
   string(APPEND expected_spaces ".*Cuda")
 endif()
@@ -185,6 +195,12 @@ if(Kokkos_ENABLE_SYCL)
 endif()
 set_tests_properties(app.info PROPERTIES
   PASS_REGULAR_EXPRESSION "Kokkos ${FEMORAX_KOKKOS_VERSION}.*execution spaces:.*${expected_spaces}")
+# Kokkos' Threads backend as the default (Windows): the count from OMP_NUM_THREADS, named by `femorax info`.
+if(Kokkos_ENABLE_THREADS AND NOT (Kokkos_ENABLE_OPENMP OR Kokkos_ENABLE_CUDA OR Kokkos_ENABLE_HIP OR Kokkos_ENABLE_SYCL))
+  add_test(NAME app.info_threads COMMAND femorax info)
+  set_tests_properties(app.info_threads PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=3"
+    PASS_REGULAR_EXPRESSION "default space: Threads \\(concurrency 3,.*threads: 3 \\(OMP_NUM_THREADS\\)")
+endif()
 add_test(NAME app.unknown_command COMMAND femorax frobnicate)
 set_tests_properties(app.unknown_command PROPERTIES WILL_FAIL TRUE)
 

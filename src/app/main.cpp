@@ -58,6 +58,9 @@ int cmd_info() {
     std::printf("thread pinning: off (for the best speed on large servers: OMP_PROC_BIND=spread OMP_PLACES=threads)\n");
   else if (!pinning.empty())
     std::printf("thread pinning: %s\n", pinning.c_str());
+  const std::string threads_source = femorax::host_threads_source();
+  if (!threads_source.empty())
+    std::printf("threads: %d (%s)\n", femorax::default_concurrency(), threads_source.c_str());
   return 0;
 }
 
