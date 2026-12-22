@@ -4,6 +4,11 @@
 
 #if defined(__APPLE__)
 #include <mach/mach.h>
+#elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #else
 #include <fstream>
 #include <string>
@@ -26,6 +31,12 @@ std::int64_t host_mem_available() {
   if (result != KERN_SUCCESS) return -1;
   // Count free and reclaimable file-backed pages, excluding anonymous memory.
   return (static_cast<std::int64_t>(stats.free_count) + stats.external_page_count) * vm_page_size;
+#elif defined(_WIN32)
+  // Physical memory available without paging (free, standby and zero pages): Linux's MemAvailable.
+  MEMORYSTATUSEX m{};
+  m.dwLength = sizeof(m);
+  if (!GlobalMemoryStatusEx(&m)) return -1;
+  return static_cast<std::int64_t>(m.ullAvailPhys);
 #else
   std::ifstream f("/proc/meminfo");
   std::string key;

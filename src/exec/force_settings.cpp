@@ -35,6 +35,10 @@ std::filesystem::path tune_cache_path() {
     return std::filesystem::path(x) / "femorax" / "autotune.txt";
   if (const char* h = std::getenv("HOME"); h && *h)
     return std::filesystem::path(h) / ".cache" / "femorax" / "autotune.txt";
+#if defined(_WIN32)
+  if (const char* l = std::getenv("LOCALAPPDATA"); l && *l)  // Windows has no HOME
+    return std::filesystem::path(l) / "femorax" / "autotune.txt";
+#endif
   return {};
 }
 

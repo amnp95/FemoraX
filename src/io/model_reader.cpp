@@ -1506,10 +1506,19 @@ H5DrmPattern read_h5drm(Group& g, std::int32_t tag, const Model& m, const std::s
   d.file = g.attr_string("file");
   if (d.file.empty()) invalid(g.attr_item("file") + " is empty");
   // (std::filesystem would bring std::quoted into this file's overload sets.)
-  if (d.file.front() == '/') {
+#if defined(_WIN32)
+  // Absolute: a drive ("C:...") or a root or UNC path ("\..." or "/..."); either separator.
+  const bool absolute = d.file.front() == '/' || d.file.front() == '\\' ||
+                        (d.file.size() > 1 && d.file[1] == ':');
+  const char* separators = "/\\";
+#else
+  const bool absolute = d.file.front() == '/';
+  const char separators = '/';
+#endif
+  if (absolute) {
     d.path = d.file;
   } else {
-    const auto slash = model_file.find_last_of('/');
+    const auto slash = model_file.find_last_of(separators);
     d.path = slash == std::string::npos ? d.file : model_file.substr(0, slash + 1) + d.file;
   }
   struct stat st {};
