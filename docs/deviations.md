@@ -241,14 +241,15 @@ Default tolerances (until a component states otherwise):
 - Effect on results: none for factor 1 (Femora's default).
 - Test: the fixture `h5drm_factor` (`tests/io/make_fixtures.py`).
 
-### Tolerances of other compilers and GPUs — Intel's math library, borderline retries (decided 2026-11-11)
+### Tolerances of other compilers and GPUs — Intel's and Windows' math libraries, borderline retries (decided 2026-11-11; MSVC 2026-12-21)
 
 **What.** Two checks are looser outside the GCC host builds, and only there:
 
 1. The PressureDependMultiYield strain-path test (`tests/unit/test_pdmy_reference.cpp`)
    allows a relative difference of 1e-13 (instead of 1e-14) when compiled with Intel's
    compilers (`__INTEL_LLVM_COMPILER`, the `s3-sycl-pvc` preset's host code), and on machines
-   whose glibc is older than 2.34 (Lonestar6: 2.28; 2026-11-22).
+   whose glibc is older than 2.34 (Lonestar6: 2.28; 2026-11-22), and 3e-12 when compiled with
+   MSVC (`_MSC_VER`; 2026-12-21, below).
 2. The Femora example system test (`tests/system/femora_example/femora_example_check.sh`)
    compares the retry and substep events exactly on host builds and only reports a
    difference on GPU builds; its field tolerances are unchanged on every backend.
@@ -275,10 +276,13 @@ without the retry, while displacement agrees within 1.9e-6, stress within 1.9e-5
 within 4.8e-5, the surface PGA within 6.0e-6 and the 5 % surface spectrum within 4.1e-5 of
 its peak (tolerance 5e-4). CPU and CUDA builds reproduced the event sequence exactly.
 
-**Proposed, not applied (2026-12-21; waits for the user's approval): MSVC builds.** The same
-PressureDependMultiYield test would allow 3e-12 (instead of 1e-14) when compiled with MSVC
-(`_MSC_VER`, the `windows` preset and the Windows wheel), for the same reason as Intel's: Windows'
-C runtime (UCRT) has its own `pow` and `exp`.
+**MSVC builds (approved by the user, 2026-12-21).** The same PressureDependMultiYield test
+allows 3e-12 (instead of 1e-14) when compiled with MSVC (`_MSC_VER`: the `windows` preset and the
+Windows wheel), for the same reason as Intel's: Windows' C runtime (UCRT) has its own `pow` and
+`exp`. OpenSees' own Windows release is built with MSVC too, so it calls the same UCRT functions
+at the same points of the same code (the port keeps OpenSees' operation order): OpenSees on Windows
+differs from OpenSees on Linux in the same way. The difference belongs to the C runtime's math
+library, not to either program. (No Windows build of OpenSees was run for this entry.)
 
 *Evidence (Windows 11, VS 2022, MSVC 19.40, UCRT; branch `windows`).*
 - The build uses MSVC's default `/fp:precise`: no `/fp:` or `/arch:` option in any compile

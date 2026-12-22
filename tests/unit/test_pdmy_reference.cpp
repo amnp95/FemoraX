@@ -40,7 +40,12 @@ constexpr int N = 6;
 // An older glibc does the same: Lonestar6's 2.28 (the stored data come from glibc 2.34 and
 // later) gives 6.2e-14 in three files, and there FemoraX equals the OpenSees built on that
 // machine bit for bit in all 32 (the same section of docs/deviations.md).
-#if defined(__INTEL_LLVM_COMPILER) || (defined(__GLIBC__) && __GLIBC__ == 2 && __GLIBC_MINOR__ < 34)
+// MSVC builds call Windows' C runtime (UCRT), whose pow and exp round some arguments within
+// 0.012 ULP of a midpoint the other way from glibc: up to 1.39e-12 along these paths, and bit for
+// bit once glibc's values are substituted for those calls (docs/deviations.md, the same section).
+#if defined(_MSC_VER)
+constexpr double kRelTol = 3e-12;
+#elif defined(__INTEL_LLVM_COMPILER) || (defined(__GLIBC__) && __GLIBC__ == 2 && __GLIBC_MINOR__ < 34)
 constexpr double kRelTol = 1e-13;
 #else
 constexpr double kRelTol = 1e-14;
