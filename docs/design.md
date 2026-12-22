@@ -6034,6 +6034,7 @@ index (PEP 503) that points at them with each wheel's SHA-256, so pip, uv and lo
 No CUDA installation: the programs carry the CUDA runtime; the NVIDIA driver must be 580 or newer (CUDA 13).
 `model.run()` uses the GPU when femorax-cuda is installed and has a program for the card (`device="auto"`;
 `"gpu"` requires it, `"cpu"` refuses it), otherwise the CPU with a line saying why; `fm.info()` names the choice.
+There is no `femora install-gpu` command (decided with the user): the extra and the index are the one way in.
 
 **One program per GPU generation.** Kokkos builds for one architecture. Machine code runs on its generation's
 newer cards (8.0 on 8.6, 8.7, 8.9), never across generations, and Kokkos refuses code newer than the card. The
@@ -6068,9 +6069,10 @@ from the same sources: the tag reuses the test branch's programs. `scripts/pack_
 release. `scripts/cuda_wheel_index.py` writes the index pages into Femora's website (`website/public/whl/`), which
 Femora's release deploys.
 
-**Build time.** `internal_force.cpp` declared 16 of the 29 kernel units extern and so compiled the other 13 a
-second time (93 of the Windows CUDA build's 295 minutes of compiler time, the longest single file); the
-declarations are now generated with the units (`src/exec/CMakeLists.txt`). A Hopper program then builds in 5
+**Build time.** The planned split of `internal_force.cpp`: its kernels were already split into 29 units, but it
+declared only 16 of them extern and so compiled the other 13 a second time (93 of the Windows CUDA build's 295
+minutes of compiler time, the longest single file); the declarations are now generated with the units
+(`src/exec/CMakeLists.txt`), which completes the split. A Hopper program then builds in 5
 minutes on 48 Grace cores (30 before) and its `internal_force.cpp.o` is 1 MB (102 MB).
 
 **Released with 0.3.0 (2026-12-22).** Three wheels on the v0.3.0 release (Linux x86-64 470 MB, Linux aarch64 330 MB,
