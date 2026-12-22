@@ -105,6 +105,33 @@ jobs:
         shell: bash
         run: JOBS=2 scripts/build_cuda_program.sh ${{ matrix.arch }} ${{ matrix.ptx }} work
 
+      # A failed build's errors as annotations, which can be read without a login (the job's log
+      # cannot): the failed targets again, one at a time with their commands, then on Windows the
+      # first failed compile again with nvcc --verbose, which names the step that failed.
+      - name: Report a failed build
+        if: failure() && steps.key.outputs.run == ''
+        shell: bash
+        run: |
+          [ -d work/build ] || exit 0
+          note() { local t; t=$(tail -n "$2" "$1" | cut -c1-400 | sed 's/%/%25/g' | awk 'BEGIN { ORS = "%0A" } { print }')
+                   echo "::error title=${{ matrix.arch }} $3::$t"; }
+          if [ "$RUNNER_OS" = Linux ]; then
+            docker run --rm -v "$PWD:/io" -w /io "quay.io/pypa/manylinux_2_28_$(uname -m)" \
+              sh -c 'export PATH=/io/work/cuda/bin:$PATH; cmake --build work/build --target femorax -j 1' > again.log 2>&1 || true
+          else
+            cmake --build work/build --target femorax -j 1 -v > again.log 2>&1 || true
+          fi
+          grep -i -m 6 -E "error|fatal|FAILED" again.log | cut -c1-900 | sed 's/%/%25/g' | while IFS= read -r l; do
+            echo "::error title=${{ matrix.arch }} failed build::$l"; done || true
+          note again.log 25 "failed build, last lines"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cmd=$(grep -A1 -m1 "^FAILED:" again.log | tail -n 1 | tr -d '\r')
+            if [ -n "$cmd" ]; then
+              (cd work/build && MSYS_NO_PATHCONV=1 cmd //c "$cmd --verbose") > verbose.log 2>&1 || echo "exit $?" >> verbose.log
+              note verbose.log 30 "the failed compile with nvcc --verbose"
+            fi
+          fi
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.key.outputs.name }}
