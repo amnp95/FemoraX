@@ -117,6 +117,14 @@ default would be sm_75), passes the MSVC options through `-Xcompiler` and `--pre
 compile under nvcc with MSVC). The CUDA runtime is linked statically: `femorax.exe` needs `hdf5.dll`,
 the MSVC runtime and the driver, no CUDA DLL.
 
+Compute capability 9.0 and newer on Windows (found by the GPU wheels' Blackwell 12.0 build, 2026-12-22):
+Kokkos 5.1.0 turns on desul's 16-byte lock-free device atomics there (with CUDA 12.8 and newer,
+`core/src/impl/Kokkos_DesulAtomicsConfig.hpp`), whose code uses `__int128`, which MSVC and nvcc's front
+end in MSVC mode lack: every file then fails with "identifier `__int128` is undefined". In MSVC builds
+FetchContent patches that one condition (`cmake/PatchKokkosMsvc.cmake`, adding `!defined(_MSC_VER)`), so
+desul takes its lock-based path for 16-byte types, which FemoraX does not use. Other builds use Kokkos
+unchanged.
+
 Build time and size on the laptop (i7-11370H, 16 GB, two jobs; 2026-12-22): 3.3 hours, 4.9 hours
 of compiler time: the 29 `internal_force_pairs_*` units 133 min, `internal_force.cpp` alone 93 min (on
 one core), the unit tests 41 min. More than two jobs ran out of memory (each nvcc job holds 1 to

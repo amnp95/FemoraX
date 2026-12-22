@@ -20,10 +20,16 @@ else()
   set(Kokkos_ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
   set(Kokkos_ENABLE_BENCHMARKS OFF CACHE BOOL "" FORCE)
 
+  # MSVC: no __int128, so desul's 16-byte device atomics are turned off (cmake/PatchKokkosMsvc.cmake).
+  set(_femorax_kokkos_patch)
+  if(MSVC)
+    set(_femorax_kokkos_patch PATCH_COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/PatchKokkosMsvc.cmake")
+  endif()
   FetchContent_Declare(kokkos
     URL https://github.com/kokkos/kokkos/releases/download/5.1.0/kokkos-5.1.0.tar.gz
     URL_HASH SHA256=7bdbdfc88033ed7d940c7940ed8919e1f2b78a9656c69276beb76ad45c41ec4e
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    ${_femorax_kokkos_patch}
     SYSTEM)
   FetchContent_MakeAvailable(kokkos)
 endif()
