@@ -115,6 +115,15 @@ int cmd_check(const char* path) {
 }  // namespace
 
 int main(int argc, char* argv[]) {
+  // Every line leaves when it is written, also through a pipe (Femora's model.run, notebooks), where the C
+  // library would otherwise hold the output until a buffer fills or the run ends. Windows' C library has no
+  // line buffering (_IOLBF is full buffering there), so its output is unbuffered.
+#ifdef _WIN32
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+#else
+  std::setvbuf(stdout, nullptr, _IOLBF, 0);
+#endif
+
   if (argc >= 2 && std::string_view(argv[1]) == "--version") {
     std::printf("femorax %s\n", femorax::version_string);
     return 0;
