@@ -47,6 +47,8 @@ checks() {
   EXE=$("$VPY" -c "import femorax; print(femorax.executable())")
   echo "program: $EXE"
   echo "-- files next to it:"; ls "$(dirname "$(cygpath -u "$EXE")")"
+  # HDF5's license notice goes with hdf5.dll (src/app/CMakeLists.txt).
+  grep -q "HDF5 (Hierarchical Data Format 5)" "$(dirname "$(cygpath -u "$EXE")")/HDF5_COPYING.txt"
   # Only Windows' own libraries and the wheel's bin folder: PATH cut down to System32.
   echo "-- runs with PATH = System32 only:"
   PATH="/c/Windows/System32" "$(cygpath -u "$EXE")" --version

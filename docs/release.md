@@ -88,11 +88,12 @@ and a Python 3.9+ (`PYTHON`, default `python`):
 bash -o igncr scripts/build_wheel_windows.sh <work dir>
 ```
 
-The Windows wheel differs from the others in three ways: the Serial backend (no OpenMP yet:
-MSVC's OpenMP is version 2.0, and an LLVM `libomp` build for Windows is still to be tried, so a
-Windows run uses one core); HDF5 is a DLL in the wheel's `bin` folder next to `femorax.exe`,
-because HDF5's CMake refuses a thread-safe static library on Windows (`hdf5.dll`, with a static
-zlib 1.3.1 inside); and everything is built with the static MSVC runtime (`/MT`), so `femorax.exe`
+The Windows wheel differs from the others in three ways: Kokkos' Threads backend in place of
+OpenMP (MSVC's OpenMP is version 2.0, too old for Kokkos; Threads runs on `std::thread`, takes
+its count from `OMP_NUM_THREADS` and every hardware thread without it, and pins no threads);
+HDF5 is a DLL in the wheel's `bin` folder next to `femorax.exe`, with its license notice
+(`HDF5_COPYING.txt`), because HDF5's CMake refuses a thread-safe static library on Windows
+(`hdf5.dll`, with a static zlib 1.3.1 inside); and everything is built with the static MSVC runtime (`/MT`), so `femorax.exe`
 and `hdf5.dll` need only Windows' own libraries (the script runs the program with `PATH` cut down
 to `System32` to check it). The `femorax` command runs the program as a child process (Windows
 cannot replace a process as `os.execv` does on POSIX) and passes its exit code on.

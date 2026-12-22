@@ -144,7 +144,9 @@ if [ "$OS" = Darwin ]; then
 elif [ "$OS" = Windows ]; then
   echo "HDF5_DIR=$PC/hdf5/cmake"
   echo "HDF5_USE_STATIC_LIBRARIES=OFF"
+  # Kokkos' Threads backend (std::thread) for every core: MSVC's OpenMP is too old for Kokkos.
   echo "Kokkos_ENABLE_OPENMP=OFF"
+  echo "Kokkos_ENABLE_THREADS=ON"
   echo "CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"
   # MSVC's own defaults, in place of pyproject.toml's GCC/Clang -ffp-contract=off (a value given
   # here replaces CMake's defaults; MSVC does not contract without /fp:contract). With '-', not

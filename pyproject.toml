@@ -75,4 +75,4 @@ environment = { MACOSX_DEPLOYMENT_TARGET = "11.0", SKBUILD_CMAKE_DEFINE = "HDF5_
 # (src/app/CMakeLists.txt). The defines replace the GCC/Clang flags above with MSVC's defaults.
 [tool.cibuildwheel.windows]
 before-all = '"C:\Program Files\Git\bin\bash.exe" -o igncr scripts/wheel_deps.sh C:/femorax-deps'
-environment = { SKBUILD_CMAKE_DEFINE = "HDF5_ROOT=C:/femorax-deps/hdf5;HDF5_DIR=C:/femorax-deps/hdf5/cmake;Eigen3_DIR=C:/femorax-deps/eigen/share/eigen3/cmake;HDF5_USE_STATIC_LIBRARIES=OFF;Kokkos_ENABLE_OPENMP=OFF;CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded;CMAKE_CXX_FLAGS=-DWIN32 -D_WINDOWS -EHsc;CMAKE_C_FLAGS=-DWIN32 -D_WINDOWS" }
+environment = { SKBUILD_CMAKE_DEFINE = "HDF5_ROOT=C:/femorax-deps/hdf5;HDF5_DIR=C:/femorax-deps/hdf5/cmake;Eigen3_DIR=C:/femorax-deps/eigen/share/eigen3/cmake;HDF5_USE_STATIC_LIBRARIES=OFF;Kokkos_ENABLE_OPENMP=OFF;Kokkos_ENABLE_THREADS=ON;CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded;CMAKE_CXX_FLAGS=-DWIN32 -D_WINDOWS -EHsc;CMAKE_C_FLAGS=-DWIN32 -D_WINDOWS" }
