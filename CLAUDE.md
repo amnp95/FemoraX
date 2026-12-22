@@ -124,6 +124,10 @@ ctest --preset cpu-debug
 - pip wheels (`femorax`, installed by `pip install femora`): `pyproject.toml`, `python/femorax/`,
   `scripts/wheel_deps.sh`, `scripts/build_wheel.sh` (Linux, in the manylinux_2_28 image with
   `apptainer exec --cleanenv`), `scripts/build_wheel_macos.sh`; the procedure in docs/release.md.
+- GPU wheels (`femorax-cuda`, one CUDA 13.1 program per GPU generation; `pip install "femora[cuda]"
+  --extra-index-url https://femora.io/whl/`): docs/design.md "GPU wheels", `.github/workflows/gpu-wheels.yml`
+  (attached to FemoraX's GitHub release of the tag), `scripts/build_cuda_program.sh`, `scripts/cuda_wheel_index.py`
+  (the index pages, written into Femora's `website/public/whl/` before Femora's tag).
 - Reader tests use fixtures written by `tests/io/make_fixtures.py` (one file per rule,
   listed in its manifest); add a fixture for every new reader rule.
 - CUDA build (laptop RTX 3050 Ti, Ampere 8.6; CUDA 13.1 in `/usr/local/cuda-13.1`):

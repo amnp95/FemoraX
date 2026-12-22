@@ -6073,10 +6073,24 @@ second time (93 of the Windows CUDA build's 295 minutes of compiler time, the lo
 declarations are now generated with the units (`src/exec/CMakeLists.txt`). A Hopper program then builds in 5
 minutes on 48 Grace cores (30 before) and its `internal_force.cpp.o` is 1 MB (102 MB).
 
-**Not yet.** No GPU program ran on a card before 0.3.0 (no x86-64 or Windows card at hand): the next tests are the
-laptop's 3050 Ti, Colab's T4 and L4, and TACC's A100, H100 and GH200. The name `femorax-cuda` should be reserved
-on PyPI with a placeholder 0.0.0, so that `--extra-index-url` cannot install a stranger's package of that name
-(the PyPI token is the user's).
+**Released with 0.3.0 (2026-12-22).** Three wheels on the v0.3.0 release (Linux x86-64 470 MB, Linux aarch64 330 MB,
+Windows 300 MB), each installed and its programs started on GitHub's machines (no GPU there). On a card: the Linux
+aarch64 wheel on a Vista GH200 (driver 615), the release's own Hopper program, in an environment without modules or
+CUDA, against the CPU build on the node's 72 Grace cores: Femora's soil columns (explicit and implicit) within 4e-13
+of the peak in their VTKHDF output (7e-10 in the text recorder: its printed digits); boxes of layered sand
+(PressureDependMultiYield, gravity, then shaking) of 18,000 SSPbrick or stdBrick within 9e-6 (displacement) to 5e-4
+(acceleration) of the peak; of 200,000 SSPbrick 1.1e-5 and 1.6e-3 until the two runs shorten their explicit step at
+slightly different times (the stable step differs in its last digits), 1.1e-3 and 2.2e-2 after (a yielding sand's
+sensitivity); that box 5.8 ms a step against 9.5 ms on the CPU. `pip install "femora[cuda]"` from PyPI
+and the index on that node, then `model.run()` on a cantilever: the GPU program chosen and the tip exact. Found by
+the first Windows 12.0 build: Kokkos 5.1.0 turns on desul's 16-byte device atomics (`__int128`) for 9.0 and newer,
+which MSVC lacks; patched under MSVC (docs/dependencies.md, "Windows CUDA development").
+
+**Not yet.** No x86-64 or Windows program and no Blackwell program has run on a card, nor any PTX on a newer card:
+the next tests are the 8.0 program on the laptop's 3050 Ti (8.6: its speed against a native 8.6 build), Colab's T4
+(7.5) and L4 (8.9, the 8.0 program), Lonestar6's A100 (8.0) and Stampede3's H100 (9.0, x86-64). The name
+`femorax-cuda` should be reserved on PyPI with a placeholder 0.0.0, so that `--extra-index-url` cannot install a
+stranger's package of that name (the PyPI token is the user's).
 
 ## Model file (the contract with Femora)
 
