@@ -7,6 +7,7 @@ name: Wheels
 on:
   push:
     tags: ["v*"]
+    branches: [gpu-wheels]  # test branch only: builds and tests, uploads nothing (upload: tags only)
   workflow_dispatch:
 
 jobs:
