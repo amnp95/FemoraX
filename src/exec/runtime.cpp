@@ -9,6 +9,14 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace femorax {
 
@@ -26,9 +34,34 @@ void set_env_default(const char* name, const char* value) {
 #endif
 }
 
+// The machine's physical cores (Windows), every core counted alike (performance and efficiency cores both);
+// 0 when unknown (and elsewhere).
+[[maybe_unused]] int physical_cores() {
+#if defined(_WIN32)
+  DWORD len = 0;
+  GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &len);
+  if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || len == 0) return 0;
+  std::vector<char> buf(len);
+  if (!GetLogicalProcessorInformationEx(RelationProcessorCore,
+                                        reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buf.data()), &len))
+    return 0;
+  int cores = 0;
+  for (DWORD at = 0; at < len;) {
+    const auto* e = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buf.data() + at);
+    if (e->Relationship == RelationProcessorCore) ++cores;
+    if (e->Size == 0) break;
+    at += e->Size;
+  }
+  return cores;
+#else
+  return 0;
+#endif
+}
+
 // Kokkos' Threads backend (the Windows builds': MSVC's OpenMP is too old for Kokkos) starts one thread unless told
-// otherwise (its default asks hwloc, which FemoraX does not build). FemoraX gives it what OpenMP would take:
-// OMP_NUM_THREADS when set (its first value), otherwise every hardware thread. Kokkos' own settings win
+// otherwise (its default asks hwloc, which FemoraX does not build). FemoraX gives it OMP_NUM_THREADS when set (its
+// first value); otherwise, on Windows, every physical core (a second thread per core gained nothing on a 4-core laptop
+// and lost up to 50 % on a small model, 2026-12-21), elsewhere every hardware thread. Kokkos' own settings win
 // (--kokkos-num-threads, then KOKKOS_NUM_THREADS); the count is handed over as KOKKOS_NUM_THREADS.
 struct ThreadsDefault {
   ThreadsDefault(int argc, char* argv[]) {
@@ -47,6 +80,8 @@ struct ThreadsDefault {
       if (const char* omp = std::getenv("OMP_NUM_THREADS")) n = std::atoi(omp);
       if (n >= 1) {
         g_host_threads_source = "OMP_NUM_THREADS";
+      } else if ((n = physical_cores()) >= 1) {
+        g_host_threads_source = "every physical core; OMP_NUM_THREADS sets the count";
       } else {
         n = static_cast<int>(std::thread::hardware_concurrency());
         if (n < 1) n = 1;

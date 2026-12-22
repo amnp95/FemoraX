@@ -57,7 +57,7 @@ Visual Studio 2022 (MSVC 19.40 or newer, the "Desktop development with C++" work
 and Ninja. The `windows` preset builds the Serial backend and Kokkos' Threads backend (on
 `std::thread`; MSVC's OpenMP is version 2.0, too old for Kokkos) with MSVC (`cl`); Kokkos and
 GoogleTest use the pins above. Threads takes its thread count from `OMP_NUM_THREADS`, as the
-OpenMP builds do, and every hardware thread without it (`src/exec/runtime.cpp`); `femorax info`
+OpenMP builds do, and every physical core without it (`src/exec/runtime.cpp`); `femorax info`
 and the run summary name it. HDF5 (thread-safe), Eigen, Ninja and a Python
 with numpy and h5py from conda-forge, in an environment of their own (conda-forge's `hdf5` is
 built thread-safe):

@@ -200,6 +200,13 @@ if(Kokkos_ENABLE_THREADS AND NOT (Kokkos_ENABLE_OPENMP OR Kokkos_ENABLE_CUDA OR 
   add_test(NAME app.info_threads COMMAND femorax info)
   set_tests_properties(app.info_threads PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=3"
     PASS_REGULAR_EXPRESSION "default space: Threads \\(concurrency 3,.*threads: 3 \\(OMP_NUM_THREADS\\)")
+  # Without OMP_NUM_THREADS (or Kokkos' own settings), Windows takes every physical core.
+  if(WIN32)
+    add_test(NAME app.info_threads_default COMMAND femorax info)
+    set_tests_properties(app.info_threads_default PROPERTIES
+      ENVIRONMENT_MODIFICATION "OMP_NUM_THREADS=unset:;KOKKOS_NUM_THREADS=unset:"
+      PASS_REGULAR_EXPRESSION "threads: [1-9][0-9]* \\(every physical core")
+  endif()
 endif()
 add_test(NAME app.unknown_command COMMAND femorax frobnicate)
 set_tests_properties(app.unknown_command PROPERTIES WILL_FAIL TRUE)

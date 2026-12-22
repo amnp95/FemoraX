@@ -90,7 +90,7 @@ bash -o igncr scripts/build_wheel_windows.sh <work dir>
 
 The Windows wheel differs from the others in three ways: Kokkos' Threads backend in place of
 OpenMP (MSVC's OpenMP is version 2.0, too old for Kokkos; Threads runs on `std::thread`, takes
-its count from `OMP_NUM_THREADS` and every hardware thread without it, and pins no threads);
+its count from `OMP_NUM_THREADS` and every physical core without it, and pins no threads);
 HDF5 is a DLL in the wheel's `bin` folder next to `femorax.exe`, with its license notice
 (`HDF5_COPYING.txt`), because HDF5's CMake refuses a thread-safe static library on Windows
 (`hdf5.dll`, with a static zlib 1.3.1 inside); and everything is built with the static MSVC runtime (`/MT`), so `femorax.exe`
