@@ -137,5 +137,15 @@ FemoraX's repository is private: its runs use the account's limited minutes (mac
 ten times, Windows minutes twice); Femora's are public and unlimited. GPU wheels compile there too later; their tests
 need a GPU (TACC).
 
+GPU wheels: not decided yet. What the first Windows CUDA build measured (2026-12-22,
+docs/dependencies.md, "Windows CUDA development"): one GPU type makes `femorax.exe` 182 MB, 122 MB
+zipped, above PyPI's default limit of 100 MB per file; without the PTX about 80 MB zipped. Kokkos takes
+one GPU architecture per build, so a wheel for several GPU types holds one program per type and a
+launcher that picks the newest type not newer than the card (Kokkos refuses code for a newer type).
+The options to weigh with the user: PTX in the newest build only, the fatbin's stronger compression
+(`-compress-mode=size`), fewer element-material pairs in GPU builds, and where the files live (PyPI
+with a larger limit, one wheel per type, an index of our own, or a download of the matching GPU
+program on first use, as Femora's `runtime.py` fetches OpenSees on Colab).
+
 By hand, if GitHub is not available: the build commands above, then `twine upload` of the wheels
 (`femorax` first) with an "Entire account" PyPI token, entered at twine's prompt.

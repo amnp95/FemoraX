@@ -1,7 +1,8 @@
 # MSVC: the few POSIX functions the tests and benchmarks use (getpid, gethostname, setenv).
 if(MSVC)
   include_directories(SYSTEM "${PROJECT_SOURCE_DIR}/cmake/msvc_compat")
-  add_compile_options("/FI${PROJECT_SOURCE_DIR}/cmake/msvc_compat/unistd.h")
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/FI${PROJECT_SOURCE_DIR}/cmake/msvc_compat/unistd.h>"
+                      "$<$<COMPILE_LANGUAGE:CUDA>:--pre-include=${PROJECT_SOURCE_DIR}/cmake/msvc_compat/unistd.h>")
 endif()
 
 include(GoogleTest)
