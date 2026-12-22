@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(FemoraX
-  VERSION 0.2.1
+  VERSION 0.3.0
   DESCRIPTION "GPU-native finite element solver for dynamic soil-structure interaction analysis"
   LANGUAGES CXX)
 
@@ -15,6 +15,14 @@ option(FEMORAX_WERROR "Treat compiler warnings as errors in FemoraX targets" OFF
 option(FEMORAX_BUILD_BENCHMARKS "Build the benchmark suite" ON)
 option(FEMORAX_USE_SYSTEM_KOKKOS "Use an installed Kokkos (must be the pinned version)" OFF)
 option(FEMORAX_ENABLE_MPI "Several processes (multi-GPU, multi-node) through MPI; off: one process" OFF)
+# CUDA builds hold each kernel twice by default: machine code for the build's GPU generation and
+# PTX, which the driver compiles for newer GPUs when the program starts. Off: the machine code
+# alone, about half the GPU code (the GPU wheels keep PTX in one program only: docs/design.md,
+# "GPU wheels").
+option(FEMORAX_CUDA_PTX "CUDA builds: keep the kernels' PTX beside their machine code" ON)
+# The install rules of the wheels (src/app/CMakeLists.txt): scikit-build-core sets SKBUILD for the
+# CPU wheel; scripts/build_cuda_program.sh sets this for each program of the GPU wheels.
+option(FEMORAX_WHEEL "Install the femorax program as the wheels hold it" OFF)
 
 # CUDA on Windows: nvcc_wrapper (a bash script) cannot be the C++ compiler there, so Kokkos
 # compiles its CUDA code as CMake's CUDA language (Kokkos_ENABLE_COMPILE_AS_CMAKE_LANGUAGE),
@@ -50,6 +58,65 @@ if(FEMORAX_CUDA_LANGUAGE)
   endif()
   set(CMAKE_CUDA_ARCHITECTURES ${FEMORAX_CUDA_ARCHITECTURES})
   message(STATUS "FemoraX CUDA architectures: ${CMAKE_CUDA_ARCHITECTURES} (Kokkos')")
+endif()
+if(Kokkos_ENABLE_CUDA AND NOT FEMORAX_CUDA_LANGUAGE)
+  # nvcc_wrapper, the C++ compiler of CUDA builds on Linux, compiles every source with nvcc and
+  # gives those without an architecture flag its default, sm_80: FemoraX's host-only libraries
+  # (io, compile, parallel), which have no kernels but would carry empty 8.0 device code into a
+  # program for another generation. They take the build's architecture, as Kokkos' targets do.
+  get_target_property(_femorax_kokkos_options Kokkos::kokkoscore INTERFACE_COMPILE_OPTIONS)
+  if(_femorax_kokkos_options MATCHES "-arch=sm_([0-9]+)")
+    set(_femorax_sm ${CMAKE_MATCH_1})
+    if(FEMORAX_CUDA_PTX)
+      add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-arch=sm_${_femorax_sm}>")
+    else()
+      add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-arch=compute_${_femorax_sm};-code=sm_${_femorax_sm}>")
+    endif()
+  endif()
+endif()
+if(Kokkos_ENABLE_CUDA AND NOT FEMORAX_CUDA_PTX)
+  if(FEMORAX_USE_SYSTEM_KOKKOS)
+    message(FATAL_ERROR "FEMORAX_CUDA_PTX=OFF needs the fetched Kokkos (FEMORAX_USE_SYSTEM_KOKKOS=OFF)")
+  endif()
+  set(_femorax_kokkos_targets kokkoscore kokkoscontainers kokkosalgorithms kokkossimd)
+  if(FEMORAX_CUDA_LANGUAGE)
+    # CMake's CUDA language: "<arch>-real" is the machine code alone.
+    list(TRANSFORM CMAKE_CUDA_ARCHITECTURES REPLACE "^([0-9]+)$" "\\1-real")
+    foreach(_t IN LISTS _femorax_kokkos_targets)
+      if(TARGET ${_t})
+        set_target_properties(${_t} PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
+      endif()
+    endforeach()
+  else()
+    # nvcc_wrapper: Kokkos passes -arch=sm_XY to every compile and link, which nvcc reads as the
+    # machine code and the PTX of XY; -arch=compute_XY -code=sm_XY is the machine code alone.
+    foreach(_t IN LISTS _femorax_kokkos_targets)
+      if(NOT TARGET ${_t})
+        continue()
+      endif()
+      foreach(_p COMPILE_OPTIONS INTERFACE_COMPILE_OPTIONS LINK_OPTIONS INTERFACE_LINK_OPTIONS)
+        get_target_property(_v ${_t} ${_p})
+        if(_v)
+          string(REGEX REPLACE "-arch=sm_([0-9]+)" "-arch=compute_\\1;-code=sm_\\1" _v "${_v}")
+          set_target_properties(${_t} PROPERTIES ${_p} "${_v}")
+        endif()
+      endforeach()
+    endforeach()
+  endif()
+  message(STATUS "FemoraX CUDA: machine code only, no PTX (FEMORAX_CUDA_PTX=OFF)")
+endif()
+if(FEMORAX_WHEEL AND Kokkos_ENABLE_CUDA AND NOT FEMORAX_CUDA_LANGUAGE)
+  # The GPU wheels' programs carry the CUDA runtime, linked statically as nvcc links it by default
+  # (and as the Windows build does), so a machine with the NVIDIA driver alone runs them. Kokkos
+  # names the shared runtime for nvcc_wrapper builds (its FindTPLCUDA.cmake): CUDA::cudart_static
+  # takes its place. The driver library (libcuda) stays a dependency: the driver provides it.
+  find_package(CUDAToolkit REQUIRED)
+  if(NOT TARGET CUDA)
+    message(FATAL_ERROR "FEMORAX_WHEEL: Kokkos' CUDA target not found (FEMORAX_USE_SYSTEM_KOKKOS must be OFF)")
+  endif()
+  get_target_property(_femorax_cuda_libs CUDA INTERFACE_LINK_LIBRARIES)
+  list(TRANSFORM _femorax_cuda_libs REPLACE "^CUDA::cudart$" "CUDA::cudart_static")
+  set_target_properties(CUDA PROPERTIES INTERFACE_LINK_LIBRARIES "${_femorax_cuda_libs}")
 endif()
 
 configure_file(src/femorax_version.hpp.in

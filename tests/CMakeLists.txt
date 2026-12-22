@@ -224,6 +224,9 @@ set_tests_properties(io.make_fixtures PROPERTIES FIXTURES_SETUP io_fixtures)
 add_test(NAME io.compare_models
          COMMAND ${FEMORAX_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/io/test_compare_models.py
                  ${CMAKE_CURRENT_BINARY_DIR}/io_compare_models)
+# The GPU wheels' choice of a program for the card (python/femorax_cuda; docs/design.md, "GPU wheels").
+add_test(NAME python.femorax_cuda
+         COMMAND ${FEMORAX_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_femorax_cuda.py)
 
 add_executable(femorax_io_tests
   io/test_model_reader.cpp)

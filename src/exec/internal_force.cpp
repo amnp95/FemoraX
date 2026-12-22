@@ -87,25 +87,11 @@ std::string to_string(const OperatorSettings& s) {
 
 
 
-// The typed batches are instantiated in internal_force_pairs_<k>.cpp (internal_force_batch.hpp).
-namespace batch_impl {
-extern template void register_batches<0>(BatchFactory*);
-extern template void register_batches<1>(BatchFactory*);
-extern template void register_batches<2>(BatchFactory*);
-extern template void register_batches<3>(BatchFactory*);
-extern template void register_batches<4>(BatchFactory*);
-extern template void register_batches<5>(BatchFactory*);
-extern template void register_batches<6>(BatchFactory*);
-extern template void register_batches<7>(BatchFactory*);
-extern template void register_batches<8>(BatchFactory*);
-extern template void register_batches<9>(BatchFactory*);
-extern template void register_batches<10>(BatchFactory*);
-extern template void register_batches<11>(BatchFactory*);
-extern template void register_batches<12>(BatchFactory*);
-extern template void register_batches<13>(BatchFactory*);
-extern template void register_batches<14>(BatchFactory*);
-extern template void register_batches<15>(BatchFactory*);
-}  // namespace batch_impl
+// The typed batches are instantiated in internal_force_pairs_<k>.cpp (internal_force_batch.hpp),
+// declared extern here for every unit (the header is generated with the units).
+}  // namespace femorax::exec
+#include "internal_force_pairs_extern.hpp"
+namespace femorax::exec {
 using batch_impl::upload;
 
 InternalForce::InternalForce(const compile::Compiled& c, GeometryCache cache)

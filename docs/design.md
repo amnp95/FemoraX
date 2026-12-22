@@ -6025,6 +6025,59 @@ more (`src/exec/progress.hpp`), one line each on standard output, which leaves l
   unchanged.
 Tests: `app.run_progress.*` (FemoraX); `tests/results/test_run.py` (Femora's tree).
 
+## GPU wheels (decided with the user, 2026-12-22)
+
+**What users install.** `pip install "femora[cuda]" --extra-index-url https://femora.io/whl/`. Femora's `cuda`
+extra names `femorax-cuda==X.Y.Z`, whose wheels (Linux x86-64, Linux aarch64, Windows x86-64, 250-500 MB each,
+above PyPI's 100 MB per file) are attached to FemoraX's GitHub release of the tag; https://femora.io/whl/ is a pip
+index (PEP 503) that points at them with each wheel's SHA-256, so pip, uv and lock files treat them like PyPI's.
+No CUDA installation: the programs carry the CUDA runtime; the NVIDIA driver must be 580 or newer (CUDA 13).
+`model.run()` uses the GPU when femorax-cuda is installed and has a program for the card (`device="auto"`;
+`"gpu"` requires it, `"cpu"` refuses it), otherwise the CPU with a line saying why; `fm.info()` names the choice.
+
+**One program per GPU generation.** Kokkos builds for one architecture. Machine code runs on its generation's
+newer cards (8.0 on 8.6, 8.7, 8.9), never across generations, and Kokkos refuses code newer than the card. The
+programs:
+- Linux x86-64: 7.5, 8.0, 9.0, 10.0 with PTX, 12.0;
+- Linux aarch64: 9.0, 10.0 with PTX, 12.0 (Grace Hopper, Grace Blackwell, DGX Spark's 12.1);
+- Windows x86-64: 7.5, 8.0, 12.0 with PTX (desktop and workstation cards).
+
+PTX, the portable form the driver compiles for a newer card on its first start (minutes, cached by the driver),
+is kept in one program per platform: from 10.0 every later card runs, from 12.0 every later desktop card. The
+others hold machine code only (`FEMORAX_CUDA_PTX=OFF`), half their size. Not built: 8.6 and 8.9 (the 8.0
+program runs there; its speed there against a native build is to be measured on the laptop's 3050 Ti), 7.0 and
+older (CUDA 13 dropped them), 11.0 (Jetson Thor: no Kokkos 5.1 option; the 10.0 PTX covers it), 9.0 and 10.0 on
+Windows (data-center cards; those run on the CPU, with the message).
+
+**The choice** (`python/femorax_cuda`, `select()`): the compute capability of the first card CUDA programs see
+(`nvidia-smi`, following `CUDA_VISIBLE_DEVICES`); the program of the same major version with the highest minor
+not above the card's; otherwise the PTX program not newer than the card; otherwise none, with the reason. A
+driver older than 580 runs none. Tests: `tests/python/test_femorax_cuda.py` (every rule, a fake `nvidia-smi`);
+Femora's `tests/results/test_run.py` and `tests/test_info.py` (the device choice, the run's and `fm.info()`'s
+lines).
+
+**Building** (`.github/workflows/gpu-wheels.yml`, on GitHub's machines; FemoraX's repository is public): one job
+per program, `scripts/build_cuda_program.sh` (Linux in the manylinux_2_28 image, CUDA 13.1.2 from NVIDIA's
+redistributable archives by `scripts/cuda_toolkit.sh`, HDF5 and the CUDA runtime linked statically; Windows with
+MSVC and NVIDIA's installer, as the windows-cuda preset, with hdf5.dll and the Visual C++ runtime DLLs beside the
+program). It checks that the program holds machine code for its architecture only, and PTX only when asked. Each
+program is named by a hash of the sources it is built from, and a later run takes an earlier run's program built
+from the same sources: the tag reuses the test branch's programs. `scripts/pack_cuda_wheel.py` packs one
+`py3-none-<platform>` wheel per platform; each is installed and every program in it started on its own platform
+(GitHub's machines have no GPU, so nothing runs on a card there); a tag attaches the wheels and `SHA256SUMS` to its
+release. `scripts/cuda_wheel_index.py` writes the index pages into Femora's website (`website/public/whl/`), which
+Femora's release deploys.
+
+**Build time.** `internal_force.cpp` declared 16 of the 29 kernel units extern and so compiled the other 13 a
+second time (93 of the Windows CUDA build's 295 minutes of compiler time, the longest single file); the
+declarations are now generated with the units (`src/exec/CMakeLists.txt`). A Hopper program then builds in 5
+minutes on 48 Grace cores (30 before) and its `internal_force.cpp.o` is 1 MB (102 MB).
+
+**Not yet.** No GPU program ran on a card before 0.3.0 (no x86-64 or Windows card at hand): the next tests are the
+laptop's 3050 Ti, Colab's T4 and L4, and TACC's A100, H100 and GH200. The name `femorax-cuda` should be reserved
+on PyPI with a placeholder 0.0.0, so that `--extra-index-url` cannot install a stranger's package of that name
+(the PyPI token is the user's).
+
 ## Model file (the contract with Femora)
 
 - HDF5 with a top-level `schema_version`.

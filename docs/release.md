@@ -133,19 +133,26 @@ PyPI trusts these uploads through its Trusted Publishers (set once by the PyPI a
 `femorax` from `amnp95/FemoraX`, workflow `wheels.yml`; `femora` from `GeotechUW/Femora`, workflow
 `release.yml`; no environment. PyPI never accepts a file twice: a broken release is fixed with the
 next version. Started by hand (Run workflow), `wheels.yml` builds and tests without uploading.
-FemoraX's repository is private: its runs use the account's limited minutes (macOS minutes count
-ten times, Windows minutes twice); Femora's are public and unlimited. GPU wheels compile there too later; their tests
-need a GPU (TACC).
+FemoraX's and Femora's repositories are public: their GitHub runs are not counted against the
+account's minutes.
 
-GPU wheels: not decided yet. What the first Windows CUDA build measured (2026-12-22,
-docs/dependencies.md, "Windows CUDA development"): one GPU type makes `femorax.exe` 182 MB, 122 MB
-zipped, above PyPI's default limit of 100 MB per file; without the PTX about 80 MB zipped. Kokkos takes
-one GPU architecture per build, so a wheel for several GPU types holds one program per type and a
-launcher that picks the newest type not newer than the card (Kokkos refuses code for a newer type).
-The options to weigh with the user: PTX in the newest build only, the fatbin's stronger compression
-(`-compress-mode=size`), fewer element-material pairs in GPU builds, and where the files live (PyPI
-with a larger limit, one wheel per type, an index of our own, or a download of the matching GPU
-program on first use, as Femora's `runtime.py` fetches OpenSees on Colab).
+**GPU wheels** (docs/design.md, "GPU wheels"): the same FemoraX tag also starts
+`.github/workflows/gpu-wheels.yml`, which builds one GPU program per job (about 5 to 30 minutes on
+Linux, longer on Windows), packs the `femorax-cuda` wheels of Linux x86-64, Linux aarch64 and Windows
+x86-64, starts every program on its platform, and attaches the wheels and `SHA256SUMS` to the GitHub
+release of the tag (not PyPI: each wheel is above its 100 MB limit). A push to the branch `gpu-wheels`
+runs the same build and checks without a release; the tag then reuses that run's programs when their
+sources are the same. Before Femora's tag: write the index pages from the release and commit them in
+Femora,
+
+```
+python scripts/cuda_wheel_index.py --out ../Femora/website/public/whl vX.Y.Z [earlier tags]
+```
+
+(every release still offered is listed), and set Femora's `cuda` extra to `femorax-cuda==X.Y.Z`.
+Femora's release deploys the pages to https://femora.io/whl/, from which
+`pip install "femora[cuda]" --extra-index-url https://femora.io/whl/` installs. GitHub's machines have
+no GPU: run the GPU tests on cards before announcing a release.
 
 By hand, if GitHub is not available: the build commands above, then `twine upload` of the wheels
 (`femorax` first) with an "Entire account" PyPI token, entered at twine's prompt.

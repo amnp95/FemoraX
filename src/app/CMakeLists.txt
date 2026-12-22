@@ -4,8 +4,9 @@ add_executable(femorax main.cpp modes.cpp)
 target_link_libraries(femorax PRIVATE Eigen3::Eigen femorax::exec femorax::io)
 femorax_set_warnings(femorax)
 
-# pip wheels (pyproject.toml, scikit-build-core): the program goes into the femorax Python package.
-if(SKBUILD)
+# pip wheels (pyproject.toml, scikit-build-core; the GPU wheels' scripts/build_cuda_program.sh with
+# FEMORAX_WHEEL): the program goes into the femorax Python package.
+if(SKBUILD OR FEMORAX_WHEEL)
   install(TARGETS femorax RUNTIME DESTINATION femorax/bin COMPONENT femorax)
   # Windows: HDF5 builds thread-safe only as a DLL (its CMake refuses a thread-safe static library
   # there), so the wheel carries hdf5.dll next to femorax.exe, where Windows looks first.
