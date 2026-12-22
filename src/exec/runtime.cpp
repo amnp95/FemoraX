@@ -25,7 +25,7 @@ std::string g_thread_pinning;        // set once, at start-up (Runtime), before 
 std::string g_host_threads_source;   // the Threads backend: where its thread count came from (set with the pinning)
 
 // Sets an environment variable unless it is set already (Windows has no setenv).
-void set_env_default(const char* name, const char* value) {
+[[maybe_unused]] void set_env_default(const char* name, const char* value) {
   if (std::getenv(name)) return;
 #if defined(_WIN32)
   _putenv_s(name, value);
