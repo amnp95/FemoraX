@@ -12,6 +12,7 @@ Example:
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _distribution_version
 from pathlib import Path
+import sys
 
 try:
     __version__ = _distribution_version("femorax")
@@ -30,7 +31,8 @@ def executable() -> str:
     Raises:
         FileNotFoundError: If the program is not in the installation.
     """
-    path = Path(__file__).resolve().parent / "bin" / "femorax"
+    name = "femorax.exe" if sys.platform == "win32" else "femorax"
+    path = Path(__file__).resolve().parent / "bin" / name
     if not path.is_file():
         raise FileNotFoundError(f"the femorax program is not installed at {path}")
     return str(path)

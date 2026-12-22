@@ -1,5 +1,5 @@
-# The femorax CPU wheels (docs/release.md): built and tested on Linux x86-64, Linux aarch64 and
-# Apple Silicon by cibuildwheel (its settings in pyproject.toml), then uploaded to PyPI with
+# The femorax CPU wheels (docs/release.md): built and tested on Linux x86-64, Linux aarch64, Apple
+# Silicon and Windows x86-64 by cibuildwheel (its settings in pyproject.toml), then uploaded to PyPI with
 # Trusted Publishing on a version tag (vX.Y.Z). Started by hand (Run workflow), it builds and tests
 # only. First run 2026-12-20: all three platforms passed.
 name: Wheels
@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, windows-2022]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

@@ -18,6 +18,7 @@ authors = [{name = "The FemoraX Authors"}]
 classifiers = [
   "Operating System :: POSIX :: Linux",
   "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
   "Programming Language :: C++",
   "Topic :: Scientific/Engineering",
 ]
@@ -55,7 +56,7 @@ CMAKE_C_FLAGS = "-ffp-contract=off"
 # cibuildwheel (.github/workflows/wheels.yml): one wheel per platform, built with one Python
 # (the wheel serves every Python 3), the dependencies by scripts/wheel_deps.sh.
 [tool.cibuildwheel]
-build = ["cp312-manylinux_x86_64", "cp312-manylinux_aarch64", "cp312-macosx_arm64"]
+build = ["cp312-manylinux_x86_64", "cp312-manylinux_aarch64", "cp312-macosx_arm64", "cp312-win_amd64"]
 manylinux-x86_64-image = "manylinux_2_28"
 manylinux-aarch64-image = "manylinux_2_28"
 test-requires = ["numpy", "h5py"]
@@ -68,3 +69,10 @@ environment = { SKBUILD_CMAKE_DEFINE = "HDF5_ROOT=/tmp/femorax-deps/hdf5;Eigen3_
 [tool.cibuildwheel.macos]
 before-all = "scripts/wheel_deps.sh /tmp/femorax-deps"
 environment = { MACOSX_DEPLOYMENT_TARGET = "11.0", SKBUILD_CMAKE_DEFINE = "HDF5_ROOT=/tmp/femorax-deps/hdf5;Eigen3_DIR=/tmp/femorax-deps/eigen/share/eigen3/cmake;CMAKE_OSX_ARCHITECTURES=arm64;OpenMP_CXX_FLAGS=-Xclang -fopenmp -I/tmp/femorax-deps/omp/include;OpenMP_CXX_LIB_NAMES=omp;OpenMP_omp_LIBRARY=/tmp/femorax-deps/omp/lib/libomp.a" }
+
+# Windows: the dependencies with Git for Windows' bash (the runner's, by its full path: a plain
+# `bash` from cmd can be WSL's); thread-safe HDF5 is a DLL there, carried next to femorax.exe
+# (src/app/CMakeLists.txt). The defines replace the GCC/Clang flags above with MSVC's defaults.
+[tool.cibuildwheel.windows]
+before-all = '"C:\Program Files\Git\bin\bash.exe" -o igncr scripts/wheel_deps.sh C:/femorax-deps'
+environment = { SKBUILD_CMAKE_DEFINE = "HDF5_ROOT=C:/femorax-deps/hdf5;HDF5_DIR=C:/femorax-deps/hdf5/cmake;Eigen3_DIR=C:/femorax-deps/eigen/share/eigen3/cmake;HDF5_USE_STATIC_LIBRARIES=OFF;Kokkos_ENABLE_OPENMP=OFF;CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded;CMAKE_CXX_FLAGS=-DWIN32 -D_WINDOWS -EHsc;CMAKE_C_FLAGS=-DWIN32 -D_WINDOWS" }

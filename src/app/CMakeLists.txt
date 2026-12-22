@@ -7,4 +7,9 @@ femorax_set_warnings(femorax)
 # pip wheels (pyproject.toml, scikit-build-core): the program goes into the femorax Python package.
 if(SKBUILD)
   install(TARGETS femorax RUNTIME DESTINATION femorax/bin COMPONENT femorax)
+  # Windows: HDF5 builds thread-safe only as a DLL (its CMake refuses a thread-safe static library
+  # there), so the wheel carries hdf5.dll next to femorax.exe, where Windows looks first.
+  if(WIN32)
+    install(FILES $<TARGET_RUNTIME_DLLS:femorax> DESTINATION femorax/bin COMPONENT femorax)
+  endif()
 endif()
