@@ -85,6 +85,45 @@ multiply-adds unless `/fp:contract` is given, so the default `/fp:precise` match
 presets' `-ffp-contract=off`. The warning flags (`cmake/FemoraXWarnings.cmake`) are GCC and
 Clang flags only, so `FEMORAX_WERROR` has no effect with MSVC.
 
+### Windows CUDA development
+
+The `windows-cuda` preset (Serial + CUDA, Ampere 8.6) needs the Windows CPU setup above and
+**CUDA 13.1 or newer**. CUDA 12.5's front end (`cudafe++`) crashes with status 0xC0000409 on any
+C++20 file with MSVC 14.40, even an empty one, a known NVIDIA bug that NVIDIA does not fix in
+older releases. The NVIDIA driver must support the toolkit (13.1: driver 580 or newer).
+Only the compiler parts of the toolkit are needed; the network installer takes them silently, with
+no driver:
+
+```bat
+cuda_13.1.2_windows_network.exe -s nvcc_13.1 crt_13.1 nvvm_13.1 nvptxcompiler_13.1 cudart_13.1 ^
+  thrust_13.1 cuobjdump_13.1 nvdisasm_13.1 nvprune_13.1 cuxxfilt_13.1 nvrtc_13.1 nvrtc_dev_13.1 ^
+  nvjitlink_13.1 nvfatbin_13.1 cuda_profiler_api_13.1 nvtx_13.1 sanitizer_13.1 -n
+cmake --preset windows-cuda -DHDF5_DIR=%CONDA_PREFIX%\Library\cmake ^
+  -DEigen3_DIR=%CONDA_PREFIX%\Library\share\eigen3\cmake -DFEMORAX_PYTHON=%CONDA_PREFIX%\python.exe
+cmake --build --preset windows-cuda -j 2
+ctest --preset windows-cuda
+```
+
+(The installer's names differ from NVIDIA's guide in places: `sanitizer_13.1`, not
+`compute_sanitizer_13.1`; an unknown name fails the whole install with 0xE0E00019.) A shell opened
+before the install still has the old `CUDA_PATH`: open a new one.
+
+How the build differs from Linux: `nvcc_wrapper` is a bash script and cannot be the C++ compiler, so
+Kokkos compiles as CMake's CUDA language (`Kokkos_ENABLE_COMPILE_AS_CMAKE_LANGUAGE`) with MSVC as
+nvcc's host compiler, and the top-level `CMakeLists.txt` marks the sources of every target that uses
+Kokkos as CUDA, gives them Kokkos' architecture (Kokkos sets it in its own directory only; CMake's
+default would be sm_75), passes the MSVC options through `-Xcompiler` and `--pre-include`, and defines
+`EIGEN_NO_CUDA` for the targets that use Eigen (host code only; Eigen 3.4.0's own GPU support does not
+compile under nvcc with MSVC). The CUDA runtime is linked statically: `femorax.exe` needs `hdf5.dll`,
+the MSVC runtime and the driver, no CUDA DLL.
+
+Build time and size on the laptop (i7-11370H, 16 GB, two jobs; 2026-12-22): 3.3 hours, 4.9 hours
+of compiler time: the 29 `internal_force_pairs_*` units 133 min, `internal_force.cpp` alone 93 min (on
+one core), the unit tests 41 min. More than two jobs ran out of memory (each nvcc job holds 1 to
+1.5 GB). `femorax.exe` is 182 MB, 152 MB of it GPU code (SASS and PTX for 8.6; zipped: 73 and 76 MB).
+First run (2026-12-22, RTX 3050 Ti, driver 596.71): 450 of 450 unit tests and the 13 system tests
+with the GPU tolerances passed.
+
 ### Kokkos 5.1.0 and CUDA 13
 
 - Kokkos 5.x requires NVCC 12.2 or newer (`KOKKOS_NVCC_MINIMUM` in
