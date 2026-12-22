@@ -51,6 +51,37 @@ existing Python environment. Some system tests also require Femora. Live compari
 require `-DFEMORAX_OPENSEES=/absolute/path/to/OpenSees`. On macOS, `scripts/check.sh`
 runs the Serial preset. Use TACC for performance baselines.
 
+### Windows CPU development
+
+Visual Studio 2022 (MSVC 19.40 or newer, the "Desktop development with C++" workload), CMake
+and Ninja. The `windows` preset builds the Serial backend with MSVC (`cl`), like the `macos`
+preset; Kokkos and GoogleTest use the pins above. HDF5 (thread-safe), Eigen, Ninja and a Python
+with numpy and h5py from conda-forge, in an environment of their own (conda-forge's `hdf5` is
+built thread-safe):
+
+```bat
+conda create -n femorax_win -c conda-forge hdf5=1.14.6 eigen=3.4.0 ninja numpy h5py python=3.12
+conda activate femorax_win
+"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
+cmake --preset windows -DHDF5_DIR=%CONDA_PREFIX%\Library\cmake ^
+  -DEigen3_DIR=%CONDA_PREFIX%\Library\share\eigen3\cmake -DFEMORAX_PYTHON=%CONDA_PREFIX%\python.exe
+cmake --build --preset windows
+ctest --preset windows
+```
+
+Run the commands from the developer environment (`vcvars64.bat`, or the "x64 Native Tools"
+prompt): Ninja needs `cl` and its `INCLUDE` and `LIB` paths. Add `-B <dir>` to configure the
+build tree elsewhere than `build\windows`. The program links HDF5 dynamically here: run it with
+the environment active, or with `%CONDA_PREFIX%\Library\bin` on `PATH`.
+
+MSVC specifics, all in the CMake files: `_USE_MATH_DEFINES` (`M_PI`), `NOMINMAX` and `/utf-8`
+for every target; the physics purity check compiles with `/EHs-c- /GR-` (the GCC/Clang
+`-fno-exceptions -fno-rtti`); the tests and benchmarks see `cmake/msvc_compat/unistd.h` (the
+`getpid`, `gethostname`, `setenv` and `unsetenv` they use). MSVC does not contract
+multiply-adds unless `/fp:contract` is given, so the default `/fp:precise` matches the other
+presets' `-ffp-contract=off`. The warning flags (`cmake/FemoraXWarnings.cmake`) are GCC and
+Clang flags only, so `FEMORAX_WERROR` has no effect with MSVC.
+
 ### Kokkos 5.1.0 and CUDA 13
 
 - Kokkos 5.x requires NVCC 12.2 or newer (`KOKKOS_NVCC_MINIMUM` in

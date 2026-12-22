@@ -81,6 +81,26 @@ scripts/build_wheel_macos.sh ~/femorax-wheel
 It builds the dependencies (about 10 minutes the first time), the wheel, then installs it in a
 fresh environment and runs the example models (`ALL CHECKS PASSED` at the end).
 
+Windows x86-64, from Git for Windows' bash, with Visual Studio 2022 (the C++ workload), CMake
+and a Python 3.9+ (`PYTHON`, default `python`):
+
+```bash
+bash -o igncr scripts/build_wheel_windows.sh <work dir>
+```
+
+The Windows wheel differs from the others in three ways: the Serial backend (no OpenMP yet:
+MSVC's OpenMP is version 2.0, and an LLVM `libomp` build for Windows is still to be tried, so a
+Windows run uses one core); HDF5 is a DLL in the wheel's `bin` folder next to `femorax.exe`,
+because HDF5's CMake refuses a thread-safe static library on Windows (`hdf5.dll`, with a static
+zlib 1.3.1 inside); and everything is built with the static MSVC runtime (`/MT`), so `femorax.exe`
+and `hdf5.dll` need only Windows' own libraries (the script runs the program with `PATH` cut down
+to `System32` to check it). The `femorax` command runs the program as a child process (Windows
+cannot replace a process as `os.execv` does on POSIX) and passes its exit code on.
+
+Femora's dependency on `femorax` names the platforms it is built for: add Windows
+(`sys_platform == 'win32' and platform_machine == 'AMD64'`) to that marker in Femora's
+`pyproject.toml` only once a Windows `femorax` wheel of the same version is on PyPI.
+
 ## Checking a wheel
 
 1. A fresh environment on every Python from 3.9 to 3.14: `femorax --version`,
@@ -103,8 +123,8 @@ Every release is built and uploaded by GitHub, with no tokens:
 1. Set the version in both repositories: `project(FemoraX VERSION ...)` in `CMakeLists.txt`, and
    `version` plus the `femorax==` pin in Femora's `pyproject.toml`.
 2. FemoraX: push the tag `vX.Y.Z`. `.github/workflows/wheels.yml` builds the wheels with
-   cibuildwheel (the same scripts as by hand) on GitHub's Linux x86-64, Linux ARM and Apple
-   Silicon machines, tests each one, and uploads them to PyPI.
+   cibuildwheel (the same scripts as by hand) on GitHub's Linux x86-64, Linux ARM, Apple
+   Silicon and Windows x86-64 machines, tests each one, and uploads them to PyPI.
 3. When `femorax X.Y.Z` is on PyPI: Femora, push the tag `vX.Y.Z` to GeotechUW/Femora; its
    `.github/workflows/release.yml` builds the wheel and the source distribution and uploads them.
 
@@ -113,7 +133,7 @@ PyPI trusts these uploads through its Trusted Publishers (set once by the PyPI a
 `release.yml`; no environment. PyPI never accepts a file twice: a broken release is fixed with the
 next version. Started by hand (Run workflow), `wheels.yml` builds and tests without uploading.
 FemoraX's repository is private: its runs use the account's limited minutes (macOS minutes count
-ten times); Femora's are public and unlimited. GPU wheels compile there too later; their tests
+ten times, Windows minutes twice); Femora's are public and unlimited. GPU wheels compile there too later; their tests
 need a GPU (TACC).
 
 By hand, if GitHub is not available: the build commands above, then `twine upload` of the wheels
