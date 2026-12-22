@@ -223,6 +223,24 @@ foreach(case IN ITEMS "explicit;0" "implicit_newmark;0" "element_type;3" "duplic
   set_tests_properties(app.check.${name} PROPERTIES FIXTURES_REQUIRED io_fixtures)
 endforeach()
 
+# The system tests are shell scripts. Windows cannot run them directly: there they run with Git
+# for Windows' bash, found next to git (the bash on a plain Windows PATH is WSL's, which cannot
+# run this build's programs). Elsewhere FEMORAX_SH is empty and the scripts run themselves.
+set(FEMORAX_SH "")
+if(WIN32)
+  find_package(Git QUIET)
+  if(GIT_FOUND)
+    get_filename_component(_git_dir "${GIT_EXECUTABLE}" DIRECTORY)
+    find_program(FEMORAX_BASH bash NO_DEFAULT_PATH
+                 PATHS "${_git_dir}/../bin" "${_git_dir}/../usr/bin" "${_git_dir}")
+  endif()
+  if(FEMORAX_BASH)
+    set(FEMORAX_SH "${FEMORAX_BASH}" -o igncr)  # igncr: a CRLF checkout of the scripts runs too
+  else()
+    message(STATUS "FemoraX tests: no Git for Windows bash found; the shell-script system tests will fail")
+  endif()
+endif()
+
 # System test: VTKHDF output read by femora.results, against OpenSees. Needs the reference
 # build with HDF5 >= 1.12 (tests/reference/README.md) and Femora in .venv
 # (docs/dependencies.md); skipped otherwise.
@@ -260,13 +278,13 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
 endif()
 if(EXISTS "${FEMORAX_OPENSEES}" AND EXISTS "${FEMORAX_VENV_PYTHON}")
   add_test(NAME system.vtkhdf_vs_opensees
-           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/soil_column/vtkhdf_check.sh
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/soil_column/vtkhdf_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_OPENSEES} ${FEMORAX_VENV_PYTHON}
                    ${CMAKE_CURRENT_BINARY_DIR}/system_vtkhdf)
   set_tests_properties(system.vtkhdf_vs_opensees PROPERTIES TIMEOUT 300)
   # Implicit stages (consistent mass; dynamic and static gravity; Linear and Newton).
   add_test(NAME system.implicit_vs_opensees
-           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/soil_column/implicit_check.sh
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/soil_column/implicit_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_OPENSEES} ${FEMORAX_VENV_PYTHON}
                    ${CMAKE_CURRENT_BINARY_DIR}/system_implicit)
   set_tests_properties(system.implicit_vs_opensees PROPERTIES TIMEOUT 600)
@@ -286,7 +304,7 @@ if(EXISTS "${FEMORAX_OPENSEES}" AND FEMORAX_HAVE_FEMORA
     set(matrix_timeout 900)
   endif()
   add_test(NAME system.femora_braced_frame_matrix_vs_opensees
-           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/femora_frame/matrix_check.sh
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/femora_frame/matrix_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_OPENSEES} ${FEMORAX_VENV_PYTHON}
                    ${PROJECT_SOURCE_DIR}/../Femora ${CMAKE_CURRENT_BINARY_DIR}/system_femora_frame_matrix ${matrix_jobs})
   set_tests_properties(system.femora_braced_frame_matrix_vs_opensees PROPERTIES TIMEOUT ${matrix_timeout}
@@ -298,7 +316,7 @@ endif()
 # while the femora package has no Model.export.
 if(FEMORAX_HAVE_FEMORA AND EXISTS "${PROJECT_SOURCE_DIR}/../Femora/examples/buildings/steel_concentrically_braced_frame_3d.py")
   add_test(NAME system.femora_direct_export
-           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/femora_export/export_check.sh
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/femora_export/export_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/../Femora
                    ${CMAKE_CURRENT_BINARY_DIR}/system_femora_direct_export)
   # On a GPU the frame's thousands of small launches share the card with other tests (as the frame matrix's below).
@@ -326,7 +344,7 @@ if(EXISTS "${FEMORAX_OPENSEES}" AND FEMORAX_HAVE_FEMORA AND EXISTS "${PROJECT_SO
     list(GET case_timeout 0 verification_case)
     list(GET case_timeout 1 verification_timeout)
     add_test(NAME system.femora_verification.${verification_case}
-             COMMAND ${PROJECT_SOURCE_DIR}/tests/system/femora_verification/verification_check.sh
+             COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/femora_verification/verification_check.sh
                      $<TARGET_FILE:femorax> ${FEMORAX_OPENSEES} ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/../Femora
                      ${CMAKE_CURRENT_BINARY_DIR}/system_femora_verification_${verification_case} ${verification_case})
     set_tests_properties(system.femora_verification.${verification_case}
@@ -340,7 +358,7 @@ endif()
 if(FEMORAX_HAVE_FEMORA AND EXISTS "${PROJECT_SOURCE_DIR}/../Femora/examples"
    AND NOT (Kokkos_ENABLE_CUDA OR Kokkos_ENABLE_HIP OR Kokkos_ENABLE_SYCL) AND CMAKE_BUILD_TYPE STREQUAL "Release")
   add_test(NAME system.bent_gravity
-           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/bent_gravity/bent_gravity_check.sh
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/bent_gravity/bent_gravity_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/../Femora
                    ${CMAKE_CURRENT_BINARY_DIR}/system_bent_gravity)
   set_tests_properties(system.bent_gravity PROPERTIES TIMEOUT 1500 PROCESSORS 16 SKIP_RETURN_CODE 77
@@ -349,7 +367,7 @@ endif()
 # Single-precision VTKHDF output against the double output of the same run (no OpenSees).
 if(FEMORAX_HAVE_FEMORA)
   add_test(NAME system.vtkhdf_single_precision
-           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/soil_column/single_precision_check.sh
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/soil_column/single_precision_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_single_precision)
   set_tests_properties(system.vtkhdf_single_precision PROPERTIES TIMEOUT 300)
 endif()
@@ -369,7 +387,7 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
   endif()
   if(FEMORAX_HAVE_FEMORA)
   add_test(NAME system.nonlinear_vs_stored_opensees
-           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/soil_column/nonlinear_check.sh
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/soil_column/nonlinear_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_nonlinear
                    ${femorax_backend})
   set_tests_properties(system.nonlinear_vs_stored_opensees PROPERTIES TIMEOUT 900)
@@ -385,7 +403,7 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
   endif()
   if(femorax_device_build OR NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
   add_test(NAME system.wide_column_vs_stored_opensees
-           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/soil_column/wide_column_check.sh
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/soil_column/wide_column_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_wide_column
                    ${femorax_wide_n} 2e-5)
   set_tests_properties(system.wide_column_vs_stored_opensees PROPERTIES TIMEOUT 900)
@@ -393,7 +411,7 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
   # Femora's own nonlinear layered soil column (its example, exported by Femora, on a 2 s
   # window of its motion) against stored OpenSees output (femora_example_reference.sh).
   add_test(NAME system.femora_example_vs_stored_opensees
-           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/femora_example/femora_example_check.sh
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/femora_example/femora_example_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_femora_example
                    ${femorax_backend})
   set_tests_properties(system.femora_example_vs_stored_opensees PROPERTIES TIMEOUT 900)
@@ -401,7 +419,7 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
   # The converter's beam commands (schema 1.1) end to end: a Tcl cantilever converted, checked
   # and run implicit and explicit (tests/system/beam_cantilever/beam_check.sh).
   add_test(NAME system.beam_cantilever_conversion
-           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/beam_cantilever/beam_check.sh
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/beam_cantilever/beam_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_beam_cantilever)
   # The converter's force-beam command (schema 1.3) end to end: the same cantilever as
   # nonlinearBeamColumn elements, against its displacement-beam run (an elastic prismatic member:
@@ -413,7 +431,7 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
     set(femorax_force_beam_tol 1e-9)
   endif()
   add_test(NAME system.force_beam_cantilever_conversion
-           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/beam_cantilever/force_beam_check.sh
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/beam_cantilever/force_beam_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_force_beam_cantilever
                    ${femorax_force_beam_tol})
   # A pile tied into a soil column against stored OpenSees output (beams, bricks, equalDOF,
@@ -424,33 +442,33 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
     set(femorax_pile_tol 1e-12)
   endif()
   add_test(NAME system.pile_in_soil_vs_stored_opensees
-           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/pile_in_soil/pile_check.sh
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/pile_in_soil/pile_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_pile_in_soil
                    ${femorax_pile_tol})
   # The same pile as force-based beams (schema 1.3) against OpenSees' own nonlinearBeamColumn run
   # of it (stored; pile_check.sh, "force").
   add_test(NAME system.force_beam_pile_in_soil_vs_stored_opensees
-           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/pile_in_soil/pile_check.sh
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/pile_in_soil/pile_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON}
                    ${CMAKE_CURRENT_BINARY_DIR}/system_force_beam_pile_in_soil ${femorax_pile_tol} force)
   # Rigid links, a rigid diaphragm and embedded nodes against stored OpenSees output: the frame
   # to rounding, the embedded pile converging to FemoraX's exact tie as 1 / K
   # (tests/system/constraints/constraints_check.sh).
   add_test(NAME system.constraints_vs_stored_opensees
-           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/constraints/constraints_check.sh
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/constraints/constraints_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_constraints
                    ${femorax_pile_tol})
   # A two-storey 3D frame, one force-based beam per member (PDelta columns, joint offsets, 3 to 7
   # Lobatto points), against OpenSees' stored nonlinearBeamColumn run
   # (tests/system/force_beam_frame/frame_check.sh).
   add_test(NAME system.force_beam_frame_vs_stored_opensees
-           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/force_beam_frame/frame_check.sh
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/force_beam_frame/frame_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_force_beam_frame
                    ${femorax_pile_tol})
   # The same frame with trussSection braces (schema 1.7; elastic braces, and Steel01 fiber braces
   # that yield) against stored OpenSees output (tests/system/braced_frame/braced_check.sh).
   add_test(NAME system.braced_frame_vs_stored_opensees
-           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/braced_frame/braced_check.sh
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/braced_frame/braced_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_braced_frame
                    ${femorax_pile_tol})
   # PML (schema 1.20): OpenSees' element PML around a soil box, implicit against stored OpenSees runs
@@ -464,7 +482,7 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
       set(femorax_pml_tol 1e-7)
     endif()
     add_test(NAME system.pml_vs_stored_opensees
-             COMMAND ${PROJECT_SOURCE_DIR}/tests/system/pml/pml_check.sh
+             COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/pml/pml_check.sh
                      $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_pml
                      ${femorax_pml_tol})
     set_tests_properties(system.pml_vs_stored_opensees PROPERTIES TIMEOUT 900)
@@ -478,12 +496,12 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
     set(femorax_frame_tol 1e-6)
   endif()
   add_test(NAME system.femora_braced_frame_vs_stored_opensees
-           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/femora_frame/frame_check.sh
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/femora_frame/frame_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_femora_frame
                    ${femorax_frame_tol})
   # The same frame's 12 lowest modes against OpenSees' `eigen` (tests/system/femora_frame/modes_check.sh).
   add_test(NAME system.femora_braced_frame_modes_vs_stored_opensees
-           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/femora_frame/modes_check.sh
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/femora_frame/modes_check.sh
                    $<TARGET_FILE:femorax_test_modes> ${FEMORAX_VENV_PYTHON}
                    ${CMAKE_CURRENT_BINARY_DIR}/system_femora_frame_modes 1e-9 $<TARGET_FILE:femorax>)
   set_tests_properties(system.femora_braced_frame_modes_vs_stored_opensees PROPERTIES TIMEOUT 900 PROCESSORS 8)
@@ -496,7 +514,7 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
     set(femorax_fiber_force_tol 1e-9)
   endif()
   add_test(NAME system.fiber_beams_vs_stored_opensees
-           COMMAND ${PROJECT_SOURCE_DIR}/tests/system/fiber_beams/fiber_check.sh
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/fiber_beams/fiber_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_fiber_beams
                    ${femorax_pile_tol} ${femorax_fiber_force_tol})
 endif()
@@ -507,7 +525,7 @@ endif()
 if(EXISTS "${FEMORAX_VENV_PYTHON}")
   foreach(soil elastic big)
     add_test(NAME system.vtkhdf_recorders_of_a_selection_${soil}
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/parallel/distributed_box.sh $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON}
+             COMMAND ${FEMORAX_SH} ${CMAKE_CURRENT_SOURCE_DIR}/parallel/distributed_box.sh $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON}
                      none 1 ${CMAKE_CURRENT_BINARY_DIR}/vtkhdf_selection_${soil} ${soil} 0)
     set_tests_properties(system.vtkhdf_recorders_of_a_selection_${soil} PROPERTIES PROCESSORS 2)
   endforeach()
@@ -558,7 +576,7 @@ if(FEMORAX_ENABLE_MPI)
           set(_tol 1e-9)
         endif()
         add_test(NAME parallel.distributed_box_${soil}_${np}
-                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/parallel/distributed_box.sh $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON}
+                 COMMAND ${FEMORAX_SH} ${CMAKE_CURRENT_SOURCE_DIR}/parallel/distributed_box.sh $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON}
                          ${MPIEXEC_EXECUTABLE} ${np} ${CMAKE_CURRENT_BINARY_DIR}/parallel_distributed_${soil}_${np} ${soil} ${_tol})
         set_tests_properties(parallel.distributed_box_${soil}_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_PROC_BIND=false")
       endforeach()
@@ -567,7 +585,7 @@ if(FEMORAX_ENABLE_MPI)
   # The references the reader checks in a whole model (nodes, elements, DOFs), checked by the distributed setup.
   if(EXISTS "${FEMORAX_VENV_PYTHON}")
     add_test(NAME parallel.distributed_refused_2
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/parallel/distributed_refused.sh $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON}
+             COMMAND ${FEMORAX_SH} ${CMAKE_CURRENT_SOURCE_DIR}/parallel/distributed_refused.sh $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON}
                      ${MPIEXEC_EXECUTABLE} 2 ${CMAKE_CURRENT_BINARY_DIR}/parallel_distributed_refused)
     set_tests_properties(parallel.distributed_refused_2 PROPERTIES PROCESSORS 2 ENVIRONMENT "OMP_PROC_BIND=false")
   endif()

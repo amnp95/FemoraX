@@ -1,0 +1,8 @@
+# Files whose bytes matter keep LF in every checkout, also on Windows with core.autocrlf:
+# bash fails on CRLF scripts, and the system tests compare the SHA-256 of their Tcl inputs with
+# stored lists (tests/system/*/*.sha256) before trusting stored OpenSees output. Older checkouts
+# still run the scripts through `bash -o igncr` (tests/CMakeLists.txt).
+*.sh text eol=lf
+*.sbatch text eol=lf
+*.tcl text eol=lf
+*.sha256 text eol=lf

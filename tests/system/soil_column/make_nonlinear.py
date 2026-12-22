@@ -173,7 +173,7 @@ def write_tcl(m, soils, path: Path, g, q, s, amp, vtkhdf=None, record_dt=None):
     if vtkhdf is not None:
         out.append(f"recorder vtkhdf opensees.vtkhdf -dT {vtkhdf!r} disp vel accel stress3D6 strain3D6")
     out += ["setTime 0.0"] + tcl_stage(s) + ["wipe"]
-    path.write_text("\n".join(out) + "\n")
+    path.write_text("\n".join(out) + "\n", newline="\n")
 
 
 def write_femorax(m, soils, path: Path, g, q, s, amp, vtkhdf=None, record_dt=None):

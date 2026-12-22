@@ -85,8 +85,8 @@ while {[getTime] < 0.200000} {
 }
 wipeAnalysis""".splitlines()
 L.append("exit")
-(out / "pile.tcl").write_text("\n".join(L) + "\n")
+(out / "pile.tcl").write_text("\n".join(L) + "\n", newline="\n")
 t = [i * 0.001 for i in range(0, 301)]
 a = [(math.sin(math.pi * x / 0.05) ** 2 if x < 0.05 else 0.0) for x in t]
-(out / "time.txt").write_text("\n".join(f"{x:.6f}" for x in t) + "\n")
-(out / "accel.txt").write_text("\n".join(f"{x:.12e}" for x in a) + "\n")
+(out / "time.txt").write_text("\n".join(f"{x:.6f}" for x in t) + "\n", newline="\n")
+(out / "accel.txt").write_text("\n".join(f"{x:.12e}" for x in a) + "\n", newline="\n")

@@ -340,7 +340,7 @@ def uniaxial_material(tok: list[str]) -> dict:
 
 
 def convert(tcl: Path, separate_recorders: bool = False) -> dict:
-    lines, fiber_sections = take_fiber_sections(logical_lines(tcl.read_text()))
+    lines, fiber_sections = take_fiber_sections(logical_lines(tcl.read_text(encoding="utf-8")))
     composite_sections = {}
     uniaxial: dict[int, dict] = {}
     var: dict[str, str] = {}

@@ -136,7 +136,7 @@ def write_tcl(m, path: Path, dt: float, integrator: str):
     out += ["constraints Transformation", "numberer Plain", "system Diagonal", "algorithm Linear",
             f"integrator {integrator}", "analysis Transient",
             f"while {{[getTime] < {m['duration']:f}}} {{ analyze 1 {dt!r} }}", "wipe"]
-    path.write_text("\n".join(out) + "\n")
+    path.write_text("\n".join(out) + "\n", newline="\n")
 
 
 def write_femorax(m, path: Path, dt: float, prefix: str, integrator: str):

@@ -143,8 +143,8 @@ vals = []
 for t in times:
     a = (math.pi * o.f0 * (t - t0)) ** 2
     vals.append((1 - 2 * a) * math.exp(-a))
-(out / "ricker.txt").write_text("\n".join(f"{v:.17g}" for v in vals) + "\n")
-(out / "ricker_time.txt").write_text("\n".join(f"{t:.17g}" for t in times) + "\n")
+(out / "ricker.txt").write_text("\n".join(f"{v:.17g}" for v in vals) + "\n", newline="\n")
+(out / "ricker_time.txt").write_text("\n".join(f"{t:.17g}" for t in times) + "\n", newline="\n")
 L.append("timeSeries Path 1 -filePath ricker.txt -fileTime ricker_time.txt -factor 1.0")
 L.append("pattern Plain 1 1 {")
 L.append(f"  load {soil_tag[(0, 0, 0)]} 0.0 0.0 {-o.force}")
@@ -173,6 +173,6 @@ while {{[getTime] < {o.t_end - 0.5 * o.dt:.6f}}} {{
 }}
 wipeAnalysis""".splitlines()
 L.append("exit")
-(out / "pml.tcl").write_text("\n".join(L) + "\n")
+(out / "pml.tcl").write_text("\n".join(L) + "\n", newline="\n")
 print(f"{out / 'pml.tcl'}: {e - 1} elements ({len(pml_elements)} PML), {len(soil_tag)} soil nodes, "
       f"{len(pml_tag)} PML nodes; Rayleigh in the PML alphaM {alpha_m:.6g} betaK {beta_k:.6g}")

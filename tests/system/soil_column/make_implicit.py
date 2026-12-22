@@ -83,7 +83,7 @@ def write_tcl(m, path: Path, g: dict, s: dict):
         out.append(f"recorder Node -file opensees_{resp}.txt -precision 17 -time -node {nodes} -dof 1 2 3 {resp}")
     out += tcl_stage(s, f"while {{[getTime] < {s['final_time']:f}}} {{ analyze 1 {s['dt']!r} }}")
     out.append("wipe")
-    path.write_text("\n".join(out) + "\n")
+    path.write_text("\n".join(out) + "\n", newline="\n")
 
 
 def write_femorax(m, path: Path, g: dict, s: dict):

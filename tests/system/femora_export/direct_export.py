@@ -21,7 +21,7 @@ def example_text(example: Path) -> str:
     the clone, so nothing is copied), else as it is on disk."""
     commit = os.environ.get("FEMORA_EXAMPLES_COMMIT")
     if not commit:
-        return example.read_text()
+        return example.read_text(encoding="utf-8")
     root = subprocess.run(["git", "-C", str(example.parent), "rev-parse", "--show-toplevel"], check=True,
                           capture_output=True, text=True).stdout.strip()
     rel = example.relative_to(Path(root).resolve()).as_posix()

@@ -72,8 +72,8 @@ def motion(out: Path, name: str, dt: float, n: int, freq: float, cycles: float, 
     T = cycles / freq
     t = [i * dt for i in range(n)]
     a = [(amp * (x / T) * math.sin(2 * math.pi * freq * x) if x < T else 0.0) for x in t]
-    (out / f"{name}_time.txt").write_text("\n".join(f"{x:.6f}" for x in t) + "\n")
-    (out / f"{name}_accel.txt").write_text("\n".join(f"{x:.12e}" for x in a) + "\n")
+    (out / f"{name}_time.txt").write_text("\n".join(f"{x:.6f}" for x in t) + "\n", newline="\n")
+    (out / f"{name}_accel.txt").write_text("\n".join(f"{x:.12e}" for x in a) + "\n", newline="\n")
 
 
 def rc_rect_section(tag: int) -> list[str]:
@@ -310,15 +310,15 @@ def parallel_column(out: Path, name: str, force: bool) -> str:
 def main() -> None:
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
-    (out / "rc_rect_disp.tcl").write_text(rc_rect_disp(out))
-    (out / "rc_circ_force.tcl").write_text(rc_circ_force(out))
-    (out / "fiber_frame.tcl").write_text(fiber_frame(out))
-    (out / "tier2_disp.tcl").write_text(tier2_disp(out))
-    (out / "hardening_disp.tcl").write_text(hardening_disp(out))
-    (out / "agg_fiber_force.tcl").write_text(aggregator_pier(out, "aggf", True))
-    (out / "agg_elastic_force.tcl").write_text(aggregator_pier(out, "agge", False))
-    (out / "par_disp.tcl").write_text(parallel_column(out, "pard", False))
-    (out / "par_force.tcl").write_text(parallel_column(out, "parf", True))
+    (out / "rc_rect_disp.tcl").write_text(rc_rect_disp(out), newline="\n")
+    (out / "rc_circ_force.tcl").write_text(rc_circ_force(out), newline="\n")
+    (out / "fiber_frame.tcl").write_text(fiber_frame(out), newline="\n")
+    (out / "tier2_disp.tcl").write_text(tier2_disp(out), newline="\n")
+    (out / "hardening_disp.tcl").write_text(hardening_disp(out), newline="\n")
+    (out / "agg_fiber_force.tcl").write_text(aggregator_pier(out, "aggf", True), newline="\n")
+    (out / "agg_elastic_force.tcl").write_text(aggregator_pier(out, "agge", False), newline="\n")
+    (out / "par_disp.tcl").write_text(parallel_column(out, "pard", False), newline="\n")
+    (out / "par_force.tcl").write_text(parallel_column(out, "parf", True), newline="\n")
 
 
 if __name__ == "__main__":

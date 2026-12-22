@@ -64,7 +64,7 @@ def main() -> int:
     subprocess.run([sys.executable, str(example)], cwd=out, env=env, check=True, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL)
     tcl = out / "example_outputs" / "nonlinear_layered_soil_column" / "nonlinear_layered_soil_column.tcl"
-    text = tcl.read_text()
+    text = tcl.read_text(encoding="utf-8")
 
     motions = root / "examples" / "inputs" / "motions"
     acc = np.loadtxt(motions / "FrequencySweep.acc").ravel()
@@ -97,7 +97,7 @@ def main() -> int:
     text = sub(re.escape(f"while {{[getTime] < {final}}}"), f"while {{[getTime] < {duration:f}}}", text)
     text = sub(re.escape(f"(({final_short} - [getTime])"), f"(({duration!r} - [getTime])", text)
     text = text.replace(f"|{final_short}|s", f"|{duration!r}|s")
-    (out / "model.tcl").write_text(text)
+    (out / "model.tcl").write_text(text, newline="\n")
     t2f.write_model(t2f.convert(out / "model.tcl"), out / "model.femorax.h5")
     print(f"Femora's nonlinear layered soil column, motion window {start} s + {duration} s -> {out}")
     return 0

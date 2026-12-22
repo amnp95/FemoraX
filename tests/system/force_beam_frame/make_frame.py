@@ -41,8 +41,8 @@ wipeAnalysis"""
 def motion(out: Path, dt=0.001, n=401, T=0.05, amp=1.0):
     t = [i * dt for i in range(n)]
     a = [(amp * math.sin(math.pi * x / T) ** 2 if x < T else 0.0) for x in t]
-    (out / "time.txt").write_text("\n".join(f"{x:.6f}" for x in t) + "\n")
-    (out / "accel.txt").write_text("\n".join(f"{x:.12e}" for x in a) + "\n")
+    (out / "time.txt").write_text("\n".join(f"{x:.6f}" for x in t) + "\n", newline="\n")
+    (out / "accel.txt").write_text("\n".join(f"{x:.12e}" for x in a) + "\n", newline="\n")
 
 
 def frame() -> str:
@@ -92,7 +92,7 @@ def main() -> None:
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
     motion(out)
-    (out / "force_frame.tcl").write_text(frame())
+    (out / "force_frame.tcl").write_text(frame(), newline="\n")
 
 
 if __name__ == "__main__":
