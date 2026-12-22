@@ -246,6 +246,31 @@ foreach(case IN ITEMS "explicit;0" "implicit_newmark;0" "element_type;3" "duplic
   set_tests_properties(app.check.${name} PROPERTIES FIXTURES_REQUIRED io_fixtures)
 endforeach()
 
+# Femora's progress records (`femorax run --progress`, src/exec/progress.hpp): a stage's start with its process step,
+# its end; seconds for a dynamic stage, percent for one solved by dynamic relaxation. Without --progress, none. Two
+# threads: the models are small, and every core makes their many small kernels slow.
+# Each test in its own folder: tests run at once, and two runs of a model would write the same recorder files.
+set(_progress_dir "${CMAKE_CURRENT_BINARY_DIR}/app_run_progress")
+file(MAKE_DIRECTORY "${_progress_dir}/explicit" "${_progress_dir}/relaxation" "${_progress_dir}/off")
+add_test(NAME app.run_progress.explicit
+         COMMAND femorax run ${FEMORAX_IO_FIXTURES}/explicit.femorax.h5 --progress
+         WORKING_DIRECTORY "${_progress_dir}/explicit")
+set_tests_properties(app.run_progress.explicit PROPERTIES FIXTURES_REQUIRED io_fixtures
+  ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false"
+  PASS_REGULAR_EXPRESSION "FEMORA_PROGRESS\\|START\\|frequency_sweep\\|10\\|s\\|0\\|000004\n.*FEMORA_PROGRESS\\|END\\|frequency_sweep\\|10\\|10\\|s\n")
+add_test(NAME app.run_progress.relaxation
+         COMMAND femorax run ${FEMORAX_IO_FIXTURES}/relaxation_static.femorax.h5 --progress
+         WORKING_DIRECTORY "${_progress_dir}/relaxation")
+set_tests_properties(app.run_progress.relaxation PROPERTIES FIXTURES_REQUIRED io_fixtures
+  ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false"
+  PASS_REGULAR_EXPRESSION "FEMORA_PROGRESS\\|START\\|gravity\\|100\\|%\\|0\\|000000\n.*FEMORA_PROGRESS\\|END\\|gravity\\|100\\|100\\|%\n")
+add_test(NAME app.run_progress.off
+         COMMAND femorax run ${FEMORAX_IO_FIXTURES}/relaxation_static.femorax.h5
+         WORKING_DIRECTORY "${_progress_dir}/off")
+set_tests_properties(app.run_progress.off PROPERTIES FIXTURES_REQUIRED io_fixtures
+  ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false"
+  FAIL_REGULAR_EXPRESSION "FEMORA_PROGRESS")
+
 # The system tests are shell scripts. Windows cannot run them directly: there they run with Git
 # for Windows' bash, found next to git (the bash on a plain Windows PATH is WSL's, which cannot
 # run this build's programs). Elsewhere FEMORAX_SH is empty and the scripts run themselves.

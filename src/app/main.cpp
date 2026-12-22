@@ -3,7 +3,10 @@
 //   femorax --version        print the FemoraX version
 //   femorax info             print the build configuration (Kokkos version and backends)
 //   femorax check <model.h5> read and validate a model, and check this build can run it
-//   femorax run <model.h5>   run a model [--renumbering off|on] [--quiet] [--vtkhdf-precision single|double]
+//   femorax run <model.h5>   run a model [--renumbering off|on] [--quiet] [--progress]
+//                            [--vtkhdf-precision single|double] [--distributed]
+//                            --progress: each stage's start, progress and end as FEMORA_PROGRESS records for
+//                            Femora (exec/progress.hpp)
 //
 // Kokkos options (for example --kokkos-num-threads=8) are accepted by every command.
 //
@@ -41,7 +44,8 @@ void print_usage() {
       "  --version          print the FemoraX version\n"
       "  info               print the build configuration\n"
       "  check <model.h5>   validate a model and check this build can run it\n"
-      "  run <model.h5>     run a model [--renumbering off|on] [--quiet] [--vtkhdf-precision single|double]\n");
+      "  run <model.h5>     run a model [--renumbering off|on] [--quiet] [--progress]\n"
+      "                     [--vtkhdf-precision single|double] [--distributed]\n");
 }
 
 int cmd_info() {
@@ -171,8 +175,8 @@ int main(int argc, char* argv[]) {
   }
   if (cmd == "run") {
     if (argc < 3) {
-      std::fprintf(stderr, "usage: femorax run <model.h5> [--renumbering off|on] [--quiet] [--vtkhdf-precision single|double] "
-                           "[--distributed]\n");
+      std::fprintf(stderr, "usage: femorax run <model.h5> [--renumbering off|on] [--quiet] [--progress] "
+                           "[--vtkhdf-precision single|double] [--distributed]\n");
       return 1;
     }
     femorax::exec::RunOptions opt;
@@ -187,6 +191,8 @@ int main(int argc, char* argv[]) {
         opt.renumbering = v == "off" ? femorax::compile::Renumbering::Off : femorax::compile::Renumbering::RCM;
       } else if (a == "--quiet") {
         opt.verbose = false;
+      } else if (a == "--progress") {
+        opt.progress = true;
       } else if (a == "--distributed") {
         distributed = true;
       } else if (a == "--vtkhdf-precision" && i + 1 < argc) {

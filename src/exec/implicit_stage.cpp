@@ -203,6 +203,7 @@ struct ImplicitStage::Impl {
   Vec relax_up, relax_bp;  // the stability check's saved displacement and unbalanced force
   RelaxBlocks relax_blocks;  // the tie blocks of relaxation's mass (exec/relax_blocks.hpp)
   ImplicitStage::PieceHooks hooks;  // a multi-node run's piece; empty otherwise
+  Progress* progress = nullptr;      // Femora's progress records; none when null
   std::int64_t n_model = 0;         // the whole model's equations (a piece's own count, n, differs from piece to piece)
   double relax_reference = 0.0;  // the largest unbalanced force at a load step's start so far (relaxation, UnbalanceRatio)
   double relax_reference_sum = 0.0;  // sum |unbalanced| at a load step's start, the largest so far (measurement)
@@ -249,6 +250,8 @@ void ImplicitStage::set_relaxation_reference(RelaxationReference r) {
   impl_->relax_reference = r.largest;
   impl_->relax_reference_sum = r.sum;
 }
+
+void ImplicitStage::set_progress(Progress* progress) { impl_->progress = progress; }
 
 void ImplicitStage::set_pieces(PieceHooks hooks) {
   impl_->hooks = std::move(hooks);
@@ -740,8 +743,19 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
                 break;
               }
             }
-            // Reuse the convergence check so progress adds no device or MPI reductions.
-            if (verbose && pk % 1000 == 0 && (pk > 0 || rep.steps == 0)) {
+            // Femora's progress record (exec/progress.hpp): how far the unbalanced force has fallen from the piece's
+            // start towards the tolerance, on a log scale, over the stage's load steps and the pieces committed.
+            if (s.progress && std::isfinite(relax_ratio)) {
+              double f = 1.0;
+              if (relax_ratio > an.relaxation_tolerance && start_ratio > an.relaxation_tolerance)
+                f = std::clamp(std::log(start_ratio / relax_ratio) / std::log(start_ratio / an.relaxation_tolerance), 0.0,
+                               1.0);
+              const double steps = static_cast<double>(std::max<std::int64_t>(1, an.num_steps.value_or(1)));
+              s.progress->update(100.0 * (static_cast<double>(rep.steps) + done + (target - done) * f) / steps);
+            }
+            // Reuse the convergence check so progress adds no device or MPI reductions. With Femora's progress
+            // records their bar shows it instead.
+            if (verbose && !(s.progress && s.progress->enabled()) && pk % 1000 == 0 && (pk > 0 || rep.steps == 0)) {
               const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
               std::printf("femorax: %s | load step %lld | pseudo step %lld | unbalanced force ratio %.4e "
                           "(tolerance %.2e) | stage elapsed %.1f s\n",
@@ -965,6 +979,21 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
       record(time, u, is_static ? s.v_committed : v, a);
     }
   }
+  // Femora's progress records (exec/progress.hpp): a stage solved by dynamic relaxation in percent of its balance
+  // (updated in its pseudo steps above), a dynamic stage in simulated time, a static one in load steps.
+  const bool by_time = !relax && (!is_static || an.final_time.has_value());
+  auto progress_value = [&] {
+    if (relax)
+      return 100.0 * static_cast<double>(rep.steps) / static_cast<double>(std::max<std::int64_t>(1, an.num_steps.value_or(1)));
+    return by_time ? time : static_cast<double>(rep.steps);
+  };
+  if (s.progress) {
+    if (relax) s.progress->start(an.name, 100.0, "%", 0.0);
+    else if (by_time)
+      s.progress->start(an.name, an.final_time ? final_time : time + static_cast<double>(an.num_steps.value_or(0)) * an.dt,
+                        "s", time);
+    else s.progress->start(an.name, static_cast<double>(an.num_steps.value_or(0)), "step", 0.0);
+  }
   while (more()) {
     if (!recover(an.dt, 0)) {
       char msg[512];
@@ -979,7 +1008,9 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
       throw io::ModelError(m);
     }
     ++rep.steps;
+    if (s.progress) s.progress->update(progress_value());
   }
+  if (s.progress) s.progress->end(progress_value());
   if (!is_static) Kokkos::deep_copy(s.v_committed, v);
   Kokkos::fence();
   rep.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();

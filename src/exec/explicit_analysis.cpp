@@ -26,6 +26,7 @@
 #include "exec/force_settings.hpp"
 #include "exec/ground_motion.hpp"
 #include "exec/internal_force.hpp"
+#include "exec/progress.hpp"
 #include "exec/recorders.hpp"
 #include "exec/runtime.hpp"
 #include "exec/tcl_time.hpp"
@@ -724,9 +725,10 @@ namespace {
 RunReport run(const io::Model& model, const RunOptions& opt, const compile::DistributedPiece* given) {
   // Several processes (docs/design.md, "Multi-node: the plan"): one prints.
   const parallel::Comm& comm = parallel::Comm::world();
-  if (opt.verbose && comm.size() > 1 && comm.rank() != 0) {
+  if ((opt.verbose || opt.progress) && comm.size() > 1 && comm.rank() != 0) {
     RunOptions quiet = opt;
     quiet.verbose = false;
+    quiet.progress = false;
     return run(model, quiet, given);
   }
   // Pile-soil interfaces: OpenSees' EmbeddedBeamInterfaceP in exact form (docs/design.md, "The pile interface"):
@@ -946,6 +948,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
   }
 
   double time = 0.0;  // the domain time
+  Progress progress(opt.progress);  // Femora's progress records (exec/progress.hpp)
   std::unique_ptr<ImplicitStage> implicit;  // created at the first implicit stage
   ImplicitStage::RelaxationReference relaxation_reference;  // kept when the stage object is made again
   // Each material's stage (updateMaterialStage): 0 elastic, 1 plastic; the multi-yield materials start elastic.
@@ -968,6 +971,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
       implicit = std::make_unique<ImplicitStage>(force, c, u, v_rec, a, choice.settings);
       if (pieces) implicit->set_pieces(implicit_hooks);
       implicit->set_relaxation_reference(relaxation_reference);
+      implicit->set_progress(&progress);
     }
     StageReport st;
     st.name = an->name;
@@ -1205,6 +1209,12 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     std::int64_t k = 0;
     const double final_time = an->final_time ? as_tcl_time(*an->final_time) : 0.0;
     auto more = [&] { return an->final_time ? as_tcl_time(time) < final_time : k < n_steps; };
+    // Femora's progress records: simulated time, to the stage's end (a dynamic purpose step's final time, which stays
+    // when its step is shortened).
+    progress.start(an->name,
+                   purpose ? purpose->final_time
+                           : (an->final_time ? final_time : time + static_cast<double>(n_steps) * dt),
+                   "s", time);
     // The LTS substeps from u = u_n at time t: z_p in z, u_n in un, u holds the last mixed
     // field (the finish kernels restore it). The loads and the DRM forces are held at t.
     const double tau2 = (dt / lcoef.p) * (dt / lcoef.p);
@@ -1350,6 +1360,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
         time += dt;  // CentralDifference::commit
       }
       ++k;
+      progress.update(time);
       force.commit_state();  // Domain::commit: the materials' trial state becomes committed
       motions.commit_drm();
       // The constrained nodes' values (their slots) for the recorders: only when one is due (three expands a
@@ -1382,7 +1393,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
           n_steps = k + rest;
           st.dt_changes += 1;
           st.min_dt = std::min(st.min_dt > 0.0 ? st.min_dt : was, dt);
-          if (opt.verbose)
+          if (opt.verbose && !progress.enabled())  // with Femora's progress records, only the stage summary's count
             std::printf("femorax: stage %s: at step %lld (t = %.6g) the stable step fell to %.6g: the step goes from "
                         "%.6g to %.6g for the remaining %d steps\n",
                         an->name.c_str(), static_cast<long long>(k), time, dtc, was, dt, rest);
@@ -1421,6 +1432,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     st.steps = k;
     st.seconds = now() - t0;
     rep.stages.push_back(st);
+    progress.end(time);
     if (opt.verbose) {
       char limit[96];
       if (st.min_critical_dt < st.critical_dt) {
@@ -1443,6 +1455,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     }
   };
   for (const auto& step : model.process) {
+    progress.set_step(step.id);
     if (const auto* p = std::get_if<io::PatternStep>(&step.step)) {
       bool drm_pattern = false;
       for (auto& d : drm)

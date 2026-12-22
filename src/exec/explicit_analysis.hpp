@@ -39,6 +39,9 @@ struct RunOptions {
   int nan_check_interval = 100;
   int stable_step_check_interval = 100;  // 0: only at the start of each stage
   bool verbose = true;
+  // Progress records for Femora on standard output (exec/progress.hpp; `femorax run --progress`): each stage's start,
+  // its progress at most twice a second, and its end.
+  bool progress = false;
   // Several processes (MPI): cut the model into one piece per process (docs/design.md, "Multi-node: the plan");
   // false: every process runs the whole model (tests), one writes the recorders.
   bool pieces_from_processes = true;

@@ -50,6 +50,7 @@
 #include "compile/batches.hpp"
 #include "exec/ground_motion.hpp"
 #include "exec/internal_force.hpp"
+#include "exec/progress.hpp"
 #include "exec/recorders.hpp"
 #include "io/model.hpp"
 #include "solvers/linear_solver.hpp"
@@ -120,6 +121,9 @@ class ImplicitStage {
   };
   RelaxationReference relaxation_reference() const;
   void set_relaxation_reference(RelaxationReference r);
+
+  // Progress records for Femora (exec/progress.hpp): each stage's start, its progress and its end. None without it.
+  void set_progress(Progress* progress);
 
  private:
   struct Impl;

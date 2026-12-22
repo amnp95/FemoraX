@@ -5991,6 +5991,30 @@ geometry cache kept a job holds 2 million per H200 and 5 million per gg node. En
 - Contact (ZeroLengthContactASDimplex, embedded node contact): branchy state updates.
 - Modal damping: needs an eigenvalue solve; do it last.
 
+## Progress for Femora (asked by the user, 2026-12-22)
+
+Femora's `model.run()` shows each stage of a run as a progress bar, as it does for OpenSees runs, whose Tcl scripts print
+`FEMORA_PROGRESS` records that `femora.runtime` turns into bars. `femorax run --progress` prints the same records
+(`src/exec/progress.hpp`), one line each on standard output, which leaves line by line also through a pipe (`main`):
+
+    FEMORA_PROGRESS|START|<stage>|<total>|<unit>|<initial>|<process step>
+    FEMORA_PROGRESS|UPDATE|<stage>|<current>|<total>|<unit>
+    FEMORA_PROGRESS|END|<stage>|<current>|<total>|<unit>
+
+- *Units:* a dynamic stage (explicit or implicit) in simulated seconds, from its start to its end time; a static stage
+  solved by Newton in load steps; a stage solved by dynamic relaxation in percent of its balance: over its load steps
+  and pieces, how far the unbalanced force has fallen from the piece's start towards the tolerance, on a log scale
+  (relaxation's convergence is about exponential in pseudo steps, so the percent grows about evenly). A purpose
+  `gravity` step is two stages, `(elastic)` and `(plastic)`.
+- *The process step* is the stage's group name in `/process`, so Femora can number its stages and draw the run's tree.
+- *Cost:* a clock read per step; an update at most twice a second; relaxation's from the check every 10 pseudo steps
+  (no reduction added). Only the first process prints.
+- *The periodic lines the bars replace* are left out with `--progress`: relaxation's line every 1,000 pseudo steps and
+  an explicit stage's line at each shortening of its step (the stage summary counts them). Without `--progress` the
+  output is unchanged.
+- Femora's OpenSees records have no END; FemoraX's closes the bar before the stage's summary line.
+Tests: `app.run_progress.*`.
+
 ## Model file (the contract with Femora)
 
 - HDF5 with a top-level `schema_version`.
