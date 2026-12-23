@@ -652,6 +652,21 @@ library, not to either program. (No Windows build of OpenSees was run for this e
   the yield surface. `test_manzari_dafalias` (the critical state reached in drained and undrained shear, the moduli,
   objectivity, step-size convergence). The kernels: `MaterialState.*` MD columns, bit for bit in every layout and on the
   compacted path.
+- Found by the H200 (2026-12-23), a property of the integration, both alpha rules, open for the user: the result jumps
+  at the rounding level. ModifiedEuler's error-controlled sub-steps, Stress_Correction's iterations and, above all, the
+  alpha update of a sub-step whose plastic multiplier is negative (alpha moved by the change of the stress ratio, against
+  about nothing for a multiplier slightly positive: a jump at a zero multiplier, which an increment tangent to the yield
+  surface reaches) make a stress that is not a continuous function of the strain. On the test column's cyclic path
+  (loose sand to p of 0.01-0.6 kPa, a reversal and a zero crossing of the shear) a relative 1e-15 on every displacement
+  moves the column's force by up to 8e-2 of its largest value after three cycles on the host (stdBrick: 9.0e-3, 4.5e-2,
+  8.0e-2 at the last three steps; OpenSees' rule 3.8e-3, 1.8e-2), and the H200, whose multiply-adds are fused, differs
+  from the host by as much (7.3e-2, 3.8e-2). One point on the same kind of path: OpenSees' rule 9e-15, FemoraX's
+  6e-3. Keeping alpha in those sub-steps (the formulation's elastic unloading) removes the jump at moderate shear and
+  is worse at large shear (the next sub-steps then start inside the surface, which ModifiedEuler does not handle). So
+  runs of MD on a CPU and on a GPU agree to rounding on paths that stay away from the jumps (a shear ramp and an
+  unloading: within 1.8e-11 on the host's perturbation) and only statistically on cyclic paths into liquefaction. The
+  kernel test keeps the cyclic path on the host (bits) and takes the ramp and unloading on devices
+  (`device_shear` in `test_material_state.cpp`). Notes: `femorax_logs/nd_materials_20261223/md_sensitivity/`.
 
 ### SSPbrick — Kstab applied matrix-free, damping summed term by term
 - OpenSees: `SRC/element/UWelements/SSPbrick.cpp` with `SRC/element/Element.cpp`

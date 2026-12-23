@@ -230,7 +230,25 @@ const ColumnCase kColumns[] = {{"PDMY", io::ElementType::StdBrick},
 
 // The displacement field of step k: oedometric compression growing to step 4, then
 // cyclic shear in x with a random part.
-std::vector<double> field(const Compiled& c, int k, double scale) {
+// The shear of field's steps 5 to 14. Cyclic: two reversals and a zero crossing (step 13).
+// RampAndUnload: up to step 10, then back to half: yielding and one unloading, no crossing.
+enum class Shear { Cyclic, RampAndUnload };
+
+// ManzariDafalias' columns on a device take RampAndUnload. Its integration (OpenSees' sub-steps
+// with error control, Stress_Correction's iterations, alpha moved by the stress ratio in a
+// sub-step whose plastic multiplier is negative and by about nothing when it is slightly
+// positive) is discontinuous at the rounding level, and the cyclic path drives the loose sand to
+// p of 0.01-0.6 kPa through a reversal and the zero crossing, where it lands on those jumps:
+// on the host the column's force moves by up to 8e-2 of its largest value when every
+// displacement moves by a relative 1e-15, and the H200 (whose multiply-adds are fused) differs
+// from the host by as much. On RampAndUnload the same perturbation moves it by at most 1.8e-11,
+// so the device's 1e-9 means something there. The host keeps the cyclic path: it compares bits.
+// The evidence: docs/deviations.md, "ManzariDafalias".
+Shear device_shear(const std::string& kind) {
+  return !kHost && kind == "MD" ? Shear::RampAndUnload : Shear::Cyclic;
+}
+
+std::vector<double> field(const Compiled& c, int k, double scale, Shear shear = Shear::Cyclic) {
   std::vector<double> u(static_cast<std::size_t>(c.dofs.num_equations), 0.0);
   const std::int32_t N = c.dofs.num_nodes();
   std::uint64_t seed = 77 + k;
@@ -243,7 +261,10 @@ std::vector<double> field(const Compiled& c, int k, double scale) {
       const double r = static_cast<double>(seed >> 11) * (2.0 / 9007199254740992.0) - 1.0;
       double v = 0.0;
       if (d == 2) v = -6e-4 * z * std::min(k, 4) / 4.0;
-      if (d == 0 && k > 4) v = 3e-3 * z * std::sin(0.7 * (k - 4));
+      if (d == 0 && k > 4) {
+        if (shear == Shear::Cyclic) v = 3e-3 * z * std::sin(0.7 * (k - 4));
+        else v = 3e-3 * z * (k <= 10 ? (k - 4) / 6.0 : 1.0 - 0.5 * (k - 10) / 4.0);
+      }
       u[q] = scale * (v + 2e-6 * r);
     }
   }
@@ -348,6 +369,7 @@ TEST(MaterialState, MultiYieldColumnMatchesTheHostReference) {
     const Compiled c = compile_model(m, co);
     // The multi-yield materials: NS 40 (25 surfaces) and NS 20; DruckerPrager: one batch, two parameter sets.
     const std::string kd = kind;
+    const Shear shear = device_shear(kd);
     ASSERT_EQ(c.batches.size(), kd == "DP" || kd == "J2" || kd == "MD" ? 1u : 2u);
     InternalForce k(c, exec::GeometryCache::On);
     ASSERT_TRUE(k.has_state());
@@ -364,7 +386,7 @@ TEST(MaterialState, MultiYieldColumnMatchesTheHostReference) {
         EXPECT_TRUE(k.set_material_stage(0, 1));
         EXPECT_TRUE(k.set_material_stage(1, 1));
       }
-      const auto u = field(c, step, 1.0), v = field(c, step, 0.01);
+      const auto u = field(c, step, 1.0, shear), v = field(c, step, 0.01, shear);
       const auto want = ref.force(u, v, stage);
       const auto got = run(k, u, v, exec::default_force_settings());
       for (double x : want) ASSERT_TRUE(std::isfinite(x));  // a memcmp alone would pass a NaN response
@@ -400,6 +422,7 @@ TEST(MaterialState, CompactedCorrectorPathMatchesTheHostReference) {
   for (const auto& [kind, type] : kColumns) {
     if (std::string(kind) == "J2") continue;  // not a SplitMaterial: no predictor / corrector split
     SCOPED_TRACE(std::string(kind) + " " + io::to_string(type));
+    const Shear shear = device_shear(kind);
     const io::Model m = column(type, kind);
     CompileOptions co;
     co.simd_width = femorax::simd_width();
@@ -429,7 +452,7 @@ TEST(MaterialState, CompactedCorrectorPathMatchesTheHostReference) {
         EXPECT_TRUE(k.set_material_stage(0, 1));
         EXPECT_TRUE(k.set_material_stage(1, 1));
       }
-      const auto u = field(c, step, 1.0), v = field(c, step, 0.01);
+      const auto u = field(c, step, 1.0, shear), v = field(c, step, 0.01, shear);
       const auto want = ref.force(u, v, stage);
       for (double x : want) ASSERT_TRUE(std::isfinite(x));
       for (const auto& vs : variants) {  // every compacted variant, no commit between them
