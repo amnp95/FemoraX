@@ -642,6 +642,19 @@ inline constexpr bool kAssembledMassInStep = [] {
   else return false;
 }();
 
+// The damping the stable step sees: the element's Rayleigh factors, and a viscous material's term as betaKinit
+// (contracts.hpp, kViscous).
+template <class Elem>
+KOKKOS_INLINE_FUNCTION Rayleigh step_damping(const DevParams<Elem>& pr) {
+  if constexpr (kViscous<typename Elem::Material>) {
+    Rayleigh d = pr.damp;
+    d.betaKinit += Elem::Material::viscous_beta(pr.p.mat);
+    return d;
+  } else {
+    return pr.damp;
+  }
+}
+
 template <class Elem>
 KOKKOS_INLINE_FUNCTION double element_dt(const DevParams<Elem>& pr, ExplicitScheme scheme, const double (*xe)[Elem::NDM],
                                          PointArray<const double> committed, const Vec& share,
@@ -652,10 +665,10 @@ KOKKOS_INLINE_FUNCTION double element_dt(const DevParams<Elem>& pr, ExplicitSche
       const Index q = eq(k * P + e);
       extra[k] = (q >= 0 && share.extent(0) > 0) ? share(q) : 0.0;
     }
-    return Elem::critical_dt(pr.p, pr.damp, scheme, xe, committed, extra);
+    return Elem::critical_dt(pr.p, step_damping<Elem>(pr), scheme, xe, committed, extra);
   } else {
     (void)share, (void)eq, (void)e, (void)P;
-    return Elem::critical_dt(pr.p, pr.damp, scheme, xe, committed);
+    return Elem::critical_dt(pr.p, step_damping<Elem>(pr), scheme, xe, committed);
   }
 }
 
@@ -752,7 +765,7 @@ double min_critical_dt_bound(const DevBatch<Elem>& b, const Vec& ref, ExplicitSc
         const DevParams<Elem>& pr = params(param(e));
         const double w2 =
             Elem::max_omega_sq_bound(pr.p, Strided<const double>{ref.data() + e, P}, state_of<Elem>(sc, e, P));
-        const double dt = stable_dt(scheme, pr.damp, w2);
+        const double dt = stable_dt(scheme, step_damping<Elem>(pr), w2);
         if (dt < m) m = dt;
       },
       Kokkos::Min<double>(result));

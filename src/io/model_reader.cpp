@@ -586,7 +586,7 @@ J2CyclicBoundingSurfaceData read_j2_cyclic(Group& g) {
   require(d.K > 0.0, g, "K", "must be positive");
   require(d.Su > 0.0, g, "Su", "must be positive");
   require(d.Den >= 0.0, g, "Den", "must not be negative");
-  require(d.h >= 0.0, g, "h", "must not be negative");
+  require(d.h > 0.0, g, "h", "must be positive");
   require(d.m >= 0.0, g, "m", "must not be negative");
   require(d.h0 >= 0.0, g, "h0", "must not be negative");
   require(d.chi >= 0.0, g, "chi", "must not be negative");

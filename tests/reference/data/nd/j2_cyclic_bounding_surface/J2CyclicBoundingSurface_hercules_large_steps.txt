@@ -1,0 +1,18 @@
+# femorax-reference 1
+# opensees_commit 955ceb0a55f7b5764856ea82fc9a9cc7f07a1eea
+# material J2CyclicBoundingSurface ThreeDimensional
+# params G 80000 K 173333.33333333331 su 150 rho 2 h 20000 m 1.5 h0 0 chi 0 beta 1
+# case hercules
+# path large_steps
+# discarded every 7th step: the trial prev + 3 (eps - prev), then revertToLastCommit
+# columns step stage dt pre psig0 psig1 psig2 psig3 psig4 psig5 eps0 eps1 eps2 eps3 eps4 eps5 sig0 sig1 sig2 sig3 sig4 sig5 kappa psi D00 D01 D02 D03 D04 D05 D10 D11 D12 D13 D14 D15 D20 D21 D22 D23 D24 D25 D30 D31 D32 D33 D34 D35 D40 D41 D42 D43 D44 D45 D50 D51 D52 D53 D54 D55
+0 1 0 0 0 0 0 0 0 0 0.01299038105676658 0 -0.01299038105676658 0.043301270189221933 0 0 0 0 0 0 0 0 nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan
+1 1 0 0 0 0 0 0 0 0 -0.01299038105676658 0 0.01299038105676658 -0.043301270189221933 0 0 0 0 0 0 0 0 nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan
+2 1 0 0 0 0 0 0 0 0 0.01299038105676658 0 -0.01299038105676658 0.043301270189221933 0 0 0 0 0 0 0 0 nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan
+3 1 0 0 0 0 0 0 0 0 0 0 -0 0 0 0 0 0 0 0 0 0 nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan
+4 1 0 0 0 0 0 0 0 0 -0.02598076211353316 0 0.02598076211353316 -0.086602540378443865 0 0 0 0 0 0 0 0 nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan
+5 1 0 0 0 0 0 0 0 0 0.02598076211353316 0 -0.02598076211353316 0.086602540378443865 0 0 0 0 0 0 0 0 nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan
+6 1 0 1 0 0 0 0 0 0 0.0032475952641916449 0 -0.0032475952641916449 0.010825317547305483 0 0 0 0 0 0 0 0 nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan
+7 1 0 0 0 0 0 0 0 0 -0.0032475952641916449 0 0.0032475952641916449 -0.010825317547305483 0 0 0 0 0 0 0 0 nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan
+8 1 0 0 0 0 0 0 0 0 0.038971143170299739 0 -0.038971143170299739 0.12990381056766581 0 0 0 0 0 0 0 0 nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan
+9 1 0 0 0 0 0 0 0 0 0 0 -0 0 0 0 0 0 0 0 0 0 nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan nan

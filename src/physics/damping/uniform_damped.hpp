@@ -71,6 +71,12 @@ struct UniformDamped {
     UniformDampingFilters flv;
     double etav = 0.0;
   };
+  // The wrapped material's viscous term (contracts.hpp, kViscous).
+  static constexpr bool VISCOUS = kViscous<Mat>;
+  FEMORAX_HD static double viscous_beta(const Params& p) {
+    if constexpr (kViscous<Mat>) return Mat::viscous_beta(p.mat);
+    else return 0.0;
+  }
   // The wrapped material's stage (updateMaterialStage), when it has stages.
   static void set_stage(Params& p, int stage)
     requires has_material_stage<Mat>

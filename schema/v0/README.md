@@ -236,7 +236,7 @@ as Femora's `j2_cyclic_bounding_surface` names it.
 |---|---|---|
 | attrs `G`, `K`, `Su`, `Den`, `h`, `m`, `h0`, `chi`, `beta` | float64 | as in the Tcl command: `Den` is OpenSees' `rho` (the mass density), `h0` OpenSees' `k_in` |
 
-Rules: `G`, `K`, `Su` positive (so the Poisson ratio stays below 0.5, which OpenSees requires); `Den`, `h`, `m`, `h0`,
+Rules: `G`, `K`, `Su`, `h` positive (so the Poisson ratio stays below 0.5, which OpenSees requires); `Den`, `m`, `h0`,
 `chi` not negative; `0 <= beta <= 1`.
 
 **PressureDependMultiYield02** *(since 1.22)*: `nDMaterial PressureDependMultiYield02 <tag> nd rho refShearModul

@@ -35,6 +35,7 @@
 #include "physics/materials/pressure_depend_multi_yield02.hpp"
 #include "physics/materials/pressure_depend_multi_yield03.hpp"
 #include "physics/materials/drucker_prager.hpp"
+#include "physics/materials/j2_cyclic_bounding_surface.hpp"
 #include "physics/materials/pressure_independ_multi_yield.hpp"
 #include "physics/sections/elastic_section_3d.hpp"
 #include "physics/sections/fiber_section_3d.hpp"
@@ -388,6 +389,23 @@ struct DruckerPragerEntry {
   }
 };
 
+// J2CyclicBoundingSurface (schema 1.22): OpenSees' bugs fixed (docs/deviations.md).
+struct J2CyclicBoundingSurfaceEntry {
+  using Material = J2CyclicBoundingSurface;
+  static constexpr const char* name = "J2CyclicBoundingSurface";
+  static bool matches(const io::NDMaterial& m) {
+    return std::holds_alternative<io::J2CyclicBoundingSurfaceData>(m.data);
+  }
+  static Material::Params params(const io::NDMaterial& m) {
+    const auto& d = std::get<io::J2CyclicBoundingSurfaceData>(m.data);
+    const J2CyclicBoundingSurfaceInput in{d.G, d.K, d.Su, d.Den, d.h, d.m, d.h0, d.chi, d.beta};
+    Material::Params p{};
+    if (Material::setup(in, p) != Material::Ok)
+      throw io::ModelError("/materials/nd/" + std::to_string(m.tag) + ": invalid J2CyclicBoundingSurface parameters");
+    return p;
+  }
+};
+
 // PressureIndependMultiYield in the same surface buckets.
 template <int NS>
 struct PressureIndependMultiYieldEntry {
@@ -591,7 +609,7 @@ using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSe
                            PressureIndependMultiYieldEntry<20>, PressureIndependMultiYieldEntry<40>,
                            PressureDependMultiYield02Entry<20>, PressureDependMultiYield02Entry<40>,
                            PressureDependMultiYield03Entry<20>, PressureDependMultiYield03Entry<40>,
-                           DruckerPragerEntry,
+                           DruckerPragerEntry, J2CyclicBoundingSurfaceEntry,
                            UniformDampedEntry<ElasticIsotropicEntry, 8>, UniformDampedEntry<ElasticIsotropicEntry, 32>,
                            UniformDampedEntry<PressureDependMultiYieldEntry<20>, 8>,
                            UniformDampedEntry<PressureDependMultiYieldEntry<20>, 32>,
@@ -602,6 +620,8 @@ using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSe
                            UniformDampedEntry<PressureDependMultiYield03Entry<20>, 8>,
                            UniformDampedEntry<PressureDependMultiYield03Entry<20>, 32>,
                            UniformDampedEntry<DruckerPragerEntry, 8>, UniformDampedEntry<DruckerPragerEntry, 32>,
+                           UniformDampedEntry<J2CyclicBoundingSurfaceEntry, 8>,
+                           UniformDampedEntry<J2CyclicBoundingSurfaceEntry, 32>,
                            UniformDampedEntry<ElasticSection3dEntry, 8>, UniformDampedEntry<FiberSection3dEntry<32>, 8>,
                            UniformDampedEntry<FiberSection3dEntry<128>, 8>,
                            UniformDampedEntry<FiberSection3dEntry<256>, 8>, NoMaterialEntry>;

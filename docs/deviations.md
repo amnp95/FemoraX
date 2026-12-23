@@ -585,6 +585,45 @@ library, not to either program. (No Windows build of OpenSees was run for this e
   machines (x86, MKL) OpenSees' last bits differ (its 2 x 2 inverse is LAPACK's), so the tests use 1e-13 there. The
   kernels: `MaterialState.*` DruckerPrager columns, bit for bit in every layout and on the compacted path.
 
+### J2CyclicBoundingSurface — OpenSees' errors fixed
+- OpenSees: `SRC/material/nD/UWmaterials/J2CyclicBoundingSurface.cpp`, `J2CyclicBoundingSurface3D.cpp`, commit 955ceb0
+  (Borja and Amies 1994; Restrepo and Taborda 2018, eqs. 3-8). Port: `physics/materials/j2_cyclic_bounding_surface.hpp`
+  (`J2CyclicBoundingSurface`, the form FemoraX runs; `J2CyclicBoundingSurfaceOpenSees`, OpenSees' arithmetic, for the
+  tests only; each fix marked "FIX n" where it is made).
+- Differences (each a fix, shown in OpenSees' own output by `test_j2cyclic_reference`):
+  1. **The elastic moduli:** OpenSees' `m_Ce` has G where 2G belongs in its normal deviatoric terms, in the initial
+     tangent, the elastic and visco-elastic stages and the viscous matrix too. Its elastic K0 is 0.684 where
+     nu / (1 - nu) is 0.478 (Femora's parameters), 0.647 for 0.429, 0.903 for 0.818.
+  2. **The plastic tangent:** `1/3` is an integer division, so OpenSees' tangent is K 1 x 1 + 0.5 psi I; FemoraX's is
+     K 1 x 1 + psi (I - 1 x 1 / 3) (psi / 2 on the engineering-shear diagonal).
+  3. **A stale stress:** a deviatoric increment below 1e-10 returns the previous trial's stress (isotropic compression
+     from rest gives 0 at every step; after a discarded trial, that trial's stress). FemoraX computes the stress on
+     every path.
+  4. **The local Newton:** its first iterate can take kappa below 0, where pow(kappa, m + 1) is NaN (step 39 of a
+     monotonic shear with the Lotung parameters: stress 0 and a NaN state committed), and it accepts roots with kappa
+     < 0 (the stress freezes). FemoraX brackets kappa > 0 with a bisection; a step that starts on the surface stays on
+     it, and a step that starts outside it gives a NaN stress, so the step fails (OpenSees commits a NaN state there).
+  5. **The Newton tolerance** is relative to a first residual of about 1e10 (kappa starts at 1e10 after a reversal), so
+     image points 2-30 % off the bounding surface are accepted on ordinary paths, up to 15 R after large steps. FemoraX
+     caps the relative part: the image point stays on the surface within 1.8e-10 over 3,600 random multiaxial steps.
+  - Shared problems, fixed in both forms: `m_ElastFlag` is static in OpenSees (one stage switch changes every
+    J2CyclicBoundingSurface material); FemoraX keeps each material's own stage. `m_psi_np1` is never initialized and the
+    elastic stage commits it (the tangent at the switch changed from 386,667 to -297,524,055 with the memory's previous
+    contents in the test); FemoraX initializes it.
+  - The explicit stable step includes the viscous term chi Ce deps / dT as betaKinit = chi (contracts.hpp, `kViscous`;
+    `MaterialState.AViscousMaterialLowersTheStableStepAsBetaKinit`); OpenSees has no stable-step check.
+  - Kept as OpenSees: `h0` (`k_in`) is read and unused; the viscous term uses dT in static stages too and keeps the
+    committed viscous stress when dT = 0; the formulation's own limits (the stress increment is parallel to the strain
+    increment, so on the surface the stress does not flow along it; the cyclic loops are not Masing's).
+- Open, for the user: a stress already outside the bounding surface at the switch to the plastic stage (Femora's
+  parameters under oedometric gravity reach ||s|| / R = 1.155 with the corrected moduli) makes the step fail; the
+  choices are to keep failing it, to project the stress onto the surface, or to warn at setup.
+- Evidence: `test_j2cyclic_reference` (5 parameter sets x 10 paths with stage switches, viscous steps and discarded
+  trials: OpenSees' form 80,088 values bit for bit; FemoraX's form OpenSees' bits wherever no fix acts), `test_j2cyclic`
+  (the moduli, the strengths 2 su / sqrt(3) and q = 2 su, the bounding surface, monotonic shear against the closed form
+  at second order for beta 0.5, the steady cyclic loop, objectivity). The kernels: `MaterialState.*` J2 columns, bit
+  for bit in every layout.
+
 ### SSPbrick — Kstab applied matrix-free, damping summed term by term
 - OpenSees: `SRC/element/UWelements/SSPbrick.cpp` with `SRC/element/Element.cpp`
   (`getRayleighDampingForces`), commit 955ceb0

@@ -1745,7 +1745,8 @@ CASES = [
 
 # Schema 1.22: DruckerPrager, J2CyclicBoundingSurface, PressureDependMultiYield02 and 03, ManzariDafalias. A material
 # this build does not run yet (io::Capabilities) makes its valid files unsupported.
-AVAILABLE_1_22 = {"PressureDependMultiYield02", "PressureDependMultiYield03", "DruckerPrager"}
+AVAILABLE_1_22 = {"PressureDependMultiYield02", "PressureDependMultiYield03", "DruckerPrager",
+                  "J2CyclicBoundingSurface"}
 NOT_YET = "is not available in this build yet"
 
 
@@ -1783,6 +1784,8 @@ MATERIAL_1_22_CASES = [
      m_soil("J2CyclicBoundingSurface", drop=("h0",))),
     ("j2cyclic_strength", "explicit", "invalid", "'Su' must be positive",
      m_soil("J2CyclicBoundingSurface", {"Su": np.float64(0.0)})),
+    ("j2cyclic_hardening", "explicit", "invalid", "'h' must be positive",
+     m_soil("J2CyclicBoundingSurface", {"h": np.float64(0.0)})),
     ("j2cyclic_beta", "explicit", "invalid", "'beta' must be in [0, 1]",
      m_soil("J2CyclicBoundingSurface", {"beta": np.float64(2.0)})),
     ("pdmy02", "explicit", "valid", "", m_soil("PressureDependMultiYield02")),

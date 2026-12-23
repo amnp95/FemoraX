@@ -256,6 +256,19 @@ io::DruckerPragerData drucker_prager(bool upper) {
   return d;
 }
 
+// J2CyclicBoundingSurface (schema 1.22): a stiff clay below, a soft one above.
+io::J2CyclicBoundingSurfaceData j2_cyclic(bool upper) {
+  io::J2CyclicBoundingSurfaceData d;
+  d.G = upper ? 2.5e4 : 4.0e4;
+  d.K = upper ? 7.0e4 : 1.0e5;
+  d.Su = upper ? 40.0 : 60.0;
+  d.Den = upper ? 1.7 : 1.8;
+  d.h = upper ? 0.8 : 1.2;
+  d.m = upper ? 1.0 : 1.5;
+  d.beta = 0.5;
+  return d;
+}
+
 // A soil material of the column (dense below, loose above) under the shear fields of register_soil.
 template <class Data>
 void register_soil(Registry& registry, const Options& options, io::ElementType type, const std::string& name,
@@ -313,8 +326,13 @@ void register_soil(Registry& registry, const Options& options, io::ElementType t
     probe.material = exec::MaterialPath::Compacted;
     k->compute(probe);
     const std::int64_t points = k->num_elements() * (ssp ? 1 : 8);
-    std::printf("[ explicit_force_%s%s %s: %lld of %lld points need the corrector ]\n", name.c_str(), ssp ? "_ssp" : "",
-                mix, static_cast<long long>(k->last_plastic_points()), static_cast<long long>(points));
+    if (!k->has_split_material())
+      std::printf("[ explicit_force_%s%s %s: no predictor / corrector split (every point runs the full update) ]\n",
+                  name.c_str(), ssp ? "_ssp" : "", mix);
+    else
+      std::printf("[ explicit_force_%s%s %s: %lld of %lld points need the corrector ]\n", name.c_str(),
+                  ssp ? "_ssp" : "", mix, static_cast<long long>(k->last_plastic_points()),
+                  static_cast<long long>(points));
     std::int64_t nstate = 0;
     for (const auto& b : compiled->batches) nstate += static_cast<std::int64_t>(b.nstate) * b.count;
     const std::int64_t common = 2 * neq * 8 + 3 * neq * 8 + k->num_elements() * 33 * 4 + k->geometry_cache_bytes() +
@@ -694,6 +712,8 @@ void register_explicit(Registry& registry, const Options& options) {
   register_soil(registry, options, io::ElementType::SSPbrick, "pdmy03", soil03);
   register_soil(registry, options, io::ElementType::StdBrick, "dp", drucker_prager);
   register_soil(registry, options, io::ElementType::SSPbrick, "dp", drucker_prager);
+  register_soil(registry, options, io::ElementType::StdBrick, "j2cyclic", j2_cyclic);
+  register_soil(registry, options, io::ElementType::SSPbrick, "j2cyclic", j2_cyclic);
 }
 
 }  // namespace femorax::bench

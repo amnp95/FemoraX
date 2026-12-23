@@ -138,7 +138,21 @@ io::DruckerPragerData dp(bool upper) {
   return d;
 }
 
-// kind "PDMY", "PIMY", "PDMY02", "PDMY03" or "DP".
+// J2CyclicBoundingSurface: a stiff clay below, a soft one above (Su large enough that the oedometric loading of
+// the elastic stage stays inside the bounding surface; the shear that follows yields both).
+io::J2CyclicBoundingSurfaceData j2(bool upper) {
+  io::J2CyclicBoundingSurfaceData d;
+  d.G = upper ? 2.5e4 : 4.0e4;
+  d.K = upper ? 7.0e4 : 1.0e5;
+  d.Su = upper ? 40.0 : 60.0;
+  d.Den = upper ? 1.7 : 1.8;
+  d.h = upper ? 0.8 : 1.2;
+  d.m = upper ? 1.0 : 1.5;
+  d.beta = 0.5;
+  return d;
+}
+
+// kind "PDMY", "PIMY", "PDMY02", "PDMY03", "DP" or "J2".
 io::Model column(io::ElementType type, const std::string& kind = "PDMY") {
   femorax::testing::ColumnSpec s;
   s.nx = 2;
@@ -158,6 +172,9 @@ io::Model column(io::ElementType type, const std::string& kind = "PDMY") {
   } else if (kind == "DP") {
     m.materials[0].data = dp(false);
     m.materials[1].data = dp(true);
+  } else if (kind == "J2") {
+    m.materials[0].data = j2(false);
+    m.materials[1].data = j2(true);
   } else {
     m.materials[0].data = clay(true);
     m.materials[1].data = clay(false);
@@ -178,7 +195,9 @@ const ColumnCase kColumns[] = {{"PDMY", io::ElementType::StdBrick},
                                {"PDMY03", io::ElementType::StdBrick},
                                {"PDMY03", io::ElementType::SSPbrick},
                                {"DP", io::ElementType::StdBrick},
-                               {"DP", io::ElementType::SSPbrick}};
+                               {"DP", io::ElementType::SSPbrick},
+                               {"J2", io::ElementType::StdBrick},
+                               {"J2", io::ElementType::SSPbrick}};
 
 // The displacement field of step k: oedometric compression growing to step 4, then
 // cyclic shear in x with a random part.
@@ -299,7 +318,7 @@ TEST(MaterialState, MultiYieldColumnMatchesTheHostReference) {
     co.simd_width = femorax::simd_width();
     const Compiled c = compile_model(m, co);
     // The multi-yield materials: NS 40 (25 surfaces) and NS 20; DruckerPrager: one batch, two parameter sets.
-    ASSERT_EQ(c.batches.size(), std::string(kind) == "DP" ? 1u : 2u);
+    ASSERT_EQ(c.batches.size(), std::string(kind) == "DP" || std::string(kind) == "J2" ? 1u : 2u);
     InternalForce k(c, exec::GeometryCache::On);
     ASSERT_TRUE(k.has_state());
     k.set_material_stage(0, 0);  // the elastic stage first, as the reference (the multi-yield materials start there)
@@ -348,6 +367,7 @@ TEST(MaterialState, MultiYieldColumnMatchesTheHostReference) {
 // agrees to rounding.
 TEST(MaterialState, CompactedCorrectorPathMatchesTheHostReference) {
   for (const auto& [kind, type] : kColumns) {
+    if (std::string(kind) == "J2") continue;  // not a SplitMaterial: no predictor / corrector split
     SCOPED_TRACE(std::string(kind) + " " + io::to_string(type));
     const io::Model m = column(type, kind);
     CompileOptions co;
@@ -401,6 +421,43 @@ TEST(MaterialState, CompactedCorrectorPathMatchesTheHostReference) {
     std::printf("[ %s %s column, compacted corrector: %lld of %lld point updates took the corrector; largest "
                 "difference from the host reference %.2e ]\n",
                 io::to_string(type), kind, static_cast<long long>(plastic), static_cast<long long>(points), worst);
+  }
+}
+
+// A viscous material (J2CyclicBoundingSurface's chi Ce deps / dT) lowers the explicit stable step exactly as Rayleigh
+// betaKinit = chi on the same elements does (contracts.hpp, kViscous), plain and Uniform-damped.
+TEST(MaterialState, AViscousMaterialLowersTheStableStepAsBetaKinit) {
+  for (const auto type : {io::ElementType::StdBrick, io::ElementType::SSPbrick}) {
+    SCOPED_TRACE(io::to_string(type));
+    auto dt = [&](double chi, double betaKinit, bool uniform) {
+      io::Model m = column(type, "J2");
+      for (auto& mat : m.materials) std::get<io::J2CyclicBoundingSurfaceData>(mat.data).chi = chi;
+      for (auto& r : m.rayleigh) {
+        r.alphaM = r.betaK = r.betaKcomm = 0.0;
+        r.betaKinit = betaKinit;
+      }
+      if (uniform) {
+        io::UniformDampingRegion u;
+        u.id = "u";
+        u.ratio = 0.02;
+        u.freq1 = 0.5;
+        u.freq2 = 20.0;
+        for (const auto& g : m.elements) u.elements.insert(u.elements.end(), g.tags.begin(), g.tags.end());
+        m.uniform.push_back(u);
+      }
+      CompileOptions co;
+      co.simd_width = femorax::simd_width();
+      const Compiled c = compile_model(m, co);
+      InternalForce k(c, exec::GeometryCache::On);
+      return k.min_critical_dt(ExplicitScheme::ExplicitDifference);
+    };
+    for (const bool uniform : {false, true}) {
+      const double plain = dt(0.0, 0.0, uniform), viscous = dt(2e-3, 0.0, uniform), rayleigh = dt(0.0, 2e-3, uniform);
+      EXPECT_LT(viscous, 0.9 * plain);
+      EXPECT_DOUBLE_EQ(viscous, rayleigh);
+      std::printf("[ %s J2 column%s: stable step %.4e, with chi 2e-3 %.4e (betaKinit 2e-3: %.4e) ]\n",
+                  io::to_string(type), uniform ? ", Uniform-damped" : "", plain, viscous, rayleigh);
+    }
   }
 }
 
@@ -496,6 +553,7 @@ TEST(MaterialState, TheStableStepBoundNeverOverstatesTheStep) {
   // and loading the bound's step is never above the exact one, equal to it while every point
   // has the same factor, and close to it otherwise.
   for (const auto& [kind, type] : kColumns) {
+    if (std::string(kind) == "J2") continue;  // STABILITY_CONSTANT: its stable tangent is the elastic one
     SCOPED_TRACE(std::string(kind) + " " + io::to_string(type));
     const Compiled c = compile_model(column(type, kind), CompileOptions{});
     InternalForce k(c, exec::GeometryCache::On);

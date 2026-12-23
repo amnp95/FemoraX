@@ -453,6 +453,16 @@ void apply_material_stage(typename M::Params& p, int stage) {
   else p.loadStage = stage;
 }
 
+// A viscous stress proportional to the elastic stiffness (J2CyclicBoundingSurface's chi Ce deps / dT): the stable
+// explicit step treats it as Rayleigh betaKinit damping on the material's elastic stiffness. Optional: a material with
+// such a term declares VISCOUS = true and viscous_beta(p) (a plain trait: nvcc rejects some requires-expressions over
+// functions in device code).
+template <class M>
+inline constexpr bool kViscous = [] {
+  if constexpr (requires { M::VISCOUS; }) return M::VISCOUS;
+  else return false;
+}();
+
 // The tangent the stable time step reads: the stiffest response the material can show from
 // its committed state. Optional material function stability_tangent(p, committed, D); without
 // it, the committed tangent. Elastoplastic materials provide it, because their committed
