@@ -27,6 +27,8 @@ add_executable(femorax_unit_tests
   unit/test_pdmy_reference.cpp
   unit/test_pdmy02.cpp
   unit/test_pdmy02_reference.cpp
+  unit/test_pdmy03.cpp
+  unit/test_pdmy03_reference.cpp
   unit/test_uniform_damping.cpp
   unit/test_memory_estimate.cpp
   unit/test_pimy.cpp

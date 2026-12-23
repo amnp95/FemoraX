@@ -96,7 +96,31 @@ io::PressureDependMultiYield02Data soil02(bool loose) {
   return d;
 }
 
-// kind "PDMY", "PIMY" or "PDMY02".
+// PressureDependMultiYield03 (Khosravifar et al. 2018): the same sands, with the contraction factor's parameters.
+io::PressureDependMultiYield03Data soil03(bool loose) {
+  io::PressureDependMultiYield03Data d;
+  d.rho = loose ? 1.9 : 2.0;
+  d.refShearModul = loose ? 6.0e4 : 1.0e5;
+  d.refBulkModul = loose ? 1.6e5 : 2.7e5;
+  d.frictionAng = loose ? 31.0 : 36.0;
+  d.peakShearStra = 0.1;
+  d.refPress = 101.0;
+  d.pressDependCoe = 0.5;
+  d.PTAng = 26.0;
+  d.mType = loose ? 0 : 2;
+  d.ca = loose ? 0.087 : 0.045;
+  d.cb = 5.0;
+  d.cc = loose ? 0.18 : 0.15;
+  d.cd = 16.0;
+  d.ce = 2.0;
+  d.da = loose ? 0.0 : 0.06;
+  d.db = 3.0;
+  d.dc = loose ? 0.0 : -0.2;
+  d.noYieldSurf = loose ? 20 : 25;
+  return d;
+}
+
+// kind "PDMY", "PIMY", "PDMY02" or "PDMY03".
 io::Model column(io::ElementType type, const std::string& kind = "PDMY") {
   femorax::testing::ColumnSpec s;
   s.nx = 2;
@@ -110,6 +134,9 @@ io::Model column(io::ElementType type, const std::string& kind = "PDMY") {
   } else if (kind == "PDMY02") {
     m.materials[0].data = soil02(false);
     m.materials[1].data = soil02(true);
+  } else if (kind == "PDMY03") {
+    m.materials[0].data = soil03(false);
+    m.materials[1].data = soil03(true);
   } else {
     m.materials[0].data = clay(true);
     m.materials[1].data = clay(false);
@@ -126,7 +153,9 @@ const ColumnCase kColumns[] = {{"PDMY", io::ElementType::StdBrick},
                                {"PIMY", io::ElementType::StdBrick},
                                {"PIMY", io::ElementType::SSPbrick},
                                {"PDMY02", io::ElementType::StdBrick},
-                               {"PDMY02", io::ElementType::SSPbrick}};
+                               {"PDMY02", io::ElementType::SSPbrick},
+                               {"PDMY03", io::ElementType::StdBrick},
+                               {"PDMY03", io::ElementType::SSPbrick}};
 
 // The displacement field of step k: oedometric compression growing to step 4, then
 // cyclic shear in x with a random part.

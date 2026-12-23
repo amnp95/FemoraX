@@ -1745,7 +1745,7 @@ CASES = [
 
 # Schema 1.22: DruckerPrager, J2CyclicBoundingSurface, PressureDependMultiYield02 and 03, ManzariDafalias. A material
 # this build does not run yet (io::Capabilities) makes its valid files unsupported.
-AVAILABLE_1_22 = {"PressureDependMultiYield02"}
+AVAILABLE_1_22 = {"PressureDependMultiYield02", "PressureDependMultiYield03"}
 NOT_YET = "is not available in this build yet"
 
 

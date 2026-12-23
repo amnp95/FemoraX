@@ -33,6 +33,7 @@
 #include "physics/materials/no_material.hpp"
 #include "physics/materials/pressure_depend_multi_yield.hpp"
 #include "physics/materials/pressure_depend_multi_yield02.hpp"
+#include "physics/materials/pressure_depend_multi_yield03.hpp"
 #include "physics/materials/pressure_independ_multi_yield.hpp"
 #include "physics/sections/elastic_section_3d.hpp"
 #include "physics/sections/fiber_section_3d.hpp"
@@ -307,6 +308,68 @@ struct PressureDependMultiYield02Entry {
   }
 };
 
+// PressureDependMultiYield03 (schema 1.22) in the same surface buckets.
+template <int NS>
+struct PressureDependMultiYield03Entry {
+  using Material = PressureDependMultiYield03<NS>;
+  static constexpr const char* name = NS == 20 ? "PressureDependMultiYield03_20" : "PressureDependMultiYield03_40";
+  static int surfaces(const io::NDMaterial& m) {
+    const auto* d = std::get_if<io::PressureDependMultiYield03Data>(&m.data);
+    if (!d) return -1;
+    return d->noYieldSurf < 0 ? -d->noYieldSurf : d->noYieldSurf;
+  }
+  static bool matches(const io::NDMaterial& m) {
+    const int n = surfaces(m);
+    if (n < 0) return false;
+    if constexpr (NS == 20) return n <= 20;
+    else return n > 20 && n <= NS;
+  }
+  static typename Material::Params params(const io::NDMaterial& m) {
+    const auto& d = std::get<io::PressureDependMultiYield03Data>(m.data);
+    if (d.nd != 3) throw io::UnsupportedComponent("unsupported component: PressureDependMultiYield03 nd = 2");
+    PressureDependMultiYield03Input in{};
+    in.rho = d.rho;
+    in.refShearModul = d.refShearModul;
+    in.refBulkModul = d.refBulkModul;
+    in.frictionAng = d.frictionAng;
+    in.peakShearStra = d.peakShearStra;
+    in.refPress = d.refPress;
+    in.pressDependCoe = d.pressDependCoe;
+    in.phaseTransformAng = d.PTAng;
+    in.mType = d.mType;
+    in.ca = d.ca;
+    in.cb = d.cb;
+    in.cc = d.cc;
+    in.cd = d.cd;
+    in.ce = d.ce;
+    in.da = d.da;
+    in.db = d.db;
+    in.dc = d.dc;
+    in.numberOfYieldSurf = surfaces(m);
+    in.gredu = d.noYieldSurf < 0 ? d.pairs.data() : nullptr;
+    in.liquefactionParam1 = d.liquefac1;
+    in.liquefactionParam2 = d.liquefac2;
+    in.atm = d.pa;
+    in.cohesi = d.c;
+    typename Material::Params p{};
+    const int r = Material::setup(in, p);  // keeps tangentFromUpdated = 0: the fixed tangent (docs/deviations.md)
+    const std::string where = "/materials/nd/" + std::to_string(m.tag);
+    switch (r) {
+      case Material::Ok: return p;
+      case Material::InvalidFrictionAngle:
+        throw io::ModelError(where + ": the G/Gmax curve and refPress give sin(friction angle) outside [0, 1] "
+                             "(OpenSees: \"Invalid friction angle, please modify ref. pressure or G/Gmax curve\")");
+      case Material::NegativeModulus:
+        throw io::ModelError(where + ": the G/Gmax curve gives a yield surface with a plastic modulus <= 0 "
+                             "(OpenSees: \"has plastic modulus < 0. Please modify G/Gmax curve\")");
+      case Material::TooFewPairs:
+        throw io::ModelError(where + ": a user-defined backbone needs at least two (gamma, G/Gmax) pairs");
+      default:
+        throw io::ModelError(where + ": invalid PressureDependMultiYield03 parameters");
+    }
+  }
+};
+
 // PressureIndependMultiYield in the same surface buckets.
 template <int NS>
 struct PressureIndependMultiYieldEntry {
@@ -509,6 +572,7 @@ using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSe
                            PressureDependMultiYieldEntry<20>, PressureDependMultiYieldEntry<40>,
                            PressureIndependMultiYieldEntry<20>, PressureIndependMultiYieldEntry<40>,
                            PressureDependMultiYield02Entry<20>, PressureDependMultiYield02Entry<40>,
+                           PressureDependMultiYield03Entry<20>, PressureDependMultiYield03Entry<40>,
                            UniformDampedEntry<ElasticIsotropicEntry, 8>, UniformDampedEntry<ElasticIsotropicEntry, 32>,
                            UniformDampedEntry<PressureDependMultiYieldEntry<20>, 8>,
                            UniformDampedEntry<PressureDependMultiYieldEntry<20>, 32>,
@@ -516,6 +580,8 @@ using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSe
                            UniformDampedEntry<PressureIndependMultiYieldEntry<20>, 32>,
                            UniformDampedEntry<PressureDependMultiYield02Entry<20>, 8>,
                            UniformDampedEntry<PressureDependMultiYield02Entry<20>, 32>,
+                           UniformDampedEntry<PressureDependMultiYield03Entry<20>, 8>,
+                           UniformDampedEntry<PressureDependMultiYield03Entry<20>, 32>,
                            UniformDampedEntry<ElasticSection3dEntry, 8>, UniformDampedEntry<FiberSection3dEntry<32>, 8>,
                            UniformDampedEntry<FiberSection3dEntry<128>, 8>,
                            UniformDampedEntry<FiberSection3dEntry<256>, 8>, NoMaterialEntry>;

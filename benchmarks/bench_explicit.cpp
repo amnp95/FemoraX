@@ -216,6 +216,29 @@ io::PressureDependMultiYield02Data soil02(bool loose) {
   return d;
 }
 
+// PressureDependMultiYield03 (schema 1.22): the same sands with the contraction factor's parameters.
+io::PressureDependMultiYield03Data soil03(bool loose) {
+  io::PressureDependMultiYield03Data d;
+  d.rho = loose ? 1.9 : 2.0;
+  d.refShearModul = loose ? 6.0e4 : 1.0e5;
+  d.refBulkModul = loose ? 1.6e5 : 2.7e5;
+  d.frictionAng = loose ? 31.0 : 36.0;
+  d.peakShearStra = 0.1;
+  d.refPress = 101.0;
+  d.pressDependCoe = 0.5;
+  d.PTAng = 26.0;
+  d.mType = 0;
+  d.ca = loose ? 0.087 : 0.045;
+  d.cb = 5.0;
+  d.cc = loose ? 0.18 : 0.15;
+  d.cd = 16.0;
+  d.ce = 2.0;
+  d.da = loose ? 0.0 : 0.06;
+  d.db = 3.0;
+  d.dc = loose ? 0.0 : -0.2;
+  return d;
+}
+
 // A soil material of the column (dense below, loose above) under the shear fields of register_soil.
 template <class Data>
 void register_soil(Registry& registry, const Options& options, io::ElementType type, const std::string& name,
@@ -650,6 +673,8 @@ void register_explicit(Registry& registry, const Options& options) {
   register_pdmy(registry, options, io::ElementType::SSPbrick);
   register_soil(registry, options, io::ElementType::StdBrick, "pdmy02", soil02);
   register_soil(registry, options, io::ElementType::SSPbrick, "pdmy02", soil02);
+  register_soil(registry, options, io::ElementType::StdBrick, "pdmy03", soil03);
+  register_soil(registry, options, io::ElementType::SSPbrick, "pdmy03", soil03);
 }
 
 }  // namespace femorax::bench

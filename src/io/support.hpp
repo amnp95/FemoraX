@@ -22,7 +22,7 @@ struct Capabilities {
   bool drucker_prager = false;
   bool j2_cyclic_bounding_surface = false;
   bool pressure_depend_multi_yield02 = true;
-  bool pressure_depend_multi_yield03 = false;
+  bool pressure_depend_multi_yield03 = true;
   bool manzari_dafalias = false;
   bool vtkhdf_element_responses = true;   // VTKHDF stress3D6, strain3D6
   // Milestone 4 (schema 0.6), switched on when it runs:

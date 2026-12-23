@@ -313,6 +313,25 @@ TEST_F(ReaderFixtures, ReadsPressureDependMultiYield02) {
   EXPECT_EQ(b.pairs.size(), 10u);
 }
 
+TEST_F(ReaderFixtures, ReadsPressureDependMultiYield03) {
+  const Model m = read_model(path("pdmy03.femorax.h5"));
+  const auto& d = std::get<PressureDependMultiYield03Data>(m.materials[0].data);
+  EXPECT_EQ(d.mType, 0);
+  EXPECT_DOUBLE_EQ(d.ca, 0.067);
+  EXPECT_DOUBLE_EQ(d.cd, 16.0);
+  EXPECT_DOUBLE_EQ(d.dc, -0.3);
+  EXPECT_STREQ(material_type_name(m.materials[0]), "PressureDependMultiYield03");
+  EXPECT_NO_THROW(check_supported(m, Capabilities{}));
+  const Model mo = read_model(path("pdmy03_defaults.femorax.h5"));
+  const auto& o = std::get<PressureDependMultiYield03Data>(mo.materials[0].data);
+  EXPECT_EQ(o.noYieldSurf, 20);
+  EXPECT_DOUBLE_EQ(o.liquefac1, 1.0);
+  EXPECT_DOUBLE_EQ(o.liquefac2, 0.0);
+  EXPECT_DOUBLE_EQ(o.pa, 101.0);
+  EXPECT_DOUBLE_EQ(o.c, 1.73);
+  EXPECT_EQ(std::get<PressureDependMultiYield03Data>(read_model(path("pdmy03_direct_shear.femorax.h5")).materials[0].data).mType, 2);
+}
+
 TEST_F(ReaderFixtures, ReadsMaterialStageActionAndElementResponses) {
   const Model m = read_model(path("stage_action.femorax.h5"));
   const auto& u = std::get<UpdateMaterialStageStep>(m.process.back().step);
