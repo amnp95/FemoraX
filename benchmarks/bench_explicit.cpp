@@ -269,6 +269,30 @@ io::J2CyclicBoundingSurfaceData j2_cyclic(bool upper) {
   return d;
 }
 
+// ManzariDafalias (schema 1.22): Toyoura sand (Dafalias and Manzari 2004), dense below, loose above.
+io::ManzariDafaliasData manzari_dafalias(bool upper) {
+  io::ManzariDafaliasData d;
+  d.G0 = 125.0;
+  d.nu = 0.05;
+  d.e_init = upper ? 0.85 : 0.75;
+  d.Mc = 1.25;
+  d.c = 0.712;
+  d.lambda_c = 0.019;
+  d.e0 = 0.934;
+  d.ksi = 0.7;
+  d.P_atm = 100.0;
+  d.m = 0.01;
+  d.h0 = 7.05;
+  d.Ch = 0.968;
+  d.nb = 1.1;
+  d.A0 = 0.704;
+  d.nd = 3.5;
+  d.z_max = 4.0;
+  d.cz = 600.0;
+  d.Rho = upper ? 1.9 : 2.0;
+  return d;
+}
+
 // A soil material of the column (dense below, loose above) under the shear fields of register_soil.
 template <class Data>
 void register_soil(Registry& registry, const Options& options, io::ElementType type, const std::string& name,
@@ -714,6 +738,8 @@ void register_explicit(Registry& registry, const Options& options) {
   register_soil(registry, options, io::ElementType::SSPbrick, "dp", drucker_prager);
   register_soil(registry, options, io::ElementType::StdBrick, "j2cyclic", j2_cyclic);
   register_soil(registry, options, io::ElementType::SSPbrick, "j2cyclic", j2_cyclic);
+  register_soil(registry, options, io::ElementType::StdBrick, "manzari", manzari_dafalias);
+  register_soil(registry, options, io::ElementType::SSPbrick, "manzari", manzari_dafalias);
 }
 
 }  // namespace femorax::bench

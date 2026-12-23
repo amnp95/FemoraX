@@ -37,6 +37,8 @@ add_executable(femorax_unit_tests
   unit/test_pimy_reference.cpp
   unit/test_j2cyclic.cpp
   unit/test_j2cyclic_reference.cpp
+  unit/test_manzari_dafalias.cpp
+  unit/test_manzari_dafalias_reference.cpp
   unit/test_material_state.cpp
   unit/test_memory_contract.cpp
   unit/test_dof_numbering.cpp

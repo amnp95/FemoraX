@@ -624,6 +624,35 @@ library, not to either program. (No Windows build of OpenSees was run for this e
   at second order for beta 0.5, the steady cyclic loop, objectivity). The kernels: `MaterialState.*` J2 columns, bit
   for bit in every layout.
 
+### ManzariDafalias — alpha in an elastic sub-step, per-material stages
+- OpenSees: `SRC/material/nD/UWmaterials/ManzariDafalias.cpp`, `ManzariDafalias3D.cpp`, commit 955ceb0 (Dafalias and
+  Manzari 2004). Port: `physics/materials/manzari_dafalias.hpp`, IntScheme 1 (modified Euler with error control and
+  Stress_Correction) with TanType 0 (the elastic tangent); the other schemes and tangents are refused (unsupported).
+- Difference, a fix (`ManzariDafaliasInput::unloadingAlpha`, 1 by default; 0 reproduces OpenSees for the tests): in a
+  sub-step of ModifiedEuler whose plastic multiplier comes out negative, OpenSees moves alpha by the change of
+  3 dev / tr(sigma), a stress ratio without the yield function's Presidual. Near p = 0 it has no bound: alpha jumps
+  (1.1 to 19.5 in a measured case, later 677) and the stress leaves the yield surface for good (f / (p + Presidual)
+  up to 630, q / p up to 13), and the next steps start from there. FemoraX moves alpha by dev / (p + Presidual), the
+  yield function's ratio, which keeps a stress on the surface on it; where p >> Presidual the two differ by a step-size
+  effect only.
+- Shared problems, fixed in both forms: OpenSees' stage (`mElastFlag`) is static, so one `updateMaterialStage` switches
+  every ManzariDafalias material of the program; FemoraX keeps each material's own. Elastic2Plastic runs once, at the
+  switch (OpenSees runs it at every `updateMaterialStage 1`, which can raise Mc again); the raised Mc is per point
+  (OpenSees' member belongs to one Gauss point's instance anyway). Values that OpenSees leaves from the previous trial
+  in some branches (fabric in the elastic stage, alpha at p near 0) are the committed ones: OpenSees' values after one
+  trial per commit.
+- Kept as OpenSees, open for the user: ModifiedEuler's sub-steps take the void ratio at NextStrain + T dStrain, one
+  increment beyond the sub-step's start (`substepVoidRatio`, 0, OpenSees'); OpenSees' constants in absolute units (Pmin
+  = 1e-4 P_atm, Presidual = 1e-2 P_atm are relative, but the tolerances and the small-number guards are not); the
+  elastic moduli from the current void ratio. `getInitialTangent` is the stiffness of a new material at p = P_atm
+  (OpenSees: its current mCe).
+- Evidence: `test_manzari_dafalias_reference` (33 paths: drained and undrained triaxial and simple shear, cyclic, random
+  walks, the stage switch, discarded trials; strided state): with `unloadingAlpha = 0` OpenSees' 69,930 values bit for
+  bit; with the default the 27 paths where no elastic sub-step occurs near p = 0 are OpenSees' bits, the other 6 stay on
+  the yield surface. `test_manzari_dafalias` (the critical state reached in drained and undrained shear, the moduli,
+  objectivity, step-size convergence). The kernels: `MaterialState.*` MD columns, bit for bit in every layout and on the
+  compacted path.
+
 ### SSPbrick — Kstab applied matrix-free, damping summed term by term
 - OpenSees: `SRC/element/UWelements/SSPbrick.cpp` with `SRC/element/Element.cpp`
   (`getRayleighDampingForces`), commit 955ceb0

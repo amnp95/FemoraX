@@ -152,7 +152,31 @@ io::J2CyclicBoundingSurfaceData j2(bool upper) {
   return d;
 }
 
-// kind "PDMY", "PIMY", "PDMY02", "PDMY03", "DP" or "J2".
+// ManzariDafalias: Toyoura sand (Dafalias and Manzari 2004, kPa), dense below and loose above.
+io::ManzariDafaliasData md(bool upper) {
+  io::ManzariDafaliasData d;
+  d.G0 = 125.0;
+  d.nu = 0.05;
+  d.e_init = upper ? 0.85 : 0.75;
+  d.Mc = 1.25;
+  d.c = 0.712;
+  d.lambda_c = 0.019;
+  d.e0 = 0.934;
+  d.ksi = 0.7;
+  d.P_atm = 100.0;
+  d.m = 0.01;
+  d.h0 = 7.05;
+  d.Ch = 0.968;
+  d.nb = 1.1;
+  d.A0 = 0.704;
+  d.nd = 3.5;
+  d.z_max = 4.0;
+  d.cz = 600.0;
+  d.Rho = upper ? 1.9 : 2.0;
+  return d;
+}
+
+// kind "PDMY", "PIMY", "PDMY02", "PDMY03", "DP", "J2" or "MD".
 io::Model column(io::ElementType type, const std::string& kind = "PDMY") {
   femorax::testing::ColumnSpec s;
   s.nx = 2;
@@ -175,6 +199,9 @@ io::Model column(io::ElementType type, const std::string& kind = "PDMY") {
   } else if (kind == "J2") {
     m.materials[0].data = j2(false);
     m.materials[1].data = j2(true);
+  } else if (kind == "MD") {
+    m.materials[0].data = md(false);
+    m.materials[1].data = md(true);
   } else {
     m.materials[0].data = clay(true);
     m.materials[1].data = clay(false);
@@ -197,7 +224,9 @@ const ColumnCase kColumns[] = {{"PDMY", io::ElementType::StdBrick},
                                {"DP", io::ElementType::StdBrick},
                                {"DP", io::ElementType::SSPbrick},
                                {"J2", io::ElementType::StdBrick},
-                               {"J2", io::ElementType::SSPbrick}};
+                               {"J2", io::ElementType::SSPbrick},
+                               {"MD", io::ElementType::StdBrick},
+                               {"MD", io::ElementType::SSPbrick}};
 
 // The displacement field of step k: oedometric compression growing to step 4, then
 // cyclic shear in x with a random part.
@@ -318,7 +347,8 @@ TEST(MaterialState, MultiYieldColumnMatchesTheHostReference) {
     co.simd_width = femorax::simd_width();
     const Compiled c = compile_model(m, co);
     // The multi-yield materials: NS 40 (25 surfaces) and NS 20; DruckerPrager: one batch, two parameter sets.
-    ASSERT_EQ(c.batches.size(), std::string(kind) == "DP" || std::string(kind) == "J2" ? 1u : 2u);
+    const std::string kd = kind;
+    ASSERT_EQ(c.batches.size(), kd == "DP" || kd == "J2" || kd == "MD" ? 1u : 2u);
     InternalForce k(c, exec::GeometryCache::On);
     ASSERT_TRUE(k.has_state());
     k.set_material_stage(0, 0);  // the elastic stage first, as the reference (the multi-yield materials start there)
@@ -337,6 +367,7 @@ TEST(MaterialState, MultiYieldColumnMatchesTheHostReference) {
       const auto u = field(c, step, 1.0), v = field(c, step, 0.01);
       const auto want = ref.force(u, v, stage);
       const auto got = run(k, u, v, exec::default_force_settings());
+      for (double x : want) ASSERT_TRUE(std::isfinite(x));  // a memcmp alone would pass a NaN response
       if (kHost) {
         ASSERT_EQ(std::memcmp(got.data(), want.data(), got.size() * sizeof(double)), 0);
       } else {
@@ -400,6 +431,7 @@ TEST(MaterialState, CompactedCorrectorPathMatchesTheHostReference) {
       }
       const auto u = field(c, step, 1.0), v = field(c, step, 0.01);
       const auto want = ref.force(u, v, stage);
+      for (double x : want) ASSERT_TRUE(std::isfinite(x));
       for (const auto& vs : variants) {  // every compacted variant, no commit between them
         const auto got = run(k, u, v, vs);
         if (kHost) {

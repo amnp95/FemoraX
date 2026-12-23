@@ -36,6 +36,7 @@
 #include "physics/materials/pressure_depend_multi_yield03.hpp"
 #include "physics/materials/drucker_prager.hpp"
 #include "physics/materials/j2_cyclic_bounding_surface.hpp"
+#include "physics/materials/manzari_dafalias.hpp"
 #include "physics/materials/pressure_independ_multi_yield.hpp"
 #include "physics/sections/elastic_section_3d.hpp"
 #include "physics/sections/fiber_section_3d.hpp"
@@ -406,6 +407,28 @@ struct J2CyclicBoundingSurfaceEntry {
   }
 };
 
+// ManzariDafalias (schema 1.22): OpenSees' modified Euler scheme with the elastic tangent; alpha in an elastic
+// sub-step follows the yield function's stress ratio (docs/deviations.md).
+struct ManzariDafaliasEntry {
+  using Material = ManzariDafalias;
+  static constexpr const char* name = "ManzariDafalias";
+  static bool matches(const io::NDMaterial& m) { return std::holds_alternative<io::ManzariDafaliasData>(m.data); }
+  static Material::Params params(const io::NDMaterial& m) {
+    const auto& d = std::get<io::ManzariDafaliasData>(m.data);
+    ManzariDafaliasInput in{d.G0, d.nu,  d.e_init, d.Mc, d.c,  d.lambda_c, d.e0,    d.ksi, d.P_atm,
+                            d.m,  d.h0,  d.Ch,     d.nb, d.A0, d.nd,       d.z_max, d.cz,  d.Rho};
+    in.IntScheme = d.IntScheme;
+    in.TanType = d.TanType;
+    in.JacoType = d.JacoType;
+    in.TolF = d.TolF;
+    in.TolR = d.TolR;
+    Material::Params p{};
+    if (Material::setup(in, p) != Material::Ok)
+      throw io::ModelError("/materials/nd/" + std::to_string(m.tag) + ": invalid ManzariDafalias parameters");
+    return p;
+  }
+};
+
 // PressureIndependMultiYield in the same surface buckets.
 template <int NS>
 struct PressureIndependMultiYieldEntry {
@@ -609,7 +632,7 @@ using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSe
                            PressureIndependMultiYieldEntry<20>, PressureIndependMultiYieldEntry<40>,
                            PressureDependMultiYield02Entry<20>, PressureDependMultiYield02Entry<40>,
                            PressureDependMultiYield03Entry<20>, PressureDependMultiYield03Entry<40>,
-                           DruckerPragerEntry, J2CyclicBoundingSurfaceEntry,
+                           DruckerPragerEntry, J2CyclicBoundingSurfaceEntry, ManzariDafaliasEntry,
                            UniformDampedEntry<ElasticIsotropicEntry, 8>, UniformDampedEntry<ElasticIsotropicEntry, 32>,
                            UniformDampedEntry<PressureDependMultiYieldEntry<20>, 8>,
                            UniformDampedEntry<PressureDependMultiYieldEntry<20>, 32>,
@@ -622,6 +645,7 @@ using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSe
                            UniformDampedEntry<DruckerPragerEntry, 8>, UniformDampedEntry<DruckerPragerEntry, 32>,
                            UniformDampedEntry<J2CyclicBoundingSurfaceEntry, 8>,
                            UniformDampedEntry<J2CyclicBoundingSurfaceEntry, 32>,
+                           UniformDampedEntry<ManzariDafaliasEntry, 8>, UniformDampedEntry<ManzariDafaliasEntry, 32>,
                            UniformDampedEntry<ElasticSection3dEntry, 8>, UniformDampedEntry<FiberSection3dEntry<32>, 8>,
                            UniformDampedEntry<FiberSection3dEntry<128>, 8>,
                            UniformDampedEntry<FiberSection3dEntry<256>, 8>, NoMaterialEntry>;

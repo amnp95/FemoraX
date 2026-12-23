@@ -23,7 +23,7 @@ struct Capabilities {
   bool j2_cyclic_bounding_surface = true;
   bool pressure_depend_multi_yield02 = true;
   bool pressure_depend_multi_yield03 = true;
-  bool manzari_dafalias = false;
+  bool manzari_dafalias = true;
   bool vtkhdf_element_responses = true;   // VTKHDF stress3D6, strain3D6
   // Milestone 4 (schema 0.6), switched on when it runs:
   bool h5drm = true;                      // the H5DRM pattern

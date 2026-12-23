@@ -351,6 +351,23 @@ TEST_F(ReaderFixtures, ReadsDruckerPrager) {
   EXPECT_DOUBLE_EQ(o.atmPressure, 101.0);
 }
 
+TEST_F(ReaderFixtures, ReadsJ2CyclicBoundingSurfaceAndManzariDafalias) {
+  const Model j = read_model(path("j2cyclic.femorax.h5"));
+  ASSERT_TRUE(std::holds_alternative<J2CyclicBoundingSurfaceData>(j.materials[0].data));
+  EXPECT_STREQ(material_type_name(j.materials[0]), "J2CyclicBoundingSurface");
+  EXPECT_TRUE(has_material_stage(j.materials[0]));
+  EXPECT_EQ(initial_material_stage(j.materials[0]), 1);
+  EXPECT_NO_THROW(check_supported(j, Capabilities{}));
+  const Model m = read_model(path("manzari_dafalias.femorax.h5"));
+  const auto& d = std::get<ManzariDafaliasData>(m.materials[0].data);
+  EXPECT_EQ(d.IntScheme, 1);
+  EXPECT_EQ(d.TanType, 0);
+  EXPECT_DOUBLE_EQ(d.TolF, 1e-7);
+  EXPECT_STREQ(material_type_name(m.materials[0]), "ManzariDafalias");
+  EXPECT_EQ(initial_material_stage(m.materials[0]), 1);
+  EXPECT_NO_THROW(check_supported(m, Capabilities{}));
+}
+
 TEST_F(ReaderFixtures, ReadsMaterialStageActionAndElementResponses) {
   const Model m = read_model(path("stage_action.femorax.h5"));
   const auto& u = std::get<UpdateMaterialStageStep>(m.process.back().step);

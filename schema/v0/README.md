@@ -278,7 +278,8 @@ nb A0 nd z_max cz Rho [IntScheme TanType JacoType TolF TolR]`.
 | attrs `TolF`, `TolR` | float64 *(optional)* | the yield-function and residual tolerances, default 1e-7 |
 
 Rules: `G0`, `e_init`, `Mc`, `c`, `P_atm`, `TolF`, `TolR` positive; `-1 < nu < 0.5`; `m`, `Rho` not negative. Unsupported:
-the `IntScheme`, `TanType` and `JacoType` values FemoraX has not ported (the run's message names those it has).
+the `IntScheme` and `TanType` values FemoraX has not ported (the run's message names those it has). `JacoType` selects the
+Jacobian of OpenSees' implicit schemes, which the modified Euler scheme does not read: any value is accepted.
 
 ### 3.3.1 `/sections/<tag>` *(optional, 1.1)*
 

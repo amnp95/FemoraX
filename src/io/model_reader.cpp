@@ -706,8 +706,7 @@ ManzariDafaliasData read_manzari_dafalias(Group& g) {
   if (d.TanType != 0)
     unsupported(g.attr_item("TanType") + " = " + std::to_string(d.TanType) + " of ManzariDafalias",
                 "TanType = 0 (the elastic tangent)");
-  if (d.JacoType != 1)
-    unsupported(g.attr_item("JacoType") + " = " + std::to_string(d.JacoType) + " of ManzariDafalias", "JacoType = 1");
+  // JacoType selects the Jacobian of OpenSees' implicit schemes; the modified Euler scheme does not read it.
   return d;
 }
 
