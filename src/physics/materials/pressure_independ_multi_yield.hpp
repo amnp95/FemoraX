@@ -81,8 +81,17 @@ struct PressureIndependMultiYield {
     static constexpr int SIZES = 30;        // surface i (1..NS): SIZES + i - 1
     static constexpr int MODULI = 30 + NS;  // surface i: MODULI + i - 1
     static constexpr int CENTERS = 30 + 2 * NS;  // surface i: CENTERS + 6 (i - 1)
+    // The generation of the buffer's surfaces (sizes, moduli, centers; not OpenSees'): an update that writes one sets
+    // the trial's to the committed's plus one, any other the committed's. Both buffers start from initial_state
+    // (generation 1; a buffer of zeros has 0, so it copies), and commit swaps
+    // them, so a trial whose generation equals the committed one holds the committed surfaces already, and an update
+    // that does not move a surface (every elastic step) skips the copy of 8 NS doubles each way. The same values in
+    // every case.
+    // The update reads it before its first write and writes it last: a lane-parallel update (not done: the header)
+    // would need the lanes to agree on it before any lane writes.
+    static constexpr int GEN = CENTERS + 6 * NS;
   };
-  static constexpr int NSTATE = STATE::CENTERS + 6 * NS;
+  static constexpr int NSTATE = STATE::GEN + 1;
 
   struct Params {
     int loadStage;      // 0 elastic, 1 plastic (updateMaterialStage)
@@ -147,6 +156,7 @@ struct PressureIndependMultiYield {
       s[STATE::SIZES + i - 1] = p.size[i];
       s[STATE::MODULI + i - 1] = p.modulus[i];
     }
+    s[STATE::GEN] = 1.0;  // not 0: a buffer of zeros is not taken for one that holds these surfaces
   }
 
   FEMORAX_HD static double density(const Params& p) { return p.rho; }
@@ -212,6 +222,7 @@ struct PressureIndependMultiYield {
     soil::T2 strain;
     strain.load(committed, STATE::STRAIN);
     strain.t2_engr(e);
+    scratch[STATE::GEN] = -1.0;  // the scratch holds no surfaces: the update copies them (generations are >= 0)
     update(p, committed, scratch, e, sig, D);
   }
   FEMORAX_HD static void recorded_strain(const Params& p, Strided<const double> committed, const double eps[NSTRAIN],
@@ -256,7 +267,9 @@ struct PressureIndependMultiYield {
   FEMORAX_HD static void correct(const Ctx& ctx, const Params& p, Strided<const double> committed,
                                  Strided<double> trial, const double eps[NSTRAIN], double sig[NSTRAIN],
                                  double (*D)[NSTRAIN]) {
-    update_with(ctx, p, committed, trial, eps, sig, D);
+    Point<Ctx> w(p, ctx, committed, trial);
+    w.getStress(eps, false, true);
+    w.finish(sig, D);
   }
 
  private:
@@ -395,6 +408,8 @@ struct PressureIndependMultiYield {
     Strided<double> T;
     bool ok = true;                       // false after an impossible state (OpenSees exits)
     bool centers_from_committed = false;  // committed_tangent: read the surfaces from C
+    bool surfaces_written = false;        // a surface of T changed in this update (STATE::GEN)
+    double gen_c = 0.0, gen_t = 0.0;      // C's and T's generations, read once by the predictor
 
     soil::T2 currentStress, currentStrain, trialStress;
     int committedActiveSurf = 0, activeSurfaceNum = 0, e2p = 0;
@@ -428,6 +443,7 @@ struct PressureIndependMultiYield {
     FEMORAX_HD void setCenter(int i, const double* v) {
       const int k = STATE::CENTERS + 6 * (i - 1);
       for (int c = 0; c < 6; ++c) T[k + c] = v[c];
+      surfaces_written = true;
     }
 
     FEMORAX_HD void load_committed() {
@@ -452,19 +468,25 @@ struct PressureIndependMultiYield {
     // setTrialStrain + getStress. With stop_at_correction, returns true (and stops) where
     // getStress would make its first stress correction; otherwise runs to the end and
     // returns false.
-    FEMORAX_HD bool getStress(const double* eps, bool stop_at_correction) {
+    // copy_surfaces: copy even when the trial's generation says it holds the committed surfaces (the compacted path's
+    // corrector, whose predictor pass may have moved a center without finishing).
+    FEMORAX_HD bool getStress(const double* eps, bool stop_at_correction, bool copy_surfaces = false) {
       load_committed();
       setTrialStrain(eps);
       const int loadStage = p.loadStage;
       const int numOfSurfaces = p.numOfSurfaces;
       // committedSurfaces into the trial buffer (theSurfaces), before elast2Plast: see the
-      // header.
-      inner_for(ctx, NS, [&](int s) {
-        T[STATE::SIZES + s] = C[STATE::SIZES + s];
-        T[STATE::MODULI + s] = C[STATE::MODULI + s];
-        const int k = STATE::CENTERS + 6 * s;
-        for (int c = 0; c < 6; ++c) T[k + c] = C[k + c];
-      });
+      // header. Skipped when the trial holds them already (STATE::GEN).
+      gen_c = C[STATE::GEN];
+      gen_t = T[STATE::GEN];
+      if (copy_surfaces || gen_t != gen_c) {
+        inner_for(ctx, NS, [&](int s) {
+          T[STATE::SIZES + s] = C[STATE::SIZES + s];
+          T[STATE::MODULI + s] = C[STATE::MODULI + s];
+          const int k = STATE::CENTERS + 6 * s;
+          for (int c = 0; c < 6; ++c) T[k + c] = C[k + c];
+        });
+      }
       if (loadStage == 1 && e2p == 0) elast2Plast();
 
       if (loadStage != 1) {  // linear elastic
@@ -526,6 +548,8 @@ struct PressureIndependMultiYield {
       strainAtCommit.set(workV6);
       trialStress.store(T, STATE::STRESS);
       strainAtCommit.store(T, STATE::STRAIN);
+      const double gen = surfaces_written ? gen_c + 1.0 : gen_c;
+      if (gen != gen_t) T[STATE::GEN] = gen;  // an elastic point whose trial holds its surfaces writes nothing
       T[STATE::E2P] = e2p;
       T[STATE::G] = refShearModulus;
       T[STATE::K] = refBulkModulus;
@@ -621,6 +645,7 @@ struct PressureIndependMultiYield {
         setCenter(committedActiveSurf, newCenter);
       }
       // committedSurfaces[i]: the trial buffer here.
+      surfaces_written = true;  // before the loop, so every lane marks it (STATE::GEN)
       inner_for(ctx, committedActiveSurf - 1, [&](int k) {
         const int i = k + 1;
         double newCenter[6];
@@ -646,11 +671,12 @@ struct PressureIndependMultiYield {
       refBulkModulus *= scale;
 
       // MultiYieldSurface(temp, size, plastModul): center zero (an untouched static).
+      surfaces_written = true;  // before the loop, so every lane marks it (STATE::GEN)
       inner_for(ctx, numOfSurfaces, [&](int k) {
         const int i = k + 1;
         const double plastModul = modulus(i) * scale;
         const double sz = size(i) * conHeig;
-        T[STATE::SIZES + i - 1] = sz;
+        T[STATE::SIZES + i - 1] = sz;  // with setCenter below, which marks the surfaces written
         T[STATE::MODULI + i - 1] = plastModul;
         const double zero[6] = {0., 0., 0., 0., 0., 0.};
         setCenter(i, zero);
@@ -837,6 +863,7 @@ struct PressureIndependMultiYield {
       soil::vcopy(devia, currentStress.dev);
       center(activeSurfaceNum, center_);
       const double sz = size(activeSurfaceNum);
+      surfaces_written = true;  // before the loop, so every lane marks it (STATE::GEN)
       inner_for(ctx, activeSurfaceNum - 1, [&](int k) {
         const int i = k + 1;
         double newcenter[6];

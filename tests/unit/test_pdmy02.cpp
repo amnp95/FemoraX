@@ -28,8 +28,8 @@ static_assert(femorax::Material<P20>);
 static_assert(femorax::Material<P40>);
 static_assert(femorax::SplitMaterial<P20>);
 static_assert(femorax::ScaledStability<P20>);
-static_assert(P20::NSTATE == 70 + 6 * 20);
-static_assert(P40::NSTATE == 70 + 6 * 40);
+static_assert(P20::NSTATE == 70 + 6 * 20 + 1);
+static_assert(P40::NSTATE == 70 + 6 * 40 + 1);
 static_assert(P20::TANGENT == femorax::TangentSymmetry::SymmetricPositiveSemidefinite);
 static_assert(std::is_trivially_copyable_v<P20::Params>);
 
@@ -167,8 +167,8 @@ TEST(PressureDependMultiYield02, StateSizePerPoint) {
   std::printf("[ PDMY02 state per Gauss point: NS 20: %d doubles x 2 = %.2f KiB; NS 40: %d x 2 = %.2f KiB ]\n",
               P20::NSTATE, kb20, P40::NSTATE, kb40);
   std::printf("[ Params: NS 20 %zu bytes, NS 40 %zu bytes ]\n", sizeof(P20::Params), sizeof(P40::Params));
-  EXPECT_EQ(P20::NSTATE, 190);
-  EXPECT_EQ(P40::NSTATE, 310);
+  EXPECT_EQ(P20::NSTATE, 191);
+  EXPECT_EQ(P40::NSTATE, 311);
 }
 
 TEST(PressureDependMultiYield02, SetupChecksTheInputAsOpenSees) {
