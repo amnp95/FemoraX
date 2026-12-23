@@ -124,13 +124,15 @@ struct PressureDependMultiYield03 {
     static constexpr int DAMAGE = 75;           // damage (committed here; see the header)
     static constexpr int UPDATEDVOL = 76;       // updatedTrialStress.volume() (the same)
     static constexpr int CENTERS = 77;          // surface i (1..NS): CENTERS + 6 (i - 1)
-    // The generation of the buffer's centers (not OpenSees'): an update that writes a center sets the trial's to the
-    // committed's plus one, any other the committed's. Both buffers start from initial_state (generation 1; a buffer
-    // of zeros has 0, so it copies), and commit swaps them, so a trial
-    // whose generation equals the committed one holds the committed centers already, and an update that does not
-    // move a surface (every elastic step) skips the copy of 6 NS doubles each way. The same values in every case.
-    // The update reads it before its first write and writes it last: a lane-parallel update (not done: the header)
-    // would need the lanes to agree on it before any lane writes.
+    // The generation of the buffer's surfaces and plastic values (not OpenSees'): the centers and [PPZPIVOT, STRESS0) and [PRESSURED, MAXPRESS),
+    // which only the corrector and a load reversal's updateInnerSurface change. An update that runs the corrector
+    // or writes a center sets the trial's generation to the committed's plus one, any other to the committed's.
+    // Both buffers start from initial_state (generation 1; a buffer of zeros has 0, so it copies), and commit
+    // swaps them, so a trial whose generation equals the committed one holds the committed values already: an
+    // elastic update then neither copies the 6 NS centers nor reads or writes the 46 plastic values (it loads
+    // only the stress, the strain, ACTIVE, MAXPRESS, E2P, STRESS0, DAMAGE and UPDATEDVOL). The same values in every case. The update reads the generation
+    // before its first write and writes it last: a lane-parallel update (not done: the header) would need the
+    // lanes to agree on it before any lane writes.
     static constexpr int GEN = CENTERS + 6 * NS;
   };
   static constexpr int NSTATE = STATE::GEN + 1;
@@ -488,6 +490,7 @@ struct PressureDependMultiYield03 {
     bool centers_from_committed = false;  // committed_tangent: read centers from C
     bool centers_written = false;         // a center of T moved in this update (STATE::GEN)
     double gen_c = 0.0, gen_t = 0.0;      // C's and T's generations, read once by the predictor
+    bool corrected = false;               // the corrector ran: the plastic values are the point's (STATE::GEN)
 
     // Committed values (currentStress, ...) and trial values (trialStress, ...).
     soil::T2 currentStress, currentStrain;
@@ -541,15 +544,19 @@ struct PressureDependMultiYield03 {
       committedActiveSurf = static_cast<int>(C[STATE::ACTIVE]);
       e2p = static_cast<int>(C[STATE::E2P]);
       maxPress = C[STATE::MAXPRESS];
-      for (int i = 0; i < 6; ++i) PivotStrainRateCommitted[i] = C[STATE::PIVOTSTRAINRATE + i];
       for (int i = 0; i < 6; ++i) stress0[i] = C[STATE::STRESS0 + i];
       damage = C[STATE::DAMAGE];
       updatedVolume = C[STATE::UPDATEDVOL];
-      // The trial plastic values start as the committed ones (getStress copies them).
+      activeSurfaceNum = committedActiveSurf;
+    }
+
+    // The plastic values, which only the corrector reads (an elastic update leaves them; STATE::GEN). The trial
+    // plastic values start as the committed ones (getStress copies them).
+    FEMORAX_HD void load_plastic() {
+      for (int i = 0; i < 6; ++i) PivotStrainRateCommitted[i] = C[STATE::PIVOTSTRAINRATE + i];
       PPZPivot.load(C, STATE::PPZPIVOT);
       PPZCenter.load(C, STATE::PPZCENTER);
       for (int i = 0; i < 6; ++i) PivotStrainRate[i] = PivotStrainRateCommitted[i];
-      activeSurfaceNum = committedActiveSurf;
       pressureD = C[STATE::PRESSURED];
       onPPZ = static_cast<int>(C[STATE::ONPPZ]);
       PPZSize = C[STATE::PPZSIZE];
@@ -633,6 +640,8 @@ struct PressureDependMultiYield03 {
 
     // The sub-increment loop of getStress.
     FEMORAX_HD void correct() {
+      load_plastic();
+      corrected = true;
       int is;
       int numSubIncre = setSubStrainRate();
       for (int i = 0; i < numSubIncre; i++) {
@@ -686,10 +695,20 @@ struct PressureDependMultiYield03 {
       strainAtCommit.set(workV6);
       trialStress.store(T, STATE::STRESS);
       strainAtCommit.store(T, STATE::STRAIN);
-      const double gen = centers_written ? gen_c + 1.0 : gen_c;
-      if (gen != gen_t) T[STATE::GEN] = gen;  // an elastic point whose trial holds its surfaces writes nothing
-      if (p.loadStage == 1) {
+      const double gen = (centers_written || corrected) ? gen_c + 1.0 : gen_c;
+      if (gen != gen_t) T[STATE::GEN] = gen;  // an elastic point whose trial holds its values writes nothing
+      if (corrected) {
         store_trial_values();
+      } else {
+        // The plastic values stay the committed ones (an elastic update), copied unless the trial holds them
+        // (STATE::GEN); the centers were copied in predict.
+        if (gen_t != gen_c) {
+          for (int k = STATE::PPZPIVOT; k < STATE::STRESS0; ++k) T[k] = C[k];
+          for (int k = STATE::PRESSURED; k < STATE::MAXPRESS; ++k) T[k] = C[k];
+        }
+        T[STATE::ACTIVE] = p.loadStage == 1 ? static_cast<double>(activeSurfaceNum) : C[STATE::ACTIVE];
+      }
+      if (p.loadStage == 1) {
         double mp = maxPress;
         if (trialStress.volume() < mp) mp = trialStress.volume();
         T[STATE::MAXPRESS] = mp;
@@ -699,10 +718,13 @@ struct PressureDependMultiYield03 {
         T[STATE::DAMAGE] = damage;
         T[STATE::UPDATEDVOL] = updatedVolume;
       } else {
-        // The plastic values stay the committed ones (OpenSees: commitState copies them
-        // only in the plastic stage; the elastic stage changes neither damage nor
-        // updatedTrialStress); the centers were copied in predict.
-        for (int k = STATE::PPZPIVOT; k < STATE::CENTERS; ++k) T[k] = C[k];
+        // OpenSees: commitState copies these only in the plastic stage; the elastic stage changes neither damage
+        // nor updatedTrialStress.
+        T[STATE::MAXPRESS] = C[STATE::MAXPRESS];
+        T[STATE::E2P] = C[STATE::E2P];
+        for (int i = 0; i < 6; ++i) T[STATE::STRESS0 + i] = C[STATE::STRESS0 + i];
+        T[STATE::DAMAGE] = C[STATE::DAMAGE];
+        T[STATE::UPDATEDVOL] = C[STATE::UPDATEDVOL];
       }
     }
 
