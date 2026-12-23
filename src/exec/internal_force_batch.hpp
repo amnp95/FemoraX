@@ -548,16 +548,13 @@ struct TypedBatch final : InternalForce::Batch {
   }
   void set_step(const StepContext& s) override { b.step = s; }
   bool set_material_stage(std::int32_t material, int stage) override {
-    using MP = typename Elem::Material::Params;
-    // The material's own loadStage, or the wrapped material's (UniformDamped keeps it in mat).
-    constexpr bool own = requires(MP q) { q.loadStage = 0; };
-    constexpr bool wrapped = requires(MP q) { q.mat.loadStage = 0; };
-    if constexpr (own || wrapped) {
+    // The material's stage (contracts.hpp: its own set_stage or its loadStage; UniformDamped forwards to the
+    // material it wraps).
+    if constexpr (has_material_stage<typename Elem::Material>) {
       bool any = false;
       for (std::size_t i = 0; i < host_params.size(); ++i)
         if (param_material[i] == material) {
-          if constexpr (own) host_params[i].p.mat.loadStage = stage;
-          else host_params[i].p.mat.mat.loadStage = stage;
+          apply_material_stage<typename Elem::Material>(host_params[i].p.mat, stage);
           any = true;
         }
       if (any) {
@@ -640,7 +637,7 @@ void register_batches(BatchFactory* table) {
 }
 
 // The generated translation units: material entries 0..kSplitUnits-1.
-inline constexpr int kSplitUnits = 33;
+inline constexpr int kSplitUnits = 36;
 static_assert(registry::num_materials <= kSplitUnits,
               "more material entries than generated translation units: raise kSplitUnits and the count in "
               "src/exec/CMakeLists.txt");

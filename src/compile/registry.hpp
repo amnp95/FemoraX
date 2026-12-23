@@ -34,6 +34,7 @@
 #include "physics/materials/pressure_depend_multi_yield.hpp"
 #include "physics/materials/pressure_depend_multi_yield02.hpp"
 #include "physics/materials/pressure_depend_multi_yield03.hpp"
+#include "physics/materials/drucker_prager.hpp"
 #include "physics/materials/pressure_independ_multi_yield.hpp"
 #include "physics/sections/elastic_section_3d.hpp"
 #include "physics/sections/fiber_section_3d.hpp"
@@ -370,6 +371,23 @@ struct PressureDependMultiYield03Entry {
   }
 };
 
+// DruckerPrager (schema 1.22): the corrected return mapping (docs/deviations.md).
+struct DruckerPragerEntry {
+  using Material = DruckerPrager;
+  static constexpr const char* name = "DruckerPrager";
+  static bool matches(const io::NDMaterial& m) { return std::holds_alternative<io::DruckerPragerData>(m.data); }
+  static Material::Params params(const io::NDMaterial& m) {
+    const auto& d = std::get<io::DruckerPragerData>(m.data);
+    DruckerPragerInput in{d.k, d.G, d.sigmaY, d.rho, d.rhoBar, d.Kinf, d.Ko, d.delta1, d.delta2, d.H, d.theta};
+    in.massDen = d.density;
+    in.atm = d.atmPressure;
+    Material::Params p{};
+    if (Material::setup(in, p) != Material::Ok)
+      throw io::ModelError("/materials/nd/" + std::to_string(m.tag) + ": invalid DruckerPrager parameters");
+    return p;
+  }
+};
+
 // PressureIndependMultiYield in the same surface buckets.
 template <int NS>
 struct PressureIndependMultiYieldEntry {
@@ -573,6 +591,7 @@ using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSe
                            PressureIndependMultiYieldEntry<20>, PressureIndependMultiYieldEntry<40>,
                            PressureDependMultiYield02Entry<20>, PressureDependMultiYield02Entry<40>,
                            PressureDependMultiYield03Entry<20>, PressureDependMultiYield03Entry<40>,
+                           DruckerPragerEntry,
                            UniformDampedEntry<ElasticIsotropicEntry, 8>, UniformDampedEntry<ElasticIsotropicEntry, 32>,
                            UniformDampedEntry<PressureDependMultiYieldEntry<20>, 8>,
                            UniformDampedEntry<PressureDependMultiYieldEntry<20>, 32>,
@@ -582,6 +601,7 @@ using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSe
                            UniformDampedEntry<PressureDependMultiYield02Entry<20>, 32>,
                            UniformDampedEntry<PressureDependMultiYield03Entry<20>, 8>,
                            UniformDampedEntry<PressureDependMultiYield03Entry<20>, 32>,
+                           UniformDampedEntry<DruckerPragerEntry, 8>, UniformDampedEntry<DruckerPragerEntry, 32>,
                            UniformDampedEntry<ElasticSection3dEntry, 8>, UniformDampedEntry<FiberSection3dEntry<32>, 8>,
                            UniformDampedEntry<FiberSection3dEntry<128>, 8>,
                            UniformDampedEntry<FiberSection3dEntry<256>, 8>, NoMaterialEntry>;

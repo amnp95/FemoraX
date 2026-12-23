@@ -57,6 +57,13 @@ bool is_section(const NDMaterial& m) {
          std::holds_alternative<AggregatorSectionData>(m.data) || std::holds_alternative<ParallelSectionData>(m.data);
 }
 
+int initial_material_stage(const NDMaterial& m) {
+  return std::holds_alternative<DruckerPragerData>(m.data) || std::holds_alternative<J2CyclicBoundingSurfaceData>(m.data) ||
+                 std::holds_alternative<ManzariDafaliasData>(m.data)
+             ? 1
+             : 0;
+}
+
 bool has_material_stage(const NDMaterial& m) {
   return std::holds_alternative<PressureDependMultiYieldData>(m.data) ||
          std::holds_alternative<PressureIndependMultiYieldData>(m.data) ||

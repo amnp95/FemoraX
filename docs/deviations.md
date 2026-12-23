@@ -546,6 +546,45 @@ library, not to either program. (No Windows build of OpenSees was run for this e
   formulation checks: the mType slopes, setup, purity, the tangent against differences, objectivity, step size, the
   undrained plateau, the C factor's closed form); the kernels: `MaterialState.*` columns, bit for bit in every layout.
 
+### DruckerPrager — the tension cutoff, the back stress, the consistent tangent, the stage
+- OpenSees: `SRC/material/nD/UWmaterials/DruckerPrager.cpp`, `DruckerPrager3D.cpp`, commit 955ceb0. Port:
+  `physics/materials/drucker_prager.hpp` (`update`, the corrected form FemoraX runs; `update_as_opensees`, OpenSees'
+  arithmetic, for the tests only).
+- Differences (each a fix, shown by a test; the multi-surface return map of Simo and Hughes 1998, sections 3.3 and 5.2,
+  and de Souza Neto et al. 2008, section 8.3):
+  - **The tension cutoff is never enforced in OpenSees.** `plastic_integrator` assembles the residual and the Jacobian
+    with `if (Jact(i)==1) ... else if (Jact(i)==2) ...`, and Jact only holds 0 or 1, so the cutoff's terms are never
+    formed: a cutoff-only return solves the cone's equation (in the test a trial I1 = 302 kPa goes outwards to 379.5
+    where the cutoff To is 52.0), and at the corner Newton pairs R(0) = 0 with a relation that is not even dimensionally
+    consistent (the apex test ends at I1 = 34.6 with 4 kPa of deviatoric stress; the correct return is 52.0 with none).
+    FemoraX assembles each active surface's own terms (`ReturnToTheCutoffAlone`, `ReturnToTheApex`).
+  - **Kinematic hardening moves the back stress the wrong way.** OpenSees updates `mBeta_n1 = mBeta_n - (2/3) H' gamma
+    n` while its residual and Jacobian assume `+`; the committed state lies outside its own surface by (4/3) H' gamma.
+    Von Mises in simple shear to 10 yield strains (sigma_y 60, H 3000): with theta 0 OpenSees ends at 2.14 kPa (the
+    closed form 62.98), with theta 0.4 at 29.4. FemoraX uses `+` (`SimpleShearWithLinearHardeningIsTheClosedForm`, within
+    3.8e-16 of the closed form).
+  - **The consistent tangent.** OpenSees' n-derivative term uses the updated deviatoric norm where the trial norm is
+    right: one von Mises step to 5 yield strains gives a tangent 0.20 of the elastic stiffness away from finite
+    differences (FemoraX 6.1e-12), and a hydrostatic return to the apex gives entries of -2.1e14. FemoraX uses the trial
+    norm, and for a trial on the hydrostatic axis with the cone active the apex limit (no deviatoric stiffness at a
+    perfectly plastic apex).
+  - **The return-mapping loop** never ends in OpenSees for a NaN strain; FemoraX stops after 20 passes (`ANaNStrainEnds`).
+  - **The stage-1 moduli** (mElastFlag 1: K and G from the confinement) are point state, committed: OpenSees keeps them
+    and the flag as members set by the first trial and not restored by a revert, so a discarded trial decides them (it
+    moves K by 6.8 % and stresses by up to 20 % in the reference). Kept as OpenSees: the switch step's stress uses the
+    old moduli and its tangent the new ones.
+  - **The stage** (deliberate, schema 1.22): OpenSees' `updateMaterialStage` has no effect on DruckerPrager (its
+    `setParameter` returns -1; the state changes only through `setParameter ... materialState`), and it starts
+    elastoplastic. FemoraX starts it elastoplastic too, and applies the model file's `update_material_stage` step:
+    stage 0 is mElastFlag 0 (elastic), stage 1 is mElastFlag 2 (elastoplastic). Femora writes no stage step for
+    DruckerPrager, so a Femora model behaves as in OpenSees.
+- Evidence: `test_drucker_prager_reference` (4 parameter sets x 7 paths with discarded trials and commits, strided
+  state): `update_as_opensees` gives OpenSees' 64,400 values bit for bit; `update` gives OpenSees' bits wherever no fix
+  acts (26,294 values); `test_drucker_prager` (18 formulation checks: surfaces, closed forms, apex and cutoff returns,
+  the consistent tangent against differences over 1,246 plastic steps within 3e-10, objectivity, step size). On other
+  machines (x86, MKL) OpenSees' last bits differ (its 2 x 2 inverse is LAPACK's), so the tests use 1e-13 there. The
+  kernels: `MaterialState.*` DruckerPrager columns, bit for bit in every layout and on the compacted path.
+
 ### SSPbrick — Kstab applied matrix-free, damping summed term by term
 - OpenSees: `SRC/element/UWelements/SSPbrick.cpp` with `SRC/element/Element.cpp`
   (`getRayleighDampingForces`), commit 955ceb0

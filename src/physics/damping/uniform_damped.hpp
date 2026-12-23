@@ -71,6 +71,12 @@ struct UniformDamped {
     UniformDampingFilters flv;
     double etav = 0.0;
   };
+  // The wrapped material's stage (updateMaterialStage), when it has stages.
+  static void set_stage(Params& p, int stage)
+    requires has_material_stage<Mat>
+  {
+    apply_material_stage<Mat>(p.mat, stage);
+  }
 
   // The wrapped material's part of a point's state, and the filters' part.
   template <class T>

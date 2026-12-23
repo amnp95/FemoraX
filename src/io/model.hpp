@@ -202,6 +202,9 @@ struct NDMaterial {
 const char* material_type_name(const NDMaterial& m);
 // Whether the material has stages (updateMaterialStage): the multi-yield soil materials.
 bool has_material_stage(const NDMaterial& m);
+// The stage a material starts in, as in OpenSees: 0 (elastic) for the multi-yield materials, 1 (its own law) for
+// DruckerPrager, J2CyclicBoundingSurface and ManzariDafalias.
+int initial_material_stage(const NDMaterial& m);
 
 // ---------------------------------------------------------------------------
 enum class ElementType { StdBrick, SSPbrick, DispBeamColumn, ForceBeamColumn, TrussSection, PileSpring, PML, EmbeddedNodeContact };

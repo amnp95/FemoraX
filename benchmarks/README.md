@@ -139,7 +139,8 @@ Current:
   compacted path, 48 doubles per point written and read, plus a flag and a list entry.
 - `explicit_force_<mat>[_ssp]/<n>^3/<mix>/<variant>`: the same cases for the soil materials of schema 1.22
   (`pdmy02`: PressureDependMultiYield02, a medium-dense sand below and a loose one above; `pdmy03`:
-  PressureDependMultiYield03, the same sands with the contraction factor's parameters), each with its own dense and
+  PressureDependMultiYield03, the same sands with the contraction factor's parameters; `dp`: DruckerPrager, a
+  cohesive sand with mixed hardening below and a frictional one above), each with its own dense and
   loose parameter sets (`bench_explicit.cpp`).
   Laptop orientation, 16^3 (32768 points for stdBrick), RTX 3050 Ti, fused team ept4
   against compacted team ept4: elastic 8.5 / 9.1 ms, mixed 18.3 / 22.3 ms, plastic

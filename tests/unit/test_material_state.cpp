@@ -120,7 +120,25 @@ io::PressureDependMultiYield03Data soil03(bool loose) {
   return d;
 }
 
-// kind "PDMY", "PIMY", "PDMY02" or "PDMY03".
+// DruckerPrager: a cohesive sand with mixed hardening below and a frictional one with saturating hardening above
+// (non-associative flow in both).
+io::DruckerPragerData dp(bool upper) {
+  io::DruckerPragerData d;
+  d.k = upper ? 6.0e4 : 1.0e5;
+  d.G = upper ? 3.0e4 : 6.0e4;
+  d.sigmaY = upper ? 5.0 : 10.0;
+  d.rho = upper ? 0.3 : 0.4;
+  d.rhoBar = upper ? 0.1 : 0.2;
+  d.Kinf = upper ? 30.0 : 0.0;
+  d.Ko = upper ? 10.0 : 0.0;
+  d.delta1 = upper ? 50.0 : 0.0;
+  d.H = upper ? 0.0 : 1.0e3;
+  d.theta = upper ? 1.0 : 0.5;
+  d.density = upper ? 1.9 : 2.0;
+  return d;
+}
+
+// kind "PDMY", "PIMY", "PDMY02", "PDMY03" or "DP".
 io::Model column(io::ElementType type, const std::string& kind = "PDMY") {
   femorax::testing::ColumnSpec s;
   s.nx = 2;
@@ -137,6 +155,9 @@ io::Model column(io::ElementType type, const std::string& kind = "PDMY") {
   } else if (kind == "PDMY03") {
     m.materials[0].data = soil03(false);
     m.materials[1].data = soil03(true);
+  } else if (kind == "DP") {
+    m.materials[0].data = dp(false);
+    m.materials[1].data = dp(true);
   } else {
     m.materials[0].data = clay(true);
     m.materials[1].data = clay(false);
@@ -155,7 +176,9 @@ const ColumnCase kColumns[] = {{"PDMY", io::ElementType::StdBrick},
                                {"PDMY02", io::ElementType::StdBrick},
                                {"PDMY02", io::ElementType::SSPbrick},
                                {"PDMY03", io::ElementType::StdBrick},
-                               {"PDMY03", io::ElementType::SSPbrick}};
+                               {"PDMY03", io::ElementType::SSPbrick},
+                               {"DP", io::ElementType::StdBrick},
+                               {"DP", io::ElementType::SSPbrick}};
 
 // The displacement field of step k: oedometric compression growing to step 4, then
 // cyclic shear in x with a random part.
@@ -202,7 +225,7 @@ struct Reference {
     }
     const auto& ps = b.params[b.param[e]];
     auto p = ps.params<Elem>();
-    if constexpr (requires { p.mat.loadStage; }) p.mat.loadStage = stage;
+    if constexpr (has_material_stage<Mat>) apply_material_stage<Mat>(p.mat, stage);
     auto& co = committed[{static_cast<int>(bi), e}];
     auto& tr = trial[{static_cast<int>(bi), e}];
     if (co.empty()) {
@@ -275,9 +298,12 @@ TEST(MaterialState, MultiYieldColumnMatchesTheHostReference) {
     CompileOptions co;
     co.simd_width = femorax::simd_width();
     const Compiled c = compile_model(m, co);
-    ASSERT_EQ(c.batches.size(), 2u);  // NS 40 (25 surfaces) and NS 20
+    // The multi-yield materials: NS 40 (25 surfaces) and NS 20; DruckerPrager: one batch, two parameter sets.
+    ASSERT_EQ(c.batches.size(), std::string(kind) == "DP" ? 1u : 2u);
     InternalForce k(c, exec::GeometryCache::On);
     ASSERT_TRUE(k.has_state());
+    k.set_material_stage(0, 0);  // the elastic stage first, as the reference (the multi-yield materials start there)
+    k.set_material_stage(1, 0);
     Reference ref(c);
     const auto variants = exec::tunable_variants(k);
     int stage = 0;
@@ -339,6 +365,8 @@ TEST(MaterialState, CompactedCorrectorPathMatchesTheHostReference) {
     for (const auto& v : exec::all_variants(k))
       if (v.material == exec::MaterialPath::Compacted && v.deterministic()) variants.push_back(v);
     ASSERT_FALSE(variants.empty());
+    k.set_material_stage(0, 0);
+    k.set_material_stage(1, 0);
     Reference ref(c);
     int stage = 0;
     double worst = 0.0;

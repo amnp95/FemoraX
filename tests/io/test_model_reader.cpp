@@ -332,6 +332,25 @@ TEST_F(ReaderFixtures, ReadsPressureDependMultiYield03) {
   EXPECT_EQ(std::get<PressureDependMultiYield03Data>(read_model(path("pdmy03_direct_shear.femorax.h5")).materials[0].data).mType, 2);
 }
 
+TEST_F(ReaderFixtures, ReadsDruckerPrager) {
+  const Model m = read_model(path("dp.femorax.h5"));
+  const auto& d = std::get<DruckerPragerData>(m.materials[0].data);
+  EXPECT_DOUBLE_EQ(d.k, 27777.78);
+  EXPECT_DOUBLE_EQ(d.G, 9259.26);
+  EXPECT_DOUBLE_EQ(d.sigmaY, 5.0);
+  EXPECT_DOUBLE_EQ(d.rho, 0.398);
+  EXPECT_DOUBLE_EQ(d.theta, 1.0);
+  EXPECT_DOUBLE_EQ(d.density, 1.8);
+  EXPECT_STREQ(material_type_name(m.materials[0]), "DruckerPrager");
+  EXPECT_TRUE(has_material_stage(m.materials[0]));
+  EXPECT_EQ(initial_material_stage(m.materials[0]), 1);
+  EXPECT_NO_THROW(check_supported(m, Capabilities{}));
+  const Model mo = read_model(path("dp_defaults.femorax.h5"));
+  const auto& o = std::get<DruckerPragerData>(mo.materials[0].data);
+  EXPECT_DOUBLE_EQ(o.density, 0.0);
+  EXPECT_DOUBLE_EQ(o.atmPressure, 101.0);
+}
+
 TEST_F(ReaderFixtures, ReadsMaterialStageActionAndElementResponses) {
   const Model m = read_model(path("stage_action.femorax.h5"));
   const auto& u = std::get<UpdateMaterialStageStep>(m.process.back().step);

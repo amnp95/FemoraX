@@ -964,8 +964,10 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
   double time = 0.0;  // the domain time
   std::unique_ptr<ImplicitStage> implicit;  // created at the first implicit stage
   ImplicitStage::RelaxationReference relaxation_reference;  // kept when the stage object is made again
-  // Each material's stage (updateMaterialStage): 0 elastic, 1 plastic; the multi-yield materials start elastic.
+  // Each material's stage (updateMaterialStage): 0 elastic, 1 plastic; the multi-yield materials start elastic,
+  // DruckerPrager, J2CyclicBoundingSurface and ManzariDafalias in their own law (as in OpenSees).
   std::vector<int> material_stage(model.materials.size(), 0);
+  for (std::size_t i = 0; i < model.materials.size(); ++i) material_stage[i] = io::initial_material_stage(model.materials[i]);
   auto set_stage = [&](std::size_t i, int stage) {
     force.set_material_stage(static_cast<std::int32_t>(i), stage);
     material_stage[i] = stage;

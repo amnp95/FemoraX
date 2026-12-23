@@ -19,7 +19,7 @@ struct Capabilities {
   bool pressure_independ_multi_yield = true;
   bool material_stages = true;            // the update_material_stage action
   // Schema 1.22, switched on as each is registered and verified:
-  bool drucker_prager = false;
+  bool drucker_prager = true;
   bool j2_cyclic_bounding_surface = false;
   bool pressure_depend_multi_yield02 = true;
   bool pressure_depend_multi_yield03 = true;

@@ -239,6 +239,23 @@ io::PressureDependMultiYield03Data soil03(bool loose) {
   return d;
 }
 
+// DruckerPrager (schema 1.22): a cohesive sand with mixed hardening below, a frictional one above.
+io::DruckerPragerData drucker_prager(bool upper) {
+  io::DruckerPragerData d;
+  d.k = upper ? 6.0e4 : 1.0e5;
+  d.G = upper ? 3.0e4 : 6.0e4;
+  d.sigmaY = upper ? 5.0 : 10.0;
+  d.rho = upper ? 0.3 : 0.4;
+  d.rhoBar = upper ? 0.1 : 0.2;
+  d.Kinf = upper ? 30.0 : 0.0;
+  d.Ko = upper ? 10.0 : 0.0;
+  d.delta1 = upper ? 50.0 : 0.0;
+  d.H = upper ? 0.0 : 1.0e3;
+  d.theta = upper ? 1.0 : 0.5;
+  d.density = upper ? 1.9 : 2.0;
+  return d;
+}
+
 // A soil material of the column (dense below, loose above) under the shear fields of register_soil.
 template <class Data>
 void register_soil(Registry& registry, const Options& options, io::ElementType type, const std::string& name,
@@ -675,6 +692,8 @@ void register_explicit(Registry& registry, const Options& options) {
   register_soil(registry, options, io::ElementType::SSPbrick, "pdmy02", soil02);
   register_soil(registry, options, io::ElementType::StdBrick, "pdmy03", soil03);
   register_soil(registry, options, io::ElementType::SSPbrick, "pdmy03", soil03);
+  register_soil(registry, options, io::ElementType::StdBrick, "dp", drucker_prager);
+  register_soil(registry, options, io::ElementType::SSPbrick, "dp", drucker_prager);
 }
 
 }  // namespace femorax::bench

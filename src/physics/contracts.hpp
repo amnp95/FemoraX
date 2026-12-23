@@ -441,6 +441,18 @@ concept SplitMaterial = Material<M> && requires(const typename M::Params& p, Str
 template <class E>
 concept RebindableElement = requires { typename E::template WithMaterial<typename E::Material>; };
 
+// The material stage (updateMaterialStage: 0 elastic, 1 the material's own law). Optional: a material that
+// has stages gives either its own set_stage(p, stage), which maps the two stages onto its own flags (DruckerPrager),
+// or a field loadStage in its Params that takes the stage as it is (the multi-yield materials).
+template <class M>
+inline constexpr bool has_material_stage = requires(typename M::Params q) { M::set_stage(q, 0); } ||
+                                            requires(typename M::Params q) { q.loadStage = 0; };
+template <class M>
+void apply_material_stage(typename M::Params& p, int stage) {
+  if constexpr (requires { M::set_stage(p, stage); }) M::set_stage(p, stage);
+  else p.loadStage = stage;
+}
+
 // The tangent the stable time step reads: the stiffest response the material can show from
 // its committed state. Optional material function stability_tangent(p, committed, D); without
 // it, the committed tangent. Elastoplastic materials provide it, because their committed
