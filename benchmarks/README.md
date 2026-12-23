@@ -139,7 +139,8 @@ Current:
   compacted path, 48 doubles per point written and read, plus a flag and a list entry.
 - `explicit_force_<mat>[_ssp]/<n>^3/<mix>/<variant>`: the same cases for the soil materials of schema 1.22
   (`pdmy02`: PressureDependMultiYield02, a medium-dense sand below and a loose one above; `pdmy03`:
-  PressureDependMultiYield03, the same sands with the contraction factor's parameters; `dp`: DruckerPrager, a
+  PressureDependMultiYield03, the same sands with the contraction factor's parameters; `pimy`:
+  PressureIndependMultiYield, the basin's clay below and a frictional soil above; `dp`: DruckerPrager, a
   cohesive sand with mixed hardening below and a frictional one above; `j2cyclic`: J2CyclicBoundingSurface, a stiff
   clay below and a soft one above, no predictor / corrector split; `manzari`: ManzariDafalias, Toyoura sand, dense
   below and loose above), each with its own dense and

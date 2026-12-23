@@ -239,6 +239,21 @@ io::PressureDependMultiYield03Data soil03(bool loose) {
   return d;
 }
 
+// PressureIndependMultiYield: a clay below (the basin's, cohesion 30 kPa), a frictional soil above.
+io::PressureIndependMultiYieldData pimy(bool upper) {
+  io::PressureIndependMultiYieldData d;
+  d.rho = upper ? 2.0 : 1.8;
+  d.refShearModul = upper ? 60.0e3 : 1.8 * 150.0 * 150.0;
+  d.refBulkModul = upper ? 150.0e3 : 1.8 * (300.0 * 300.0 - 4.0 * 150.0 * 150.0 / 3.0);
+  d.cohesi = upper ? 5.0 : 30.0;
+  d.peakShearStra = 0.1;
+  d.frictionAng = upper ? 30.0 : 0.0;
+  d.refPress = upper ? 80.0 : 100.0;
+  d.pressDependCoe = upper ? 0.5 : 0.0;
+  d.noYieldSurf = 20;
+  return d;
+}
+
 // DruckerPrager (schema 1.22): a cohesive sand with mixed hardening below, a frictional one above.
 io::DruckerPragerData drucker_prager(bool upper) {
   io::DruckerPragerData d;
@@ -730,6 +745,8 @@ void register_explicit(Registry& registry, const Options& options) {
   register_model(registry, options, true, io::ElementType::SSPbrick);
   register_pdmy(registry, options, io::ElementType::StdBrick);
   register_pdmy(registry, options, io::ElementType::SSPbrick);
+  register_soil(registry, options, io::ElementType::StdBrick, "pimy", pimy);
+  register_soil(registry, options, io::ElementType::SSPbrick, "pimy", pimy);
   register_soil(registry, options, io::ElementType::StdBrick, "pdmy02", soil02);
   register_soil(registry, options, io::ElementType::SSPbrick, "pdmy02", soil02);
   register_soil(registry, options, io::ElementType::StdBrick, "pdmy03", soil03);
