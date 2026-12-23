@@ -137,6 +137,9 @@ Current:
   (`src/exec/compacted_kernels.hpp`). The run prints the number of plastic points per mix.
   Compulsory traffic adds the material state (committed read, trial written) and, for the
   compacted path, 48 doubles per point written and read, plus a flag and a list entry.
+- `explicit_force_<mat>[_ssp]/<n>^3/<mix>/<variant>`: the same cases for the soil materials of schema 1.22
+  (`pdmy02`: PressureDependMultiYield02, a medium-dense sand below and a loose one above), each with its own dense and
+  loose parameter sets (`bench_explicit.cpp`).
   Laptop orientation, 16^3 (32768 points for stdBrick), RTX 3050 Ti, fused team ept4
   against compacted team ept4: elastic 8.5 / 9.1 ms, mixed 18.3 / 22.3 ms, plastic
   34.1 / 40.3 ms; SSPbrick (flat or ept8) 1.9 / 1.8, 4.1 / 4.5, 5.5 / 6.3 ms. On this card

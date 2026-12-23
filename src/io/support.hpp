@@ -18,6 +18,12 @@ struct Capabilities {
   bool pressure_depend_multi_yield = true;
   bool pressure_independ_multi_yield = true;
   bool material_stages = true;            // the update_material_stage action
+  // Schema 1.22, switched on as each is registered and verified:
+  bool drucker_prager = false;
+  bool j2_cyclic_bounding_surface = false;
+  bool pressure_depend_multi_yield02 = true;
+  bool pressure_depend_multi_yield03 = false;
+  bool manzari_dafalias = false;
   bool vtkhdf_element_responses = true;   // VTKHDF stress3D6, strain3D6
   // Milestone 4 (schema 0.6), switched on when it runs:
   bool h5drm = true;                      // the H5DRM pattern

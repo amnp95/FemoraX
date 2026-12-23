@@ -196,6 +196,14 @@ void check_supported(const Model& m, const Capabilities& caps) {
       unsupported(std::string("nD material ") + material_type_name(mat) + " (/materials/nd/" +
                   std::to_string(mat.tag) + ") is not available yet (milestone 2)");
     }
+    if ((std::holds_alternative<DruckerPragerData>(mat.data) && !caps.drucker_prager) ||
+        (std::holds_alternative<J2CyclicBoundingSurfaceData>(mat.data) && !caps.j2_cyclic_bounding_surface) ||
+        (std::holds_alternative<PressureDependMultiYield02Data>(mat.data) && !caps.pressure_depend_multi_yield02) ||
+        (std::holds_alternative<PressureDependMultiYield03Data>(mat.data) && !caps.pressure_depend_multi_yield03) ||
+        (std::holds_alternative<ManzariDafaliasData>(mat.data) && !caps.manzari_dafalias)) {
+      unsupported(std::string("nD material ") + material_type_name(mat) + " (/materials/nd/" +
+                  std::to_string(mat.tag) + ") is not available in this build yet");
+    }
   }
   // PressureIndependMultiYield: nothing that reads its initial tangent after the switch to
   // the plastic stage, which OpenSees scales per point (docs/deviations.md): betaKinit

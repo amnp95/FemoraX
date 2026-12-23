@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.21
+# FemoraX model file, schema version 1.22
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04; 1.18 approved 2026-12-11; 1.19 approved 2026-12-18; 1.20 and 1.21 approved 2026-12-19**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04; 1.18 approved 2026-12-11; 1.19 approved 2026-12-18; 1.20 and 1.21 approved 2026-12-19; 1.22 approved 2026-12-23**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -77,6 +77,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.19 | an optional `tolerance` on the purpose `static` step (section 3.11.1) |
 | 1.20 | the element type `PML` (OpenSees' `element PML`, PML3DVISCOUS; section 3.4.4) |
 | 1.21 | the element type `EmbeddedNodeContact` (OpenSees pull request #1828; section 3.4.5) |
+| 1.22 | the nD material types `DruckerPrager`, `J2CyclicBoundingSurface`, `PressureDependMultiYield02`, `PressureDependMultiYield03` and `ManzariDafalias` (section 3.3) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -171,7 +172,7 @@ element groups reference). `femora_name` metadata may hold Femora's `user_name`.
 
 | Attribute | Type | Meaning |
 |---|---|---|
-| `type` | string | `"ElasticIsotropic"`, `"PressureDependMultiYield"` *(since 0.4)* or `"PressureIndependMultiYield"` *(since 0.4)* |
+| `type` | string | `"ElasticIsotropic"`, `"PressureDependMultiYield"` *(since 0.4)*, `"PressureIndependMultiYield"` *(since 0.4)*, `"DruckerPrager"`, `"J2CyclicBoundingSurface"`, `"PressureDependMultiYield02"`, `"PressureDependMultiYield03"` or `"ManzariDafalias"` *(since 1.22)* |
 | `E`, `nu`, `rho` | float64 | `nDMaterial ElasticIsotropic <tag> E nu rho` |
 
 **PressureDependMultiYield** *(since 0.4)*: `nDMaterial PressureDependMultiYield <tag> nd rho
@@ -210,6 +211,74 @@ parser requires all of them).
 
 Rules: as above, with `cohesi >= 0`, `0 <= frictionAng < 90`, and `cohesi > 0` when
 `frictionAng = 0` (OpenSees: fatal).
+
+**Schema 1.22's materials.** Attribute names are Femora's where Femora has the material, OpenSees' Tcl names
+otherwise; an optional attribute takes OpenSees' default. The `update_material_stage` step (section 3.11) applies to
+all five. Every value must be finite (invalid otherwise), and a value OpenSees' constructor refuses is invalid; an
+option FemoraX has not ported is unsupported, with a message naming it.
+
+**DruckerPrager** *(since 1.22)*: `nDMaterial DruckerPrager <tag> K G sigma_y rho rho_bar Kinf Ko delta1 delta2 H
+theta [massDensity [atm]]`, as Femora's `drucker_prager` names it.
+
+| Item | Type | Meaning |
+|---|---|---|
+| attrs `k`, `G`, `sigmaY`, `rho`, `rhoBar`, `Kinf`, `Ko`, `delta1`, `delta2`, `H`, `theta` | float64 | as in the Tcl command (`rho`, `rhoBar` are the friction parameters of the yield surface and the plastic potential, not a density) |
+| attr `density` | float64 *(optional)* | the mass density, default 0 |
+| attr `atmPressure` | float64 *(optional)* | the atmospheric pressure, default 101 |
+
+Rules: `k`, `G`, `atmPressure` positive; `sigmaY`, `rho`, `rhoBar`, `Kinf`, `Ko`, `delta1`, `delta2`, `H`, `density`
+not negative; `0 <= theta <= 1`.
+
+**J2CyclicBoundingSurface** *(since 1.22)*: `nDMaterial J2CyclicBoundingSurface <tag> G K su rho h m k_in chi beta`,
+as Femora's `j2_cyclic_bounding_surface` names it.
+
+| Item | Type | Meaning |
+|---|---|---|
+| attrs `G`, `K`, `Su`, `Den`, `h`, `m`, `h0`, `chi`, `beta` | float64 | as in the Tcl command: `Den` is OpenSees' `rho` (the mass density), `h0` OpenSees' `k_in` |
+
+Rules: `G`, `K`, `Su` positive (so the Poisson ratio stays below 0.5, which OpenSees requires); `Den`, `h`, `m`, `h0`,
+`chi` not negative; `0 <= beta <= 1`.
+
+**PressureDependMultiYield02** *(since 1.22)*: `nDMaterial PressureDependMultiYield02 <tag> nd rho refShearModul
+refBulkModul frictionAng peakShearStra refPress pressDependCoe PTAng contrac1 contrac3 dilat1 dilat3 [noYieldSurf
+[gamma Gs ...] contrac2 dilat2 liquefac1 liquefac2 e cs1 cs2 cs3 pa c]` (OpenSees' `contractionParam1` ...
+`volLimit3`, `Atmospheric_pressure`, `cohesi`). Not in the schema: OpenSees' `Hv` and `Pv` (defaults 0 and 1).
+
+| Item | Type | Meaning |
+|---|---|---|
+| attr `nd` | int32 | `3` (`2` is unsupported) |
+| attrs `rho`, `refShearModul`, `refBulkModul`, `frictionAng`, `peakShearStra`, `refPress`, `pressDependCoe`, `PTAng`, `contrac1`, `contrac3`, `dilat1`, `dilat3` | float64 | as in the Tcl command |
+| attr `noYieldSurf`, `pairs` | | as for PressureDependMultiYield |
+| attrs `contrac2`, `dilat2`, `liquefac1`, `liquefac2`, `e`, `cs1`, `cs2`, `cs3`, `pa`, `c` | float64 *(optional)* | defaults of OpenSees' Tcl parser: 5.0, 3.0, 1.0, 0.0, 0.6, 0.9, 0.02, 0.7, 101, 0.1 |
+
+Rules: as for PressureDependMultiYield (`e`, `cs1`, `cs2`, `cs3`, `c` not negative).
+
+**PressureDependMultiYield03** *(since 1.22)*: `nDMaterial PressureDependMultiYield03 <tag> nd rho refShearModul
+refBulkModul frictionAng peakShearStra refPress pressDependCoe PTAng mType ca cb cc cd ce da db dc [noYieldSurf
+[gamma Gs ...] liquefac1 liquefac2 pa c]`.
+
+| Item | Type | Meaning |
+|---|---|---|
+| attr `nd` | int32 | `3` (`2` is unsupported) |
+| attrs `rho`, `refShearModul`, `refBulkModul`, `frictionAng`, `peakShearStra`, `refPress`, `pressDependCoe`, `PTAng` | float64 | as in the Tcl command |
+| attr `mType` | int32 | the stress path the friction angles refer to: `0` triaxial compression, `1` triaxial extension, `2` direct shear |
+| attrs `ca`, `cb`, `cc`, `cd`, `ce`, `da`, `db`, `dc` | float64 | the contraction and dilation parameters |
+| attr `noYieldSurf`, `pairs` | | as for PressureDependMultiYield |
+| attrs `liquefac1`, `liquefac2`, `pa`, `c` | float64 *(optional)* | defaults of OpenSees' Tcl parser: 1.0, 0.0, 101, 1.73 |
+
+Rules: as for PressureDependMultiYield, and `mType` 0, 1 or 2.
+
+**ManzariDafalias** *(since 1.22)*: `nDMaterial ManzariDafalias <tag> G0 nu e_init Mc c lambda_c e0 ksi P_atm m h0 Ch
+nb A0 nd z_max cz Rho [IntScheme TanType JacoType TolF TolR]`.
+
+| Item | Type | Meaning |
+|---|---|---|
+| attrs `G0`, `nu`, `e_init`, `Mc`, `c`, `lambda_c`, `e0`, `ksi`, `P_atm`, `m`, `h0`, `Ch`, `nb`, `A0`, `nd`, `z_max`, `cz`, `Rho` | float64 | as in the Tcl command (`nd` is the dilatancy exponent, `Rho` the mass density) |
+| attrs `IntScheme`, `TanType`, `JacoType` | int32 *(optional)* | OpenSees' integration scheme, tangent and Jacobian, defaults 1, 0, 1 |
+| attrs `TolF`, `TolR` | float64 *(optional)* | the yield-function and residual tolerances, default 1e-7 |
+
+Rules: `G0`, `e_init`, `Mc`, `c`, `P_atm`, `TolF`, `TolR` positive; `-1 < nu < 0.5`; `m`, `Rho` not negative. Unsupported:
+the `IntScheme`, `TanType` and `JacoType` values FemoraX has not ported (the run's message names those it has).
 
 ### 3.3.1 `/sections/<tag>` *(optional, 1.1)*
 
@@ -745,7 +814,7 @@ step has attrs `kind` (string) and `label` (string, *optional*, Femora's descrip
 | `set_time` | `time` float64 | `setTime` |
 | `load_const` | `time` float64 *(optional)* | `loadConst [-time t]` (1b) |
 | `wipe_analysis` | | `wipeAnalysis` (no effect on state) |
-| `update_material_stage` *(since 0.4)* | `stage` int32 (0 elastic, 1 plastic); dataset `materials` `[K]` int32 | `updateMaterialStage -material <tag> -stage <stage>` for each listed material, in order (Femora's `update_material_stage_to_elastic` / `_to_plastic` actions list every stage-capable material). Each tag must name a PressureDependMultiYield or PressureIndependMultiYield material, at most once |
+| `update_material_stage` *(since 0.4)* | `stage` int32 (0 elastic, 1 plastic); dataset `materials` `[K]` int32 | `updateMaterialStage -material <tag> -stage <stage>` for each listed material, in order (Femora's `update_material_stage_to_elastic` / `_to_plastic` actions list every stage-capable material). Each tag must name a PressureDependMultiYield or PressureIndependMultiYield material (since 1.22 also DruckerPrager, J2CyclicBoundingSurface, PressureDependMultiYield02, PressureDependMultiYield03, ManzariDafalias), at most once |
 | `activate`, `deactivate` *(since 1.16)* | `region` string *(optional)*: a `/regions` name; dataset `elements` `[K]` int32 *(optional)*: element tags | Staged construction (section 3.12): the elements named, the union of the region and the tags, at least one, are activated or deactivated |
 | `gravity`, `static`, `dynamic` *(since 1.17)* | section 3.11.1 | stages by purpose: what the stage is for, FemoraX choosing how |
 

@@ -24,7 +24,7 @@ struct SchemaVersion {
 // with a minor version up to this one, and the 0.x files (up to 0.7) except their H5DRM
 // patterns: 1.0 changed what an H5DRM pattern means (the DRM file is read in its own frame,
 // with no flip of z; schema/v0/README.md).
-inline constexpr SchemaVersion reader_schema_version{1, 21};
+inline constexpr SchemaVersion reader_schema_version{1, 22};
 inline constexpr int last_v0_minor = 7;
 
 // Femora's own identifiers, kept for messages only (never used to resolve references).
@@ -74,6 +74,52 @@ struct PressureIndependMultiYieldData {
          frictionAng = 0.0, refPress = 100.0, pressDependCoe = 0.0;
   std::int32_t noYieldSurf = 20;
   std::vector<double> pairs;
+};
+
+// nDMaterial DruckerPrager (schema 1.22), Femora's names: `nDMaterial DruckerPrager tag K G sigma_y rho rho_bar Kinf
+// Ko delta1 delta2 H theta [massDensity [atm]]`. rho and rhoBar are friction parameters, density the mass density.
+struct DruckerPragerData {
+  double k = 0.0, G = 0.0, sigmaY = 0.0, rho = 0.0, rhoBar = 0.0, Kinf = 0.0, Ko = 0.0, delta1 = 0.0, delta2 = 0.0,
+         H = 0.0, theta = 0.0, density = 0.0, atmPressure = 101.0;
+};
+
+// nDMaterial J2CyclicBoundingSurface (schema 1.22), Femora's names: `nDMaterial J2CyclicBoundingSurface tag G K su
+// rho h m k_in chi beta` (Den is OpenSees' rho, the mass density; h0 is OpenSees' k_in).
+struct J2CyclicBoundingSurfaceData {
+  double G = 0.0, K = 0.0, Su = 0.0, Den = 0.0, h = 0.0, m = 0.0, h0 = 0.0, chi = 0.0, beta = 0.0;
+};
+
+// nDMaterial PressureDependMultiYield02 (schema 1.22), named as PressureDependMultiYield; defaults of OpenSees' Tcl
+// parser. OpenSees' Hv and Pv are not in the schema (their defaults 0 and 1).
+struct PressureDependMultiYield02Data {
+  std::int32_t nd = 3;
+  double rho = 0.0, refShearModul = 0.0, refBulkModul = 0.0, frictionAng = 0.0, peakShearStra = 0.0, refPress = 0.0,
+         pressDependCoe = 0.0, PTAng = 0.0, contrac1 = 0.0, contrac3 = 0.0, dilat1 = 0.0, dilat3 = 0.0;
+  std::int32_t noYieldSurf = 20;  // < 0: |noYieldSurf| user (gamma, G/Gmax) pairs
+  std::vector<double> pairs;      // [|noYieldSurf| * 2], row-major (gamma, G/Gmax)
+  double contrac2 = 5.0, dilat2 = 3.0, liquefac1 = 1.0, liquefac2 = 0.0, e = 0.6, cs1 = 0.9, cs2 = 0.02, cs3 = 0.7,
+         pa = 101.0, c = 0.1;
+};
+
+// nDMaterial PressureDependMultiYield03 (schema 1.22), OpenSees' Tcl names; defaults of OpenSees' Tcl parser.
+struct PressureDependMultiYield03Data {
+  std::int32_t nd = 3;
+  double rho = 0.0, refShearModul = 0.0, refBulkModul = 0.0, frictionAng = 0.0, peakShearStra = 0.0, refPress = 0.0,
+         pressDependCoe = 0.0, PTAng = 0.0;
+  std::int32_t mType = 0;
+  double ca = 0.0, cb = 0.0, cc = 0.0, cd = 0.0, ce = 0.0, da = 0.0, db = 0.0, dc = 0.0;
+  std::int32_t noYieldSurf = 20;
+  std::vector<double> pairs;
+  double liquefac1 = 1.0, liquefac2 = 0.0, pa = 101.0, c = 1.73;
+};
+
+// nDMaterial ManzariDafalias (schema 1.22), OpenSees' Tcl names (nd is the dilatancy exponent, Rho the mass density);
+// the integration options with OpenSees' defaults.
+struct ManzariDafaliasData {
+  double G0 = 0.0, nu = 0.0, e_init = 0.0, Mc = 0.0, c = 0.0, lambda_c = 0.0, e0 = 0.0, ksi = 0.0, P_atm = 0.0,
+         m = 0.0, h0 = 0.0, Ch = 0.0, nb = 0.0, A0 = 0.0, nd = 0.0, z_max = 0.0, cz = 0.0, Rho = 0.0;
+  std::int32_t IntScheme = 1, TanType = 0, JacoType = 1;
+  double TolF = 1.0e-7, TolR = 1.0e-7;
 };
 
 // `section Elastic tag E A Iz Iy G J` (3D). Sections share the materials table in memory (an
@@ -146,7 +192,9 @@ struct NoMaterialData {};
 struct NDMaterial {
   std::int32_t tag = 0;
   std::variant<ElasticIsotropicData, PressureDependMultiYieldData, PressureIndependMultiYieldData,
-               ElasticSection3dData, FiberSection3dData, AggregatorSectionData, ParallelSectionData, NoMaterialData>
+               ElasticSection3dData, FiberSection3dData, AggregatorSectionData, ParallelSectionData, NoMaterialData,
+               DruckerPragerData, J2CyclicBoundingSurfaceData, PressureDependMultiYield02Data,
+               PressureDependMultiYield03Data, ManzariDafaliasData>
       data;
   Metadata meta;
 };

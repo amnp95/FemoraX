@@ -923,14 +923,50 @@ PIMY = {"nd": np.int32(3), "rho": np.float64(1.8), "refShearModul": np.float64(6
 PAIRS = [[1e-4, 0.95], [3e-4, 0.85], [1e-3, 0.65], [3e-3, 0.4], [1e-2, 0.2]]
 
 
+# Schema 1.22's materials (kN, m, s): a Drucker-Prager sand (OpenSees' manual), a clay (J2CyclicBoundingSurface),
+# a medium-dense sand (PressureDependMultiYield02, OpenSees' manual), a Khosravifar et al. (2018) sand
+# (PressureDependMultiYield03) and Toyoura sand (ManzariDafalias, Dafalias and Manzari 2004).
+DP = {"k": np.float64(27777.78), "G": np.float64(9259.26), "sigmaY": np.float64(5.0), "rho": np.float64(0.398),
+      "rhoBar": np.float64(0.398), "Kinf": np.float64(0.0), "Ko": np.float64(0.0), "delta1": np.float64(0.0),
+      "delta2": np.float64(0.0), "H": np.float64(0.0), "theta": np.float64(1.0), "density": np.float64(1.8),
+      "atmPressure": np.float64(101.0)}
+J2C = {"G": np.float64(4.0e4), "K": np.float64(1.0e5), "Su": np.float64(40.0), "Den": np.float64(1.7),
+       "h": np.float64(1.0), "m": np.float64(1.0), "h0": np.float64(0.0), "chi": np.float64(0.0),
+       "beta": np.float64(0.5)}
+PDMY02 = {"nd": np.int32(3), "rho": np.float64(1.9), "refShearModul": np.float64(9.0e4),
+          "refBulkModul": np.float64(2.2e5), "frictionAng": np.float64(32.0), "peakShearStra": np.float64(0.1),
+          "refPress": np.float64(101.0), "pressDependCoe": np.float64(0.5), "PTAng": np.float64(26.0),
+          "contrac1": np.float64(0.067), "contrac3": np.float64(0.23), "dilat1": np.float64(0.06),
+          "dilat3": np.float64(0.27), "noYieldSurf": np.int32(20), "contrac2": np.float64(5.0),
+          "dilat2": np.float64(3.0), "liquefac1": np.float64(1.0), "liquefac2": np.float64(0.0),
+          "e": np.float64(0.77), "cs1": np.float64(0.9), "cs2": np.float64(0.02), "cs3": np.float64(0.7),
+          "pa": np.float64(101.0), "c": np.float64(0.1)}
+PDMY03 = {"nd": np.int32(3), "rho": np.float64(1.9), "refShearModul": np.float64(9.0e4),
+          "refBulkModul": np.float64(2.2e5), "frictionAng": np.float64(32.0), "peakShearStra": np.float64(0.1),
+          "refPress": np.float64(101.0), "pressDependCoe": np.float64(0.5), "PTAng": np.float64(26.0),
+          "mType": np.int32(0), "ca": np.float64(0.067), "cb": np.float64(5.0), "cc": np.float64(0.23),
+          "cd": np.float64(16.0), "ce": np.float64(2.0), "da": np.float64(0.06), "db": np.float64(3.0),
+          "dc": np.float64(-0.3), "noYieldSurf": np.int32(20), "liquefac1": np.float64(1.0),
+          "liquefac2": np.float64(0.0), "pa": np.float64(101.0), "c": np.float64(1.73)}
+MD = {"G0": np.float64(125.0), "nu": np.float64(0.05), "e_init": np.float64(0.8), "Mc": np.float64(1.25),
+      "c": np.float64(0.712), "lambda_c": np.float64(0.019), "e0": np.float64(0.934), "ksi": np.float64(0.7),
+      "P_atm": np.float64(100.0), "m": np.float64(0.01), "h0": np.float64(7.05), "Ch": np.float64(0.968),
+      "nb": np.float64(1.1), "A0": np.float64(0.704), "nd": np.float64(3.5), "z_max": np.float64(4.0),
+      "cz": np.float64(600.0), "Rho": np.float64(1.42), "IntScheme": np.int32(1), "TanType": np.int32(0),
+      "JacoType": np.int32(1), "TolF": np.float64(1e-7), "TolR": np.float64(1e-7)}
+MATERIAL_ATTRS = {"PressureDependMultiYield": PDMY, "PressureIndependMultiYield": PIMY, "DruckerPrager": DP,
+                  "J2CyclicBoundingSurface": J2C, "PressureDependMultiYield02": PDMY02,
+                  "PressureDependMultiYield03": PDMY03, "ManzariDafalias": MD}
+
+
 def m_soil(kind, overrides=None, drop=(), pairs=None, version=None, tag="1"):
-    """Replace /materials/nd/<tag> by a PressureDependMultiYield (or ...Independ...) group."""
+    """Replace /materials/nd/<tag> by a group of one of the soil materials (MATERIAL_ATTRS)."""
     def m(f):
         nd = f["materials"]["nd"]
         del nd[tag]
         g = nd.create_group(tag)
         g.attrs["type"] = kind
-        for k, v in (PDMY if kind == "PressureDependMultiYield" else PIMY).items():
+        for k, v in MATERIAL_ATTRS[kind].items():
             if k not in drop:
                 g.attrs[k] = v
         for k, v in (overrides or {}).items():
@@ -942,10 +978,10 @@ def m_soil(kind, overrides=None, drop=(), pairs=None, version=None, tag="1"):
     return m
 
 
-def m_stage(materials, stage, version=None, soil=True):
+def m_stage(materials, stage, version=None, soil=True, kind="PressureDependMultiYield"):
     def m(f):
         if soil:
-            m_soil("PressureDependMultiYield")(f)
+            m_soil(kind)(f)
         names = sorted(f["process"])
         g = f["process"].create_group(f"{len(names):0{len(names[0])}d}")
         g.attrs["kind"] = "update_material_stage"
@@ -1191,7 +1227,7 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 22)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 23)),
     # schema 1.9: the nodes of a Rayleigh region
     ("rayleigh_nodes", "explicit", "valid", "", m_rayleigh_nodes()),
     ("rayleigh_nodes_in_1_8_file", "explicit", "invalid", "was added in schema 1.9", m_rayleigh_nodes(version=[1, 8])),
@@ -1631,8 +1667,8 @@ CASES = [
     # --- unsupported -----------------------------------------------------------------
     ("element_type", "explicit", "unsupported", 'element type "SSPquad"',
      m_set_attr("elements/000000", "type", "SSPquad")),
-    ("material_type", "explicit", "unsupported", 'nD material type "DruckerPrager"',
-     m_set_attr("materials/nd/1", "type", "DruckerPrager")),
+    ("material_type", "explicit", "unsupported", 'nD material type "BoundingCamClay"',
+     m_set_attr("materials/nd/1", "type", "BoundingCamClay")),
     ("material_kind", "explicit", "unsupported", 'material kind "plate"', m_uniaxial),
     ("ndm_2", "explicit", "unsupported", "ndm = 2", m_set_attr("/", "ndm", np.int32(2))),
     # a root group no schema defines yet (/sections is schema 1.1's)
@@ -1707,6 +1743,94 @@ CASES = [
 ]
 
 
+# Schema 1.22: DruckerPrager, J2CyclicBoundingSurface, PressureDependMultiYield02 and 03, ManzariDafalias. A material
+# this build does not run yet (io::Capabilities) makes its valid files unsupported.
+AVAILABLE_1_22 = {"PressureDependMultiYield02"}
+NOT_YET = "is not available in this build yet"
+
+
+def valid_if_available(kind):
+    return ("valid", "") if kind in AVAILABLE_1_22 else ("unsupported", NOT_YET)
+
+
+def material_1_22_cases(cases):
+    """Each valid case of a material this build does not run yet becomes an unsupported one."""
+    out = []
+    for name, base, expect, text, mutate in cases:
+        kind = KIND_OF_PREFIX[name.split("_")[0]]
+        if expect == "valid":
+            expect, text = valid_if_available(kind)
+        out.append((name, base, expect, text, mutate))
+    return out
+
+
+KIND_OF_PREFIX = {"dp": "DruckerPrager", "j2cyclic": "J2CyclicBoundingSurface", "pdmy02": "PressureDependMultiYield02",
+                  "pdmy03": "PressureDependMultiYield03", "manzari": "ManzariDafalias"}
+
+MATERIAL_1_22_CASES = [
+    ("dp", "explicit", "valid", "", m_soil("DruckerPrager")),
+    ("dp_defaults", "explicit", "valid", "", m_soil("DruckerPrager", drop=("density", "atmPressure"))),
+    ("dp_stage", "explicit", "valid", "", m_stage([1], 0, kind="DruckerPrager")),
+    ("dp_in_1_21_file", "explicit", "invalid", "was added in schema 1.22", m_soil("DruckerPrager", version=[1, 21])),
+    ("dp_missing_attribute", "explicit", "invalid", "attribute 'rhoBar'", m_soil("DruckerPrager", drop=("rhoBar",))),
+    ("dp_shear_modulus", "explicit", "invalid", "'G' must be positive",
+     m_soil("DruckerPrager", {"G": np.float64(0.0)})),
+    ("dp_theta", "explicit", "invalid", "'theta' must be in [0, 1]", m_soil("DruckerPrager", {"theta": np.float64(1.5)})),
+    ("dp_not_finite", "explicit", "invalid", "sigmaY", m_soil("DruckerPrager", {"sigmaY": np.float64(np.nan)})),
+    ("j2cyclic", "explicit", "valid", "", m_soil("J2CyclicBoundingSurface")),
+    ("j2cyclic_stage", "explicit", "valid", "", m_stage([1], 1, kind="J2CyclicBoundingSurface")),
+    ("j2cyclic_missing_attribute", "explicit", "invalid", "attribute 'h0'",
+     m_soil("J2CyclicBoundingSurface", drop=("h0",))),
+    ("j2cyclic_strength", "explicit", "invalid", "'Su' must be positive",
+     m_soil("J2CyclicBoundingSurface", {"Su": np.float64(0.0)})),
+    ("j2cyclic_beta", "explicit", "invalid", "'beta' must be in [0, 1]",
+     m_soil("J2CyclicBoundingSurface", {"beta": np.float64(2.0)})),
+    ("pdmy02", "explicit", "valid", "", m_soil("PressureDependMultiYield02")),
+    ("pdmy02_defaults", "explicit", "valid", "",
+     m_soil("PressureDependMultiYield02", drop=("noYieldSurf", "contrac2", "dilat2", "liquefac1", "liquefac2", "e",
+                                                "cs1", "cs2", "cs3", "pa", "c"))),
+    ("pdmy02_pairs", "explicit", "valid", "",
+     m_soil("PressureDependMultiYield02", {"noYieldSurf": np.int32(-5)}, pairs=PAIRS)),
+    ("pdmy02_stage", "explicit", "valid", "", m_stage([1], 1, kind="PressureDependMultiYield02")),
+    ("pdmy02_missing_attribute", "explicit", "invalid", "attribute 'dilat3'",
+     m_soil("PressureDependMultiYield02", drop=("dilat3",))),
+    ("pdmy02_friction_range", "explicit", "invalid", "must be in (0, 90) degrees",
+     m_soil("PressureDependMultiYield02", {"frictionAng": np.float64(0.0)})),
+    ("pdmy02_void_ratio", "explicit", "invalid", "'e' must not be negative",
+     m_soil("PressureDependMultiYield02", {"e": np.float64(-0.1)})),
+    ("pdmy02_surfaces_40", "explicit", "invalid", "must be non-zero and less than 40 in magnitude",
+     m_soil("PressureDependMultiYield02", {"noYieldSurf": np.int32(40)})),
+    ("pdmy02_nd_2", "explicit", "unsupported", "nd' = 2 (plane strain)",
+     m_soil("PressureDependMultiYield02", {"nd": np.int32(2)})),
+    ("pdmy03", "explicit", "valid", "", m_soil("PressureDependMultiYield03")),
+    ("pdmy03_defaults", "explicit", "valid", "",
+     m_soil("PressureDependMultiYield03", drop=("noYieldSurf", "liquefac1", "liquefac2", "pa", "c"))),
+    ("pdmy03_direct_shear", "explicit", "valid", "", m_soil("PressureDependMultiYield03", {"mType": np.int32(2)})),
+    ("pdmy03_stage", "explicit", "valid", "", m_stage([1], 1, kind="PressureDependMultiYield03")),
+    ("pdmy03_mtype", "explicit", "invalid", "must be 0 (triaxial compression)",
+     m_soil("PressureDependMultiYield03", {"mType": np.int32(3)})),
+    ("pdmy03_missing_attribute", "explicit", "invalid", "attribute 'dc'",
+     m_soil("PressureDependMultiYield03", drop=("dc",))),
+    ("pdmy03_in_1_21_file", "explicit", "invalid", "was added in schema 1.22",
+     m_soil("PressureDependMultiYield03", version=[1, 21])),
+    ("manzari_dafalias", "explicit", "valid", "", m_soil("ManzariDafalias")),
+    ("manzari_dafalias_defaults", "explicit", "valid", "",
+     m_soil("ManzariDafalias", drop=("IntScheme", "TanType", "JacoType", "TolF", "TolR"))),
+    ("manzari_dafalias_stage", "explicit", "valid", "", m_stage([1], 1, kind="ManzariDafalias")),
+    ("manzari_dafalias_missing_attribute", "explicit", "invalid", "attribute 'z_max'",
+     m_soil("ManzariDafalias", drop=("z_max",))),
+    ("manzari_dafalias_poisson", "explicit", "invalid", "'nu' must be in (-1, 0.5)",
+     m_soil("ManzariDafalias", {"nu": np.float64(0.5)})),
+    ("manzari_dafalias_void_ratio", "explicit", "invalid", "'e_init' must be positive",
+     m_soil("ManzariDafalias", {"e_init": np.float64(0.0)})),
+    ("manzari_dafalias_tolerance", "explicit", "invalid", "'TolF' must be positive",
+     m_soil("ManzariDafalias", {"TolF": np.float64(0.0)})),
+    ("manzari_dafalias_scheme", "explicit", "unsupported", "IntScheme",
+     m_soil("ManzariDafalias", {"IntScheme": np.int32(9)})),
+]
+MATERIAL_1_22_CASES = material_1_22_cases(MATERIAL_1_22_CASES)
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__)
@@ -1716,7 +1840,7 @@ def main() -> int:
     rows = []
     write_drm_file(out / "drm_fixture.h5drm")
     write_drm_file(out / "drm_fixture_no_box.h5drm", box=False)
-    for name, base, expect, text, mutate in CASES + SOIL_CASES + RECOVERY_CASES + DRM_CASES + UNIFORM_CASES:
+    for name, base, expect, text, mutate in CASES + SOIL_CASES + MATERIAL_1_22_CASES + RECOVERY_CASES + DRM_CASES + UNIFORM_CASES:
         path = out / f"{name}.femorax.h5"
         if base is None:
             path.write_text("this is not an HDF5 file\n")

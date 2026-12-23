@@ -489,6 +489,37 @@ library, not to either program. (No Windows build of OpenSees was run for this e
   elements, both force paths), the stored system cases in
   `tests/system/soil_column/nonlinear_cases.sh`.
 
+### PressureDependMultiYield02 — the elastic-step tangent, uncommitted members
+- OpenSees: `SRC/material/nD/soil/PressureDependMultiYield02.cpp` (with `T2Vector.cpp`, `MultiYieldSurface.cpp`),
+  commit 955ceb0. Port: `physics/materials/pressure_depend_multi_yield02.hpp`, on a copy of the PressureDependMultiYield
+  port (the same structure: static arrays as Params, workspaces as locals, `elast2Plast` inside the update, `pAtm`
+  per material).
+- Differences:
+  - **The tangent of an elastic step in the plastic stage (a fix).** OpenSees' `getTangent` takes its moduli from
+    `updatedTrialStress` when no surface is active at the end of a step. That member is not committed and is never set
+    by `getStress`'s elastic branch: it holds the stress at the start of the last sub-increment of an earlier update, of a
+    discarded trial, or zero in a new material. FemoraX starts every plastic-stage update with `updatedTrialStress` at
+    the committed stress, as the sub-increment loop's first pass does, so the tangent of an elastic step is the
+    derivative of its stress (within 1e-11; `ElasticStepTangentIsTheDerivativeOfTheStress`). The stresses do not change.
+    Evidence: after isotropic consolidation to 100 kPa OpenSees' tangent is 0.0399 G (the modulus factor of a zero
+    stress) where the response is 0.995-1.07 G; along the reference paths OpenSees' tangent at 52 of the 54 elastic
+    plastic-stage steps differs from FemoraX's by a shear-modulus ratio of 0.036 to 2.71
+    (`OpenSeesTangentAfterTheSwitchReadsAZeroStress`). Effect: implicit convergence only.
+  - **`damage` and the trial stress read with Hv (judgement calls).** OpenSees' `damage` is not committed and is read
+    stale in `updatePPZ` (onPPZ = 2), and with `Hv` `setTrialStress` reads the previous trial stress. FemoraX keeps both
+    as committed state, which is OpenSees' value with one trial per commit (bit for bit at the 414 reference steps with
+    damage). With discarded trials OpenSees' stress changes through Hv by up to 1.9e-3 of its peak; FemoraX's does not.
+    The schema has no `Hv` (OpenSees' default 0), so only damage acts in a model file.
+  - Kept as OpenSees: the plastic tangent (not the derivative of the stress update: it lacks the coupling of the
+    normal's deviatoric and volumetric parts and the contraction and dilation flow; about 6 times the incremental
+    response at the median of the reference paths); PTAng above the friction angle is not reset for automatic surfaces
+    (OpenSees' reset is commented out); OpenSees' resets of negative cohesion, pressDependCoe and volLimit1.
+  - Not ported: stage 2, `updateParameter` 12 and 13, `initPress`.
+- Evidence: `test_pdmy02_reference` (4 parameter sets x 6 paths with stage switches and discarded trials, strided state:
+  7,872 stresses and 45,288 tangent values bit for bit outside the fixed steps), `test_pdmy02` (11 formulation checks:
+  elastic stage, purity, the tangent against differences, the yield surfaces, objectivity, step size, the backbone,
+  buckets); the kernels: `MaterialState.*` columns against the host reference, bit for bit in every layout.
+
 ### SSPbrick — Kstab applied matrix-free, damping summed term by term
 - OpenSees: `SRC/element/UWelements/SSPbrick.cpp` with `SRC/element/Element.cpp`
   (`getRayleighDampingForces`), commit 955ceb0

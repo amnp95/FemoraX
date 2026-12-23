@@ -21,6 +21,9 @@
 //                                          (committed read, trial written: NSTATE doubles per
 //                                          point each) and, compacted, the per-point results
 //                                          (48 doubles written and read) and flag and list.
+//   explicit_force_<mat>[_ssp]/<n>^3/<mix>/<variant>
+//                                          the same for the soil materials of schema 1.22 (pdmy02, ...),
+//                                          each with its own dense and loose sand
 //   constraints/<n>^3/{expand,contract}    exact constraints (docs/design.md, "Exact
 //                                          constraints u = T q"): embedded piles in the
 //                                          undamped column (a pile line every 4 bricks in x
@@ -193,14 +196,45 @@ io::PressureDependMultiYieldData soil(bool loose) {  // Femora's dense and loose
   return d;
 }
 
+// PressureDependMultiYield02 (schema 1.22): a medium-dense sand below and a loose one above.
+io::PressureDependMultiYield02Data soil02(bool loose) {
+  io::PressureDependMultiYield02Data d;
+  d.rho = loose ? 1.9 : 2.0;
+  d.refShearModul = loose ? 6.0e4 : 1.0e5;
+  d.refBulkModul = loose ? 1.6e5 : 2.7e5;
+  d.frictionAng = loose ? 31.0 : 36.0;
+  d.peakShearStra = 0.1;
+  d.refPress = 101.0;
+  d.pressDependCoe = 0.5;
+  d.PTAng = 26.0;
+  d.contrac1 = loose ? 0.087 : 0.045;
+  d.contrac3 = loose ? 0.18 : 0.15;
+  d.dilat1 = loose ? 0.0 : 0.06;
+  d.dilat3 = loose ? 0.0 : 0.15;
+  d.liquefac2 = loose ? 0.05 : 0.0;
+  d.e = loose ? 0.85 : 0.6;
+  return d;
+}
+
+// A soil material of the column (dense below, loose above) under the shear fields of register_soil.
+template <class Data>
+void register_soil(Registry& registry, const Options& options, io::ElementType type, const std::string& name,
+                   Data (*data)(bool loose));
+
 void register_pdmy(Registry& registry, const Options& options, io::ElementType type) {
+  register_soil(registry, options, type, "pdmy", soil);
+}
+
+template <class Data>
+void register_soil(Registry& registry, const Options& options, io::ElementType type, const std::string& name,
+                   Data (*data)(bool loose)) {
   const bool ssp = type == io::ElementType::SSPbrick;
   testing::ColumnSpec s;
   s.nx = s.ny = s.nz = options.side();
   s.element = type;
   auto model = testing::soil_column(s);
-  model.materials[0].data = soil(false);
-  model.materials[1].data = soil(true);
+  model.materials[0].data = data(false);
+  model.materials[1].data = data(true);
   compile::CompileOptions co;
   co.renumbering = compile::Renumbering::RCM;
   co.simd_width = simd_width();
@@ -239,14 +273,13 @@ void register_pdmy(Registry& registry, const Options& options, io::ElementType t
     probe.material = exec::MaterialPath::Compacted;
     k->compute(probe);
     const std::int64_t points = k->num_elements() * (ssp ? 1 : 8);
-    std::printf("[ explicit_force_pdmy%s %s: %lld of %lld points need the corrector ]\n", ssp ? "_ssp" : "", mix,
-                static_cast<long long>(k->last_plastic_points()), static_cast<long long>(points));
+    std::printf("[ explicit_force_%s%s %s: %lld of %lld points need the corrector ]\n", name.c_str(), ssp ? "_ssp" : "",
+                mix, static_cast<long long>(k->last_plastic_points()), static_cast<long long>(points));
     std::int64_t nstate = 0;
     for (const auto& b : compiled->batches) nstate += static_cast<std::int64_t>(b.nstate) * b.count;
     const std::int64_t common = 2 * neq * 8 + 3 * neq * 8 + k->num_elements() * 33 * 4 + k->geometry_cache_bytes() +
                                 2 * nstate * 8 + 2 * k->num_elements() * 24 * 8 * 2;
-    const std::string group = std::string(ssp ? "explicit_force_pdmy_ssp/" : "explicit_force_pdmy/") +
-                              std::to_string(s.nx) + "^3/" + mix + "/";
+    const std::string group = "explicit_force_" + name + (ssp ? "_ssp/" : "/") + std::to_string(s.nx) + "^3/" + mix + "/";
     for (const auto& v0 : exec::all_variants(*k)) {
       if (v0.scatter != exec::Scatter::Gather || v0.geometry != exec::Geometry::Cached) continue;
       const auto v = k->resolve(v0);
@@ -615,6 +648,8 @@ void register_explicit(Registry& registry, const Options& options) {
   register_model(registry, options, true, io::ElementType::SSPbrick);
   register_pdmy(registry, options, io::ElementType::StdBrick);
   register_pdmy(registry, options, io::ElementType::SSPbrick);
+  register_soil(registry, options, io::ElementType::StdBrick, "pdmy02", soil02);
+  register_soil(registry, options, io::ElementType::SSPbrick, "pdmy02", soil02);
 }
 
 }  // namespace femorax::bench

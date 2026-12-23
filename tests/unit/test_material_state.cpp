@@ -75,7 +75,28 @@ io::PressureIndependMultiYieldData clay(bool frictional) {
   return d;
 }
 
-// kind "PDMY" or "PIMY".
+// PressureDependMultiYield02: a medium-dense sand of 25 surfaces (the 40 bucket) below and a loose one above.
+io::PressureDependMultiYield02Data soil02(bool loose) {
+  io::PressureDependMultiYield02Data d;
+  d.rho = loose ? 1.9 : 2.0;
+  d.refShearModul = loose ? 6.0e4 : 1.0e5;
+  d.refBulkModul = loose ? 1.6e5 : 2.7e5;
+  d.frictionAng = loose ? 31.0 : 36.0;
+  d.peakShearStra = 0.1;
+  d.refPress = 101.0;
+  d.pressDependCoe = 0.5;
+  d.PTAng = loose ? 26.0 : 26.0;
+  d.contrac1 = loose ? 0.087 : 0.045;
+  d.contrac3 = loose ? 0.18 : 0.15;
+  d.dilat1 = loose ? 0.0 : 0.06;
+  d.dilat3 = loose ? 0.0 : 0.15;
+  d.noYieldSurf = loose ? 20 : 25;
+  d.liquefac2 = loose ? 0.05 : 0.0;
+  d.e = loose ? 0.85 : 0.6;
+  return d;
+}
+
+// kind "PDMY", "PIMY" or "PDMY02".
 io::Model column(io::ElementType type, const std::string& kind = "PDMY") {
   femorax::testing::ColumnSpec s;
   s.nx = 2;
@@ -86,6 +107,9 @@ io::Model column(io::ElementType type, const std::string& kind = "PDMY") {
   if (kind == "PDMY") {
     m.materials[0].data = soil(false);
     m.materials[1].data = soil(true);
+  } else if (kind == "PDMY02") {
+    m.materials[0].data = soil02(false);
+    m.materials[1].data = soil02(true);
   } else {
     m.materials[0].data = clay(true);
     m.materials[1].data = clay(false);
@@ -100,7 +124,9 @@ struct ColumnCase {
 const ColumnCase kColumns[] = {{"PDMY", io::ElementType::StdBrick},
                                {"PDMY", io::ElementType::SSPbrick},
                                {"PIMY", io::ElementType::StdBrick},
-                               {"PIMY", io::ElementType::SSPbrick}};
+                               {"PIMY", io::ElementType::SSPbrick},
+                               {"PDMY02", io::ElementType::StdBrick},
+                               {"PDMY02", io::ElementType::SSPbrick}};
 
 // The displacement field of step k: oedometric compression growing to step 4, then
 // cyclic shear in x with a random part.

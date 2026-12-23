@@ -15,6 +15,9 @@ several partitions are kept once (their coordinates must agree). Recognised:
   nDMaterial PressureIndependMultiYield tag nd rho G K cohesi peakShearStra frictionAng
              refPress pressDependCoe noYieldSurf             (Femora's 10 values, no pairs)
   nDMaterial ElasticIsotropic tag E nu rho
+  nDMaterial DruckerPrager | J2CyclicBoundingSurface | PressureDependMultiYield02 | PressureDependMultiYield03
+             | ManzariDafalias tag ...   (schema 1.22; OpenSees' positional optionals, pairs after a negative
+                                          noYieldSurf)
   node tag x y z -ndf 3 (or -ndf 6: beam nodes)
   element stdBrick tag n1 .. n8 mat b1 b2 b3 [-lumped]
   section Elastic tag E A Iz Iy G J                                  (schema 1.1)
@@ -92,6 +95,52 @@ PDMY_ORDER = ["nd", "rho", "refShearModul", "refBulkModul", "frictionAng", "peak
               "noYieldSurf", "e", "cs1", "cs2", "cs3", "pa", "c"]
 PIMY_ORDER = ["nd", "rho", "refShearModul", "refBulkModul", "cohesi", "peakShearStra", "frictionAng", "refPress",
               "pressDependCoe", "noYieldSurf"]
+
+# Schema 1.22's materials: (required names, optional names with OpenSees' defaults) in Tcl order. "noYieldSurf" is
+# followed by 2 |noYieldSurf| pair values when negative.
+NEW_MATERIALS = {
+    "DruckerPrager": (["k", "G", "sigmaY", "rho", "rhoBar", "Kinf", "Ko", "delta1", "delta2", "H", "theta"],
+                      [("density", 0.0), ("atmPressure", 101.0)]),
+    "J2CyclicBoundingSurface": (["G", "K", "Su", "Den", "h", "m", "h0", "chi", "beta"], []),
+    "PressureDependMultiYield02": (["nd", "rho", "refShearModul", "refBulkModul", "frictionAng", "peakShearStra",
+                                    "refPress", "pressDependCoe", "PTAng", "contrac1", "contrac3", "dilat1", "dilat3"],
+                                   [("noYieldSurf", 20), ("contrac2", 5.0), ("dilat2", 3.0), ("liquefac1", 1.0),
+                                    ("liquefac2", 0.0), ("e", 0.6), ("cs1", 0.9), ("cs2", 0.02), ("cs3", 0.7),
+                                    ("pa", 101.0), ("c", 0.1)]),
+    "PressureDependMultiYield03": (["nd", "rho", "refShearModul", "refBulkModul", "frictionAng", "peakShearStra",
+                                    "refPress", "pressDependCoe", "PTAng", "mType", "ca", "cb", "cc", "cd", "ce", "da",
+                                    "db", "dc"],
+                                   [("noYieldSurf", 20), ("liquefac1", 1.0), ("liquefac2", 0.0), ("pa", 101.0),
+                                    ("c", 1.73)]),
+    "ManzariDafalias": (["G0", "nu", "e_init", "Mc", "c", "lambda_c", "e0", "ksi", "P_atm", "m", "h0", "Ch", "nb",
+                         "A0", "nd", "z_max", "cz", "Rho"],
+                        [("IntScheme", 1), ("TanType", 0), ("JacoType", 1), ("TolF", 1.0e-7), ("TolR", 1.0e-7)]),
+}
+NEW_MATERIAL_INTS = {("PressureDependMultiYield02", "nd"), ("PressureDependMultiYield02", "noYieldSurf"),
+                     ("PressureDependMultiYield03", "nd"), ("PressureDependMultiYield03", "noYieldSurf"),
+                     ("PressureDependMultiYield03", "mType"), ("ManzariDafalias", "IntScheme"),
+                     ("ManzariDafalias", "TanType"), ("ManzariDafalias", "JacoType")}
+
+
+def parse_new_material(kind: str, values: list[str], line: str) -> dict:
+    """One of schema 1.22's materials from its Tcl values (after the tag), OpenSees' positional optionals."""
+    required, optional = NEW_MATERIALS[kind]
+    if len(values) < len(required):
+        raise Unsupported(line)
+    out = {"type": kind}
+    out.update(zip(required, (float(x) for x in values[:len(required)])))
+    rest = [float(x) for x in values[len(required):]]
+    for name, default in optional:
+        out[name] = rest.pop(0) if rest else default
+        if name == "noYieldSurf" and out[name] < 0:
+            n = int(-out[name])
+            if len(rest) < 2 * n:
+                raise Unsupported(line)
+            out["pairs"] = [[rest[2 * k], rest[2 * k + 1]] for k in range(n)]
+            del rest[:2 * n]
+    if rest:
+        raise Unsupported(line)
+    return out
 
 
 class Unsupported(Exception):
@@ -423,6 +472,8 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
             elif tok[1] == "PressureIndependMultiYield" and len(tok) == 3 + len(PIMY_ORDER):
                 materials[int(tok[2])] = {"type": "PressureIndependMultiYield",
                                           **dict(zip(PIMY_ORDER, (float(x) for x in tok[3:])))}
+            elif tok[1] in NEW_MATERIALS:
+                materials[int(tok[2])] = parse_new_material(tok[1], tok[3:], s)
             elif tok[1] == "ElasticIsotropic" and len(tok) == 6:
                 materials[int(tok[2])] = {"type": "ElasticIsotropic", "E": float(tok[3]), "nu": float(tok[4]),
                                           "rho": float(tok[5])}
@@ -973,6 +1024,16 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
         if p.get("type") == "ElasticIsotropic":
             mats[str(tag)] = w.node(attrs={"type": "ElasticIsotropic", "E": w.f64(p["E"]), "nu": w.f64(p["nu"]),
                                            "rho": w.f64(p["rho"])})
+            continue
+        if p.get("type") in NEW_MATERIALS:
+            kind = p["type"]
+            attrs = {"type": kind}
+            for k, v in p.items():
+                if k in ("type", "pairs"):
+                    continue
+                attrs[k] = w.i32(int(v)) if (kind, k) in NEW_MATERIAL_INTS else w.f64(v)
+            data = {"pairs": w.f64(p["pairs"])} if "pairs" in p else None
+            mats[str(tag)] = w.node(attrs=attrs, data=data) if data else w.node(attrs=attrs)
             continue
         kind = p.get("type", "PressureDependMultiYield")
         attrs = {"type": kind}

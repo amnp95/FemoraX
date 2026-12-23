@@ -44,6 +44,11 @@ const char* material_type_name(const NDMaterial& m) {
   if (std::holds_alternative<AggregatorSectionData>(m.data)) return "SectionAggregator";
   if (std::holds_alternative<ParallelSectionData>(m.data)) return "ParallelSection";
   if (std::holds_alternative<NoMaterialData>(m.data)) return "None";
+  if (std::holds_alternative<DruckerPragerData>(m.data)) return "DruckerPrager";
+  if (std::holds_alternative<J2CyclicBoundingSurfaceData>(m.data)) return "J2CyclicBoundingSurface";
+  if (std::holds_alternative<PressureDependMultiYield02Data>(m.data)) return "PressureDependMultiYield02";
+  if (std::holds_alternative<PressureDependMultiYield03Data>(m.data)) return "PressureDependMultiYield03";
+  if (std::holds_alternative<ManzariDafaliasData>(m.data)) return "ManzariDafalias";
   return "PressureIndependMultiYield";
 }
 
@@ -54,7 +59,10 @@ bool is_section(const NDMaterial& m) {
 
 bool has_material_stage(const NDMaterial& m) {
   return std::holds_alternative<PressureDependMultiYieldData>(m.data) ||
-         std::holds_alternative<PressureIndependMultiYieldData>(m.data);
+         std::holds_alternative<PressureIndependMultiYieldData>(m.data) ||
+         std::holds_alternative<DruckerPragerData>(m.data) || std::holds_alternative<J2CyclicBoundingSurfaceData>(m.data) ||
+         std::holds_alternative<PressureDependMultiYield02Data>(m.data) ||
+         std::holds_alternative<PressureDependMultiYield03Data>(m.data) || std::holds_alternative<ManzariDafaliasData>(m.data);
 }
 
 int node_count(ElementType t) {
@@ -247,6 +255,15 @@ void require_1_20(const Model& m, const std::string& what) {
 void require_1_21(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 21)) {
     invalid(what + " was added in schema 1.21, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
+// An item schema 1.22 added (the nD materials DruckerPrager, J2CyclicBoundingSurface, PressureDependMultiYield02,
+// PressureDependMultiYield03, ManzariDafalias).
+void require_1_22(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 22)) {
+    invalid(what + " was added in schema 1.22, but the file declares " + std::to_string(m.version.major) + "." +
             std::to_string(m.version.minor));
   }
 }
@@ -512,6 +529,181 @@ PressureIndependMultiYieldData read_pimy(Group& g) {
   return d;
 }
 
+// nDMaterial DruckerPrager (schema 1.22). OpenSees' constructor checks nothing; the moduli must be positive here (the
+// return mapping divides by them) and the strength and the hardening parameters must not be negative.
+DruckerPragerData read_drucker_prager(Group& g) {
+  DruckerPragerData d;
+  d.k = finite_attr(g, "k");
+  d.G = finite_attr(g, "G");
+  d.sigmaY = finite_attr(g, "sigmaY");
+  d.rho = finite_attr(g, "rho");
+  d.rhoBar = finite_attr(g, "rhoBar");
+  d.Kinf = finite_attr(g, "Kinf");
+  d.Ko = finite_attr(g, "Ko");
+  d.delta1 = finite_attr(g, "delta1");
+  d.delta2 = finite_attr(g, "delta2");
+  d.H = finite_attr(g, "H");
+  d.theta = finite_attr(g, "theta");
+  d.density = finite_attr_or(g, "density", 0.0);
+  d.atmPressure = finite_attr_or(g, "atmPressure", 101.0);
+  require(d.k > 0.0, g, "k", "must be positive");
+  require(d.G > 0.0, g, "G", "must be positive");
+  require(d.sigmaY >= 0.0, g, "sigmaY", "must not be negative");
+  require(d.rho >= 0.0, g, "rho", "must not be negative");
+  require(d.rhoBar >= 0.0, g, "rhoBar", "must not be negative");
+  require(d.Kinf >= 0.0, g, "Kinf", "must not be negative");
+  require(d.Ko >= 0.0, g, "Ko", "must not be negative");
+  require(d.delta1 >= 0.0, g, "delta1", "must not be negative");
+  require(d.delta2 >= 0.0, g, "delta2", "must not be negative");
+  require(d.H >= 0.0, g, "H", "must not be negative");
+  require(d.theta >= 0.0 && d.theta <= 1.0, g, "theta", "must be in [0, 1]");
+  require(d.density >= 0.0, g, "density", "must not be negative");
+  require(d.atmPressure > 0.0, g, "atmPressure", "must be positive");
+  return d;
+}
+
+// nDMaterial J2CyclicBoundingSurface (schema 1.22). OpenSees' constructor refuses a Poisson ratio above 0.5, which
+// positive moduli never give.
+J2CyclicBoundingSurfaceData read_j2_cyclic(Group& g) {
+  J2CyclicBoundingSurfaceData d;
+  d.G = finite_attr(g, "G");
+  d.K = finite_attr(g, "K");
+  d.Su = finite_attr(g, "Su");
+  d.Den = finite_attr(g, "Den");
+  d.h = finite_attr(g, "h");
+  d.m = finite_attr(g, "m");
+  d.h0 = finite_attr(g, "h0");
+  d.chi = finite_attr(g, "chi");
+  d.beta = finite_attr(g, "beta");
+  require(d.G > 0.0, g, "G", "must be positive");
+  require(d.K > 0.0, g, "K", "must be positive");
+  require(d.Su > 0.0, g, "Su", "must be positive");
+  require(d.Den >= 0.0, g, "Den", "must not be negative");
+  require(d.h >= 0.0, g, "h", "must not be negative");
+  require(d.m >= 0.0, g, "m", "must not be negative");
+  require(d.h0 >= 0.0, g, "h0", "must not be negative");
+  require(d.chi >= 0.0, g, "chi", "must not be negative");
+  require(d.beta >= 0.0 && d.beta <= 1.0, g, "beta", "must be in [0, 1]");
+  return d;
+}
+
+// The checks PressureDependMultiYield02 and 03 share (their constructors'; a value OpenSees resets with a warning is
+// refused).
+template <class D>
+void require_pdmy_common(Group& g, const D& d) {
+  require(d.rho >= 0.0, g, "rho", "must not be negative");
+  require(d.refShearModul > 0.0, g, "refShearModul", "must be positive");
+  require(d.refBulkModul > 0.0, g, "refBulkModul", "must be positive");
+  require(d.frictionAng > 0.0 && d.frictionAng < 90.0, g, "frictionAng", "must be in (0, 90) degrees");
+  require(d.PTAng > 0.0 && d.PTAng <= 90.0, g, "PTAng", "must be in (0, 90] degrees");
+  require(d.peakShearStra > 0.0, g, "peakShearStra", "must be positive");
+  require(d.refPress > 0.0, g, "refPress", "must be positive");
+  require(d.pressDependCoe >= 0.0, g, "pressDependCoe", "must not be negative");
+  require(d.pa > 0.0, g, "pa", "must be positive");
+  require(d.c >= 0.0, g, "c", "must not be negative");
+}
+
+PressureDependMultiYield02Data read_pdmy02(Group& g) {
+  PressureDependMultiYield02Data d;
+  d.nd = read_nd(g);
+  d.rho = finite_attr(g, "rho");
+  d.refShearModul = finite_attr(g, "refShearModul");
+  d.refBulkModul = finite_attr(g, "refBulkModul");
+  d.frictionAng = finite_attr(g, "frictionAng");
+  d.peakShearStra = finite_attr(g, "peakShearStra");
+  d.refPress = finite_attr(g, "refPress");
+  d.pressDependCoe = finite_attr(g, "pressDependCoe");
+  d.PTAng = finite_attr(g, "PTAng");
+  d.contrac1 = finite_attr(g, "contrac1");
+  d.contrac3 = finite_attr(g, "contrac3");
+  d.dilat1 = finite_attr(g, "dilat1");
+  d.dilat3 = finite_attr(g, "dilat3");
+  read_surfaces(g, d.noYieldSurf, d.pairs, 20);
+  d.contrac2 = finite_attr_or(g, "contrac2", 5.0);
+  d.dilat2 = finite_attr_or(g, "dilat2", 3.0);
+  d.liquefac1 = finite_attr_or(g, "liquefac1", 1.0);
+  d.liquefac2 = finite_attr_or(g, "liquefac2", 0.0);
+  d.e = finite_attr_or(g, "e", 0.6);
+  d.cs1 = finite_attr_or(g, "cs1", 0.9);
+  d.cs2 = finite_attr_or(g, "cs2", 0.02);
+  d.cs3 = finite_attr_or(g, "cs3", 0.7);
+  d.pa = finite_attr_or(g, "pa", 101.0);
+  d.c = finite_attr_or(g, "c", 0.1);
+  require_pdmy_common(g, d);
+  require(d.e >= 0.0, g, "e", "must not be negative");
+  require(d.cs1 >= 0.0, g, "cs1", "must not be negative");
+  require(d.cs2 >= 0.0, g, "cs2", "must not be negative");
+  require(d.cs3 >= 0.0, g, "cs3", "must not be negative");
+  return d;
+}
+
+PressureDependMultiYield03Data read_pdmy03(Group& g) {
+  PressureDependMultiYield03Data d;
+  d.nd = read_nd(g);
+  d.rho = finite_attr(g, "rho");
+  d.refShearModul = finite_attr(g, "refShearModul");
+  d.refBulkModul = finite_attr(g, "refBulkModul");
+  d.frictionAng = finite_attr(g, "frictionAng");
+  d.peakShearStra = finite_attr(g, "peakShearStra");
+  d.refPress = finite_attr(g, "refPress");
+  d.pressDependCoe = finite_attr(g, "pressDependCoe");
+  d.PTAng = finite_attr(g, "PTAng");
+  d.mType = g.attr_int("mType");
+  d.ca = finite_attr(g, "ca");
+  d.cb = finite_attr(g, "cb");
+  d.cc = finite_attr(g, "cc");
+  d.cd = finite_attr(g, "cd");
+  d.ce = finite_attr(g, "ce");
+  d.da = finite_attr(g, "da");
+  d.db = finite_attr(g, "db");
+  d.dc = finite_attr(g, "dc");
+  read_surfaces(g, d.noYieldSurf, d.pairs, 20);
+  d.liquefac1 = finite_attr_or(g, "liquefac1", 1.0);
+  d.liquefac2 = finite_attr_or(g, "liquefac2", 0.0);
+  d.pa = finite_attr_or(g, "pa", 101.0);
+  d.c = finite_attr_or(g, "c", 1.73);
+  require_pdmy_common(g, d);
+  require(d.mType >= 0 && d.mType <= 2, g, "mType",
+          "must be 0 (triaxial compression), 1 (triaxial extension) or 2 (direct shear)");
+  return d;
+}
+
+// nDMaterial ManzariDafalias (schema 1.22). OpenSees' constructor checks nothing; the values the model divides by or
+// takes the logarithm of must be positive here.
+ManzariDafaliasData read_manzari_dafalias(Group& g) {
+  ManzariDafaliasData d;
+  const char* names[18] = {"G0", "nu", "e_init", "Mc", "c", "lambda_c", "e0", "ksi", "P_atm",
+                           "m", "h0", "Ch", "nb", "A0", "nd", "z_max", "cz", "Rho"};
+  double* v[18] = {&d.G0, &d.nu, &d.e_init, &d.Mc, &d.c, &d.lambda_c, &d.e0, &d.ksi, &d.P_atm,
+                   &d.m, &d.h0, &d.Ch, &d.nb, &d.A0, &d.nd, &d.z_max, &d.cz, &d.Rho};
+  for (int k = 0; k < 18; ++k) *v[k] = finite_attr(g, names[k]);
+  d.IntScheme = g.opt_attr_int("IntScheme").value_or(1);
+  d.TanType = g.opt_attr_int("TanType").value_or(0);
+  d.JacoType = g.opt_attr_int("JacoType").value_or(1);
+  d.TolF = finite_attr_or(g, "TolF", 1.0e-7);
+  d.TolR = finite_attr_or(g, "TolR", 1.0e-7);
+  require(d.G0 > 0.0, g, "G0", "must be positive");
+  require(d.nu > -1.0 && d.nu < 0.5, g, "nu", "must be in (-1, 0.5)");
+  require(d.e_init > 0.0, g, "e_init", "must be positive");
+  require(d.Mc > 0.0, g, "Mc", "must be positive");
+  require(d.c > 0.0, g, "c", "must be positive");
+  require(d.P_atm > 0.0, g, "P_atm", "must be positive");
+  require(d.m >= 0.0, g, "m", "must not be negative");
+  require(d.Rho >= 0.0, g, "Rho", "must not be negative");
+  require(d.TolF > 0.0, g, "TolF", "must be positive");
+  require(d.TolR > 0.0, g, "TolR", "must be positive");
+  // The options FemoraX has ported (physics/materials/manzari_dafalias.hpp); OpenSees' others are refused.
+  if (d.IntScheme != 1)
+    unsupported(g.attr_item("IntScheme") + " = " + std::to_string(d.IntScheme) + " of ManzariDafalias",
+                "IntScheme = 1 (modified Euler with error control)");
+  if (d.TanType != 0)
+    unsupported(g.attr_item("TanType") + " = " + std::to_string(d.TanType) + " of ManzariDafalias",
+                "TanType = 0 (the elastic tangent)");
+  if (d.JacoType != 1)
+    unsupported(g.attr_item("JacoType") + " = " + std::to_string(d.JacoType) + " of ManzariDafalias", "JacoType = 1");
+  return d;
+}
+
 // /materials/uniaxial/<tag> (schema 1.4): Elastic, Steel01, Concrete02, their parameters packed
 // as the physics takes them (physics/materials/uniaxial/: Concrete02's signs made negative and its
 // short form's defaults filled in, as OpenSees' constructors do).
@@ -692,9 +884,25 @@ void read_materials(Group& root, Model& m) {
     } else if (type == "PressureIndependMultiYield") {
       require_minor(m, 4, g.path() + " (type \"PressureIndependMultiYield\")");
       mat.data = read_pimy(g);
+    } else if (type == "DruckerPrager") {
+      require_1_22(m, g.path() + " (type \"DruckerPrager\")");
+      mat.data = read_drucker_prager(g);
+    } else if (type == "J2CyclicBoundingSurface") {
+      require_1_22(m, g.path() + " (type \"J2CyclicBoundingSurface\")");
+      mat.data = read_j2_cyclic(g);
+    } else if (type == "PressureDependMultiYield02") {
+      require_1_22(m, g.path() + " (type \"PressureDependMultiYield02\")");
+      mat.data = read_pdmy02(g);
+    } else if (type == "PressureDependMultiYield03") {
+      require_1_22(m, g.path() + " (type \"PressureDependMultiYield03\")");
+      mat.data = read_pdmy03(g);
+    } else if (type == "ManzariDafalias") {
+      require_1_22(m, g.path() + " (type \"ManzariDafalias\")");
+      mat.data = read_manzari_dafalias(g);
     } else {
       unsupported("nD material type " + quoted(type) + " in " + g.path(),
-                  "ElasticIsotropic, PressureDependMultiYield, PressureIndependMultiYield");
+                  "ElasticIsotropic, PressureDependMultiYield, PressureIndependMultiYield, DruckerPrager, "
+                  "J2CyclicBoundingSurface, PressureDependMultiYield02, PressureDependMultiYield03, ManzariDafalias");
     }
     mat.meta = read_meta(g);
     g.finish();

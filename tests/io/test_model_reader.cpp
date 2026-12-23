@@ -59,7 +59,7 @@ class ReaderFixtures : public ::testing::Test {
 TEST_F(ReaderFixtures, ReadsExplicitSoilColumn) {
   const Model m = read_model(path("explicit.femorax.h5"));
   EXPECT_EQ(m.version.major, 1);
-  EXPECT_EQ(m.version.minor, 21);
+  EXPECT_EQ(m.version.minor, 22);
   EXPECT_EQ(m.ndm, 3);
   EXPECT_EQ(m.model_name, "layered_elastic_soil_column_explicit");
   EXPECT_TRUE(m.warnings.empty());
@@ -271,6 +271,44 @@ TEST_F(ReaderFixtures, ReadsPressureIndependMultiYield) {
   EXPECT_NO_THROW(check_supported(m, milestone2()));
   const Model mb = read_model(path("pimy_pairs.femorax.h5"));
   const auto& b = std::get<PressureIndependMultiYieldData>(mb.materials[0].data);
+  EXPECT_EQ(b.noYieldSurf, -5);
+  EXPECT_EQ(b.pairs.size(), 10u);
+}
+
+// Schema 1.22's PressureDependMultiYield02: its own names, OpenSees' Tcl defaults for the optional items.
+TEST_F(ReaderFixtures, ReadsPressureDependMultiYield02) {
+  const Model m = read_model(path("pdmy02.femorax.h5"));
+  const auto& d = std::get<PressureDependMultiYield02Data>(m.materials[0].data);
+  EXPECT_EQ(d.nd, 3);
+  EXPECT_DOUBLE_EQ(d.rho, 1.9);
+  EXPECT_DOUBLE_EQ(d.refShearModul, 9.0e4);
+  EXPECT_DOUBLE_EQ(d.contrac1, 0.067);
+  EXPECT_DOUBLE_EQ(d.contrac3, 0.23);
+  EXPECT_DOUBLE_EQ(d.dilat1, 0.06);
+  EXPECT_DOUBLE_EQ(d.dilat3, 0.27);
+  EXPECT_DOUBLE_EQ(d.e, 0.77);
+  EXPECT_EQ(d.noYieldSurf, 20);
+  EXPECT_TRUE(has_material_stage(m.materials[0]));
+  EXPECT_STREQ(material_type_name(m.materials[0]), "PressureDependMultiYield02");
+  EXPECT_NO_THROW(check_supported(m, Capabilities{}));
+  Capabilities without;
+  without.pressure_depend_multi_yield02 = false;
+  EXPECT_THROW(check_supported(m, without), UnsupportedComponent);
+  const Model mo = read_model(path("pdmy02_defaults.femorax.h5"));
+  const auto& o = std::get<PressureDependMultiYield02Data>(mo.materials[0].data);
+  EXPECT_EQ(o.noYieldSurf, 20);
+  EXPECT_DOUBLE_EQ(o.contrac2, 5.0);
+  EXPECT_DOUBLE_EQ(o.dilat2, 3.0);
+  EXPECT_DOUBLE_EQ(o.liquefac1, 1.0);
+  EXPECT_DOUBLE_EQ(o.liquefac2, 0.0);
+  EXPECT_DOUBLE_EQ(o.e, 0.6);
+  EXPECT_DOUBLE_EQ(o.cs1, 0.9);
+  EXPECT_DOUBLE_EQ(o.cs2, 0.02);
+  EXPECT_DOUBLE_EQ(o.cs3, 0.7);
+  EXPECT_DOUBLE_EQ(o.pa, 101.0);
+  EXPECT_DOUBLE_EQ(o.c, 0.1);
+  const Model mb = read_model(path("pdmy02_pairs.femorax.h5"));
+  const auto& b = std::get<PressureDependMultiYield02Data>(mb.materials[0].data);
   EXPECT_EQ(b.noYieldSurf, -5);
   EXPECT_EQ(b.pairs.size(), 10u);
 }
