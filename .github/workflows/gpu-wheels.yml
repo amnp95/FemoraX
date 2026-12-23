@@ -255,5 +255,5 @@ jobs:
             gh release upload "$tag" dist/* --clobber --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "FemoraX ${tag#v}" \
-              --notes "GPU wheels for NVIDIA cards (femorax-cuda ${tag#v}). Install with Femora: pip install \"femora[cuda]\" --extra-index-url https://femora.io/whl/"
+              --notes "GPU wheels for NVIDIA cards (femorax-cuda ${tag#v}). Install with Femora: pip install \"femora[cuda]\" --extra-index-url https://femora.io/whl/. What changed: https://femora.io/docs/release-notes/"
           fi

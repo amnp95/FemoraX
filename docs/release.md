@@ -122,7 +122,13 @@ in the same solver time (braced frame 16.8 s against 17.6 s, block contact 29.9 
 Every release is built and uploaded by GitHub, with no tokens:
 
 1. Set the version in both repositories: `project(FemoraX VERSION ...)` in `CMakeLists.txt`, and
-   `version` plus the `femorax==` pin in Femora's `pyproject.toml`.
+   `version` plus the `femorax==` pin in Femora's `pyproject.toml`. In Femora's `CHANGELOG.md`,
+   the one record of what changed for both (users see one product), rename `## Unreleased` to
+   `## X.Y.Z (YYYY-MM-DD)` and check that it names every change a user would notice since the last
+   release, FemoraX's included (`python scripts/changelog.py commits --solver ../FemoraX` lists
+   both repositories' commits). Femora's `release.yml` refuses a tag whose version has no section,
+   and after the upload makes the section the text of Femora's GitHub release; the documentation's
+   Release Notes page includes the file.
 2. FemoraX: push the tag `vX.Y.Z`. `.github/workflows/wheels.yml` builds the wheels with
    cibuildwheel (the same scripts as by hand) on GitHub's Linux x86-64, Linux ARM, Apple
    Silicon and Windows x86-64 machines, tests each one, and uploads them to PyPI.
