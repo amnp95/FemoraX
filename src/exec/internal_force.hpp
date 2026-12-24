@@ -87,6 +87,13 @@ std::string to_string(const OperatorSettings& s);  // "gather_cached_constant", 
 // memory is unknown).
 enum class GeometryCache { Auto, On, Off };
 
+// The points of a material whose committed stress lies outside its strength (InternalForce::strength_excess).
+struct StrengthExcess {
+  std::int64_t points = 0;   // integration points of the material
+  std::int64_t outside = 0;  // of which outside its strength
+  double largest = 0.0;      // the largest ratio of the stress measure to its limit
+};
+
 class InternalForce {
  public:
   explicit InternalForce(const compile::Compiled& c, GeometryCache cache = GeometryCache::Auto);
@@ -164,6 +171,10 @@ class InternalForce {
   // (after a force evaluation) or in the committed state (after a commit), or -1. Only batches
   // whose elements record it are read: models without force beams pay nothing.
   io::Tag failed_element(bool committed = false) const;
+  // The points of model material `material` (an index into model.materials) whose committed stress lies
+  // outside the material's strength, as after an elastic stage loaded beyond it (contracts.hpp,
+  // kStrengthRatio; zeros for materials without such a measure). This process's points only.
+  StrengthExcess strength_excess(std::int32_t material) const;
   void commit_state();
   // updateMaterialStage: sets the stage of model material `material` (index into
   // model.materials) in every parameter set that uses it. Returns false if none does.

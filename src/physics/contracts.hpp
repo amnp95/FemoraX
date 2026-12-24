@@ -453,6 +453,14 @@ void apply_material_stage(typename M::Params& p, int stage) {
   else p.loadStage = stage;
 }
 
+// How far a committed stress lies outside the material's strength: a stress measure over its limit
+// (J2CyclicBoundingSurface: || s || / R of the bounding surface). Optional: a material whose elastic stage can leave
+// the stress beyond its strength gives strength_ratio(p, committed), and the run reports the points above 1 when the
+// material switches to its own law (the material then starts them from its strength). Written with prvalues: nvcc
+// 12.6's cicc crashed on a requires parameter list of a similar trait.
+template <class M>
+inline constexpr bool kStrengthRatio = requires { M::strength_ratio(typename M::Params{}, Strided<const double>{}); };
+
 // A viscous stress proportional to the elastic stiffness (J2CyclicBoundingSurface's chi Ce deps / dT): the stable
 // explicit step treats it as Rayleigh betaKinit damping on the material's elastic stiffness. Optional: a material with
 // such a term declares VISCOUS = true and viscous_beta(p) (a plain trait: nvcc rejects some requires-expressions over

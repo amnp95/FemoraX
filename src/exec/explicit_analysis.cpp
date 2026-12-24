@@ -969,6 +969,24 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
   std::vector<int> material_stage(model.materials.size(), 0);
   for (std::size_t i = 0; i < model.materials.size(); ++i) material_stage[i] = io::initial_material_stage(model.materials[i]);
   auto set_stage = [&](std::size_t i, int stage) {
+    // A stress the elastic stage left beyond the material's strength (J2CyclicBoundingSurface's bounding surface):
+    // the material starts those points from its strength (the deviatoric stress scaled back, the mean stress kept),
+    // so the next stage takes the difference as a load. Said here, with how many points and how far.
+    if (stage == 1 && material_stage[i] != 1) {
+      auto x = force.strength_excess(static_cast<std::int32_t>(i));
+      if (pieces) {
+        x.points = static_cast<std::int64_t>(comm.sum(static_cast<double>(x.points)));
+        x.outside = static_cast<std::int64_t>(comm.sum(static_cast<double>(x.outside)));
+        x.largest = comm.max(x.largest);
+      }
+      if (x.outside > 0 && opt.verbose)
+        std::printf("femorax: warning: material %d (%s): %lld of its %lld points have a stress outside its strength at "
+                    "the switch to its own law (the largest ||s|| / R %.4g); their deviatoric stress is scaled back onto "
+                    "the bounding surface with the mean stress kept, and the next stage takes the difference as a load "
+                    "(docs/deviations.md, \"J2CyclicBoundingSurface\")\n",
+                    model.materials[i].tag, io::material_type_name(model.materials[i]),
+                    static_cast<long long>(x.outside), static_cast<long long>(x.points), x.largest);
+    }
     force.set_material_stage(static_cast<std::int32_t>(i), stage);
     material_stage[i] = stage;
   };

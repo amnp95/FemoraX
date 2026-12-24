@@ -340,6 +340,75 @@ TEST(PurposeStages, GravityWithPlasticMaterialsIsTheDetailedSequence) {
   EXPECT_EQ(rows(dir.file("c.txt")).size(), 1u);
 }
 
+// J2CyclicBoundingSurface loaded beyond its strength by an elastic gravity balance (docs/deviations.md): in 1D
+// compression the elastic stress has ||s|| / R = (1 - K0) sv / (2 su), sv the weight above the element's middle. At the
+// switch the run names the points outside the bounding surface and their largest ratio; each starts from its deviatoric
+// stress scaled back onto the surface (the mean stress kept), and the plastic balance finds the overburden again with
+// the deviatoric stress at the strength: the element settles by the lost vertical stress over K. An element inside
+// the surface does not move.
+TEST(PurposeStages, AStressBeyondJ2sStrengthIsNamedAndBalancedAgain) {
+  TempDir dir("purpose_j2");
+  constexpr double su = 15.0;
+  const double G = E / (2.0 * (1.0 + nu)), K = E / (3.0 * (1.0 - 2.0 * nu)), K0 = nu / (1.0 - nu);
+  Model m = column(dir.file("a.txt"));
+  io::J2CyclicBoundingSurfaceData clay;
+  clay.G = G, clay.K = K, clay.Su = su, clay.Den = rho1, clay.h = G, clay.m = 1.0, clay.beta = 0.5;
+  m.materials[0] = {1, clay, {}};
+  io::GravityStep g;
+  g.tolerance = 1e-9;
+  m.process.push_back({"u0", "", io::UpdateMaterialStageStep{{1}, 0}});
+  m.process.push_back({"g", "", g});
+  femorax::exec::RunOptions o;
+  o.verbose = true;
+  testing::internal::CaptureStdout();
+  femorax::exec::run_model(m, o);
+  const std::string out = testing::internal::GetCapturedStdout();
+
+  int outside = 0;
+  double largest = 0.0, extra = 0.0, peak = 0.0, err = 0.0;
+  const auto r = rows(dir.file("a.txt"));
+  ASSERT_EQ(r.size(), 2u);  // the elastic and the plastic balance
+  for (int k = 0; k <= nz + 1; ++k) {
+    if (k > 0 && k <= nz) {  // the soil element below node k
+      const double sv = grav * rho2 + grav * rho1 * (nz - k + 0.5), ratio = (1.0 - K0) * sv / (2.0 * su);
+      largest = std::max(largest, ratio);
+      if (ratio > 1.0) {
+        outside += 8 * nx * ny;
+        extra += (2.0 / 3.0) * (1.0 - K0) * sv * (1.0 - 1.0 / ratio) / K;
+      }
+    }
+    const auto i = static_cast<std::size_t>(k) + 1;
+    peak = std::max(peak, std::abs(settled(k, 0.0)));
+    err = std::max({err, std::abs(r[0][i] - settled(k, 0.0)), std::abs(r[1][i] - (settled(k, 0.0) - extra))});
+  }
+  std::printf("[ %d of %d points outside, ||s|| / R up to %.4f; the plastic balance settles the top by %.4f of the elastic "
+              "settlement more; largest error %.1e ]\n",
+              outside, 8 * nx * ny * nz, largest, extra / peak, err / peak);
+  EXPECT_EQ(outside, 64);
+  EXPECT_LT(err, 1e-6 * peak);
+  char line[160];
+  std::snprintf(line, sizeof line, "material 1 (J2CyclicBoundingSurface): %d of its %d points have a stress outside", outside,
+                8 * nx * ny * nz);
+  EXPECT_NE(out.find(line), std::string::npos) << out;
+  std::snprintf(line, sizeof line, "(the largest ||s|| / R %.4g)", largest);
+  EXPECT_NE(out.find(line), std::string::npos) << out;
+
+  // Twice the strength: every point inside, no warning, no movement at the switch.
+  clay.Su = 2.0 * su;
+  Model b = column(dir.file("b.txt"));
+  b.materials[0] = {1, clay, {}};
+  b.process = m.process;
+  testing::internal::CaptureStdout();
+  femorax::exec::run_model(b, o);
+  EXPECT_EQ(testing::internal::GetCapturedStdout().find("outside its strength"), std::string::npos);
+  const auto rb = rows(dir.file("b.txt"));
+  ASSERT_EQ(rb.size(), 2u);
+  for (int k = 0; k <= nz + 1; ++k) {
+    const auto i = static_cast<std::size_t>(k) + 1;
+    EXPECT_NEAR(rb[1][i], rb[0][i], 1e-6 * peak);
+  }
+}
+
 // A construction sequence (the design's example): the column at rest, the layer activated, at rest again: the closed
 // form of staged 1D compression (the layer compresses the column by q z / M from the moment it exists; its own top
 // starts at zero).

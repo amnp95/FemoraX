@@ -629,18 +629,61 @@ TEST(J2CyclicBoundingSurface, TheLocalSolveWhereOpenSeesNewtonFails) {
 }
 
 // A stress outside the bounding surface when the elastoplastic stage starts (an elastic stage
-// loaded beyond the strength): the equations have no root with kappa >= 0. FemoraX fails the
-// step (NaN); OpenSees' Newton fails or ends at kappa < 0 with psi ~ 0 (bug 4).
-TEST(J2CyclicBoundingSurface, AStressBeyondTheStrengthFailsTheStep) {
+// loaded beyond the strength): the equations have no root with kappa >= 0 from it. FemoraX starts
+// from the stress scaled back onto the surface with the mean stress kept (decided with the user,
+// 2026-12-23; before, the step failed with a NaN stress); strength_ratio gives the run its warning.
+// OpenSees' Newton fails or ends at kappa < 0 with psi ~ 0 (bug 4).
+TEST(J2CyclicBoundingSurface, AStressBeyondTheStrengthStartsFromTheSurface) {
   auto p = params<FX>(kClay);
   p.loadStage = 0;
+  const double g = gr_of(kClay), R = R_of(kClay);
+  // Consolidation, unequal normal strains and shear: tau = 1.5 a and more, the mean stress p0.
+  const V6 e0 = {-2e-4, -1e-4, -3e-4, 0.4 * g, -0.3 * g, 1.5 * g};
   Point<FX> pt(p);
-  const double g = gr_of(kClay);
-  pt.go(shear31(1.5 * g));  // tau = 1.5 a
+  const V6 s0 = pt.go(e0);
+  const double p0 = (s0[0] + s0[1] + s0[2]) / 3.0, r0 = dev_norm(s0.data()) / R;
+  EXPECT_DOUBLE_EQ(FX::strength_ratio(p, pt.C), r0);
+  EXPECT_GT(r0, 1.5);
+  // The projection: on the surface, the mean stress kept, the deviatoric direction kept.
+  double sp[6];
+  for (int i = 0; i < 6; ++i) sp[i] = s0[i];
+  FX::onto_bounding_surface(p, sp);
+  EXPECT_NEAR(dev_norm(sp) / R, 1.0, 1e-15);
+  EXPECT_NEAR((sp[0] + sp[1] + sp[2]) / 3.0, p0, 1e-12 * std::abs(p0));
+  for (int i = 3; i < 6; ++i) EXPECT_NEAR(sp[i], s0[i] / r0, 1e-12 * a_of(kClay));
+  // A stress on or inside the surface is left alone, bit for bit.
+  double inside[6] = {sp[0], sp[1], sp[2], 0.5 * sp[3], 0.5 * sp[4], 0.5 * sp[5]};
+  const double copy[6] = {inside[0], inside[1], inside[2], inside[3], inside[4], inside[5]};
+  FX::onto_bounding_surface(p, inside);
+  for (int i = 0; i < 6; ++i) EXPECT_EQ(inside[i], copy[i]);
+  FX::onto_bounding_surface(p, sp);  // on the surface
+  // The switch, then loading on: the stress stays on the surface (the image point within the local
+  // solve's tolerance), the volumetric increment taken by the bulk modulus.
   pt.p.loadStage = 1;
-  pt.step(shear31(1.6 * g));
-  EXPECT_TRUE(std::isnan(pt.sig[5]));
-  EXPECT_EQ(pt.trace.bisection, -2);
+  V6 e1 = e0;
+  e1[5] += 0.1 * g;
+  e1[0] += -1e-5;
+  const V6 s1 = pt.go(e1);
+  for (int i = 0; i < 6; ++i) EXPECT_TRUE(std::isfinite(s1[i])) << i;
+  EXPECT_LT(dev_norm(s1.data()) / R, 1.0 + 1e-8);
+  EXPECT_GT(dev_norm(s1.data()) / R, 0.99);
+  EXPECT_NEAR((s1[0] + s1[1] + s1[2]) / 3.0, p0 - kClay.K * 1e-5, 1e-9 * std::abs(p0));
+  EXPECT_LT(FX::strength_ratio(p, pt.C), 1.0 + 1e-8);
+  // Unloading from there: inside the surface, finite.
+  V6 e2 = e1;
+  e2[5] -= 0.5 * g;
+  const V6 s2 = pt.go(e2);
+  for (int i = 0; i < 6; ++i) EXPECT_TRUE(std::isfinite(s2[i])) << i;
+  EXPECT_LT(dev_norm(s2.data()) / R, 1.0);
+  // OpenSees' form from the same elastic state (reported, its bug 4 kept there).
+  auto po = params<OS>(kClay);
+  po.loadStage = 0;
+  Point<OS> os(po);
+  os.go(e0);
+  os.p.loadStage = 1;
+  const V6 so = os.step(e1);
+  std::printf("[ J2Cyclic ] a start at ||s|| / R = %.4f: FemoraX %.6f after the step, OpenSees %.6f (kappa %.3g)\n", r0,
+              dev_norm(s1.data()) / R, dev_norm(so.data()) / R, os.T[OS::STATE::KAPPA]);
 }
 
 }  // namespace

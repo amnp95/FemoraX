@@ -233,6 +233,12 @@ struct UniformDamped {
   {
     return Mat::stability_scale(p.mat, material_part(committed));
   }
+  // The wrapped material's strength_ratio (contracts.hpp, kStrengthRatio).
+  FEMORAX_HD static double strength_ratio(const Params& p, Strided<const double> committed)
+    requires kStrengthRatio<Mat>
+  {
+    return Mat::strength_ratio(p.mat, material_part(committed));
+  }
 
   // What a recorder reads (getStress): the material's own stress, without the damping stress,
   // as OpenSees' recorders report it.

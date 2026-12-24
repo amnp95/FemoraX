@@ -729,6 +729,18 @@ io::Tag InternalForce::failed_element(bool committed) const {
   return -1;
 }
 
+StrengthExcess InternalForce::strength_excess(std::int32_t material) const {
+  StrengthExcess r;
+  for (const auto& b : batches_) {
+    if (!b->active) continue;
+    const auto x = b->strength_excess(material);
+    r.points += x.points;
+    r.outside += x.outside;
+    r.largest = std::max(r.largest, x.largest);
+  }
+  return r;
+}
+
 bool InternalForce::has_state() const {
   if (wide_.state) return true;
   for (const auto& b : batches_)

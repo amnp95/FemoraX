@@ -93,6 +93,10 @@ struct InternalForce::Batch {
   // the trial (committed = false) or the committed state buffer, or -1.
   virtual bool checks_convergence() const = 0;
   virtual Index first_failed(bool committed) const = 0;
+  // The points of model material `material` whose committed stress lies outside the material's
+  // strength (contracts.hpp, kStrengthRatio): {points of the material, points outside, the largest
+  // ratio}. Zeros for materials without strength_ratio.
+  virtual StrengthExcess strength_excess(std::int32_t material) const = 0;
   virtual void commit_state() = 0;
   virtual void set_step(const StepContext& s) = 0;
   virtual void set_nodal_share(const Vec& share) = 0;  // the equations' nodal-mass shares
@@ -469,6 +473,54 @@ struct TypedBatch final : InternalForce::Batch {
       (void)committed;
       return -1;
     }
+  }
+  StrengthExcess strength_excess(std::int32_t material) const override {
+    using Mat = typename Elem::Material;
+    StrengthExcess r;
+    if constexpr (kStrengthRatio<Mat> && requires(const typename Elem::Params& q) { q.mat; }) {
+      std::vector<int> uses(host_params.size(), 0);
+      bool any = false;
+      for (std::size_t i = 0; i < host_params.size(); ++i)
+        if (param_material[i] == material) uses[i] = 1, any = true;
+      if (!any || b.count == 0) return r;
+      const auto used = upload("strength_material", uses);  // between stages, not in the time loop
+      const auto s = b.state[b.current];
+      const auto params = b.params;
+      const auto param = b.param;
+      const Index P = b.padded;
+      constexpr double kOutside = 1.0 + 1.0e-9;  // the materials' on-surface tolerance
+      Kokkos::parallel_reduce(
+          "strength_points", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
+          KOKKOS_LAMBDA(const Index e, std::int64_t& n) {
+            if (used(param(e))) n += Elem::NGP;
+          },
+          r.points);
+      Kokkos::parallel_reduce(
+          "strength_outside", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
+          KOKKOS_LAMBDA(const Index e, std::int64_t& n) {
+            if (!used(param(e))) return;
+            const auto pts = kernels::state_of<Elem>(s, e, P);
+            for (int gp = 0; gp < Elem::NGP; ++gp)
+              if (Mat::strength_ratio(params(param(e)).p.mat, pts.point(gp)) > kOutside) ++n;
+          },
+          r.outside);
+      double largest = 0.0;
+      Kokkos::parallel_reduce(
+          "strength_ratio", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
+          KOKKOS_LAMBDA(const Index e, double& m) {
+            if (!used(param(e))) return;
+            const auto pts = kernels::state_of<Elem>(s, e, P);
+            for (int gp = 0; gp < Elem::NGP; ++gp) {
+              const double x = Mat::strength_ratio(params(param(e)).p.mat, pts.point(gp));
+              if (x > m) m = x;
+            }
+          },
+          Kokkos::Max<double>(largest));
+      r.largest = largest > 0.0 ? largest : 0.0;  // Max starts from the lowest double
+    } else {
+      (void)material;
+    }
+    return r;
   }
   void element_output(int which, const Kokkos::View<Index*, Space>& elems, const Kokkos::View<Index*, Space>& rows,
                       const Vec& out, std::int64_t offset, const Vec& coords, Index N, const Vec& u) override {

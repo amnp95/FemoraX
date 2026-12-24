@@ -53,9 +53,12 @@
 //      H is clamped to 1e-10 and psi is 0: the deviatoric stress freezes. Fixed: where OpenSees'
 //      iteration fails or ends at kappa < 0, the same equations are solved for kappa > 0 by
 //      bisection (bracketed_solve); a step that starts on the bounding surface (within the
-//      Newton's tolerance) keeps its stress there (kappa -> 0); where the equations have no
-//      root (the step starts outside the bounding surface, as after an elastic stage loaded
-//      beyond the strength) the stress is NaN, so the step fails (as the
+//      Newton's tolerance) keeps its stress there (kappa -> 0). A step that starts outside the
+//      bounding surface (after an elastic or visco-elastic stage loaded beyond the strength),
+//      where the equations have no root, starts from the stress scaled back onto the surface
+//      with the mean stress kept (onto_bounding_surface; decided with the user, 2026-12-23: the
+//      run warns at the switch, strength_ratio); before, such a step failed with a NaN stress.
+//      Should the equations still have no root, the stress is NaN and the step fails (as the
 //      PressureDependMultiYield port does with OpenSees' exit() paths).
 //   5. The local Newton's convergence test is relative to its first residual, which after a
 //      load reversal (and on the first plastic step) is about 1e10 times the elastic trial
@@ -195,6 +198,27 @@ struct J2CyclicBoundingSurfaceT {
   }
 
   FEMORAX_HD static double density(const Params& p) { return p.m_density; }
+
+  // || s || / R of the committed inviscid stress: above 1 + ON_SURFACE it lies outside the bounding
+  // surface, as after an elastic stage loaded beyond the strength (contracts.hpp, kStrengthRatio: the
+  // run reports such points when the material switches to its own law).
+  FEMORAX_HD static double strength_ratio(const Params& p, Strided<const double> C) {
+    double s[6], dev[6];
+    for (int i = 0; i < 6; i++) s[i] = C[STATE::STRESS + i];
+    getDevPart(s, dev);
+    return vector_norm(dev, 6, 1) / p.m_R;
+  }
+
+  // FIX 4 (FemoraX form): a stress outside the bounding surface (|| s || / R - 1 above ON_SURFACE)
+  // is scaled back onto it, the mean stress kept; a stress on or inside it is left alone.
+  FEMORAX_HD static void onto_bounding_surface(const Params& p, double* stress) {
+    double dev[6];
+    getDevPart(stress, dev);
+    const double r = vector_norm(dev, 6, 1) / p.m_R;
+    if (!(r - 1.0 > ON_SURFACE)) return;
+    const double mean = 1. / 3. * trace(stress);
+    for (int i = 0; i < 6; i++) stress[i] = dev[i] / r + (i < 3 ? mean : 0.0);
+  }
 
   // The viscous coefficient chi: the material's stress has a term chi Ce deps / dT, which acts
   // like Rayleigh damping betaKinit = chi on the material's elastic stiffness. The stable
@@ -514,6 +538,7 @@ struct J2CyclicBoundingSurfaceT {
         m_stress_t_n1[i] = T[STATE::STRESS + i] + vis[i];
       }
     } else if (p.loadStage == 1) {  // plastic_integrator
+      if constexpr (!OPENSEES) onto_bounding_surface(p, m_stress_n);  // FIX 4: a start outside the surface
       double m_sigma0_np1[6], m_stress_np1[6];
       for (int i = 0; i < 6; i++) m_sigma0_np1[i] = C[STATE::SIGMA0 + i];  // m_sigma0_np1 = m_sigma0_n
       double m_kappa_np1 = C[STATE::KAPPA], m_psi_np1 = C[STATE::PSI];

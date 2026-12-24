@@ -203,11 +203,15 @@ TEST(J2CyclicBoundingSurfaceReference, TheOpenSeesFormIsOpenSees) {
 //          OpenSees' and only the viscous stress differs;
 //   bug 3  a deviatoric increment below 1e-10: the state is OpenSees', the stress returned is not;
 //   bug 4  OpenSees' local Newton failed (50 iterations) or ended at kappa < 0;
+//          An elastoplastic step that starts outside the bounding surface (OpenSees' state after
+//          bug 5, or after an elastic stage) starts in FemoraX from the stress scaled back onto it;
 //   bug 5  OpenSees accepted a residual that FemoraX's capped tolerance does not (first residual
 //          above 1, the last above 2e-10): FemoraX iterates further.
 // The tangent is checked against the corrected expression of FemoraX's psi (bug 2) everywhere.
 TEST(J2CyclicBoundingSurfaceReference, EachFemoraXStepIsOpenSeesWhereNoBugActs) {
   long lapack = 0, elimination = 0, same_steps = 0, after_failure = 0, bug1 = 0, bug1_viscous = 0, bug3 = 0, bug4 = 0, bug5 = 0, values = 0, bitwise = 0;
+  long projected = 0;
+  double farthest = 1.0;
   for (const auto& ref : all_files()) {
     auto po = params_of<OS>(ref);
     auto pf = params_of<FX>(ref);
@@ -239,10 +243,26 @@ TEST(J2CyclicBoundingSurfaceReference, EachFemoraXStepIsOpenSeesWhereNoBugActs) 
       for (int i = 0; i < 6; ++i) ASSERT_TRUE(same(so[i], r[c_sig + i])) << ref.path << " step " << k;
       const std::string at = ref.path + " step " + std::to_string(k);
       const bool dead = !std::isfinite(Cf[FX::STATE::KAPPA]) || !std::isfinite(Cf[FX::STATE::PSI]);
+      const double start = FX::strength_ratio(pf, Cf);
+      if (!dead && pf.loadStage == 1 && start > 1.0 + FX::ON_SURFACE) {
+        // The start scaled back onto the bounding surface: a finite stress on or inside it, the mean stress moved
+        // by the volumetric increment only.
+        double end[6];
+        for (int i = 0; i < 6; ++i) end[i] = Tf[FX::STATE::STRESS + i];
+        const double dvol = (eps[0] + eps[1] + eps[2]) -
+                            (co[OS::STATE::STRAIN] + co[OS::STATE::STRAIN + 1] + co[OS::STATE::STRAIN + 2]);
+        const double p0 = (co[OS::STATE::STRESS] + co[OS::STATE::STRESS + 1] + co[OS::STATE::STRESS + 2]) / 3.0;
+        for (int i = 0; i < 6; ++i) EXPECT_TRUE(std::isfinite(sf[i])) << at;
+        EXPECT_LE(FX::strength_ratio(pf, Tf), 1.0 + 1e-8) << at;
+        EXPECT_NEAR((end[0] + end[1] + end[2]) / 3.0, p0 + K * dvol, 1e-12 * ss) << at;
+        ++projected;
+        farthest = std::max(farthest, start);
+        for (int i = 0; i < OS::NSTATE; ++i) Co[i] = To[i];
+        std::copy(eps, eps + 6, prev);
+        continue;
+      }
       if (dead || std::isnan(sf[0])) {  // OpenSees committed a failed step's NaN, or FemoraX fails (no root)
-        // or the step starts outside the bounding surface (OpenSees' state after bug 5)
-        const bool outside = dev_stress_norm(&co[OS::STATE::STRESS]) >= std::sqrt(8.0 / 3.0) * ref.param("su");
-        EXPECT_TRUE(dead || tro.iterations == 50 || To[OS::STATE::KAPPA] < 0.0 || outside) << at;
+        EXPECT_TRUE(dead || tro.iterations == 50 || To[OS::STATE::KAPPA] < 0.0) << at;
         ++after_failure;
         for (int i = 0; i < OS::NSTATE; ++i) Co[i] = To[i];
         std::copy(eps, eps + 6, prev);
@@ -305,6 +325,10 @@ TEST(J2CyclicBoundingSurfaceReference, EachFemoraXStepIsOpenSeesWhereNoBugActs) 
               "and psi values); %ld steps fail in FemoraX or start from OpenSees' NaN state; bug 1: %ld elastic or visco-elastic steps, %ld viscous elastoplastic steps (inviscid "
               "state OpenSees'); bug 3: %ld; bug 4: %ld; bug 5: %ld\n",
               same_steps, bitwise, values, after_failure, bug1, bug1_viscous, bug3, bug4, bug5);
+  std::printf("[ J2Cyclic ] %ld steps start outside the bounding surface (OpenSees' state; up to ||s|| / R = %.4f): "
+              "FemoraX starts them from the surface\n",
+              projected, farthest);
+  EXPECT_GT(projected, 0);
   EXPECT_EQ(bitwise, values);
   EXPECT_GT(same_steps, 1000);
   // Both of OpenSees' 2 x 2 solves are exercised, so both are verified bit for bit.
@@ -383,8 +407,9 @@ TEST(J2CyclicBoundingSurfaceReference, OpenSeesReturnsAStaleStressAfterATinyDevi
 // Bug 4 in OpenSees' output: where OpenSees' local Newton fails (50 iterations: zero stress,
 // kappa and psi at the last iterate) or ends at kappa < 0 (psi clamped to ~0), the FemoraX form
 // solves the same equations for kappa > 0: its image point s + kappa (s - s0) lies on the
-// bounding surface, 0 < psi <= 2G, and it gives NaN only where the step starts on or outside the
-// bounding surface (no such root).
+// bounding surface and 0 < psi <= 2G. A step that starts on or outside the bounding surface (no
+// such root; outside, it starts from the stress scaled back onto it) and loads on keeps its stress
+// at the strength: kappa -> 0, psi = 0. No step fails.
 TEST(J2CyclicBoundingSurfaceReference, WhereOpenSeesLocalNewtonFails) {
   int failures = 0, solved = 0, outside = 0;
   for (const auto& ref : all_files()) {
@@ -394,21 +419,20 @@ TEST(J2CyclicBoundingSurfaceReference, WhereOpenSeesLocalNewtonFails) {
       if (!opensees_failed(ref, ref.rows[k])) continue;
       ++failures;
       const auto& st = fx[k].state;
-      if (std::isnan(fx[k].sig[0])) {
-        ASSERT_GT(k, 0u);
-        if (std::isnan(fx[k - 1].sig[0])) break;  // a failed step: an analysis would not go on
-        const double sn = dev_stress_norm(&fx[k - 1].state[FX::STATE::STRESS]);  // the step's start
-        EXPECT_GE(sn, R * (1.0 - 1e-12)) << ref.path << " step " << k;
-        ++outside;
-        std::printf("[ J2Cyclic ] %s step %zu: OpenSees' Newton failed; the step starts outside the bounding "
-                    "surface (||s|| / R = %.4f): FemoraX NaN\n",
-                    ref.path.c_str(), k, sn / R);
-        continue;
-      }
-      ++solved;
+      ASSERT_TRUE(std::isfinite(fx[k].sig[0])) << ref.path << " step " << k;
       const double kappa = st[FX::STATE::KAPPA], psi = st[FX::STATE::PSI];
       EXPECT_GT(kappa, 0.0);
-      EXPECT_GT(psi, 0.0);
+      const double sn = k > 0 ? dev_stress_norm(&fx[k - 1].state[FX::STATE::STRESS]) / R : 0.0;  // the step's start
+      if (sn > 1.0 + FX::ON_SURFACE) {
+        ++outside;
+        std::printf("[ J2Cyclic ] %s step %zu: OpenSees' Newton failed; the step starts outside the bounding "
+                    "surface (||s|| / R = %.4f): FemoraX ends at ||s|| / R - 1 = %.1e, psi / 2G %.3g\n",
+                    ref.path.c_str(), k, sn, dev_stress_norm(&st[FX::STATE::STRESS]) / R - 1.0, psi / (2.0 * G));
+      } else {
+        ++solved;
+      }
+      if (sn > 1.0 - FX::ON_SURFACE) EXPECT_GE(psi, 0.0);  // from the surface: the strength is held
+      else EXPECT_GT(psi, 0.0);
       EXPECT_LE(psi, 2.0 * G);
       double sbar[6];
       for (int i = 0; i < 6; ++i)

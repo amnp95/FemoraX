@@ -612,7 +612,7 @@ library, not to either program. (No Windows build of OpenSees was run for this e
   4. **The local Newton:** its first iterate can take kappa below 0, where pow(kappa, m + 1) is NaN (step 39 of a
      monotonic shear with the Lotung parameters: stress 0 and a NaN state committed), and it accepts roots with kappa
      < 0 (the stress freezes). FemoraX brackets kappa > 0 with a bisection; a step that starts on the surface stays on
-     it, and a step that starts outside it gives a NaN stress, so the step fails (OpenSees commits a NaN state there).
+     it, and a step that starts outside it starts from the surface (below; OpenSees commits a NaN state there).
   5. **The Newton tolerance** is relative to a first residual of about 1e10 (kappa starts at 1e10 after a reversal), so
      image points 2-30 % off the bounding surface are accepted on ordinary paths, up to 15 R after large steps. FemoraX
      caps the relative part: the image point stays on the surface within 1.8e-10 over 3,600 random multiaxial steps.
@@ -625,9 +625,23 @@ library, not to either program. (No Windows build of OpenSees was run for this e
   - Kept as OpenSees: `h0` (`k_in`) is read and unused; the viscous term uses dT in static stages too and keeps the
     committed viscous stress when dT = 0; the formulation's own limits (the stress increment is parallel to the strain
     increment, so on the surface the stress does not flow along it; the cyclic loops are not Masing's).
-- Open, for the user: a stress already outside the bounding surface at the switch to the plastic stage (Femora's
-  parameters under oedometric gravity reach ||s|| / R = 1.155 with the corrected moduli) makes the step fail; the
-  choices are to keep failing it, to project the stress onto the surface, or to warn at setup.
+  - **A stress beyond the strength at the switch (a fix, decided with the user 2026-12-23).** An elastic stage can
+    leave a stress outside the bounding surface (Femora's parameters under oedometric gravity reach ||s|| / R = 1.155
+    with the corrected moduli). From there the plastic equations have no root: OpenSees' Newton fails or ends at
+    kappa < 0, and FemoraX's step failed with a NaN stress. Now a plastic step that starts outside the surface starts
+    from the stress scaled back onto it, the deviatoric part divided by ||s|| / R and the mean stress kept
+    (`onto_bounding_surface`; a stress on or inside it is left alone, bit for bit), and at the switch to the
+    material's own law the run warns, naming the material, how many of its points lie outside and the largest
+    ||s|| / R (`strength_ratio`, contracts.hpp `kStrengthRatio`; a reduction over the committed state when the stage
+    switches). The scaled stress no longer balances the loads: the next stage takes the difference (the plastic
+    balance of a purpose `gravity` step re-equilibrates it; a dynamic stage right after the switch sees it as a
+    sudden load). Tests: `AStressBeyondTheStrengthStartsFromTheSurface` (a start at ||s|| / R = 1.58 with
+    consolidation and unequal normal stresses: the step stays on the surface within 1e-8 with the mean stress taking
+    only the volumetric increment, then unloads inside it; OpenSees' form stays at 1.58);
+    `PurposeStages.AStressBeyondJ2sStrengthIsNamedAndBalancedAgain` (a column under an elastic, then a plastic gravity
+    balance, up to ||s|| / R = 1.495: the warning names 64 of 96 points, and the column settles by the closed form,
+    the lost vertical stress over K, within 8e-11; with twice the strength no warning and no movement). Along the
+    reference paths 39 steps start outside (OpenSees' own states), Femora's oedometric path among them (1.1547).
 - Evidence: `test_j2cyclic_reference` (5 parameter sets x 10 paths with stage switches, viscous steps and discarded
   trials: OpenSees' form 80,088 values bit for bit; FemoraX's form OpenSees' bits wherever no fix acts), `test_j2cyclic`
   (the moduli, the strengths 2 su / sqrt(3) and q = 2 su, the bounding surface, monotonic shear against the closed form
