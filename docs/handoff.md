@@ -1,4 +1,17 @@
-# Handoff: where FemoraX stands (updated 2026-11-11)
+# Handoff: where FemoraX stands (updated 2026-12-24)
+
+## Five soil materials, then speed (goals set by the user, 2026-12-23)
+
+Done: PressureDependMultiYield02 and 03, DruckerPrager, J2CyclicBoundingSurface and ManzariDafalias ported from OpenSees
+955ceb0 (schema 1.22), OpenSees' errors fixed and recorded (docs/deviations.md), the four open points decided with the
+user and built (PDMY03's horizontal shear, J2's stress beyond its strength, ManzariDafalias' void ratio and constants in
+kPa). Then the soil kernels, the stable step, the memory order and the Krylov solvers made faster (docs/design.md, "What
+costs time in the soil kernels on a GPU", "Stable time step", memory contract rule 2, "Linear solvers"): a million plastic
+SSPbricks on the H200 from 122 to 10.3 s. All local, not pushed; logs in
+/work/08189/amnp95/femorax_logs/nd_materials_20261223/.
+Open, for the user: a smaller geometry per element (at most 15 % of a plastic step and 30 % of an elastic one, measured:
+docs/design.md, "Geometry cache"). Known: ManzariDafalias' cyclic runs into liquefaction agree between CPU and GPU only
+statistically (docs/deviations.md); two Newmark pile tests take more than an hour each on the H200.
 
 ## PML (goal set by the user, 2026-12-19): done 2026-12-19
 

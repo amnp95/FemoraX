@@ -418,13 +418,17 @@ stays in the code, the tests and the benchmarks.
 - Later: share the geometry between elements of identical shape (regular grids, the common
   case in soil columns and boxes): store each distinct shape once and give elements a shape
   index, so the cache costs almost no memory. Elements are identical when their nodal
-  coordinates differ by a translation only.
+  coordinates differ by a translation only. The most a smaller geometry could gain, measured (2026-12-24, H200) with
+  every element reading the geometry of the same 32: a million SSPbricks of PDMY 15 % of a plastic step and 30 % of an
+  elastic one; 64,000 bricks, plastic PDMY 9-10 %, ElasticIsotropic 26 % (stdBrick) and 38 % (SSPbrick).
 
 ### What costs time in the soil kernels on a GPU (2026-12-23, H200)
 
 Found with hardware counters and stall samples (ncu), each fixed on its own and measured
 (`explicit_force_<mat>[_ssp]/40^3/{step,reverse,unload}`, 64,000 bricks; the commits have the numbers).
-PDMY's explicit step went from 2,480 to about 740 us in stdBrick and from 450 to 183 us in SSPbrick.
+PDMY's explicit step went from 2,480 to about 650 us in stdBrick and from 450 to 153 us in SSPbrick; a run of a
+million plastic PDMY SSPbricks (gravity, 2,279 steps of shaking) from 122 to 10.3 s, a step of its shaking from 20.97
+to 1.71 ms (2026-12-24).
 
 - **History copied for nothing.** A trial buffer must hold what the next commit keeps, but most of
   a multi-yield point's state does not change in a step. The state names what differs from the
@@ -443,7 +447,10 @@ PDMY's explicit step went from 2,480 to about 740 us in stdBrick and from 450 to
   thread summing them set the gather's time (87 us of every step, 15 after). `SlotGather` splits
   them into chunks on devices and adds the chunks in order.
 - **The wrong thread layout and memory order**, the largest factor for elastic bricks ("Settings,
-  defaults and auto-tune", memory contract rule 2).
+  defaults and auto-tune", memory contract rule 2), and an address computed for every value: with the blocks'
+  constant distances (rule 2) a soil's step is 1 to 17 % shorter, except in stdBrick with DruckerPrager and
+  ManzariDafalias (4 % longer; their updates, rewritten next, won it back, but ManzariDafalias' elastic steps stay
+  9 % longer).
 
 Tried and dropped, no gain or a loss: skipping the tangent under a run-time flag (above), square roots in
 place of powers with exponent 0.5, a gather that reads 8 or 16 slots at once, limits on the
