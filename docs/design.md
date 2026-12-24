@@ -4683,7 +4683,10 @@ So symmetry is declared, not assumed:
 - **CG** (our own, in Kokkos, all backends): for symmetric positive definite stages. Each solve
   starts from the previous solution. Dot products use a fixed-chunk two-stage reduction,
   so results are bit-identical for any thread count on a backend
-  (`src/solvers/vector_ops.hpp`). Implicit dynamics suits it: at practical steps `K_eff`
+  (`src/solvers/vector_ops.hpp`). On a GPU waiting for a sum costs as much as forming it, so an iteration
+  waits twice, not three times: with a diagonal preconditioner one kernel (`cg_update`) updates x, r and z and
+  forms r . r and r . z, and the last level of a sum writes where the host reads (2026-12-23: 20 iterations over
+  182,640 equations on an H200 4.2 -> 2.8 ms). Implicit dynamics suits it: at practical steps `K_eff`
   is dominated by `M/dt^2`, so its condition number stays bounded as the mesh grows.
 - **GMRES(m)** (our own, in Kokkos, all backends): for symmetric indefinite and
   non-symmetric stages. Restarted GMRES with right preconditioning in its flexible form

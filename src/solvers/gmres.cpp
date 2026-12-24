@@ -56,8 +56,7 @@ SolveResult Gmres::solve(const ConstVector& b, const Vector& x) {
     }
     if (res.iterations >= options_.max_iterations) return res;
     const Vector v0 = column(V_, 0);
-    VectorOps::fill(v0, 0.0);
-    VectorOps::axpy(1.0 / beta, r_, v0);
+    VectorOps::scale(1.0 / beta, r_, v0);
     std::fill(g.begin(), g.end(), 0.0);
     g[0] = beta;
     int j = 0;
@@ -76,8 +75,7 @@ SolveResult Gmres::solve(const ConstVector& b, const Vector& x) {
       Hij(j + 1, j) = hn;
       if (hn > 0.0) {
         const Vector vn = column(V_, j + 1);
-        VectorOps::fill(vn, 0.0);
-        VectorOps::axpy(1.0 / hn, w_, vn);
+        VectorOps::scale(1.0 / hn, w_, vn);
       }
       // Apply the previous rotations to column j, then a new one to zero H(j+1, j).
       for (int i = 0; i < j; ++i) {

@@ -87,6 +87,8 @@ class Preconditioner {
   virtual void setup(const LinearOperator& a) = 0;
   // z = P^-1 r. r and z never alias.
   virtual void apply(const ConstVector& r, const Vector& z) const = 0;
+  // d if P^-1 is diag(d), so that a solver can fold it into its own vector work; else empty.
+  virtual ConstVector inverse_diagonal() const { return {}; }
 };
 
 struct SolveOptions {

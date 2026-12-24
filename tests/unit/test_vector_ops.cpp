@@ -57,8 +57,9 @@ std::vector<double> download(const Vector& d) {
 }
 
 TEST(VectorOps, DotFollowsTheDocumentedOrder) {
-  // Sizes around the chunk boundaries and one that needs two reduction levels.
-  for (std::size_t n : {std::size_t{0}, std::size_t{1}, std::size_t{7}, std::size_t{2048}, std::size_t{2049},
+  // Sizes around the chunk boundaries, and one to three reduction levels.
+  for (std::size_t n : {std::size_t{0}, std::size_t{1}, std::size_t{7}, std::size_t{512}, std::size_t{513},
+                        std::size_t{2048}, std::size_t{2049},
                         std::size_t{100000}, std::size_t{5000003}}) {
     SCOPED_TRACE("n = " + std::to_string(n));
     const auto hx = random_vector(n, 1), hy = random_vector(n, 2);
@@ -93,6 +94,44 @@ TEST(VectorOps, DotDoesNotDependOnTheThreadCount) {
   EXPECT_NEAR(naive, chunked, 1e-12 * std::abs(naive));
 }
 
+TEST(VectorOps, CgUpdateIsTheSeparateOperations) {
+  for (std::size_t n : {std::size_t{0}, std::size_t{5}, std::size_t{4099}, std::size_t{300007}}) {
+    SCOPED_TRACE("n = " + std::to_string(n));
+    const auto hx = random_vector(n, 7), hr = random_vector(n, 8), hd = random_vector(n, 11);
+    const Vector p = upload(random_vector(n, 9)), q = upload(random_vector(n, 10)), d = upload(hd);
+    VectorOps ops(static_cast<std::int64_t>(n), femorax::simd_width());
+    const Vector x = upload(hx), r = upload(hr), z = upload(hr);
+    const VectorOps::ResidualSums got = ops.cg_update(0.37, p, q, d, x, r, z);
+
+    const Vector x2 = upload(hx), r2 = upload(hr), z2 = upload(hr);
+    VectorOps::axpy(0.37, p, x2);
+    VectorOps::axpy(-0.37, q, r2);
+    VectorOps::multiply(d, r2, z2);
+    EXPECT_EQ(download(x), download(x2));
+    EXPECT_EQ(download(r), download(r2));
+    EXPECT_EQ(download(z), download(z2));
+    // The sums: a GPU compiler may fuse their products in one kernel and not in the other.
+    if (kHostBackend) {
+      EXPECT_EQ(got.rr, ops.dot(r2, r2));
+      EXPECT_EQ(got.rz, ops.dot(r2, z2));
+    } else {
+      double scale_rr = 0.0, scale_rz = 0.0;
+      const auto after = download(r2);
+      for (std::size_t i = 0; i < n; ++i) {
+        scale_rr += after[i] * after[i];
+        scale_rz += std::abs(hd[i]) * after[i] * after[i];
+      }
+      EXPECT_NEAR(got.rr, ops.dot(r2, r2), 1e-15 * scale_rr);
+      EXPECT_NEAR(got.rz, ops.dot(r2, z2), 1e-15 * scale_rz);
+    }
+    // Run to run: the same bits.
+    const Vector x3 = upload(hx), r3 = upload(hr), z3 = upload(hr);
+    const VectorOps::ResidualSums again = ops.cg_update(0.37, p, q, d, x3, r3, z3);
+    EXPECT_EQ(again.rr, got.rr);
+    EXPECT_EQ(again.rz, got.rz);
+  }
+}
+
 TEST(VectorOps, ElementwiseOperations) {
   const std::size_t n = 4099;
   const auto hx = random_vector(n, 5), hy = random_vector(n, 6);
@@ -113,6 +152,10 @@ TEST(VectorOps, ElementwiseOperations) {
   VectorOps::multiply(d, x, y);
   r = download(y);
   for (std::size_t i = 0; i < n; ++i) ASSERT_EQ(r[i], hd[i] * hx[i]);
+
+  VectorOps::scale(-3.0, x, y);
+  r = download(y);
+  for (std::size_t i = 0; i < n; ++i) ASSERT_EQ(r[i], -3.0 * hx[i]);
 
   VectorOps::reciprocal(d, y);
   r = download(y);

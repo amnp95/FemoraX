@@ -44,6 +44,8 @@ SolveResult ConjugateGradient::solve(const ConstVector& b, const Vector& x) {
   precondition();
   VectorOps::copy(z_, p_dir_);
   double rz = ops.dot(r_, z_);
+  const ConstVector diagonal = p_ ? p_->inverse_diagonal() : ConstVector();
+  const bool fused = p_ && static_cast<std::int64_t>(diagonal.extent(0)) == static_cast<std::int64_t>(r_.extent(0));
   for (int it = 1; it <= options_.max_iterations; ++it) {
     a_->apply(p_dir_, ap_);
     const double pap = ops.dot(p_dir_, ap_);
@@ -53,17 +55,26 @@ SolveResult ConjugateGradient::solve(const ConstVector& b, const Vector& x) {
       return res;
     }
     const double alpha = rz / pap;
-    VectorOps::axpy(alpha, p_dir_, x);
-    VectorOps::axpy(-alpha, ap_, r_);
-    rnorm = ops.norm2(r_);
+    VectorOps::ResidualSums sums{};
+    if (fused) {
+      sums = ops.cg_update(alpha, p_dir_, ap_, diagonal, x, r_, z_);
+      rnorm = std::sqrt(sums.rr);
+    } else {
+      VectorOps::axpy(alpha, p_dir_, x);
+      VectorOps::axpy(-alpha, ap_, r_);
+      rnorm = ops.norm2(r_);
+    }
     res.iterations = it;
     res.final_residual = rnorm;
     if (rnorm <= tol) {
       res.converged = true;
       return res;
     }
-    precondition();
-    const double rz_new = ops.dot(r_, z_);
+    if (!fused) {
+      precondition();
+      sums.rz = ops.dot(r_, z_);
+    }
+    const double rz_new = sums.rz;
     const double beta = rz_new / rz;
     rz = rz_new;
     VectorOps::xpay(z_, beta, p_dir_);  // p = z + beta p

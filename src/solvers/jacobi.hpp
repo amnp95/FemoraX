@@ -15,7 +15,7 @@ class Jacobi final : public Preconditioner {
   std::string name() const override { return "jacobi"; }
   void setup(const LinearOperator& a) override;
   void apply(const ConstVector& r, const Vector& z) const override;
-  const Vector& inverse_diagonal() const { return inv_; }
+  ConstVector inverse_diagonal() const override { return inv_; }
 
  private:
   Vector diag_, inv_;

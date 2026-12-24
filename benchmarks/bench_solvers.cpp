@@ -60,7 +60,7 @@ void register_solvers(Registry& registry, const Options& options) {
     if (!*holder) *holder = std::make_unique<SolverVectors>(n);
     return **holder;
   };
-  // dot: reads x and y once; the chunk sums (n / 2048 values) are negligible.
+  // dot: reads x and y once; the chunk sums (n / 512 values, n / 2048 on a host) are negligible.
   registry.add({.name = "solvers/dot",
                 .unit = "call",
                 .bytes = std::int64_t{16} * n,
