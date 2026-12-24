@@ -905,7 +905,9 @@ struct SSPbrick {
 
   // Geometry sources (MatrixFreeElement): recomputed from coordinates and parameters, or
   // loaded from the geometry cache and the element-constants array. Both give the same bits.
+  // STORED: whether shape() reads stored values (cheap to ask for twice).
   struct RecomputedGeometry {
+    static constexpr bool STORED = false;
     const double (*xl)[8];
     double c[NCONST];
     FEMORAX_HD RecomputedGeometry(const double (*xl_)[8], const Params& p) : xl(xl_) {
@@ -915,6 +917,7 @@ struct SSPbrick {
     FEMORAX_HD Strided<const double> constants() const { return {c, 1}; }
   };
   struct CachedGeometry {
+    static constexpr bool STORED = true;
     PointArray<const double> g;
     Strided<const double> c;
     FEMORAX_HD void shape(int gp, PointShape& s) const { point_load_geometry(gp, g.point(gp), s); }
@@ -1059,16 +1062,16 @@ struct SSPbrick {
                                             const double (*D0)[NSTRESS], PointResult& r, double (*dd)[NSTRESS]) {
     (void)D0;
     r.s = s;
-    double strain[NSTRESS];
-    point_strain(r.s, ue, strain);
-    material_update<Mat>(damp.step, p.mat, committed_i, trial_i, strain, r.stress, dd);
+    // What needs the shape comes before the material update (as StdBrick).
     r.stiffDamping = damp.betaK != 0.0 || damp.betaKinit != 0.0 || damp.betaKcomm != 0.0;
+    double strain[NSTRESS], rate[NSTRESS] = {};  // rate: used only with stiffDamping
+    point_strain(r.s, ue, strain);
+    if (r.stiffDamping) point_strain(r.s, ve, rate);
+    material_update<Mat>(damp.step, p.mat, committed_i, trial_i, strain, r.stress, dd);
     for (int a = 0; a < NSTRESS; ++a) r.dampStress[a] = 0.0;
     if (r.stiffDamping) {
       double Dc[NSTRESS][NSTRESS];
       if (damp.betaKcomm != 0.0) Mat::committed_tangent(p.mat, committed_i, Dc);
-      double rate[NSTRESS];
-      point_strain(r.s, ve, rate);
       for (int a = 0; a < NSTRESS; ++a) {
         double sum = 0.0;
         for (int c = 0; c < NSTRESS; ++c) {
@@ -1113,8 +1116,7 @@ struct SSPbrick {
     // Kstab's share first (OpenSees: mInternalForces = Kstab * d, then the stress and body
     // terms). The element-wide reductions run redundantly on every lane (inner.hpp).
     double zu[NTERM], zv[NTERM];
-    element_term_reduce(p, c, ue, zu);
-    element_term_reduce(p, c, ve, zv);
+    element_term_force_reduce<SSPbrick>(p, damp, c, ue, ve, zu, zv);
     inner_for(ctx, NNODE, [&](int j) {
       element_term_force_node<SSPbrick>(p, damp, c, zu, zv, j, &work.resid[3 * j], &work.fdamp[3 * j]);
     });
@@ -1131,6 +1133,7 @@ struct SSPbrick {
       PointResult r;
       double dd[NSTRESS][NSTRESS];
       point_update_shape(p, damp, s, ue, ve, committed.point(i), trial.point(i), nullptr, r, dd);
+      if constexpr (kReadShapeAgain<Mat, Geometry>) geometry.shape(i, r.s);
       inner_for(ctx, NNODE, [&](int j) {
         double residJ[3], body[3], dampJ[3];
         point_node_contribution(p, damp, r, ve, j, residJ, body, dampJ);

@@ -96,6 +96,7 @@
 
 #include <cmath>
 
+#include "physics/common/divisor.hpp"
 #include "physics/common/strided.hpp"
 #include "physics/contracts.hpp"
 #include "physics/macros.hpp"
@@ -343,7 +344,8 @@ struct J2CyclicBoundingSurfaceT {
     if (fact == 0.0) {
       for (int i = 0; i < n; i++) v[i] = 1.0e200;
     } else {
-      for (int i = 0; i < n; i++) v[i] /= fact;
+      const Divisor by(fact);
+      for (int i = 0; i < n; i++) v[i] = by.divide(v[i]);
     }
   }
   // Matrix * Vector (OpenSees' column loop: result(j) += M(j, i) * V(i), from 0).

@@ -253,11 +253,14 @@ struct StdBrick {
   }
 
   // Geometry sources for compute: recomputed from coordinates, or loaded from the cache.
+  // STORED: whether shape() reads stored values (cheap to ask for twice).
   struct RecomputedGeometry {
+    static constexpr bool STORED = false;
     const double (*xl)[8];
     FEMORAX_HD void shape(int gp, PointShape& s) const { point_geometry(xl, gp, s); }
   };
   struct CachedGeometry {
+    static constexpr bool STORED = true;
     PointArray<const double> g;
     FEMORAX_HD void shape(int gp, PointShape& s) const { point_load_geometry(gp, g.point(gp), s); }
   };
@@ -412,17 +415,23 @@ struct StdBrick {
                                             Strided<double> trial_i, const double (*D0)[NSTRESS],
                                             PointResult& r, double (*dd)[NSTRESS]) {
     r.s = s;
-    double strain[NSTRESS];
+    // Everything that needs the shape functions comes before the material update, so a kernel that builds the shape
+    // again afterwards (point_node_contribution) does not hold it in registers during the update.
+    r.stiffDamping = damp.betaK != 0.0 || damp.betaKinit != 0.0 || damp.betaKcomm != 0.0;
+    double strain[NSTRESS], rate[NSTRESS] = {};  // rate: used only with stiffDamping
     point_strain(r.s, ue, strain);
+    if (r.stiffDamping) point_strain(r.s, ve, rate);
+    r.v_gp[0] = r.v_gp[1] = r.v_gp[2] = 0.0;
+    if (damp.alphaM != 0.0 && p.massType == 0) {
+      for (int j = 0; j < NNODE; j++)
+        for (int q = 0; q < 3; q++) r.v_gp[q] += r.s.shp[3][j] * ve[3 * j + q];
+    }
     material_update<Mat>(damp.step, p.mat, committed_i, trial_i, strain, r.stress, dd);
 
-    r.stiffDamping = damp.betaK != 0.0 || damp.betaKinit != 0.0 || damp.betaKcomm != 0.0;
     for (int a = 0; a < NSTRESS; ++a) r.dampStress[a] = 0.0;
     if (r.stiffDamping) {
       double Dc[NSTRESS][NSTRESS];
       if (damp.betaKcomm != 0.0) Mat::committed_tangent(p.mat, committed_i, Dc);
-      double rate[NSTRESS];
-      point_strain(r.s, ve, rate);
       for (int a = 0; a < NSTRESS; ++a) {
         double sum = 0.0;
         for (int c = 0; c < NSTRESS; ++c) {
@@ -435,11 +444,6 @@ struct StdBrick {
       }
     }
     r.rho = Mat::density(p.mat);
-    r.v_gp[0] = r.v_gp[1] = r.v_gp[2] = 0.0;
-    if (damp.alphaM != 0.0 && p.massType == 0) {
-      for (int j = 0; j < NNODE; j++)
-        for (int q = 0; q < 3; q++) r.v_gp[q] += r.s.shp[3][j] * ve[3 * j + q];
-    }
   }
 
   // What point r contributes to node j: residJ (B_j^T stress dvol), body (dvol b N_j) and
@@ -515,6 +519,7 @@ struct StdBrick {
       PointResult r;
       double dd[NSTRESS][NSTRESS];
       point_update_shape(p, damp, s, ue, ve, committed.point(i), trial.point(i), D0, r, dd);
+      if constexpr (kReadShapeAgain<Mat, Geometry>) geometry.shape(i, r.s);
 
       inner_for(ctx, NNODE, [&](int j) {
         double residJ[3], body[3], dampJ[3];

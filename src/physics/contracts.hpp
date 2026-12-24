@@ -348,6 +348,12 @@ concept GeometryFactories = requires(const typename E::Params& p, const double (
   { E::cached_geometry(g, c) } -> std::same_as<typename E::CachedGeometry>;
 };
 
+// Whether an element reads a point's shape functions from its geometry source again after the material update instead of
+// keeping them: on a GPU the update of a material with history takes every register, so 30 values kept across it go to
+// the thread's stack and back, while the cache is read as fast. The same values either way.
+template <class Mat, class Geometry>
+inline constexpr bool kReadShapeAgain = FEMORAX_DEVICE_CODE && Geometry::STORED && Mat::NSTATE > 0;
+
 // A pointwise element that also gives its mass per point, so the matrix-free operator
 // (physics/operators/element_operator.hpp) and its diagonal apply M without forming it:
 //   point_mass_apply:    (M v) at node j from point s, all components (out[ndf of j])

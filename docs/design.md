@@ -6201,8 +6201,8 @@ Correctness is checked against physics first and OpenSees second.
       a standalone OpenSees issue example.
       Done so far: schema 0.4 (reader, fixtures; the build refuses the new items until each
       runs); the PressureDependMultiYield material (`physics/materials/pressure_depend_multi_yield.hpp`,
-      bit-identical to OpenSees along 32 strain paths; state 73 + 6 NS doubles per buffer,
-      3.0 KiB per Gauss point for NS = 20 with both buffers, 4.9 KiB for NS = 40; Params
+      bit-identical to OpenSees along 32 strain paths; state 69 + 6 NS doubles per buffer,
+      2.95 KiB per Gauss point for NS = 20 with both buffers, 4.8 KiB for NS = 40; Params
       544 / 864 bytes per parameter set). Its surface loops are written with `inner_for`,
       but later code reads surfaces another index wrote (the copy of the committed surfaces,
       `updateInnerSurface`), which needs a lane barrier the `VectorLanes` context does not
@@ -6227,7 +6227,7 @@ Correctness is checked against physics first and OpenSees second.
       are not compared yet (docs/todo.md). Compacted-corrector kernel done (2026-11-09).
       PressureIndependMultiYield done (2026-11-09): bit-identical to OpenSees along 34
       strain paths; per-point moduli and surfaces (paramScaling at the switch) in the
-      state, 26 + 8 NS doubles per buffer (2.91 KiB per point for NS = 20 with both
+      state, 22 + 8 NS doubles per buffer (2.84 KiB per point for NS = 20 with both
       buffers); stored system cases (docs/deviations.md).
    3. Verification against OpenSees: strain paths at the Gauss-point level (the OpenSees
       material called directly, no domain), then single elements, then the system test.

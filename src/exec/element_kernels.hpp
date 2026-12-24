@@ -139,8 +139,7 @@ KOKKOS_INLINE_FUNCTION void element_term_initial(const DevParams<Elem>& pr, cons
   if constexpr (kHasTerm<Elem>) {
     const Strided<const double> c = geo.constants();
     double zu[Elem::NTERM], zv[Elem::NTERM];
-    Elem::element_term_reduce(pr.p, c, ue, zu);
-    Elem::element_term_reduce(pr.p, c, ve, zv);
+    element_term_force_reduce<Elem>(pr.p, pr.damp, c, ue, ve, zu, zv);
     for (int j = 0; j < Elem::NNODE; ++j)
       element_term_force_node<Elem>(pr.p, pr.damp, c, zu, zv, j, r0 + 3 * j, r0 + Elem::NDOF + 3 * j);
   } else {
@@ -566,6 +565,9 @@ void launch_team(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
           double dd[NSTRESS][NSTRESS];
           Elem::point_update_shape(pr.p, with_step(pr.damp, step), s, ue, ve, state_of<Elem>(sc, e, P).point(gp),
                                    state_of<Elem>(st, e, P).point(gp), D0, r, dd);
+          // The shape again from the cache: a material with history needs every register during its update.
+          if (Cached && kDeviceSpace && Elem::Material::NSTATE > 0)
+            Elem::point_load_geometry(gp, cache_of<Elem>(geo, e, P).point(gp), r.s);
           double* c = g + S::C + gp * NNODE * 3 * NDFN;
           for (int j = 0; j < NNODE; ++j)
             Elem::point_node_contribution(pr.p, pr.damp, r, ve, j, c + 3 * NDFN * j,

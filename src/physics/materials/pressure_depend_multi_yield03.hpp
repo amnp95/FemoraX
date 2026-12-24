@@ -111,41 +111,49 @@ struct PressureDependMultiYield03 {
   // --- State layout (offsets in one buffer) -------------------------------------------
   struct STATE {
     static constexpr int STRESS = 0;            // currentStress / trialStress (T2, 10)
-    static constexpr int STRAIN = 10;           // currentStrain (trial: the strain at commit)
-    static constexpr int PPZPIVOT = 20;         // T2
-    static constexpr int PPZCENTER = 30;        // T2
-    static constexpr int PIVOTSTRAINRATE = 40;  // PivotStrainRate (6)
-    static constexpr int STRESS0 = 46;          // stress0, the stress at the switch (6)
-    static constexpr int ACTIVE = 52;           // activeSurfaceNum / committedActiveSurf
-    static constexpr int PRESSURED = 53;
-    static constexpr int ONPPZ = 54;
-    static constexpr int PPZSIZE = 55;
-    static constexpr int CUMUDILATE = 56;       // cumuDilateStrainOcta
-    static constexpr int MAXCUMUDILATE = 57;    // maxCumuDilateStrainOcta
-    static constexpr int CUMUTRANSLATE = 58;    // cumuTranslateStrainOcta
-    static constexpr int PREPPZ = 59;           // prePPZStrainOcta
-    static constexpr int OPPOPREPPZ = 60;       // oppoPrePPZStrainOcta
-    static constexpr int MAXPRESS = 61;
-    static constexpr int E2P = 62;
-    static constexpr int DAMAGE = 63;           // damage (committed here; see the header)
-    static constexpr int UPDATEDVOL = 64;       // updatedTrialStress.volume() (the same)
-    static constexpr int CENTERS = 65;          // surface i (1..NS): CENTERS + 6 (i - 1)
-    // The generation of the buffer's surfaces and plastic values (not OpenSees'): the centers and [PPZPIVOT, STRESS0) and [PRESSURED, MAXPRESS),
-    // which only the corrector and a load reversal's updateInnerSurface change. An update that runs the corrector
-    // or writes a center sets the trial's generation to the committed's plus one, any other to the committed's.
-    // Both buffers start from initial_state (generation 1; a buffer of zeros has 0, so it copies), and commit
-    // swaps them, so a trial whose generation equals the committed one holds the committed values already: an
-    // elastic update then neither copies the 6 NS centers nor reads or writes the 40 plastic values (it loads
-    // only the stress, the strain, ACTIVE, MAXPRESS, E2P, STRESS0, DAMAGE and UPDATEDVOL). The same values in every case. The update reads the generation
-    // before its first write and writes it last: a lane-parallel update (not done: the header) would need the
-    // lanes to agree on it before any lane writes.
+    static constexpr int STRAIN = 10;           // currentStrain (6: t2; trial: the strain at commit)
+    static constexpr int PPZPIVOT = 16;         // T2
+    static constexpr int PPZCENTER = 26;        // T2
+    static constexpr int PIVOTSTRAINRATE = 36;  // PivotStrainRate (6)
+    static constexpr int STRESS0 = 42;          // stress0, the stress at the switch (6)
+    static constexpr int ACTIVE = 48;           // activeSurfaceNum / committedActiveSurf
+    static constexpr int PRESSURED = 49;
+    static constexpr int ONPPZ = 50;
+    static constexpr int PPZSIZE = 51;
+    static constexpr int CUMUDILATE = 52;       // cumuDilateStrainOcta
+    static constexpr int MAXCUMUDILATE = 53;    // maxCumuDilateStrainOcta
+    static constexpr int CUMUTRANSLATE = 54;    // cumuTranslateStrainOcta
+    static constexpr int PREPPZ = 55;           // prePPZStrainOcta
+    static constexpr int OPPOPREPPZ = 56;       // oppoPrePPZStrainOcta
+    static constexpr int MAXPRESS = 57;
+    static constexpr int E2P = 58;
+    static constexpr int DAMAGE = 59;           // damage (committed here; see the header)
+    static constexpr int UPDATEDVOL = 60;       // updatedTrialStress.volume() (the same)
+    static constexpr int CENTERS = 61;          // surface i (1..NS): CENTERS + 6 (i - 1)
+    // The generation of the buffer's surfaces and plastic values (not OpenSees'): the centers, the history values
+    // (below) and [PRESSURED, MAXPRESS), which only the corrector and a load reversal's updateInnerSurface change. An
+    // update that runs the corrector or writes a center sets the trial's generation to the committed's plus one, any
+    // other to the committed's. Both buffers start from initial_state (generation 1; a buffer of zeros has 0, so it
+    // copies), and commit swaps them, so a trial whose generation equals the committed one holds the committed values
+    // already: an elastic update then copies nothing and reads only the stress, the strain, ACTIVE, MAXPRESS, E2P,
+    // DAMAGE and UPDATEDVOL. The same values in every case. The update reads the generation before its first write and
+    // writes it last: a lane-parallel update (not done: the header) would need the lanes to agree on it before any
+    // lane writes.
     static constexpr int GEN = CENTERS + 6 * NS;
-    // The surfaces in which the buffer differs from the generation before it (soil::MovedSurfaces): an update whose
-    // trial is one generation behind or ahead copies those only, not all NS.
+    // The surfaces and history values in which the buffer differs from the generation before it (soil::MovedSurfaces):
+    // an update whose trial is one generation behind or ahead copies those only.
     static constexpr int MOVED = GEN + 1;
   };
   static constexpr int NSTATE = STATE::MOVED + 1;
-  using Moved = soil::MovedSurfaces<NS>;
+  // The history values, which few updates change (a dilation step's PPZPivot, PPZCenter, PivotStrainRate; the switch's
+  // stress0): they stay in the trial buffer, read where they are used, and are copied from the committed one only when
+  // they moved, like the surfaces. A yielding step then neither moves them nor holds them in registers.
+  static constexpr int HISTORY = 4;
+  static constexpr int kPivot = 0, kCenter = 1, kPivotRate = 2, kStress0 = 3;
+  FEMORAX_HD static int history_offset(int k) {
+    return STATE::PPZPIVOT + (k < 3 ? soil::T2::SIZE * k : 2 * soil::T2::SIZE + 6);
+  }
+  using Moved = soil::MovedSurfaces<NS, HISTORY>;
 
   struct Params {
     int loadStage;      // 0 elastic, 1 plastic (updateMaterialStage)
@@ -239,7 +247,7 @@ struct PressureDependMultiYield03 {
     for (int k = 0; k < NSTATE; ++k) s[k] = 0.0;
     s[STATE::ONPPZ] = -1;
     s[STATE::GEN] = 1.0;  // not 0: a buffer of zeros is not taken for one that holds these surfaces
-    s[STATE::MOVED] = static_cast<double>(Moved::first(NS));
+    s[STATE::MOVED] = static_cast<double>(Moved::all());
   }
 
   FEMORAX_HD static double density(const Params& p) { return p.rho; }
@@ -264,6 +272,7 @@ struct PressureDependMultiYield03 {
     w.centers_from_committed = true;
     w.trialStress = w.currentStress;
     w.strainRate.zero();
+    w.modulusFactor = w.getModulusFactor(w.currentStress);
     w.getTangent(D);
   }
 
@@ -294,10 +303,10 @@ struct PressureDependMultiYield03 {
     (void)eps;
     double e[NSTRAIN], D[NSTRAIN][NSTRAIN];
     soil::T2 strain;
-    strain.load(committed, STATE::STRAIN);
+    strain.load_t2(committed, STATE::STRAIN);
     strain.t2_engr(e);
     scratch[STATE::GEN] = -1.0;  // the scratch holds no surfaces: the update copies them (generations are >= 0)
-    scratch[STATE::MOVED] = static_cast<double>(Moved::first(NS));
+    scratch[STATE::MOVED] = static_cast<double>(Moved::all());
     update(p, committed, scratch, e, sig, D);
   }
   FEMORAX_HD static void recorded_strain(const Params& p, Strided<const double> committed, const double eps[NSTRAIN],
@@ -305,7 +314,7 @@ struct PressureDependMultiYield03 {
     (void)p;
     (void)eps;
     soil::T2 strain;
-    strain.load(committed, STATE::STRAIN);
+    strain.load_t2(committed, STATE::STRAIN);
     strain.t2_engr(out);
   }
 
@@ -315,6 +324,7 @@ struct PressureDependMultiYield03 {
   // it). For tests and output.
   FEMORAX_HD static double contraction_factor(const Params& p, Strided<const double> committed) {
     Point<SerialInner> w(p, SerialInner{}, committed, Strided<double>{});
+    w.centers_from_committed = true;  // stress0 too
     w.load_committed();
     return w.ContractionFactorC();
   }
@@ -513,11 +523,8 @@ struct PressureDependMultiYield03 {
     soil::T2 currentStress, currentStrain;
     int committedActiveSurf = 0, e2p = 0;
     double maxPress = 0.;
-    double PivotStrainRateCommitted[6] = {};
 
-    soil::T2 trialStress, PPZPivot, PPZCenter;
-    double PivotStrainRate[6] = {};
-    double stress0[6] = {};
+    soil::T2 trialStress;
     int activeSurfaceNum = 0, onPPZ = -1;
     double pressureD = 0., PPZSize = 0., cumuDilateStrainOcta = 0., maxCumuDilateStrainOcta = 0.,
            cumuTranslateStrainOcta = 0., prePPZStrainOcta = 0., oppoPrePPZStrainOcta = 0.;
@@ -555,13 +562,38 @@ struct PressureDependMultiYield03 {
       moved |= Moved::one(i);
     }
 
+    // The trial value of history tensor h (PPZPivot, PPZCenter), and the changes of the history values.
+    FEMORAX_HD soil::T2 history(int h) const {
+      soil::T2 v;
+      v.load(T, history_offset(h));
+      return v;
+    }
+    FEMORAX_HD void setHistory(int h, const soil::T2& v) {
+      v.store(T, history_offset(h));
+      moved |= Moved::extra(h);
+    }
+    FEMORAX_HD void setHistory6(int h, const double* v) {
+      const int k = history_offset(h);
+      for (int c = 0; c < 6; ++c) T[k + c] = v[c];
+      moved |= Moved::extra(h);
+    }
+    // strainRate.dev . PivotStrainRate, the committed one's
+    FEMORAX_HD double pivotRateDot() const {
+      double rate[6];
+      for (int c = 0; c < 6; ++c) rate[c] = C[STATE::PIVOTSTRAINRATE + c];
+      return soil::ddot(strainRate.dev, rate);
+    }
+    // stress0 of the point: the trial buffer's, or the committed one's for contraction_factor.
+    FEMORAX_HD double stress0(int i) const {
+      return centers_from_committed ? C[STATE::STRESS0 + i] : T[STATE::STRESS0 + i];
+    }
+
     FEMORAX_HD void load_committed() {
       currentStress.load(C, STATE::STRESS);
-      currentStrain.load(C, STATE::STRAIN);
+      currentStrain.load_t2(C, STATE::STRAIN);
       committedActiveSurf = static_cast<int>(C[STATE::ACTIVE]);
       e2p = static_cast<int>(C[STATE::E2P]);
       maxPress = C[STATE::MAXPRESS];
-      for (int i = 0; i < 6; ++i) stress0[i] = C[STATE::STRESS0 + i];
       damage = C[STATE::DAMAGE];
       updatedVolume = C[STATE::UPDATEDVOL];
       activeSurfaceNum = committedActiveSurf;
@@ -570,10 +602,6 @@ struct PressureDependMultiYield03 {
     // The plastic values, which only the corrector reads (an elastic update leaves them; STATE::GEN). The trial
     // plastic values start as the committed ones (getStress copies them).
     FEMORAX_HD void load_plastic() {
-      for (int i = 0; i < 6; ++i) PivotStrainRateCommitted[i] = C[STATE::PIVOTSTRAINRATE + i];
-      PPZPivot.load(C, STATE::PPZPIVOT);
-      PPZCenter.load(C, STATE::PPZCENTER);
-      for (int i = 0; i < 6; ++i) PivotStrainRate[i] = PivotStrainRateCommitted[i];
       pressureD = C[STATE::PRESSURED];
       onPPZ = static_cast<int>(C[STATE::ONPPZ]);
       PPZSize = C[STATE::PPZSIZE];
@@ -616,17 +644,22 @@ struct PressureDependMultiYield03 {
       gen_c = C[STATE::GEN];
       gen_t = T[STATE::GEN];
       const std::uint64_t copy =
-          copy_centers ? Moved::first(NS) : Moved::to_copy(gen_c, gen_t, C, T, STATE::MOVED);
+          copy_centers ? Moved::all() : Moved::to_copy(gen_c, gen_t, C, T, STATE::MOVED);
       if (copy != 0) {
         inner_for(ctx, numOfSurfaces, [&](int s) {
           if (!Moved::has(copy, s + 1)) return;
           const int k = STATE::CENTERS + 6 * s;
-          for (int c = 0; c < 6; ++c) T[k + c] = C[k + c];
+          soil::copy_values<6>(C, T, k);
         });
+        for (int h = 0; h < HISTORY; ++h) {
+          if (!Moved::has_extra(copy, h)) continue;
+          if (h < 2) soil::copy_values<soil::T2::SIZE>(C, T, history_offset(h));
+          else soil::copy_values<6>(C, T, history_offset(h));
+        }
       }
       if (loadStage == 1 && e2p == 0) {
         elast2Plast();
-        soil::vcopy(stress0, currentStress.t2);  // stress0 = currentStress.t2Vector()
+        setHistory6(kStress0, currentStress.t2);  // stress0 = currentStress.t2Vector()
       }
 
       if (loadStage != 1) {  // linear elastic: getTangent, then currentStress + D rate
@@ -643,7 +676,7 @@ struct PressureDependMultiYield03 {
       }
       activeSurfaceNum = committedActiveSurf;
       subStrainRate = strainRate;
-      setTrialStress(currentStress);
+      setTrialStress(currentStress, getModulusFactor(currentStress));
       if (activeSurfaceNum > 0 && isLoadReversal(currentStress)) {
         updateInnerSurface();
         activeSurfaceNum = 0;
@@ -672,13 +705,13 @@ struct PressureDependMultiYield03 {
 
         if (i == 0) {
           setUpdated(currentStress);
-          setTrialStress(currentStress);
+          setTrialStress(currentStress, modulusFactor);  // the predictor's
           is = isLoadReversal(currentStress);
         } else {
           setUpdated(trialStress);
           soil::T2 workT2V;
           workT2V.set(trialStress.t2);
-          setTrialStress(trialStress);
+          setTrialStress(trialStress, getModulusFactor(trialStress));
           is = isLoadReversal(workT2V);
         }
         if (activeSurfaceNum > 0 && is) {
@@ -714,7 +747,7 @@ struct PressureDependMultiYield03 {
       soil::T2 strainAtCommit;
       strainAtCommit.set(workV6);
       trialStress.store(T, STATE::STRESS);
-      strainAtCommit.store(T, STATE::STRAIN);
+      strainAtCommit.store_t2(T, STATE::STRAIN);
       const bool changed = moved != 0 || corrected;
       const double gen = changed ? gen_c + 1.0 : gen_c;
       if (changed || gen != gen_t) {  // an elastic point whose trial holds its values writes nothing
@@ -727,8 +760,7 @@ struct PressureDependMultiYield03 {
         // The plastic values stay the committed ones (an elastic update), copied unless the trial holds them
         // (STATE::GEN); the centers were copied in predict.
         if (gen_t != gen_c) {
-          for (int k = STATE::PPZPIVOT; k < STATE::STRESS0; ++k) T[k] = C[k];
-          for (int k = STATE::PRESSURED; k < STATE::MAXPRESS; ++k) T[k] = C[k];
+          soil::copy_values<STATE::MAXPRESS - STATE::PRESSURED>(C, T, STATE::PRESSURED);
         }
         T[STATE::ACTIVE] = p.loadStage == 1 ? static_cast<double>(activeSurfaceNum) : C[STATE::ACTIVE];
       }
@@ -737,7 +769,6 @@ struct PressureDependMultiYield03 {
         if (trialStress.volume() < mp) mp = trialStress.volume();
         T[STATE::MAXPRESS] = mp;
         T[STATE::E2P] = e2p;
-        for (int i = 0; i < 6; ++i) T[STATE::STRESS0 + i] = stress0[i];
         // Not committed by OpenSees, kept across calls (see the header).
         T[STATE::DAMAGE] = damage;
         T[STATE::UPDATEDVOL] = updatedVolume;
@@ -746,16 +777,12 @@ struct PressureDependMultiYield03 {
         // nor updatedTrialStress.
         T[STATE::MAXPRESS] = C[STATE::MAXPRESS];
         T[STATE::E2P] = C[STATE::E2P];
-        for (int i = 0; i < 6; ++i) T[STATE::STRESS0 + i] = C[STATE::STRESS0 + i];
         T[STATE::DAMAGE] = C[STATE::DAMAGE];
         T[STATE::UPDATEDVOL] = C[STATE::UPDATEDVOL];
       }
     }
 
     FEMORAX_HD void store_trial_values() {
-      PPZPivot.store(T, STATE::PPZPIVOT);
-      PPZCenter.store(T, STATE::PPZCENTER);
-      for (int i = 0; i < 6; ++i) T[STATE::PIVOTSTRAINRATE + i] = PivotStrainRate[i];
       T[STATE::ACTIVE] = activeSurfaceNum;
       T[STATE::PRESSURED] = pressureD;
       T[STATE::ONPPZ] = onPPZ;
@@ -874,11 +901,12 @@ struct PressureDependMultiYield03 {
     }
 
     // setTrialStress (OpenSees' volumetric-plasticity term needs Hv != 0; Hv is 0 here).
-    FEMORAX_HD void setTrialStress(const soil::T2& stress_in) {
+    // factor: getModulusFactor(stress_in), which the caller may have already.
+    FEMORAX_HD void setTrialStress(const soil::T2& stress_in, double factor) {
       const soil::T2 stress = stress_in;  // may be trialStress itself
       const double refShearModulus = p.refShearModulus;
       const double refBulkModulus = p.refBulkModulus;
-      modulusFactor = getModulusFactor(stress);
+      modulusFactor = factor;
       double workV6[6];
       soil::vcopy(workV6, stress.dev);
       soil::add_vector(workV6, 1.0, subStrainRate.dev, 2 * refShearModulus * modulusFactor);
@@ -897,7 +925,7 @@ struct PressureDependMultiYield03 {
 
       double elast_plast_modulus;
       double conHeig = -(currentStress.volume() - residualPress);
-      double factor = getModulusFactor(currentStress);
+      double factor = modulusFactor;  // of currentStress: the predictor's
       if (activeSurfaceNum == 0) elast_plast_modulus = 2 * refShearModulus * factor;
       else {
         double plast_modulus = p.modulus[activeSurfaceNum] * factor;
@@ -1057,12 +1085,12 @@ struct PressureDependMultiYield03 {
       const double ce = p.contractParam5;
 
       // Start - by Arash K.
-      double sig110 = stress0[0];
-      double sig220 = stress0[1];
-      double sig330 = stress0[2];
-      double tau120 = stress0[3];
-      double tau230 = stress0[4];
-      double tau130 = stress0[5];
+      double sig110 = stress0(0);
+      double sig220 = stress0(1);
+      double sig330 = stress0(2);
+      double tau120 = stress0(3);
+      double tau230 = stress0(4);
+      double tau130 = stress0(5);
       double factorP0 = std::fabs(sig110 + sig220 + sig330) / 3 + std::fabs(residualPress);
       const double tau120sq = p.cFactorAllShears ? tau120 * tau120 : 0.0;  // 0 + x is x: OpenSees' bits with 1
       double factorCSR0 = std::pow(tau120sq + tau230 * tau230 + tau130 * tau130, 0.5) / factorP0;
@@ -1123,19 +1151,19 @@ struct PressureDependMultiYield03 {
       double workV6[6];
 
       // onPPZ=-1 may not be needed. can start with onPPZ=0  ****
-      double temp = soil::ddot(strainRate.dev, PivotStrainRateCommitted);
+      double temp = pivotRateDot();
 
       if (onPPZ < 1) damage = damageOfConfinement();
 
       // PPZ inactive if liquefyParam1==0.
       if (liquefyParam1 == 0. || (onPPZ < 1 && damage < 0.)) {
         if (onPPZ == 2) {
-          PPZPivot = trialStrain;
+          setHistory(kPivot, trialStrain);
           cumuDilateStrainOcta += subStrainRate.octahedral_shear(1);
         } else if (onPPZ != 2) {
           onPPZ = 2;
-          PPZPivot = trialStrain;
-          soil::vcopy(PivotStrainRate, strainRate.dev);
+          setHistory(kPivot, trialStrain);
+          setHistory6(kPivotRate, strainRate.dev);
           if (temp < 0.) cumuDilateStrainOcta = 0.;
         }
         return;
@@ -1143,7 +1171,7 @@ struct PressureDependMultiYield03 {
 
       // dilation: calc. cumulated dilative strain
       if (onPPZ == 2) {
-        PPZPivot = trialStrain;
+        setHistory(kPivot, trialStrain);
         cumuDilateStrainOcta += subStrainRate.octahedral_shear(1);
 
         double zzz = 0.;
@@ -1168,10 +1196,12 @@ struct PressureDependMultiYield03 {
 
       PPZSize = (cumuTranslateStrainOcta + maxCumuDilateStrainOcta) / 2.;
 
+      soil::T2 PPZCenter = history(kCenter);
       // calc. new PPZ center.
       if (onPPZ == 0 || (onPPZ == 1 && temp < 0.0)) {
         // new center lies on the vector of PPZPivot-PPZCenter,
         // its distance from PPZPivot is (PPZSize-cumuTranslateStrainOcta).
+        const soil::T2 PPZPivot = history(kPivot);
         soil::vcopy(workV6, PPZPivot.t2);
         soil::add_vector(workV6, 1.0, PPZCenter.t2, -1.);
         workT2V.set(workV6);
@@ -1182,6 +1212,7 @@ struct PressureDependMultiYield03 {
         soil::vcopy(workV6, PPZPivot.t2);
         soil::add_vector(workV6, 1.0, workT2V.t2, -coeff);
         PPZCenter.set(workV6);
+        setHistory(kCenter, PPZCenter);
       }
 
       soil::vcopy(workV6, trialStrain.t2);
@@ -1194,8 +1225,8 @@ struct PressureDependMultiYield03 {
         // (partial unloading does not erase cumuDilateStrainOcta.
         cumuDilateStrainOcta = 0.;
         onPPZ = 2;
-        PPZPivot = trialStrain;
-        soil::vcopy(PivotStrainRate, strainRate.dev);
+        setHistory(kPivot, trialStrain);
+        setHistory6(kPivotRate, strainRate.dev);
         cumuTranslateStrainOcta = 0.;
       } else {  // inside PPZ
         if (onPPZ == 0 || onPPZ == 1) PPZTranslation(contactStress);
@@ -1218,12 +1249,12 @@ struct PressureDependMultiYield03 {
       double zzz = 0.;
       if (damage > zzz) zzz = damage;
 
-      double temp = soil::ddot(strainRate.dev, PivotStrainRateCommitted);
+      double temp = pivotRateDot();
 
       if (temp < 0.0) {  // update only when load reverses
         double workV6[6];
         soil::vcopy(workV6, trialStrain.dev);
-        soil::vsub_eq(workV6, PPZPivot.dev);
+        soil::vsub_eq(workV6, history(kPivot).dev);
         soil::T2 workT2V;
         workT2V.set(workV6);
 
@@ -1403,9 +1434,9 @@ struct PressureDependMultiYield03 {
         return;
       }
       double coeff1, coeff2;
-      double factor;
-      if (updatedSet || p.tangentFromUpdated) factor = modulusFactorOf(updatedVolume);
-      else factor = getModulusFactor(currentStress);
+      // The factor at the start of the last sub-increment (currentStress after an elastic step).
+      double factor = modulusFactor;
+      if (!updatedSet && p.tangentFromUpdated) factor = modulusFactorOf(updatedVolume);
       double shearModulus = factor * refShearModulus;
       double bulkModulus = factor * refBulkModulus;
 

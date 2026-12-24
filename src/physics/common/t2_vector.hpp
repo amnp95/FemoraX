@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <limits>
 
+#include "physics/common/divisor.hpp"
 #include "physics/common/strided.hpp"
 #include "physics/macros.hpp"
 
@@ -89,7 +90,8 @@ FEMORAX_HD inline void vdiv_eq(double* a, double f) {  // operator/= (a zero div
   if (f == 0.0) {
     for (int i = 0; i < 6; i++) a[i] = VECTOR_VERY_LARGE_VALUE;
   } else {
-    for (int i = 0; i < 6; i++) a[i] /= f;
+    const Divisor by(f);
+    for (int i = 0; i < 6; i++) a[i] = by.divide(a[i]);
   }
 }
 
@@ -109,7 +111,7 @@ struct T2 {
   // setData(const Vector& init, int isEngrgStrain = 0)
   FEMORAX_HD void set(const double* init, int isEngrgStrain = 0) {
     vcopy(t2, init);
-    vol = (t2[0] + t2[1] + t2[2]) / 3.0;
+    vol = Divisor(3.0).divide(t2[0] + t2[1] + t2[2]);
     for (int i = 0; i < 3; i++) {
       dev[i] = t2[i] - vol;
       dev[i + 3] = t2[i + 3];
@@ -122,7 +124,7 @@ struct T2 {
   // setData(const Vector& deviat, double volume)
   FEMORAX_HD void set_dev(const double* deviat, double volume) {
     vol = volume;
-    const double devolum = (deviat[0] + deviat[1] + deviat[2]) / 3.;
+    const double devolum = Divisor(3.).divide(deviat[0] + deviat[1] + deviat[2]);
     for (int i = 0; i < 3; i++) {
       dev[i] = deviat[i] - devolum;
       dev[i + 3] = deviat[i + 3];
@@ -164,6 +166,16 @@ struct T2 {
     return true;
   }
 
+  // Its six tensor values t2 alone, for one made by set(t2), which gives the same mean and deviator back.
+  FEMORAX_HD void load_t2(Strided<const double> s, int k) {
+    double v[6];
+    for (int i = 0; i < 6; i++) v[i] = s[k + i];
+    set(v);
+  }
+  FEMORAX_HD void store_t2(Strided<double> s, int k) const {
+    for (int i = 0; i < 6; i++) s[k + i] = t2[i];
+  }
+
   // 10 values in a strided state array at offset k: t2, dev[0..2] and vol at VOL. The deviator's shear components are
   // t2's (set, set_dev and zero give both the same value), so they are not stored.
   static constexpr int SIZE = 10;
@@ -176,6 +188,7 @@ struct T2 {
     }
     vol = s[k + VOL];
   }
+  FEMORAX_HD void load(Strided<double> s, int k) { load(Strided<const double>{s.base, s.stride}, k); }
   FEMORAX_HD void store(Strided<double> s, int k) const {
     for (int i = 0; i < 6; i++) s[k + i] = t2[i];
     for (int i = 0; i < 3; i++) s[k + 6 + i] = dev[i];
@@ -226,29 +239,45 @@ FEMORAX_HD inline double second_order_eqn(double A, double B, double C, int i, b
   }
 }
 
-// The yield surfaces of a multi-yield point live in both state buffers, and an update moves few of them (the active one;
-// the inner ones at a load reversal). Each buffer carries a generation (STATE::GEN) and the set of surfaces in which it
-// differs from the generation before (STATE::MOVED). The surfaces a trial buffer must copy to hold the committed ones
-// follow from the two generations: none when they are equal; the committed buffer's set when the trial is the buffer it
-// was updated from (commit swaps the two); the trial's own set after an update from this committed buffer that was not
-// committed; otherwise all of them. An update sets the trial's pair to (committed + 1, the surfaces it moved), or to the
-// committed's when it moved none.
-// A set is kept exactly in a double, whose integers have 52 bits to spare: a bit for each surface up to NS = 52, for
-// GROUP consecutive ones beyond (a surface copied with its group although it did not move gets the value it has).
-template <int NS>
+// T[k .. k + N) = C[k .. k + N), every value read before the first is written: the compiler cannot know that the two
+// buffers are apart, and on a GPU a copy value by value waits for each load before it starts the next.
+template <int N>
+FEMORAX_HD inline void copy_values(Strided<const double> C, Strided<double> T, int k) {
+  double v[N];
+  for (int c = 0; c < N; ++c) v[c] = C[k + c];
+  for (int c = 0; c < N; ++c) T[k + c] = v[c];
+}
+
+// The yield surfaces of a multi-yield point live in both state buffers, and an update moves few of them (the active
+// one; the inner ones at a load reversal). Each buffer carries a generation (STATE::GEN) and the set of surfaces in
+// which it differs from the generation before (STATE::MOVED). The surfaces a trial buffer must copy to hold the
+// committed ones follow from the two generations: none when they are equal; the committed buffer's set when the trial
+// is the buffer it was updated from (commit swaps the two); the trial's own set after an update from this committed
+// buffer that was not committed; otherwise all of them. An update sets the trial's pair to (committed + 1, the
+// surfaces it moved), or to the committed's when it moved none. A set is kept exactly in a double, whose integers have
+// 52 bits to spare: the lowest EXTRA bits for other values that move rarely (a material's history tensors), then a bit
+// for each surface while they fit, for GROUP consecutive ones beyond (a surface copied with its group although it did
+// not move gets the value it has).
+template <int NS, int EXTRA = 0>
 struct MovedSurfaces {
-  static constexpr int GROUP = (NS + 51) / 52;
-  FEMORAX_HD static std::uint64_t one(int i) { return std::uint64_t{1} << ((i - 1) / GROUP); }  // surface i (1..NS)
-  FEMORAX_HD static std::uint64_t first(int n) {                                               // surfaces 1..n
-    return (std::uint64_t{1} << ((n + GROUP - 1) / GROUP)) - 1;
+  static constexpr int BITS = 52 - EXTRA;
+  static constexpr int GROUP = (NS + BITS - 1) / BITS;
+  FEMORAX_HD static std::uint64_t extra(int k) { return std::uint64_t{1} << k; }  // value k (0..EXTRA-1)
+  FEMORAX_HD static std::uint64_t one(int i) {                                    // surface i (1..NS)
+    return std::uint64_t{1} << (EXTRA + (i - 1) / GROUP);
   }
+  FEMORAX_HD static std::uint64_t first(int n) {  // surfaces 1..n
+    return ((std::uint64_t{1} << ((n + GROUP - 1) / GROUP)) - 1) << EXTRA;
+  }
+  FEMORAX_HD static std::uint64_t all() { return first(NS) | ((std::uint64_t{1} << EXTRA) - 1); }
   FEMORAX_HD static bool has(std::uint64_t set, int i) { return (set & one(i)) != 0; }
+  FEMORAX_HD static bool has_extra(std::uint64_t set, int k) { return (set & extra(k)) != 0; }
   FEMORAX_HD static std::uint64_t to_copy(double gen_c, double gen_t, Strided<const double> C, Strided<double> T,
                                           int moved) {
     if (gen_t == gen_c) return 0;
     if (gen_t == gen_c - 1.0) return static_cast<std::uint64_t>(C[moved]);
     if (gen_t == gen_c + 1.0) return static_cast<std::uint64_t>(T[moved]);
-    return first(NS);
+    return all();
   }
 };
 

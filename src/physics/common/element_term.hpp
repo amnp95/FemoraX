@@ -10,11 +10,26 @@
 
 namespace femorax {
 
+// zu and zv of element_term_force_node: element_term_reduce of u and of v. zv is read only with stiffness-proportional
+// damping, so a host skips it without; a GPU's compiler forms both from one read of the constants, and the test cost
+// more than the arithmetic (SSPbrick, H200: 141 -> 163 us for 64,000 elastic elements).
+template <class E>
+FEMORAX_HD inline void element_term_force_reduce(const typename E::Params& p, const Rayleigh& damp,
+                                                 Strided<const double> c, const double* u, const double* v,
+                                                 double* zu, double* zv) {
+  E::element_term_reduce(p, c, u, zu);
+  if (FEMORAX_DEVICE_CODE || damp.betaK + damp.betaKinit + damp.betaKcomm != 0.0) {
+    E::element_term_reduce(p, c, v, zv);
+  } else {
+    for (int r = 0; r < E::NTERM; ++r) zv[r] = 0.0;
+  }
+}
+
 // K_el's share of the element force at node j, before the point contributions:
 //   resid0 = (K_el u)_j                                        (with the internal force)
 //   fdamp0 = (betaK + betaKinit + betaKcomm) (K_el v)_j        (with the damping force)
 // K_el is part of the current, initial and committed stiffness alike. zu and zv come from
-// element_term_reduce of u and v.
+// element_term_force_reduce.
 template <class E>
 FEMORAX_HD inline void element_term_force_node(const typename E::Params& p, const Rayleigh& damp,
                                                Strided<const double> c, const double* zu, const double* zv,

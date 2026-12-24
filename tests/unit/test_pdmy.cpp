@@ -19,8 +19,8 @@ using P40 = femorax::PressureDependMultiYield<40>;
 
 static_assert(femorax::Material<P20>);
 static_assert(femorax::Material<P40>);
-static_assert(P20::NSTATE == 71 + 6 * 20 + 2);
-static_assert(P40::NSTATE == 71 + 6 * 40 + 2);
+static_assert(P20::NSTATE == 67 + 6 * 20 + 2);
+static_assert(P40::NSTATE == 67 + 6 * 40 + 2);
 static_assert(P20::TANGENT == femorax::TangentSymmetry::SymmetricPositiveSemidefinite);
 static_assert(std::is_trivially_copyable_v<P20::Params>);
 
@@ -56,8 +56,8 @@ TEST(PressureDependMultiYield, StateSizePerPoint) {
               P20::NSTATE, kb20, P40::NSTATE, kb40);
   std::printf("[ Params: NS 20 %zu bytes, NS 40 %zu bytes (one per material and damping region) ]\n",
               sizeof(P20::Params), sizeof(P40::Params));
-  EXPECT_EQ(P20::NSTATE, 193);
-  EXPECT_EQ(P40::NSTATE, 313);
+  EXPECT_EQ(P20::NSTATE, 189);
+  EXPECT_EQ(P40::NSTATE, 309);
 }
 
 TEST(PressureDependMultiYield, SetupChecksTheBucketAndTheBackbone) {

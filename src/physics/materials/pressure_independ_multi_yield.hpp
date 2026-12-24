@@ -73,14 +73,14 @@ struct PressureIndependMultiYield {
   // --- State layout (offsets in one buffer) -------------------------------------------
   struct STATE {
     static constexpr int STRESS = 0;   // currentStress / trialStress
-    static constexpr int STRAIN = 10;  // currentStrain (trial: the strain at commit)
-    static constexpr int ACTIVE = 20;  // activeSurfaceNum / committedActiveSurf
-    static constexpr int E2P = 21;
-    static constexpr int G = 22;  // refShearModulus of the instance (scaled at the switch)
-    static constexpr int K = 23;  // refBulkModulus of the instance
-    static constexpr int SIZES = 24;        // surface i (1..NS): SIZES + i - 1
-    static constexpr int MODULI = 24 + NS;  // surface i: MODULI + i - 1
-    static constexpr int CENTERS = 24 + 2 * NS;  // surface i: CENTERS + 6 (i - 1)
+    static constexpr int STRAIN = 10;  // currentStrain (6: t2; trial: the strain at commit)
+    static constexpr int ACTIVE = 16;  // activeSurfaceNum / committedActiveSurf
+    static constexpr int E2P = 17;
+    static constexpr int G = 18;  // refShearModulus of the instance (scaled at the switch)
+    static constexpr int K = 19;  // refBulkModulus of the instance
+    static constexpr int SIZES = 20;        // surface i (1..NS): SIZES + i - 1
+    static constexpr int MODULI = 20 + NS;  // surface i: MODULI + i - 1
+    static constexpr int CENTERS = 20 + 2 * NS;  // surface i: CENTERS + 6 (i - 1)
     // The generation of the buffer's surfaces (sizes, moduli, centers; not OpenSees'): an update that writes one sets
     // the trial's to the committed's plus one, any other the committed's. Both buffers start from initial_state
     // (generation 1; a buffer of zeros has 0, so it copies), and commit swaps
@@ -225,7 +225,7 @@ struct PressureIndependMultiYield {
     (void)eps;
     double e[NSTRAIN], D[NSTRAIN][NSTRAIN];
     soil::T2 strain;
-    strain.load(committed, STATE::STRAIN);
+    strain.load_t2(committed, STATE::STRAIN);
     strain.t2_engr(e);
     scratch[STATE::GEN] = -1.0;  // the scratch holds no surfaces: the update copies them (generations are >= 0)
     scratch[STATE::MOVED] = static_cast<double>(Moved::first(NS));
@@ -236,7 +236,7 @@ struct PressureIndependMultiYield {
     (void)p;
     (void)eps;
     soil::T2 strain;
-    strain.load(committed, STATE::STRAIN);
+    strain.load_t2(committed, STATE::STRAIN);
     strain.t2_engr(out);
   }
 
@@ -454,7 +454,7 @@ struct PressureIndependMultiYield {
 
     FEMORAX_HD void load_committed() {
       currentStress.load(C, STATE::STRESS);
-      currentStrain.load(C, STATE::STRAIN);
+      currentStrain.load_t2(C, STATE::STRAIN);
       committedActiveSurf = static_cast<int>(C[STATE::ACTIVE]);
       activeSurfaceNum = committedActiveSurf;
       e2p = static_cast<int>(C[STATE::E2P]);
@@ -493,7 +493,7 @@ struct PressureIndependMultiYield {
           T[STATE::SIZES + s] = C[STATE::SIZES + s];
           T[STATE::MODULI + s] = C[STATE::MODULI + s];
           const int k = STATE::CENTERS + 6 * s;
-          for (int c = 0; c < 6; ++c) T[k + c] = C[k + c];
+          soil::copy_values<6>(C, T, k);
         });
       }
       if (loadStage == 1 && e2p == 0) elast2Plast();
@@ -556,7 +556,7 @@ struct PressureIndependMultiYield {
       soil::T2 strainAtCommit;
       strainAtCommit.set(workV6);
       trialStress.store(T, STATE::STRESS);
-      strainAtCommit.store(T, STATE::STRAIN);
+      strainAtCommit.store_t2(T, STATE::STRAIN);
       const bool changed = moved != 0;
       const double gen = changed ? gen_c + 1.0 : gen_c;
       if (changed || gen != gen_t) {  // an elastic point whose trial holds its surfaces writes nothing

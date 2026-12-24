@@ -72,6 +72,7 @@
 
 #include <cmath>
 
+#include "physics/common/divisor.hpp"
 #include "physics/common/strided.hpp"
 #include "physics/contracts.hpp"
 #include "physics/macros.hpp"
@@ -126,7 +127,8 @@ FEMORAX_HD inline V6& operator/=(V6& a, double s) {
   if (s == 0.0) {
     for (int i = 0; i < 6; ++i) a[i] = kVeryLarge;
   } else {
-    for (int i = 0; i < 6; ++i) a[i] /= s;
+    const Divisor by(s);
+    for (int i = 0; i < 6; ++i) a[i] = by.divide(a[i]);
   }
   return a;
 }
