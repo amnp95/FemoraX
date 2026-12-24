@@ -52,10 +52,14 @@
 //   up to 630) and the next steps start from that state. Here alpha moves by the yield
 //   function's ratio dev / (p + Presidual), which keeps a stress on the surface on it. Where
 //   p >> Presidual the two forms differ by a step-size effect only (they converge together).
-// - Kept, a question for the user (ManzariDafaliasInput::substepVoidRatio, 0 by default, is
-//   OpenSees): ModifiedEuler's sub-steps take the void ratio at NextStrain + T dStrain, one
-//   increment beyond the sub-step's start (CurStrain + T dStrain); a first-order effect on
-//   paths that change volume.
+// - A second fix (ManzariDafaliasInput::substepVoidRatio, 1 by default; 0 is OpenSees):
+//   ModifiedEuler's sub-steps take the void ratio at NextStrain + T dStrain in OpenSees, one
+//   increment beyond the sub-step's start. Here each of the sub-step's evaluations takes it at
+//   its own strain, CurStrain + T dStrain and CurStrain + (T + dT) dStrain.
+// - A third (ManzariDafaliasInput::scaleStressConstants, 1 by default; 0 is OpenSees): the
+//   constants OpenSees writes in kPa (TolF, the guards of 1e-10, the error's switch at a stress
+//   norm of 0.5, the dilatancy limit exp(7.6349 - 7.2713 p)) are taken in the model's own unit
+//   of stress, read from P_atm. A model in kPa (P_atm 100 to 102.8) keeps OpenSees' numbers.
 //
 // Sign convention: the element's strain and stress (OpenSees order 11 22 33 12 23 31,
 // engineering shear strains, tension positive) are negated at the material boundary, as
@@ -240,15 +244,21 @@ struct ManzariDafaliasInput {
   double G0, nu, e_init, Mc, c, lambda_c, e0, ksi, P_atm, m, h0, ch, nb, A0, nd, z_max, cz, Rho;
   int IntScheme = 1, TanType = 0, JacoType = 1;
   double TolF = 1.0e-7, TolR = 1.0e-7;
-  // The void ratio of ModifiedEuler's sub-steps: 0, OpenSees' (the strain NextStrain + T dStrain,
-  // one increment beyond the sub-step's start); 1, the sub-step's start (CurStrain + T dStrain).
-  // Not a model-file option: 0 always, until the user decides (docs/deviations.md draft).
-  int substepVoidRatio = 0;
+  // The void ratio of ModifiedEuler's sub-steps: 1 (FemoraX, the default), at the strain each
+  // evaluation stands for, CurStrain + T dStrain for the first and CurStrain + (T + dT) dStrain
+  // for the second and Stress_Correction; 0 (OpenSees), NextStrain + T dStrain for all, one
+  // increment beyond the sub-step's start (docs/deviations.md). Not a model-file option: tests set 0.
+  int substepVoidRatio = 1;
+  // The constants OpenSees writes in kPa (TolF, the guards of 1e-10, the sub-step error's switch at
+  // a stress norm of 0.5, the dilatancy limit exp(7.6349 - 7.2713 p)): 1 (FemoraX, the default), in
+  // the model's own unit of stress (Params::kPa); 0 (OpenSees), the numbers as they are whatever
+  // the units (docs/deviations.md). Not a model-file option: tests set 0.
+  int scaleStressConstants = 1;
   // How ModifiedEuler moves alpha in a sub-step whose plastic multiplier comes out negative
   // (an elastic sub-step): 1 (FemoraX, the default), alpha follows the stress ratio
   // s / (p + Presidual), the yield function's, which keeps f = 0 on the surface; 0 (OpenSees),
   // 3 s / tr(sigma), whose ratio has no Presidual and grows without bound as p goes to 0
-  // (docs/deviations.md draft). Not a model-file option: tests set 0 to reproduce OpenSees.
+  // (docs/deviations.md). Not a model-file option: tests set 0 to reproduce OpenSees.
   int unloadingAlpha = 1;
 };
 
@@ -281,8 +291,11 @@ struct ManzariDafalias {
     int IntScheme, TanType, JacoType;
     int substepVoidRatio;  // ManzariDafaliasInput::substepVoidRatio
     int unloadingAlpha;    // ManzariDafaliasInput::unloadingAlpha
+    double kPa, per_kPa;   // 1 kPa in the model's unit of stress (stress_unit), and its inverse
     double G0, nu, e_init, Mc, c, lambda_c, e0, ksi, P_atm, m, h0, ch, nb, A0, nd, z_max, cz, massDen;
-    double TolF, TolR;
+    double TolF, TolR;  // TolF in the model's unit of stress (the input's, given in kPa, times kPa)
+    double cosTol;      // sqrt of the input's TolF: OpenSees' bound on a direction cosine
+    double smallStress;  // 1e-10 kPa in the model's unit of stress
     double Pmin, Presidual;  // initialize(): 1e-4 P_atm, 1e-2 P_atm
   };
 
@@ -299,6 +312,14 @@ struct ManzariDafalias {
   // ModifiedEuler (explicit_integrator's default).
   FEMORAX_HD static constexpr bool scheme_supported(int s) {
     return !(s == 0 || s == 2 || s == 3 || s == 4 || s == 5 || s == 6 || s == 7 || s == 8 || s == 9 || s == 45);
+  }
+
+  // 1 kPa in the unit of stress P_atm is given in: P_atm / 101.325, or the power of ten within 1.5 %
+  // of it, for models that round P_atm (100 or 101 kPa: exactly 1, OpenSees' numbers; 1e5 Pa: 1000).
+  static double stress_unit(double P_atm) {
+    const double r = P_atm / 101.325;
+    const double ten = std::pow(10.0, std::round(std::log10(r)));
+    return std::fabs(r / ten - 1.0) < 0.015 ? ten : r;
   }
 
   // The constructor's members and initialize()'s Pmin, Presidual. OpenSees checks no value;
@@ -328,8 +349,12 @@ struct ManzariDafalias {
     p.z_max = in.z_max;
     p.cz = in.cz;
     p.massDen = in.Rho;
-    p.TolF = in.TolF;
+    p.kPa = in.scaleStressConstants && in.P_atm > 0 ? stress_unit(in.P_atm) : 1.0;
+    p.per_kPa = 1.0 / p.kPa;
+    p.TolF = in.TolF * p.kPa;
     p.TolR = in.TolR;
+    p.cosTol = std::sqrt(in.TolF);
+    p.smallStress = md::small * p.kPa;
     p.Pmin = 1.0e-4 * p.P_atm;
     p.Presidual = 1.0e-2 * p.P_atm;
     if (!scheme_supported(in.IntScheme)) return UnsupportedScheme;
@@ -587,7 +612,7 @@ struct ManzariDafalias {
       NextStress = CurStress;
       NextStress += DoubleDot4_2(aC, dStrain0);
       const double pp = one3 * GetTrace(NextStress) + p.Presidual;
-      if (pp > small) NextAlpha = GetDevPart(NextStress) / pp;
+      if (pp > p.smallStress) NextAlpha = GetDevPart(NextStress) / pp;
     }
 
     // explicit_integrator up to its elastic check: true when the step is not elastic.
@@ -645,7 +670,7 @@ struct ManzariDafalias {
       } else if (std::fabs(fn) < p.TolF) {
         const double nrm = GetNorm_Contr(dSigma);
         if (DoubleDot2_2_Contr(GetNormalToYield(CurStress, CurAlpha), dSigma) / (nrm == 0 ? 1.0 : nrm) >
-            (-std::sqrt(p.TolF))) {
+            (-p.cosTol)) {
           // A pure plastic step.
           ModifiedEuler(CurStress, CurStrain, CurAlpha, CurFabric, alpha_in, NextStrain, NextStress, NextAlpha,
                         NextFabric, G, K);
@@ -719,7 +744,7 @@ struct ManzariDafalias {
         Kp = two3 * pp * h * DoubleDot2_2_Contr(b, n);
         temp4 = (Kp + 2.0 * G * (B - C * GetTrace(SingleDot(n, SingleDot(n, n)))) - K * D * DoubleDot2_2_Contr(n, r));
 
-        if (std::fabs(temp4) < small) {
+        if (std::fabs(temp4) < p.smallStress) {
           // Neutral loading
           dSigma1 = zero6();
           dAlpha1 = zero6();
@@ -778,6 +803,7 @@ struct ManzariDafalias {
         tmp2 = zero6();
         tmp2 += NextFabric;
         tmp2 += dFabric1;  // NextFabric + dFabric1
+        if (p.substepVoidRatio != 0) NextVoidRatio -= (1 + p.e_init) * dVolStrain;  // at T + dT
         GetStateDependent(tmp0, tmp1, tmp2, NextVoidRatio, alpha_in, n, d, b, Cos3Theta, h, psi, alphaBtheta,
                           alphaDtheta, b0, A, D, B, C, R);
         r = GetDevPart(tmp0);
@@ -785,7 +811,7 @@ struct ManzariDafalias {
         Kp = two3 * pp * h * DoubleDot2_2_Contr(b, n);
         temp4 = (Kp + 2.0 * G * (B - C * GetTrace(SingleDot(n, SingleDot(n, n)))) - K * D * DoubleDot2_2_Contr(n, r));
 
-        if (std::fabs(temp4) < small) {
+        if (std::fabs(temp4) < p.smallStress) {
           // Neutral loading
           dSigma2 = zero6();
           dAlpha2 = zero6();
@@ -852,8 +878,8 @@ struct ManzariDafalias {
         const double stressNorm = GetNorm_Contr(NextStress);
         tmp0 = dSigma2;
         tmp0 -= dSigma1;
-        if (stressNorm < 0.5)
-          curStepError = GetNorm_Contr(tmp0);
+        if (stressNorm < 0.5 * p.kPa)
+          curStepError = GetNorm_Contr(tmp0) * p.per_kPa;  // OpenSees: the error's own size, in kPa
         else
           curStepError = GetNorm_Contr(tmp0) / (2 * stressNorm);
 
@@ -1076,14 +1102,14 @@ struct ManzariDafalias {
       using namespace md;
       const double pp = one3 * GetTrace(stress) + p.Presidual;
       V6 n;
-      if (std::fabs(pp) < small) {
+      if (std::fabs(pp) < p.smallStress) {
         n = zero6();
       } else {
         n = alpha;
         n *= (-pp);
         n += GetDevPart(stress);
         double normN = GetNorm_Contr(n);
-        normN = (normN < small) ? 1.0 : normN;
+        normN = (normN < p.smallStress) ? 1.0 : normN;
         n /= normN;
       }
       return n;
@@ -1097,7 +1123,7 @@ struct ManzariDafalias {
       V6 tmp0, tmp1;
       double D_factor = 1.0;
       double pp = one3 * GetTrace(stress) + p.Presidual;
-      pp = (pp < small) ? small : pp;
+      pp = (pp < p.smallStress) ? p.smallStress : pp;
 
       n = GetNormalToYield(stress, alpha);
 
@@ -1126,9 +1152,9 @@ struct ManzariDafalias {
       A = p.A0 * (1 + Macauley(DoubleDot2_2_Contr(fabric, n)));
       D = A * DoubleDot2_2_Contr(d, n);
 
-      // Limits D at small p (OpenSees' constants: kPa).
+      // Limits D at small p (the constants are for p in kPa).
       if (pp < 0.05 * p.P_atm)
-        D_factor = 1.0 / (1.0 + (std::exp(7.6349 - 7.2713 * pp)));
+        D_factor = 1.0 / (1.0 + (std::exp(7.6349 - 7.2713 * (pp * p.per_kPa))));
       else
         D_factor = 1.0;
       D *= D_factor;

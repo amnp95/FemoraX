@@ -668,73 +668,138 @@ TEST(ManzariDafalias, UnloadingAlphaKeepsTheStressOnTheYieldSurface) {
   }
 }
 
-// Documented OpenSees behaviour kept by the port: TolF, the sub-step error's switch at a
-// stress norm of 0.5 and the low-p dilatancy limit exp(7.6349 - 7.2713 p) are absolute
-// (kPa), so the same sand in kPa and in Pa (P_atm 100 and 1e5, strains alike) agrees only
-// to TolF's level on a dense path, and differs by about 1 % where loose sand softens.
-TEST(ManzariDafalias, OpenSeesConstantsMakeTheResponseDependOnUnits) {
-  double rel[2];
-  int i = 0;
+// The unit of stress (docs/deviations.md): the same sand and strains in kPa, Pa, MPa and psi give
+// the same stress, on a dense and a loose random walk. OpenSees' constants (TolF, the sub-step
+// error's switch at a stress norm of 0.5, the dilatancy limit exp(7.6349 - 7.2713 p)) are numbers
+// in kPa: its Pa and MPa models differ from its kPa model (reported) where loose sand softens.
+// In a unit of 1 / 1024 kPa every stress is the kPa model's times a power of two, which rounds
+// alike: the same bits, so no constant with a unit is left. In the other units the scaled numbers
+// round differently, and the difference is the model's own sensitivity to rounding, measured here
+// by the kPa model under strains changed by a relative 1e-15.
+TEST(ManzariDafalias, TheResponseDoesNotDependOnTheUnitOfStress) {
+  EXPECT_EQ(M::stress_unit(101.325), 1.0);
+  EXPECT_EQ(M::stress_unit(100.0), 1.0);
+  EXPECT_EQ(M::stress_unit(101.3), 1.0);
+  EXPECT_EQ(M::stress_unit(1.0e5), 1000.0);
+  EXPECT_EQ(M::stress_unit(101325.0), 1000.0);
+  EXPECT_DOUBLE_EQ(M::stress_unit(0.1), 1.0e-3);
+  EXPECT_NEAR(M::stress_unit(14.6959488), 0.1450377, 1e-7);  // psi
+  struct Unit {
+    const char* name;
+    double per_kPa;
+  };
+  const Unit units[] = {{"1/1024 kPa", 1024.0}, {"Pa", 1000.0}, {"MPa", 1.0e-3}, {"psi", 0.14503773773}};
+  double os_worst = 0.0;
   for (double e : {0.735, 0.93}) {
-    const auto pk = params(toyoura(e, 100.0)), pp = params(toyoura(e, 1.0e5));
-    const auto path = random_walk(pk, 100, 200, 9);
-    Point wk(pk), wp(pp);
-    double worst = 0, smax = 0;
-    for (std::size_t k = 0; k < path.size(); ++k) {
-      wk.step(path[k], k < 10 ? 0 : 1);
-      wp.step(path[k], k < 10 ? 0 : 1);
-      for (int j = 0; j < 6; ++j) {
-        worst = std::max(worst, std::abs(1000 * wk.sig[j] - wp.sig[j]));
-        smax = std::max(smax, std::abs(wp.sig[j]));
+    double rounding = 0;
+    {
+      const auto pk = params(toyoura(e, 101.325));
+      const auto path = random_walk(pk, 100, 200, 9);
+      Point a(pk), b(pk);
+      double worst = 0, smax = 0;
+      for (std::size_t k = 0; k < path.size(); ++k) {
+        A6 x = path[k];
+        for (int j = 0; j < 6; ++j) x[j] *= 1.0 + ((k + j) % 2 ? 1e-15 : -1e-15);
+        a.step(path[k], k < 10 ? 0 : 1);
+        b.step(x, k < 10 ? 0 : 1);
+        for (int j = 0; j < 6; ++j) {
+          worst = std::max(worst, std::abs(a.sig[j] - b.sig[j]));
+          smax = std::max(smax, std::abs(a.sig[j]));
+        }
       }
+      rounding = worst / smax;
+      std::printf("units: e %.3f, strains changed by 1e-15: the stress by %.2e of its largest value\n", e, rounding);
     }
-    rel[i++] = worst / smax;
+    for (const auto& u : units) {
+      double rel[2];
+      for (int fixed = 0; fixed < 2; ++fixed) {
+        auto ik = toyoura(e, 101.325), iu = toyoura(e, 101.325 * u.per_kPa);
+        ik.scaleStressConstants = iu.scaleStressConstants = fixed;
+        const auto pk = params(ik), pu = params(iu);
+        const auto path = random_walk(pk, 100, 200, 9);
+        Point wk(pk), wu(pu);
+        double worst = 0, smax = 0;
+        for (std::size_t k = 0; k < path.size(); ++k) {
+          wk.step(path[k], k < 10 ? 0 : 1);
+          wu.step(path[k], k < 10 ? 0 : 1);
+          for (int j = 0; j < 6; ++j) {
+            worst = std::max(worst, std::abs(wk.sig[j] - wu.sig[j] / u.per_kPa));
+            smax = std::max(smax, std::abs(wk.sig[j]));
+          }
+        }
+        rel[fixed] = worst / smax;
+      }
+      std::printf("units: kPa against %-10s, e %.3f: largest stress difference of the largest stress %.2e (OpenSees' "
+                  "constants %.2e)\n", u.name, e, rel[1], rel[0]);
+      if (u.per_kPa == 1024.0) EXPECT_EQ(rel[1], 0.0) << "e " << e;
+      else EXPECT_LT(rel[1], 1e-5) << u.name << " e " << e;
+      os_worst = std::max(os_worst, rel[0]);
+    }
   }
-  std::printf("units: kPa against Pa, largest stress difference of the largest stress: dense %.2e, loose %.2e\n",
-              rel[0], rel[1]);
-  EXPECT_LT(rel[0], 1e-6);
-  EXPECT_GT(rel[1], 1e-3);
+  EXPECT_GT(os_worst, 1e-3);
 }
 
-// Documented OpenSees behaviour kept by the port: ModifiedEuler evaluates psi of every
-// sub-step at the void ratio of NextStrain + T dStrain, one strain increment beyond the
-// sub-step's start (ManzariDafaliasInput::substepVoidRatio = 0). The alternative (the
-// sub-step's start) differs at first order in the step: the two converge together.
-TEST(ManzariDafalias, SubstepVoidRatioDifferenceIsFirstOrder) {
-  std::vector<double> rel;
-  for (int n : {50, 100, 200, 400}) {
-    double q[2];
-    for (int v = 0; v < 2; ++v) {
-      auto in = toyoura(0.735);
-      in.substepVoidRatio = v;
-      Point w(params(in));
-      const A6 e0 = consolidate(w, 100);
-      for (int k = 1; k <= n; ++k) {  // drained-like compression: the volume changes
-        const double a = -0.04 * k / n;
-        A6 eps = e0;
-        eps[0] += -0.35 * a;
-        eps[1] += -0.35 * a;
-        eps[2] += a;
-        w.step(eps, 1);
+// The void ratio of ModifiedEuler's sub-steps (docs/deviations.md). One update integrates the
+// step's equations with the committed elastic moduli held, sub-stepped to a tolerance; the same
+// equations in 4,000 updates (the moduli put back after each commit) are its reference. OpenSees
+// takes the void ratio one strain increment too far, an error of the step's own size; FemoraX
+// takes it at each evaluation's strain, and one update's error is the sub-steps' tolerance.
+// Shear that compresses or dilates, dense to loose, steps of 1e-3 and 3e-3.
+TEST(ManzariDafalias, TheSubstepsTakeTheirOwnVoidRatio) {
+  double mean[2] = {0, 0}, worst[2] = {0, 0};
+  int n = 0;
+  for (double e : {0.735, 0.85, 0.93})
+    for (double lateral : {-0.35, -0.45, -0.6, 0.3})
+      for (double size : {1e-3, 3e-3}) {
+        for (int v = 0; v < 2; ++v) {
+          auto in = toyoura(e);
+          in.substepVoidRatio = v;
+          Point w(params(in));
+          const A6 e0 = consolidate(w, 100);
+          auto at = [&](double a) {
+            A6 x = e0;
+            x[0] += lateral * a;
+            x[1] += lateral * a;
+            x[2] += a;
+            return x;
+          };
+          for (int k = 1; k <= 40; ++k) w.step(at(-5e-3 * k / 40), 1);
+          Point one = w, fine = w;
+          one.step(at(-5e-3 - size), 1);
+          const double K = w.C[M::STATE::K], G = w.C[M::STATE::G];
+          constexpr int N = 4000;
+          for (int k = 1; k <= N; ++k) {
+            fine.step(at(-5e-3 - size * k / N), 1);
+            fine.C[M::STATE::K] = K;
+            fine.C[M::STATE::G] = G;
+          }
+          double err = 0, big = 0;
+          for (int i = 0; i < 6; ++i) {
+            err = std::max(err, std::abs(one.sig[i] - fine.sig[i]));
+            big = std::max(big, std::abs(fine.sig[i]));
+          }
+          mean[v] += std::log(err / big);
+          worst[v] = std::max(worst[v], err / big);
+        }
+        ++n;
       }
-      q[v] = w.sig[2] - w.sig[0];
-    }
-    rel.push_back(std::abs(q[0] - q[1]) / std::abs(q[0]));
-  }
-  std::printf("sub-step void ratio, OpenSees against the sub-step start, 50 ... 400 steps: %.2e %.2e %.2e %.2e\n",
-              rel[0], rel[1], rel[2], rel[3]);
-  for (std::size_t i = 1; i < rel.size(); ++i) EXPECT_GT(rel[i - 1] / rel[i], 1.5);
-  EXPECT_LT(rel.back(), 5e-4);
+  for (double& m : mean) m = std::exp(m / n);
+  std::printf("sub-step void ratio, one update against its equations in 4,000: OpenSees' %.2e (largest %.2e), each "
+              "evaluation's own %.2e (largest %.2e); geometric means of %d steps\n",
+              mean[0], worst[0], mean[1], worst[1], n);
+  EXPECT_LT(mean[1], 0.05 * mean[0]);
+  EXPECT_LT(worst[1], 1e-3);
   // Isochoric paths: the trace of dStrain is zero (to rounding), the two forms agree.
+  double q[2];
   for (int v = 0; v < 2; ++v) {
     auto in = toyoura(0.735);
     in.substepVoidRatio = v;
     Point w(params(in));
     const A6 e0 = consolidate(w, 100);
     triaxial(w, e0, -0.03, 60);
-    rel.push_back(w.sig[2] - w.sig[0]);
+    q[v] = w.sig[2] - w.sig[0];
   }
-  EXPECT_NEAR(rel[rel.size() - 1], rel[rel.size() - 2], 1e-10 * std::abs(rel.back()));
+  EXPECT_NEAR(q[0], q[1], 1e-10 * std::abs(q[1]));
 }
 
 }  // namespace

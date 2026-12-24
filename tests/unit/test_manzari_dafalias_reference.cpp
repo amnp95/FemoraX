@@ -45,11 +45,16 @@ constexpr double kRelTol = 1e-13;
 constexpr double kRelTol = 1e-14;
 #endif
 
-// opensees: OpenSees' alpha in elastic sub-steps (ManzariDafaliasInput::unloadingAlpha 0);
-// otherwise FemoraX's default.
-M::Params params_of(const ReferenceFile& ref, bool opensees) {
+// FemoraX's fixes one by one (ManzariDafaliasInput: 0 is OpenSees).
+struct Fixes {
+  int unloadingAlpha, substepVoidRatio, scaleStressConstants;
+};
+constexpr Fixes kOpenSees{0, 0, 0}, kAlphaOnly{1, 0, 0}, kAlphaAndVoidRatio{1, 1, 0}, kConstantsOnly{0, 0, 1};
+M::Params params_of(const ReferenceFile& ref, const Fixes& fixes) {
   M::Input in{};
-  if (opensees) in.unloadingAlpha = 0;
+  in.unloadingAlpha = fixes.unloadingAlpha;
+  in.substepVoidRatio = fixes.substepVoidRatio;
+  in.scaleStressConstants = fixes.scaleStressConstants;
   in.G0 = ref.param("G0");
   in.nu = ref.param("nu");
   in.e_init = ref.param("e_init");
@@ -85,8 +90,8 @@ constexpr int kGroups[4][2] = {{0, 6}, {6, 9}, {9, 15}, {15, 21}};
 const char* const kGroupName[4] = {"sig", "D", "alpha", "fabric"};
 
 // Replays one file; returns every step's values.
-std::vector<std::vector<double>> replay(const ReferenceFile& ref, bool split, bool opensees = true) {
-  auto p = params_of(ref, opensees);
+std::vector<std::vector<double>> replay(const ReferenceFile& ref, bool split, const Fixes& fixes = kOpenSees) {
+  auto p = params_of(ref, fixes);
   constexpr int kStride = 3;
   std::vector<double> C(kStride * M::NSTATE, -7.0), T(kStride * M::NSTATE, -7.0);
   M::initial_state(p, {C.data() + 1, kStride});
@@ -187,9 +192,9 @@ TEST(ManzariDafaliasReference, MatchesOpenSeesAlongStrainPaths) {
               steps, bitwise, values, files_bitwise, files.size(), worst);
 }
 
-// FemoraX's default moves alpha in an elastic sub-step of ModifiedEuler by the yield
-// function's stress ratio dev / (p + Presidual); OpenSees' 3 dev / tr has no Presidual
-// (docs/deviations.md draft, "ManzariDafalias"). Where that branch is not taken the default
+// FemoraX moves alpha in an elastic sub-step of ModifiedEuler by the yield function's stress
+// ratio dev / (p + Presidual); OpenSees' 3 dev / tr has no Presidual (docs/deviations.md,
+// "ManzariDafalias"). Compared alone here, the other two fixes off. Where that branch is not taken the default
 // gives OpenSees' bits; where it is, the stress moves by a step-size effect (both forms
 // converge to the same answer, test_manzari_dafalias.cpp), except on the path to p near 0,
 // where OpenSees leaves the yield surface (f of 630 (p + Presidual): q / p reaches 13) and
@@ -205,7 +210,7 @@ TEST(ManzariDafaliasReference, FemoraXsUnloadingAlphaAgainstOpenSees) {
   for (const auto& path : files) {
     SCOPED_TRACE(path.filename().string());
     const ReferenceFile ref = read_reference(path);
-    const auto got = replay(ref, false, false);
+    const auto got = replay(ref, false, kAlphaOnly);
     const int c_sig = ref.column("sig0");
     double scale = 0, worst = 0;
     long same = 0, n = 0;
@@ -222,7 +227,7 @@ TEST(ManzariDafaliasReference, FemoraXsUnloadingAlphaAgainstOpenSees) {
     for (std::size_t k = 0; k < ref.rows.size(); ++k)
       for (int i = 0; i < 6; ++i) worst = std::max(worst, std::abs(got[k][i] - ref.rows[k][c_sig + i]) / scale);
     // The yield function of the committed states, relative to p + Presidual.
-    const auto p = params_of(ref, false);
+    const auto p = params_of(ref, kAlphaOnly);
     const int c_stage = ref.column("stage");
     auto yield = [&](const double* sig, const double* alpha) {
       double s[6];
@@ -255,6 +260,45 @@ TEST(ManzariDafaliasReference, FemoraXsUnloadingAlphaAgainstOpenSees) {
       EXPECT_GT(f_os, 100.0);
     }
   }
+}
+
+// The other two fixes, each alone (the void ratio with FemoraX's alpha on both sides: OpenSees'
+// alpha near p = 0 magnifies any change). The stress constants in the model's unit: the files in kPa
+// (P_atm 100 and 101.3) keep OpenSees' bits, those in MPa and Pa do not. The sub-step's void
+// ratio: files whose elastoplastic steps keep the volume are OpenSees' to rounding (the trace of
+// an isochoric increment is zero to rounding), the others differ (reported).
+TEST(ManzariDafaliasReference, TheVoidRatioAndTheStressUnitAgainstOpenSees) {
+  int kpa = 0, other = 0;
+  double worst_unit = 0.0, worst_void = 0.0;
+  for (const auto& path : reference_files("nd/manzari_dafalias", "ManzariDafalias_")) {
+    SCOPED_TRACE(path.filename().string());
+    const ReferenceFile ref = read_reference(path);
+    const auto os = replay(ref, false), unit = replay(ref, false, kConstantsOnly);
+    const auto al = replay(ref, false, kAlphaOnly), vr = replay(ref, false, kAlphaAndVoidRatio);
+    double scale = 0, d_unit = 0, d_void = 0;
+    for (std::size_t k = 0; k < os.size(); ++k)
+      for (int i = 0; i < 6; ++i) {
+        scale = std::max(scale, std::abs(os[k][i]));
+        d_unit = std::max(d_unit, std::abs(unit[k][i] - os[k][i]));
+        d_void = std::max(d_void, std::abs(vr[k][i] - al[k][i]));
+      }
+    const bool is_kpa = ref.param("P_atm") >= 100.0 && ref.param("P_atm") <= 102.0;
+    if (is_kpa) {
+      ++kpa;
+      EXPECT_EQ(unit, os);  // bit for bit
+    } else {
+      ++other;
+      worst_unit = std::max(worst_unit, d_unit / scale);
+    }
+    worst_void = std::max(worst_void, d_void / scale);
+    std::printf("  %-58s P_atm %-8g stress constants %.2e, void ratio %.2e of the largest stress\n",
+                path.filename().string().c_str(), ref.param("P_atm"), d_unit / scale, d_void / scale);
+  }
+  std::printf("ManzariDafalias: the stress constants in the model's unit: %d kPa files OpenSees' bits, %d others within "
+              "%.2e; the sub-step's void ratio within %.2e\n",
+              kpa, other, worst_unit, worst_void);
+  EXPECT_GT(kpa, 20);
+  EXPECT_GT(other, 5);
 }
 
 }  // namespace

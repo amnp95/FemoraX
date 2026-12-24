@@ -510,7 +510,7 @@ library, not to either program. (No Windows build of OpenSees was run for this e
     as committed state, which is OpenSees' value with one trial per commit (bit for bit at the 414 reference steps with
     damage). With discarded trials OpenSees' stress changes through Hv by up to 1.9e-3 of its peak; FemoraX's does not.
     The schema has no `Hv` (OpenSees' default 0), so only damage acts in a model file.
-  - Kept as OpenSees: the plastic tangent (not the derivative of the stress update: it lacks the coupling of the
+  - Kept as OpenSees (decided with the user, 2026-12-23): the plastic tangent (not the derivative of the stress update: it lacks the coupling of the
     normal's deviatoric and volumetric parts and the contraction and dilation flow; about 6 times the incremental
     response at the median of the reference paths); PTAng above the friction angle is not reset for automatic surfaces
     (OpenSees' reset is commented out); OpenSees' resets of negative cohesion, pressDependCoe and volLimit1.
@@ -648,7 +648,7 @@ library, not to either program. (No Windows build of OpenSees was run for this e
   at second order for beta 0.5, the steady cyclic loop, objectivity). The kernels: `MaterialState.*` J2 columns, bit
   for bit in every layout.
 
-### ManzariDafalias — alpha in an elastic sub-step, per-material stages
+### ManzariDafalias — alpha in an elastic sub-step, the sub-steps' void ratio, constants in kPa, per-material stages
 - OpenSees: `SRC/material/nD/UWmaterials/ManzariDafalias.cpp`, `ManzariDafalias3D.cpp`, commit 955ceb0 (Dafalias and
   Manzari 2004). Port: `physics/materials/manzari_dafalias.hpp`, IntScheme 1 (modified Euler with error control and
   Stress_Correction) with TanType 0 (the elastic tangent); the other schemes and tangents are refused (unsupported).
@@ -665,19 +665,38 @@ library, not to either program. (No Windows build of OpenSees was run for this e
   (OpenSees' member belongs to one Gauss point's instance anyway). Values that OpenSees leaves from the previous trial
   in some branches (fabric in the elastic stage, alpha at p near 0) are the committed ones: OpenSees' values after one
   trial per commit.
-- Kept as OpenSees, open for the user: ModifiedEuler's sub-steps take the void ratio at NextStrain + T dStrain, one
-  increment beyond the sub-step's start (`substepVoidRatio`, 0, OpenSees'); OpenSees' constants in absolute units (Pmin
-  = 1e-4 P_atm, Presidual = 1e-2 P_atm are relative, but the tolerances and the small-number guards are not); the
-  elastic moduli from the current void ratio. `getInitialTangent` is the stiffness of a new material at p = P_atm
-  (OpenSees: its current mCe).
+- **The sub-steps' void ratio (a fix, decided with the user 2026-12-23; `substepVoidRatio`, 1 by default, 0
+  OpenSees').** ModifiedEuler's sub-steps take the void ratio at NextStrain + T dStrain, one whole strain increment
+  beyond the sub-step's start. FemoraX takes it at the strain each evaluation stands for: CurStrain + T dStrain for the
+  first, CurStrain + (T + dT) dStrain for the second and for Stress_Correction. Evidence
+  (`TheSubstepsTakeTheirOwnVoidRatio`): one update against its own equations (the committed moduli held) in 4,000
+  updates, 24 steps of 1e-3 and 3e-3 on dense to loose sand: 7.1e-4 of the stress with OpenSees' (up to 8.6e-3), 9.1e-6
+  with FemoraX's (up to 5.3e-4). What it does not change: the scheme holds the elastic moduli over each update (as
+  OpenSees), an error of first order in the strain step that is as large or larger over a whole drained path. OpenSees'
+  void ratio, wrong by one step, happens to cancel part of it on some paths (loose sand compressed to 4 %: 2 to 6
+  times closer to the converged stress at 200 to 800 steps) and adds to it on others (medium sand near constant volume:
+  2 to 30 times further); both forms converge at first order. Moduli that follow the stress would remove the error itself. Along the
+  reference paths the stress changes by up to 3.1e-3 (0.16 on the walk to p near 0), and not where the volume is kept.
+- **Constants in kPa (a fix, decided with the user 2026-12-23; `scaleStressConstants`, 1 by default, 0 OpenSees').**
+  OpenSees writes TolF (1e-7), the guards of 1e-10 on stresses, the sub-step error's switch at a stress norm of 0.5 and
+  the dilatancy limit at small p, 1 / (1 + exp(7.6349 - 7.2713 p)), as numbers in kPa, so a model in another unit is
+  another material at low pressure: a loose sand in MPa differs from the same sand in kPa by 5.2e-2 of the largest
+  stress on a random walk and by 0.22 on the reference path into liquefaction. FemoraX takes them in the model's own
+  unit, 1 kPa = P_atm / 101.325, or the power of ten within 1.5 % of it (P_atm 100 and 101.3 kPa: exactly 1, 1e5 Pa:
+  1000). So a kPa model keeps OpenSees' numbers (the 24 reference files in kPa bit for bit), and `TolF` in a model file
+  is in kPa whatever the model's units. Evidence (`TheResponseDoesNotDependOnTheUnitOfStress`): in a unit of 1 / 1024 kPa
+  the stresses are the kPa model's bits, so no such constant is left; in Pa, MPa and psi they agree within 3.2e-6
+  (dense) and 3.0e-9 (loose), near the level at which a relative 1e-15 on the strains moves the kPa model (4.4e-7, 6.6e-9).
+- Kept as OpenSees: the elastic moduli from the initial void ratio, held over each update; `getInitialTangent` is the
+  stiffness of a new material at p = P_atm (OpenSees: its current mCe).
 - Evidence: `test_manzari_dafalias_reference` (33 paths: drained and undrained triaxial and simple shear, cyclic, random
-  walks, the stage switch, discarded trials; strided state): with `unloadingAlpha = 0` OpenSees' 69,930 values bit for
-  bit; with the default the 27 paths where no elastic sub-step occurs near p = 0 are OpenSees' bits, the other 6 stay on
-  the yield surface. `test_manzari_dafalias` (the critical state reached in drained and undrained shear, the moduli,
+  walks, the stage switch, discarded trials; strided state): with the three fixes off OpenSees' 69,930 values bit for
+  bit; with the alpha fix alone the 27 paths where no elastic sub-step occurs near p = 0 are OpenSees' bits, the other 6
+  stay on the yield surface. `test_manzari_dafalias` (the critical state reached in drained and undrained shear, the moduli,
   objectivity, step-size convergence). The kernels: `MaterialState.*` MD columns, bit for bit in every layout and on the
   compacted path.
-- Found by the H200 (2026-12-23), a property of the integration, both alpha rules, open for the user: the result jumps
-  at the rounding level. ModifiedEuler's error-controlled sub-steps, Stress_Correction's iterations and, above all, the
+- Found by the H200 (2026-12-23), a property of the integration, both alpha rules, kept (decided with the user,
+  2026-12-23): the result jumps at the rounding level. ModifiedEuler's error-controlled sub-steps, Stress_Correction's iterations and, above all, the
   alpha update of a sub-step whose plastic multiplier is negative (alpha moved by the change of the stress ratio, against
   about nothing for a multiplier slightly positive: a jump at a zero multiplier, which an increment tangent to the yield
   surface reaches) make a stress that is not a continuous function of the strain. On the test column's cyclic path

@@ -275,7 +275,7 @@ nb A0 nd z_max cz Rho [IntScheme TanType JacoType TolF TolR]`.
 |---|---|---|
 | attrs `G0`, `nu`, `e_init`, `Mc`, `c`, `lambda_c`, `e0`, `ksi`, `P_atm`, `m`, `h0`, `Ch`, `nb`, `A0`, `nd`, `z_max`, `cz`, `Rho` | float64 | as in the Tcl command (`nd` is the dilatancy exponent, `Rho` the mass density) |
 | attrs `IntScheme`, `TanType`, `JacoType` | int32 *(optional)* | OpenSees' integration scheme, tangent and Jacobian, defaults 1, 0, 1 |
-| attrs `TolF`, `TolR` | float64 *(optional)* | the yield-function and residual tolerances, default 1e-7 |
+| attrs `TolF`, `TolR` | float64 *(optional)* | the yield-function and residual tolerances, default 1e-7 (`TolF` in kPa whatever the model's units: FemoraX scales it by the unit `P_atm` is given in) |
 
 Rules: `G0`, `e_init`, `Mc`, `c`, `P_atm`, `TolF`, `TolR` positive; `-1 < nu < 0.5`; `m`, `Rho` not negative. Unsupported:
 the `IntScheme` and `TanType` values FemoraX has not ported (the run's message names those it has). `JacoType` selects the
