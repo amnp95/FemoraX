@@ -207,7 +207,8 @@ bool has_material_stage(const NDMaterial& m);
 int initial_material_stage(const NDMaterial& m);
 
 // ---------------------------------------------------------------------------
-enum class ElementType { StdBrick, SSPbrick, DispBeamColumn, ForceBeamColumn, TrussSection, PileSpring, PML, EmbeddedNodeContact };
+enum class ElementType { StdBrick, SSPbrick, DispBeamColumn, ForceBeamColumn, TrussSection, PileSpring, PML, EmbeddedNodeContact,
+                         FourNodeTetrahedron, TenNodeTetrahedron };
 // The pile-soil spring (docs/design.md, "Embedded piles"): made by the compile step's setup, in memory only.
 inline constexpr int kPileSpringNodes = 16;     // pile nodes of the spring element's smallest size class
 inline constexpr int kPileSpringMaxNodes = 64;  // and of its largest (classes 16, 32, 64)
@@ -215,6 +216,12 @@ inline constexpr int kPileSpringMaxNodes = 64;  // and of its largest (classes 1
 inline bool is_beam(ElementType t) { return t == ElementType::DispBeamColumn || t == ElementType::ForceBeamColumn; }
 // The elements whose "material" is a section (the sections' tag space).
 inline bool uses_section(ElementType t) { return is_beam(t) || t == ElementType::TrussSection; }
+
+// The solid elements with an nD material and 3-DOF nodes (docs/design.md, "Tetrahedra").
+constexpr bool is_brick(ElementType t) { return t == ElementType::StdBrick || t == ElementType::SSPbrick; }
+constexpr bool is_tetrahedron(ElementType t) {
+  return t == ElementType::FourNodeTetrahedron || t == ElementType::TenNodeTetrahedron;
+}
 
 const char* to_string(ElementType t);
 int node_count(ElementType t);
@@ -227,7 +234,7 @@ struct ElementGroup {
   ElementType type = ElementType::StdBrick;
   std::int32_t material = 0;            // tag of an NDMaterial
   std::array<double, 3> body_force{};   // b1 b2 b3
-  bool lumped = false;                  // stdBrick -lumped; SSPbrick always lumps
+  bool lumped = false;                  // stdBrick -lumped, the tetrahedra; SSPbrick always lumps
   // The element's own parameters as bytes (the pile-soil spring's, made by the setup; in memory only).
   std::vector<unsigned char> element_params;
   // dispBeamColumn (docs/design.md, "Beams"): its geomTransf, the number of integration

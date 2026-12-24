@@ -76,6 +76,9 @@ bool vtkhdf_tags_need_int64(const std::vector<std::int64_t>& node_tags, const st
 
 // VTK cell type of an 8-node hexahedron (VTK_HEXAHEDRON).
 inline constexpr std::uint8_t kVtkHexahedron = 12;
+// VTK cell types of the 4-node and the 10-node tetrahedron (VTK_TETRA, VTK_QUADRATIC_TETRA).
+inline constexpr std::uint8_t kVtkTetra = 10;
+inline constexpr std::uint8_t kVtkQuadraticTetra = 24;
 // VTK cell type of a 2-node line (VTK_LINE): beams and trusses.
 inline constexpr std::uint8_t kVtkLine = 3;
 // VTK cell type of a single point (VTK_VERTEX): a station of a recorder of nodes (schema 1.18).

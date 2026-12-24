@@ -310,3 +310,10 @@ Recorded 2026-11-09 from the review of milestone 2 so far. Not being worked on n
     Found later (2026-12-19): these runs used IMPL-EX, whose one-step lag can itself feed a fast contact oscillation in
     an explicit stage (docs/deviations.md, "EmbeddedNodeContact"); the first remedy to try is the same runs with
     `int_type` 0 (Femora's default since then).
+
+26. **Open (found 2026-12-24): ManzariDafalias near zero pressure can hold up a whole GPU step.** Its integration
+    (OpenSees' sub-steps with error control) runs one after the other in a point's thread. In a unit test's cyclic path that
+    brings loose sand to 0.01-0.6 kPa, one force evaluation of a column of a few dozen stdBricks took 40 s on an H200
+    (stdBrick, team layout; 4 ms otherwise): every other thread waits for the slowest point. The test's steps are far larger
+    than an explicit stage's, so a real run may never meet it. To do when a model does: count the sub-steps of a launch in a
+    run with liquefying sand, then a limit on them with a message, or the points that need many in a launch of their own.

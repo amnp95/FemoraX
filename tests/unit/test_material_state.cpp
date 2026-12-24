@@ -232,7 +232,13 @@ const ColumnCase kColumns[] = {{"PDMY", io::ElementType::StdBrick},
                                {"J2", io::ElementType::StdBrick},
                                {"J2", io::ElementType::SSPbrick},
                                {"MD", io::ElementType::StdBrick},
-                               {"MD", io::ElementType::SSPbrick}};
+                               {"MD", io::ElementType::SSPbrick},
+                               {"PDMY", io::ElementType::FourNodeTetrahedron},
+                               {"PDMY", io::ElementType::TenNodeTetrahedron},
+                               {"PIMY", io::ElementType::FourNodeTetrahedron},
+                               {"PIMY", io::ElementType::TenNodeTetrahedron},
+                               {"DP", io::ElementType::TenNodeTetrahedron},
+                               {"MD", io::ElementType::TenNodeTetrahedron}};
 
 // The displacement field of step k: oedometric compression growing to step 4, then
 // cyclic shear in x with a random part.
@@ -254,7 +260,7 @@ Shear device_shear(const std::string& kind) {
   return !kHost && kind == "MD" ? Shear::RampAndUnload : Shear::Cyclic;
 }
 
-std::vector<double> field(const Compiled& c, int k, double scale, Shear shear = Shear::Cyclic) {
+std::vector<double> field(const Compiled& c, int k, double scale, Shear shear = Shear::Cyclic, double noise = 1.0) {
   std::vector<double> u(static_cast<std::size_t>(c.dofs.num_equations), 0.0);
   const std::int32_t N = c.dofs.num_nodes();
   std::uint64_t seed = 77 + k;
@@ -271,7 +277,7 @@ std::vector<double> field(const Compiled& c, int k, double scale, Shear shear = 
         if (shear == Shear::Cyclic) v = 3e-3 * z * std::sin(0.7 * (k - 4));
         else v = 3e-3 * z * (k <= 10 ? (k - 4) / 6.0 : 1.0 - 0.5 * (k - 10) / 4.0);
       }
-      u[q] = scale * (v + 2e-6 * r);
+      u[q] = scale * (v + noise * 2e-6 * r);
     }
   }
   return u;
@@ -290,10 +296,10 @@ struct Reference {
     using Mat = typename Elem::Material;
     const auto P = static_cast<std::size_t>(b.padded);
     const std::int32_t N = c.dofs.num_nodes();
-    double xe[8][3], ue[24], ve[24];
-    for (int a = 0; a < 8; ++a)
+    double xe[Elem::NNODE][3], ue[Elem::NDOF], ve[Elem::NDOF];
+    for (int a = 0; a < Elem::NNODE; ++a)
       for (int d = 0; d < 3; ++d) xe[a][d] = c.coords[d * N + b.node[a * P + e]];
-    for (int k = 0; k < 24; ++k) {
+    for (int k = 0; k < Elem::NDOF; ++k) {
       const auto q = b.eq[k * P + e];
       ue[k] = q >= 0 ? u[q] : 0.0;
       ve[k] = q >= 0 ? v[q] : 0.0;
@@ -324,14 +330,14 @@ struct Reference {
       const auto& b = c.batches[bi];
       const auto P = static_cast<std::size_t>(b.padded);
       for (std::int32_t e = 0; e < b.count; ++e) {
-        double fe[24];
+        double fe[30];
         registry::for_each_pair([&]<class E, class M>(int index) {
           using Elem = typename E::template Element<typename M::Material>;
-          if constexpr (Elem::NDOF <= 24) {  // the solids this test runs; larger elements are never its batches
+          if constexpr (Elem::NDOF <= 30) {  // the solids this test runs; larger elements are never its batches
             if (index == b.pair) element<Elem>(bi, b, e, u, v, stage, fe);
           }
         });
-        for (int k = 0; k < 24; ++k) {
+        for (int k = 0; k < b.ndof; ++k) {
           const auto q = b.eq[k * P + e];
           if (q >= 0) parts[q].push_back(fe[k]);
         }
@@ -369,6 +375,56 @@ double max_abs(const std::vector<double>& a) {
   return m;
 }
 
+// On a device: whether the host's own answer still means something, so that the device can be held to it at 1e-9.
+// ManzariDafalias' jumps (Shear, above) are at the rounding level: a second host reference, every displacement a
+// relative 1e-15 off, follows the first until a point lands on a jump. The bricks' columns stay together through the 14
+// steps (1e-11 of the largest force); in the 10-node tetrahedra a point meets a jump from step 6 on, on every path
+// tried (RoundingSensitivityOfManzariDafalias, below), and from there the values are no reference.
+struct Nudged {
+  Reference ref;
+  bool on, together = true;
+  Nudged(const Compiled& c, const std::string& kind) : ref(c), on(!kHost && kind == "MD") {}
+  bool comparable(std::vector<double> u, const std::vector<double>& v, int stage, const std::vector<double>& want) {
+    if (!on || !together) return together;
+    for (std::size_t i = 0; i < u.size(); ++i) u[i] *= i % 2 ? 1.0 + 1e-15 : 1.0 - 1e-15;
+    const auto other = ref.force(u, v, stage);
+    ref.commit();
+    for (std::size_t q = 0; q < want.size(); ++q) together = together && std::abs(other[q] - want[q]) <= 1e-10 * max_abs(want);
+    return together;
+  }
+};
+
+// Not a check: how much the host's own ManzariDafalias columns move when every displacement moves by a relative 1e-15
+// (Shear, above).
+TEST(MaterialState, DISABLED_RoundingSensitivityOfManzariDafalias) {
+  for (const auto type : {io::ElementType::StdBrick, io::ElementType::SSPbrick, io::ElementType::TenNodeTetrahedron})
+    for (const Shear shear : {Shear::Cyclic, Shear::RampAndUnload})
+      for (const double noise : {0.0, 1.0, 3.0, 10.0, 30.0}) {
+        const io::Model m = column(type, "MD", false);
+        const Compiled c = compile_model(m, CompileOptions{});
+        Reference a(c), b(c);
+        double worst = 0.0;
+        std::string by_step;
+        for (int step = 1; step <= 14; ++step) {
+          const auto u = field(c, step, 1.0, shear, noise), v = field(c, step, 0.01, shear, noise);
+          auto w = u;
+          for (std::size_t i = 0; i < w.size(); ++i) w[i] *= i % 2 ? 1.0 + 1e-15 : 1.0 - 1e-15;
+          const auto fa = a.force(u, v, step >= 5), fb = b.force(w, v, step >= 5);
+          double d = 0.0;
+          for (std::size_t q = 0; q < fa.size(); ++q) d = std::max(d, std::abs(fa[q] - fb[q]) / max_abs(fa));
+          worst = std::max(worst, d);
+          char t[16];
+          std::snprintf(t, sizeof t, " %.0e", d);
+          by_step += t;
+          a.commit();
+          b.commit();
+        }
+        std::printf("[ %s, %s, random part x %.0f: %.1e of the largest force; by step%s ]\n", io::to_string(type),
+                    shear == Shear::Cyclic ? "cyclic" : "ramp and unload", noise, worst,
+                    by_step.c_str());
+      }
+}
+
 TEST(MaterialState, MultiYieldColumnMatchesTheHostReference) {
   for (const bool stiff : {true, false}) {
     for (const auto& [kind, type] : kColumns) {
@@ -386,6 +442,8 @@ TEST(MaterialState, MultiYieldColumnMatchesTheHostReference) {
       k.set_material_stage(0, 0);  // the elastic stage first, as the reference (the multi-yield materials start there)
       k.set_material_stage(1, 0);
       Reference ref(c);
+      Nudged nudged(c, kd);
+      int compared = 0;  // steps held to the host's values on a device
       const auto variants = exec::tunable_variants(k);
       int stage = 0;
       double worst = 0.0;
@@ -402,10 +460,11 @@ TEST(MaterialState, MultiYieldColumnMatchesTheHostReference) {
         for (double x : want) ASSERT_TRUE(std::isfinite(x));  // a memcmp alone would pass a NaN response
         if (kHost) {
           ASSERT_EQ(std::memcmp(got.data(), want.data(), got.size() * sizeof(double)), 0);
-        } else {
+        } else if (nudged.comparable(u, v, stage, want)) {
           for (std::size_t q = 0; q < got.size(); ++q) EXPECT_NEAR(got[q], want[q], 1e-9 * max_abs(want));
+          ++compared;
         }
-        for (std::size_t q = 0; q < got.size(); ++q)
+        for (std::size_t q = 0; q < got.size() && (kHost || nudged.together); ++q)
           worst = std::max(worst, std::abs(got[q] - want[q]) / max_abs(want));
         // Without a commit, any number of evaluations (other variants, a trial far away) leave
         // the next one unchanged.
@@ -420,6 +479,7 @@ TEST(MaterialState, MultiYieldColumnMatchesTheHostReference) {
         k.commit_state();
         ref.commit();
       }
+      EXPECT_GE(kHost ? 14 : compared, type == io::ElementType::TenNodeTetrahedron && kd == "MD" ? 5 : 14);
       std::printf("[ %s %s column%s, 14 steps with the stage switch: largest difference from the host reference "
                   "%.2e ]\n", io::to_string(type), kind, stiff ? "" : " (alphaM only)", worst);
     }
@@ -455,6 +515,8 @@ TEST(MaterialState, CompactedCorrectorPathMatchesTheHostReference) {
       k.set_material_stage(0, 0);
       k.set_material_stage(1, 0);
       Reference ref(c);
+      Nudged nudged(c, kind);
+      int compared = 0;
       int stage = 0;
       double worst = 0.0;
       std::int64_t plastic = 0, points = 0;
@@ -468,22 +530,25 @@ TEST(MaterialState, CompactedCorrectorPathMatchesTheHostReference) {
         const auto u = field(c, step, 1.0, shear), v = field(c, step, 0.01, shear);
         const auto want = ref.force(u, v, stage);
         for (double x : want) ASSERT_TRUE(std::isfinite(x));
+        const bool comparable = nudged.comparable(u, v, stage, want);
+        compared += comparable;
         for (const auto& vs : variants) {  // every compacted variant, no commit between them
           const auto got = run(k, u, v, vs);
           if (kHost) {
             ASSERT_EQ(std::memcmp(got.data(), want.data(), got.size() * sizeof(double)), 0) << exec::to_string(vs);
-          } else {
+          } else if (comparable) {
             for (std::size_t q = 0; q < got.size(); ++q) EXPECT_NEAR(got[q], want[q], 1e-9 * max_abs(want));
           }
-          for (std::size_t q = 0; q < got.size(); ++q)
+          for (std::size_t q = 0; q < got.size() && comparable; ++q)
             worst = std::max(worst, std::abs(got[q] - want[q]) / max_abs(want));
         }
         run(k, u, v, s);  // the trial state that is committed: the compacted path's
         plastic += k.last_plastic_points();
-        points += k.num_elements() * (type == io::ElementType::StdBrick ? 8 : 1);
+        points += k.num_elements() * (type == io::ElementType::StdBrick ? 8 : type == io::ElementType::TenNodeTetrahedron ? 4 : 1);
         k.commit_state();
         ref.commit();
       }
+      EXPECT_GE(compared, !kHost && type == io::ElementType::TenNodeTetrahedron && std::string(kind) == "MD" ? 5 : 14);
       EXPECT_GT(plastic, 0);
       EXPECT_LT(plastic, points);
       std::printf("[ %s %s column%s, compacted corrector: %lld of %lld point updates took the corrector; largest "
@@ -650,7 +715,10 @@ TEST(MaterialState, TheStableStepBoundNeverOverstatesTheStep) {
         EXPECT_TRUE(k.set_material_stage(1, 1));
       }
       if (step == 6) k.prepare_stability_bounds();  // at the state of a later stage's start
-      run(k, field(c, step, 1.0), field(c, step, 0.01), exec::default_force_settings());
+      // On a device ManzariDafalias takes the path of the other tests (device_shear): the cyclic one brings its loose sand
+      // to almost no pressure, where a point cuts one step into so many that a launch took 40 s on an H200.
+      const Shear shear = device_shear(kind);
+      run(k, field(c, step, 1.0, shear), field(c, step, 0.01, shear), exec::default_force_settings());
       k.commit_state();
       const auto scheme = ExplicitScheme::ExplicitDifference;
       const double exact = k.min_critical_dt(scheme, B::Changing), bound = k.min_critical_dt_bound(scheme);

@@ -13,6 +13,13 @@
 # -ffp-contract=off as in FemoraX's Vista builds: GCC fuses a*b+c into FMA instructions on aarch64
 # by default, which changes the last bits against the x86 reference data.
 #
+# Another OpenSees commit (the tetrahedra's: docs/dependencies.md) goes to a build directory of its own:
+#
+#   OPENSEES_COMMIT=7c26b36b711664930be16e585a7daa82d6a5a918 OPENSEES_BUILD=build/reference-vista-7c26b36 \
+#     scripts/vista_opensees.sh
+#
+# (OPENSEES_SOURCE: the OpenSees checkout at that commit; ../OpenSees by default.)
+#
 # It also writes build/reference-vista/OpenSees.sh, a launcher that starts OpenSees with the
 # library paths it was built with, so it runs from any environment.
 set -euo pipefail
@@ -31,10 +38,13 @@ done
 }
 N=$TACC_NVPL_LIB
 NVPL="$N/libnvpl_lapack_lp64_seq.so;$N/libnvpl_blas_lp64_seq.so"
-B=build/reference-vista
+B=${OPENSEES_BUILD:-build/reference-vista}
+SOURCE=()
+[ -n "${OPENSEES_COMMIT:-}" ] && SOURCE+=("-DOPENSEES_PINNED_COMMIT=$OPENSEES_COMMIT")
+[ -n "${OPENSEES_SOURCE:-}" ] && SOURCE+=("-DOPENSEES_SOURCE_DIR=$OPENSEES_SOURCE")
 FP="-ffp-contract=off"
 
-CC=gcc CXX=g++ FC=gfortran cmake -S tests/reference -B "$B" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+CC=gcc CXX=g++ FC=gfortran cmake -S tests/reference -B "$B" -G Ninja -DCMAKE_BUILD_TYPE=Release "${SOURCE[@]}" \
   -DCMAKE_C_FLAGS="$FP -Wno-error=implicit-int -Wno-error=implicit-function-declaration" \
   -DCMAKE_CXX_FLAGS="$FP" -DCMAKE_Fortran_FLAGS="$FP" \
   -DHDF5_ROOT="$TACC_HDF5_DIR" -DCMAKE_PREFIX_PATH="$TACC_EIGEN_DIR" \
@@ -49,7 +59,7 @@ cat > "$B/OpenSees.sh" <<EOT
 export LD_LIBRARY_PATH="$LD_LIBRARY_PATH"
 export TCL_LIBRARY=/usr/share/tcl8.6
 unset LD_PRELOAD
-exec "$PWD/$B/opensees/OpenSees" "\$@"
+exec "$(realpath "$B")/opensees/OpenSees" "\$@"
 EOT
 chmod +x "$B/OpenSees.sh"
-echo "OpenSees: $PWD/$B/OpenSees.sh; drivers: $PWD/$B/drivers/"
+echo "OpenSees: $B/OpenSees.sh; drivers: $B/drivers/"

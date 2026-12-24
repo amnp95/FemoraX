@@ -42,11 +42,16 @@ enum class Scatter { Gather, Atomic, Colored };
 enum class Geometry { Recompute, Cached, Auto };
 // Layout::Auto. A CPU runs one thread per element. So does a device once a batch fills it; a smaller batch leaves threads
 // idle, and a team per element with a thread per point uses them. Team is taken for elements with several points when the
-// batch has at most default_concurrency() / kTeamShare elements (/ kTeamShareHistory for a material with history, whose
-// update takes longer). stdBrick on an H200 (270,336 threads): 4,224 and 11,264 elements; measured crossovers 4,000 to 7,000
-// (elastic) and 10,000 to 15,000 (PDMY, PIMY and ManzariDafalias, yielding and unloading); at 512 elements Team is 1.4 and
-// 2.5 to 4 times faster, at 262,144 Flat 2.8 and 1.1 to 1.4 times.
-inline constexpr int kTeamShare = 64, kTeamShareHistory = 24;
+// batch has at most default_concurrency() / team_share elements; 0: never. history: a material with one, whose update
+// takes longer. Measured on an H200 (270,336 threads):
+// - 8 points (stdBrick), 4,224 and 11,264 elements: crossovers 4,000 to 7,000 (elastic) and 10,000 to 15,000 (PDMY, PIMY
+//   and ManzariDafalias, yielding and unloading); at 512 elements Team is 1.4 and 2.5 to 4 times faster, at 262,144 Flat
+//   2.8 and 1.1 to 1.4 times;
+// - 4 points (TenNodeTetrahedron), 16,896 with history: crossovers between 13,000 and 24,000 (PDMY, DruckerPrager); at
+//   2,058 elements Team is 2.1 and 1.6 times faster. Elastic, Flat is the faster one from 750 elements on.
+constexpr int team_share(int points, bool history) {
+  return points >= 8 ? (history ? 24 : 64) : (history ? 16 : 0);
+}
 enum class MaterialPath { Fused, Compacted };
 // Beams with fiber sections (docs/design.md, "Fiber sections"): Flat is one thread per element;
 // Lanes a team per element with its vector lanes over the fibers; Auto takes Lanes on a device

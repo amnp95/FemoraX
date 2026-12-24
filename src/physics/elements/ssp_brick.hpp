@@ -1036,8 +1036,12 @@ struct SSPbrick {
     return Mat::density(p.mat) * s.nodeVol[j];
   }
 
+  // Unused: the mass is lumped.
+  FEMORAX_HD static void point_motion(const Params&, const PointShape&, const double*, double vp[3]) {
+    vp[0] = vp[1] = vp[2] = 0.0;
+  }
   // (M v) at node j: the lumped mass times v_j (one point holds the whole mass).
-  FEMORAX_HD static void point_mass_apply(const Params& p, const PointShape& s, const double* v, int j,
+  FEMORAX_HD static void point_mass_apply(const Params& p, const PointShape& s, const double* v, const double*, int j,
                                           double* out) {
     const double m = node_mass(p, s, j);
     for (int q = 0; q < 3; q++) out[q] = m * v[3 * j + q];

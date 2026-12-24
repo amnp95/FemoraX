@@ -391,10 +391,11 @@ stays in the code, the tests and the benchmarks.
   material and size measured by benchmark, never a timing, so a model gives the same bits in
   every run. CPUs: one thread per element, cached geometry. GPUs: one thread per element, but a
   team per element (a thread per Gauss point) for batches of elements with several points too
-  small to fill the device (at most a 24th of its threads in elements with a history material, a
-  64th without: 11,264 and 4,224 on an H200); cached geometry, except stdBrick with a material
-  without history, which recomputes faster than it reads. A rule changes only with benchmark
-  numbers in the commit message.
+  small to fill the device (`exec::team_share`; stdBrick: at most a 24th of its threads in elements
+  with a history material, a 64th without, 11,264 and 4,224 on an H200; the 10-node tetrahedron a
+  16th, 16,896, and never without history); cached geometry, except stdBrick with a material
+  without history, whose 200 stored values take longer to read than its 24 coordinates to work out.
+  A rule changes only with benchmark numbers in the commit message.
 - **Auto-tune** (`exec::autotune`) times every valid variant on the actual model and hardware at
   startup and returns the fastest: CPU backends only, where every variant gives the same bits. On
   GPUs the kernels of two layouts, and of cached and recomputed geometry, differ in the last bit,
@@ -4364,6 +4365,138 @@ nodes' assembled lumped masses, shared among the contact elements on each node (
 `InternalForce::set_assembled_masses`). Refused on several processes for now. Femora writes the elements as
 `EmbeddedNodeContact` groups with each element's normal from its orient map. Verification and the open question of
 contact rattling: docs/deviations.md ("EmbeddedNodeContact"), docs/todo.md 25.
+
+## Tetrahedra: FourNodeTetrahedron and TenNodeTetrahedron (asked by the user, 2026-12-24)
+
+**Why.** Shapes that bricks cannot mesh (piles through layers, pits, dams, foundations of any plan); mesh generators
+make tetrahedra of anything.
+
+**Ports of OpenSees 7c26b36** (`SRC/element/tetrahedron/`; not the 955ceb0 of the other ports: the 10-node element's
+integration weights and its Jacobian on curved elements were fixed in October 2026). The 4-node element has linear shape
+functions and one integration point, the 10-node one quadratic shape functions, straight or curved edges and four points.
+
+**Shared code.** `physics/elements/solid_element.hpp`, `SolidElement<Shape, Mat>`, is what stdBrick had apart from its
+shape functions: the force, the tangent, damping, mass, the operator's point functions, the stored geometry, the stable
+step. A `Shape` gives nodes, points, shape functions and the lumping weights. `StdBrick<Mat>` is `SolidElement<Brick8Shape,
+Mat>`, with the bits it had. So every nD material, Uniform damping, both thread layouts, the compacted path and the shared
+geometry work for tetrahedra with no code of their own, and a later solid element (a 20-node brick, a wedge) is a `Shape`
+and a registry line.
+
+**Which one to use.** The 4-node element has one strain in the whole element: it locks where the soil deforms at constant
+volume (undrained clay, plastic flow) and is too stiff in bending. The 10-node element is right for those; its cost is
+four points an element and a smaller stable step (below).
+
+**Mass.** Implicit stages with a consistent mass use OpenSees' (the stiffness' integration points: the total is exact, the
+split between nodes approximate). Explicit stages, and `lumped`, use a lumped mass, which OpenSees does not have:
+rho V / 4 a node for the 4-node element; Hinton, Rock and Zienkiewicz' (1976) for the 10-node one, the consistent mass'
+diagonal scaled to the total, 1/36 at a corner and 4/27 at an edge node (its row sums are negative at the corners).
+Frequency of the first mode of a box on rollers against the exact one: 4-node, 12 cells a side: OpenSees' mass 1.71 %,
+an exactly integrated one 1.48 %, lumped 0.58 %; 10-node, 6 cells a side: 0.068 %, 0.057 %, -0.62 %.
+
+**Is OpenSees' element right?** (asked by the user) Matching it bit for bit shows a faithful copy only, so its numbers were
+checked against the definition, with shape functions and integration of our own (`tests/reference/independent/`):
+- `tetrahedron_matrices.py`: the stiffness against the integral of B^T D B with 512 points: within 2.6e-15 for every element
+  with straight edges. With strongly curved edges (the test's edge nodes) four points leave 1.2 to 1.8 % of the largest
+  entry, and a four-point rule of our own gives OpenSees' numbers within 2.1e-15: the rule, not an error. The mass:
+  the total exact, entries up to 38 % (4-node) and 28 % (10-node) of the largest from the exact integral's.
+- `tetrahedron_meshes.py`: OpenSees run on distorted meshes with known answers, every boundary node given the exact motion:
+  a constant strain is reproduced to 2e-16 by both elements, pure bending to 3e-16 by the 10-node one; the 4-node one is
+  1.33, 0.42 and 0.14 % off in bending with 4, 8 and 16 cells a side. With curved edges the 10-node one misses the constant
+  strain by 3.8e-5 and bending by 0.41 and 0.15 % (2 and 4 cells a side).
+
+**Tests.** Against OpenSees (`TetrahedraReference`: 22 files, three shapes, two materials): force, tangent, initial tangent
+and mass bit for bit, Rayleigh damping within 4.3e-15. Closed forms and patch tests on distorted meshes (`Tetrahedra`,
+`Tet10Exactness`), whole runs (`TetrahedraRun`: a layered column under its weight, the stable step, explicit against
+Newmark, VTKHDF), and the bricks' kernel tests run on tetrahedra too. An element turned inside out, which mesh generators
+do write, stops the compile step with its tag.
+
+**Speed.** What the profile showed on an H200 for a 4-node element was the gather (58 of 103 us), for a 10-node one its
+stored geometry (992 bytes an element, read twice with a history material). Each change measured alone:
+- *The gather's list in 32 bits.* Every equation adds its slots through a list of slot numbers, 64-bit until now: as much
+  memory as the slots themselves. 32 bits hold 4.29 billion slots; a larger batch keeps the wide list (`SlotGather`). Every
+  element gains, the bricks too (table).
+- *Ten numbers a point, not 31* (`Tet10CornerPoint`). Every derivative of the 10 shape functions is a combination of the
+  gradients of the four corner coordinates at the point, on curved edges too, and those add up to zero: nine numbers and
+  the volume. The strain comes from the four corner sums of the displacements, a third of the arithmetic. The loops over the
+  nodes are unrolled (`unrolled_for`): which corners an edge node lies between is then settled by the compiler; left as a
+  loop the same code took 6.5 times longer. GPU builds only (`FEMORAX_GPU_BUILD`): a host keeps the values at the nodes and
+  OpenSees' bits. The two agree within 4e-15 (`Tet10Corners`).
+- *The implicit operator's mass after its stiffness.* Every node of every point asked whether there is a mass, which kind,
+  and a consistent one summed the motion at the point anew for every node; now once a point, in a loop of its own, the
+  same sums in the same order (`Elem::point_motion`). H200, constant and stored tangents, every element with a shape of its
+  own: 10 nodes (lumped) 397 -> 357 and 458 -> 418 us, stdBrick (consistent) 77.4 -> 69.1 and 106 -> 98.0, stdBrick on a
+  regular mesh 62.2 -> 53.3 and 94.7 -> 88.2; 4 nodes and SSPbrick unchanged.
+- *Defaults of their own* ("Settings, defaults and auto-tune").
+
+H200, us for one force evaluation, before and after; 384,000 elements (elastic, 64,000 bricks) and 162,000 (soils, 27,000
+bricks), every element with a shape of its own / a regular mesh:
+
+| | stdBrick | SSPbrick | 4 nodes | 10 nodes |
+|---|---|---|---|---|
+| elastic, own shapes | 81.8 -> 79.2 | 61.6 -> 59.2 | 103 -> 87.3 | 362 -> 261 |
+| elastic, regular | 60.3 -> 56.3 | 38.1 -> 34.3 | 101 -> 83.3 | 289 -> 241 |
+| PDMY step, own shapes | | 82.0 -> 80.5 | 209 -> 206 | 987 -> 947 |
+| DruckerPrager step, own shapes | | | 91.1 -> 86.9 | 547 -> 400 |
+
+The 32-bit list on 72 Grace cores, 384,000 elastic elements: 4 nodes 659 -> 633 us, 10 nodes 4,748 -> 4,111.
+
+Tried and dropped: the ten numbers on hosts too (72 Grace cores, elastic: 13 % faster, for OpenSees' bits); a node's three
+slots side by side (4 nodes 2 to 3 % faster, everything else slower), padded to four (slower); the gather's list interleaved
+over 32 rows (elastic: 4 nodes 11 % faster, 10 nodes 5 to 6 % and bricks up to 4 % slower; soils the same); the
+mass-proportional damping in a loop of its own in the explicit force too (no gain); the compacted path as ManzariDafalias'
+default (162,000 elements with 10 nodes: 12 % faster while yielding, 9 and 15 % slower on reversal and unloading; in every
+other element slower on all three).
+
+**Not yet.** The model file (schema 1.23, asked with the exact text), embedded nodes hosted by a tetrahedron, H5DRM layers of
+tetrahedra (untested), Femora's elements and meshes.
+
+## Shells: ASDShellQ4 and ASDShellT3 (plan, 2026-12-24; for the user's approval, nothing built)
+
+**Why these two.** The user asked for shells for walls, slabs, tanks and tunnel linings in buildings on soil. OpenSees
+has about ten shell elements; the ones by ASDEA (M. Petracca, G. Camata) are the current state of the art there:
+ASDShellQ4 (4 nodes: MITC4 against shear locking, the AGQ6-I membrane with 4 internal modes, a drilling rotation, warped
+shapes) and ASDShellT3 (3 nodes: MITC3 and the ANDeS membrane). Both have 6 DOFs a node, so walls and slabs meet beams
+and columns without special ties, and both take the same sections. The older ones (ShellMITC4, ShellDKGQ, ShellNLDKGQ and
+their triangles) are weaker in the membrane or have an artificial drilling stiffness. Read at OpenSees 7c26b36.
+
+**What Femora would write.** `element ASDShellQ4 tag i j k l secTag [-corotational] [-noeas] [-drillingStab s]
+[-drillingNL] [-local x y z] [-damp tag]`, `element ASDShellT3 tag i j k secTag [...]`; `section
+ElasticMembranePlateSection tag E nu h rho [Ep_mod]`; later `section LayeredShell`. Femora has no shell element or mesh
+part yet: its side is a plan of its own.
+
+**What the reading says for an explicit GPU solver.**
+1. *Mass.* OpenSees gives a shell translational mass only. An explicit stage needs mass on every DOF ("Structures"), so
+   FemoraX adds rotary inertia: the section's own, rho h^3 / 12, in implicit stages; in explicit ones scaled up so that
+   the rotations do not set the step (Hughes, Cohen and Haroun 1978: at least the element's area over 8 in place of
+   h^2 / 12), which every explicit shell code does and which leaves the motions a mesh can resolve unchanged. The drilling
+   rotation takes the same value. The run summary names the scaling.
+2. *The internal modes* of ASDShellQ4 (4 values an element, condensed out). OpenSees moves them from one Newton iterate
+   to the next, so a result depends on the iterations; FemoraX's elements start every evaluation from the committed state
+   (as the force-based beam does). With an elastic section the condensation is exact and both agree to rounding; with a
+   yielding one the internal modes are iterated to balance from the committed state. State: 4 values and their matrices
+   (about 230 doubles) an element, kept only with sections that can yield.
+3. *The kernel.* 4 Gauss points of 8 resultants with a 24 x 24 stiffness: the elastic one costs about what a stdBrick
+   does. The geometry (B matrices) is constant for small displacements and stored once per shape, as the bricks'.
+4. *Layered sections* are fiber sections in another form: up to some 30 layers a point, each a plane-stress material
+   (a 3D material with the stress across the layer condensed to zero, an inner iteration) or a smeared rebar layer (the
+   uniaxial materials that exist). They reuse the fiber sections' thread layout. Concrete walls need ASDConcrete3D
+   (plastic-damage with crack-band regularization), a port of its own.
+
+**Steps (one commit each, each with its OpenSees comparison; the schema text asked before it is written).**
+1. The section contract for shells (8 resultants) and ElasticMembranePlateSection.
+2. ASDShellQ4, small displacements, elastic section: patch tests, rigid motion, OpenSees' element (force, stiffness,
+   mass), the standard benchmarks (Scordelis-Lo roof, pinched cylinder, twisted beam, hemisphere), a plate's frequencies.
+3. Its mass and stable step; kernels, implicit operator, explicit runs; the H200.
+4. ASDShellT3 the same way.
+5. Schema (element types, the section type), reader, converter, recorders (VTK_QUAD, VTK_TRIANGLE, section forces), a wall
+   and slab building on soil against OpenSees.
+6. The layered section with elastic layers and rebar, then ASDConcrete3D (a cyclic wall test).
+7. Uniform damping on the resultants; `-corotational` when a model needs it.
+Steps 1 to 5 give elastic walls, slabs and linings; step 6 gives reinforced concrete that cracks and crushes.
+
+**Decisions for the user:** (a) this order, elastic shells first; (b) the scaled rotary inertia in explicit stages as the
+default; (c) corotational kinematics left for later; (d) Femora's shell elements and wall and slab mesh parts, planned
+after step 3.
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 

@@ -21,6 +21,8 @@ add_executable(femorax_unit_tests
   unit/test_elastic_isotropic_reference.cpp
   unit/test_std_brick.cpp
   unit/test_std_brick_reference.cpp
+  unit/test_tetrahedra.cpp
+  unit/test_tetrahedra_run.cpp
   unit/test_ssp_brick.cpp
   unit/test_ssp_brick_reference.cpp
   unit/test_pdmy.cpp

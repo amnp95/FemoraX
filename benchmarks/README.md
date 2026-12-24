@@ -133,6 +133,13 @@ Current:
   11.9 ms (stdBrick 19.1 ms) on 8 threads, 1.67 ms (stdBrick 6.2 ms) on the RTX 3050 Ti;
   recomputed 47 ms / 10.7 ms (the stabilization's setup runs in every call); operator
   7.6 ms / 1.10 ms (stdBrick, consistent mass: 18.9 ms / 4.8 ms). Not baselines.
+- `explicit_force_tet4/<n>^3/<variant>`, `explicit_force_tet10/...` and `explicit_force_<mat>_tet4|_tet10/<n>^3/<mix>/<variant>`:
+  the same with the column's bricks cut into six tetrahedra each, so 6 n^3 elements (`--size 22`: 63,888) with one
+  (tet4) or four (tet10) integration points. `operator_tet4/<n>^3/<variant>`, `operator_tet10/...`: the implicit operator on
+  the same meshes, lumped mass, with the constant and with stored tangents.
+- `explicit_force[_ssp|_tet4|_tet10]/<n>^3/stable_step`: the exact stable step, every element's stiffness formed and its
+  largest eigenvalue found (24 x 24 for a brick, 12 x 12 and 30 x 30 for the tetrahedra): once an explicit stage, and at
+  the periodic checks of materials without a cheap bound.
 - `explicit_force_pdmy[_ssp]/<n>^3/<mix>/<variant>`: PressureDependMultiYield (dense below,
   loose above, plastic stage) under a shear field, `elastic` (no point yields), `mixed`
   (the upper part yields: 56% of the points) and `plastic` (every point), each reached in one

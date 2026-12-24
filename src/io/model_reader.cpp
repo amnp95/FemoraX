@@ -32,6 +32,8 @@ const char* to_string(ElementType t) {
     case ElementType::PileSpring: return "pileSpring";
     case ElementType::PML: return "PML";
     case ElementType::EmbeddedNodeContact: return "EmbeddedNodeContact";
+    case ElementType::FourNodeTetrahedron: return "FourNodeTetrahedron";
+    case ElementType::TenNodeTetrahedron: return "TenNodeTetrahedron";
   }
   return "?";
 }
@@ -82,6 +84,8 @@ int node_count(ElementType t) {
     case ElementType::TrussSection: return 2;
     case ElementType::PileSpring: return 2 * kPileSpringNodes;
     case ElementType::EmbeddedNodeContact: return 5;
+    case ElementType::FourNodeTetrahedron: return 4;
+    case ElementType::TenNodeTetrahedron: return 10;
   }
   return 0;
 }

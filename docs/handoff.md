@@ -1,5 +1,16 @@
 # Handoff: where FemoraX stands (updated 2026-12-24)
 
+## Tetrahedra, then shells (asked by the user, 2026-12-24)
+
+Built and optimized: FourNodeTetrahedron and TenNodeTetrahedron (OpenSees 7c26b36, after its own fixes) on the code
+stdBrick has, with every nD material, on CPUs and the H200 (docs/design.md, "Tetrahedra"). Next, in this order: the exact text
+of schema 1.23 (the user approves it before the reader, the fixtures, the writer and the Tcl converter), a system test against
+OpenSees, then Femora's elements and meshes. The shells (ASDShellQ4 and ASDShellT3) have a plan in docs/design.md, "Shells",
+for the user's approval; nothing is built. Logs: /work/08189/amnp95/femorax_logs/tetrahedra_20261224/.
+For H200 test runs: NVIDIA's sharing service (`nvidia-cuda-mps-control -d`, its two directories set to folders of one's own)
+lets many tests share the card: groups that took minutes take seconds. Never kill a test under it while a kernel runs: every
+later test then hangs until the service is restarted.
+
 ## Five soil materials, then speed (goals set by the user, 2026-12-23)
 
 Done: PressureDependMultiYield02 and 03, DruckerPrager, J2CyclicBoundingSurface and ManzariDafalias ported from OpenSees

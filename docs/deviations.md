@@ -243,7 +243,7 @@ Default tolerances (until a component states otherwise):
 
 ### Tolerances of other compilers and GPUs — Intel's and Windows' math libraries, borderline retries (decided 2026-11-11; MSVC 2026-12-21)
 
-**What.** Two checks are looser outside the GCC host builds, and only there:
+**What.** Three checks are looser outside the GCC host builds, and only there:
 
 1. The PressureDependMultiYield strain-path test (`tests/unit/test_pdmy_reference.cpp`)
    allows a relative difference of 1e-13 (instead of 1e-14) when compiled with Intel's
@@ -253,9 +253,13 @@ Default tolerances (until a component states otherwise):
 2. The Femora example system test (`tests/system/femora_example/femora_example_check.sh`)
    compares the retry and substep events exactly on host builds and only reports a
    difference on GPU builds; its field tolerances are unchanged on every backend.
+3. A TenNodeTetrahedron with Uniform damping equals the undamped one in a static step within
+   1e-14 of the largest force on GPU builds (2026-12-24;
+   `UniformDampedKernels.DampedMultiYieldColumnsTakeTheStageAndEveryVariantAgrees`); bit for bit
+   on hosts, and for every other element on GPUs too.
 
-**Why.** Both checks are bug detectors that rely on GCC builds reproducing OpenSees bit for
-bit; no physical result depends on these last digits.
+**Why.** The checks are bug detectors that rely on one compiler's arithmetic (the first two on GCC
+builds reproducing OpenSees bit for bit); no physical result depends on these last digits.
 
 1. Intel's compilers, even with `-fp-model=precise`, call Intel's own math library (`pow`,
    `exp`, ...), whose last bits differ from glibc's. The differences are at rounding level
@@ -267,6 +271,9 @@ bit; no physical result depends on these last digits.
 2. A Newton iteration whose convergence test lands on the edge of its tolerance passes or
    fails on the last bits of the residual, so a retry can appear on one backend and not on
    another while every field stays within tolerance.
+3. The two elements are two kernels, and nvcc merges other multiply-adds in one than in the other
+   (`--fmad=true`). H200: one unit in the last place (-489.79964709476218 against
+   -489.79964709476224); the same test with `--fmad=false` is bit for bit.
 
 **Evidence.** (1) The Intel-built OpenSees against the stored GCC data: up to 5.8e-14 of a
 file's largest value (`tests/reference/README.md`); FemoraX built with `icpx`: up to 5.8e-14
@@ -710,6 +717,11 @@ library, not to either program. (No Windows build of OpenSees was run for this e
   unloading: within 1.8e-11 on the host's perturbation) and only statistically on cyclic paths into liquefaction. The
   kernel test keeps the cyclic path on the host (bits) and takes the ramp and unloading on devices
   (`device_shear` in `test_material_state.cpp`). Notes: `femorax_logs/nd_materials_20261223/md_sensitivity/`.
+  In 10-node tetrahedra (2026-12-24) the same nudge moves the ramp and unloading too: 1e-12 at the switch to the material's
+  own law (step 5), 7e-9 at step 7, 7e-5 at step 14, and more with a random part 3 to 30 times larger (5e-2 to 2e-1); with none, every
+  element's column moves by 0.2 to 0.3 (all points of a level sit on the same jump). There a device is held to the host's
+  values (1e-9) for as long as a nudged copy of the host reference stays within 1e-10 of it, at least through step 5
+  (`Nudged`); the bricks for all 14 steps, as before.
 
 ### SSPbrick — Kstab applied matrix-free, damping summed term by term
 - OpenSees: `SRC/element/UWelements/SSPbrick.cpp` with `SRC/element/Element.cpp`
@@ -846,6 +858,24 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   geometry through the OpenSees-formula variant; the production element on the
   parallelepipeds); the standalone OpenSees example
   `tests/reference/opensees_issues/6_sspbrick_distorted_mass.tcl`.
+
+### Tetrahedra — a lumped mass, inside-out elements refused (2026-12-24)
+- OpenSees: `SRC/element/tetrahedron/FourNodeTetrahedron.cpp`, `TenNodeTetrahedron.cpp`, commit 7c26b36
+- Difference: (i) OpenSees' tetrahedra have a consistent mass only. FemoraX adds a lumped one, used in every explicit stage
+  and in implicit ones when the model asks for it: rho V / 4 a node (4 nodes); Hinton, Rock and Zienkiewicz' (10 nodes:
+  rho V / 36 at a corner, 4 rho V / 27 at an edge node). (ii) An element without positive volume at every integration point
+  stops the run with its tag; OpenSees runs it with a negative mass and stiffness. (iii) VTKHDF files have the 10-node cell
+  (VTK_QUADRATIC_TETRA, its last two nodes in VTK's order); OpenSees' recorder has no cell type for it. (iv) Not ported: the
+  4-node element's `-doInitDisp`, element Damping objects (Uniform damping is FemoraX's own), `eleLoad`.
+  (v) GPU builds keep the 10-node element's shape functions as the gradients of the corner coordinates and work the
+  derivatives at the nodes out of them: the same values within 4e-15, not bit for bit (`Tet10Corners`); CPU builds keep
+  OpenSees' arithmetic.
+- Why: explicit stages need a diagonal mass; the 10-node element's row sums are negative at its corners.
+- Kept as OpenSees': the consistent mass is integrated with the stiffness' points (one and four), so its split between nodes
+  is approximate (docs/design.md, "Tetrahedra": the frequencies converge as with the exact mass).
+- Effect on results: implicit stages with the consistent mass: none (force, tangents and mass bit for bit, damping within
+  4.3e-15). Explicit stages: the lumped mass' model.
+- Test: `TetrahedraReference.MatchOpenSees`, `Tetrahedra.*`, `Tet10Corners.*`, `TetrahedraRun.*`.
 
 ### stdBrick — features not ported
 - OpenSees: `SRC/element/brick/Brick.cpp`, commit 955ceb0

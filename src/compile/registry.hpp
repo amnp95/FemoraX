@@ -26,6 +26,8 @@
 #include "physics/elements/truss_section_3d.hpp"
 #include "physics/elements/ssp_brick.hpp"
 #include "physics/elements/std_brick.hpp"
+#include "physics/elements/four_node_tetrahedron.hpp"
+#include "physics/elements/ten_node_tetrahedron.hpp"
 #include "physics/materials/elastic_isotropic.hpp"
 #include "physics/elements/pile_spring_element.hpp"
 #include "physics/elements/pml_3d.hpp"
@@ -487,6 +489,31 @@ struct StdBrickEntry {
   }
 };
 
+// The tetrahedra (docs/design.md, "Tetrahedra"): the stdBrick's parameters.
+struct FourNodeTetrahedronEntry {
+  template <class Mat>
+  using Element = FourNodeTetrahedron<Mat>;
+  static constexpr io::ElementType type = io::ElementType::FourNodeTetrahedron;
+  static constexpr MaterialKind kind = MaterialKind::NDMaterial3D;
+  static constexpr const char* name = "FourNodeTetrahedron";
+  template <class Mat>
+  static typename Element<Mat>::Params params(const io::ElementGroup& g, const typename Mat::Params& mp) {
+    return {mp, {g.body_force[0], g.body_force[1], g.body_force[2]}, g.lumped ? 1 : 0};
+  }
+};
+
+struct TenNodeTetrahedronEntry {
+  template <class Mat>
+  using Element = TenNodeTetrahedron<Mat>;
+  static constexpr io::ElementType type = io::ElementType::TenNodeTetrahedron;
+  static constexpr MaterialKind kind = MaterialKind::NDMaterial3D;
+  static constexpr const char* name = "TenNodeTetrahedron";
+  template <class Mat>
+  static typename Element<Mat>::Params params(const io::ElementGroup& g, const typename Mat::Params& mp) {
+    return {mp, {g.body_force[0], g.body_force[1], g.body_force[2]}, g.lumped ? 1 : 0};
+  }
+};
+
 struct SSPbrickEntry {
   template <class Mat>
   using Element = SSPbrick<Mat>;
@@ -767,7 +794,7 @@ using Elements = TypeList<StdBrickEntry, SSPbrickEntry, DispBeam3dEntry<2>, Disp
                           DispBeam3dEntry<5>, ForceBeam3dEntry<3>, ForceBeam3dEntry<4>, ForceBeam3dEntry<5>,
                           ForceBeam3dEntry<6>, ForceBeam3dEntry<7>, TrussSection3dEntry<3>, TrussSection3dEntry<6>, PileSpringEntry<16>,
                           PileSpringEntry<32>, PileSpringEntry<64>, Pml3dEntry,
-                          EmbeddedNodeContactEntry>;
+                          EmbeddedNodeContactEntry, FourNodeTetrahedronEntry, TenNodeTetrahedronEntry>;
 
 // Whether an element entry is paired with a material entry at all (an entry may narrow its
 // materials with `takes`; every other pair of matching kinds is formed).

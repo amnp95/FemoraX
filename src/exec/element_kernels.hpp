@@ -616,9 +616,10 @@ void launch_team(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
           if (Cached && kDeviceSpace && Elem::Material::NSTATE > 0)
             Elem::point_load_geometry(gp, cache_of<Elem>(geo, e).point(gp), r.s);
           double* c = g + S::C + gp * NNODE * 3 * NDFN;
-          for (int j = 0; j < NNODE; ++j)
+          unrolled_for<Elem::NNODE>([&](int j) {
             Elem::point_node_contribution(pr.p, pr.damp, r, ve, j, c + 3 * NDFN * j,
                                           c + 3 * NDFN * j + NDFN, c + 3 * NDFN * j + 2 * NDFN);
+          });
         });
         // 2b. Element term (elements with one): work item slot writes K_el's initial
         // internal and damping force (the values Elem::compute starts from).
@@ -941,7 +942,7 @@ void launch_element_output(const DevBatch<Elem>& b, int which, const Kokkos::Vie
       "element_output", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(elems.extent(0))),
       KOKKOS_LAMBDA(const Index i) {
         const Index e = elems(i);
-        double ue[NDOF], xel[NNODE][NDM], xl[3][8];
+        double ue[NDOF], xel[NNODE][NDM], xl[3][NNODE];
         for (int a = 0; a < NDOF; ++a) {
           const Index q = eq(value_at(Elem::NDOF, a, e, P));
           ue[a] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(value_at(Elem::NDOF, a, e, P)) : 0.0);

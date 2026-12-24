@@ -79,9 +79,9 @@ std::vector<double> reference_force(const Compiled& c, const std::vector<double>
     for (std::int32_t col = 0; col < b.num_colors(); ++col)
       for (std::int32_t i = b.color_start[col]; i < b.color_start[col + 1]; ++i) {
         const std::int32_t e = b.color_elements[i];
-        double fe[24];
-        element_force(c, b, e, u, v, fe);
-        for (int k = 0; k < 24; ++k) {
+        std::vector<double> fe(static_cast<std::size_t>(b.ndof));
+        element_force(c, b, e, u, v, fe.data());
+        for (int k = 0; k < b.ndof; ++k) {
           const auto q = b.eq[k * P + e];
           if (q >= 0) f[q] += fe[k];
         }
@@ -98,9 +98,9 @@ std::vector<double> reference_force_gather(const Compiled& c, const std::vector<
   for (const auto& b : c.batches) {
     const auto P = static_cast<std::size_t>(b.padded);
     for (std::int32_t e = 0; e < b.count; ++e) {
-      double fe[24];
-      element_force(c, b, e, u, v, fe);
-      for (int k = 0; k < 24; ++k) {
+      std::vector<double> fe(static_cast<std::size_t>(b.ndof));
+      element_force(c, b, e, u, v, fe.data());
+      for (int k = 0; k < b.ndof; ++k) {
         const auto q = b.eq[k * P + e];
         if (q >= 0) parts[q].push_back(fe[k]);
       }
@@ -145,8 +145,9 @@ femorax::io::Model column(femorax::io::ElementType type = femorax::io::ElementTy
   return femorax::testing::soil_column(s);
 }
 
-const femorax::io::ElementType kElementTypes[] = {femorax::io::ElementType::StdBrick,
-                                                  femorax::io::ElementType::SSPbrick};
+const femorax::io::ElementType kElementTypes[] = {
+    femorax::io::ElementType::StdBrick, femorax::io::ElementType::SSPbrick, femorax::io::ElementType::FourNodeTetrahedron,
+    femorax::io::ElementType::TenNodeTetrahedron};
 
 TEST(Compile, BatchesMapsAndColors) {
   const auto m = column();
@@ -293,7 +294,12 @@ TEST(InternalForce, PaddingIsInert) {
 // standard"): with the switch on, a consistent-mass column's force (its alphaM damping reads the mass) is the lumped
 // column's, bit for bit; switched off, the consistent column's own again. Every kernel variant.
 TEST(InternalForce, ExplicitStagesLumpAConsistentMass) {
+ for (const auto type : kElementTypes) {
+  if (type == femorax::io::ElementType::SSPbrick) continue;  // always lumped
+  SCOPED_TRACE(femorax::io::to_string(type));
+  const int count = 3 * 2 * 10 * (femorax::io::is_tetrahedron(type) ? 6 : 1);
   femorax::testing::ColumnSpec s;
+  s.element = type;
   s.nx = 3;
   s.ny = 2;
   s.nz = 10;
@@ -312,15 +318,16 @@ TEST(InternalForce, ExplicitStagesLumpAConsistentMass) {
     for (Scatter sc : {Scatter::Colored, Scatter::Gather}) {
       SCOPED_TRACE(static_cast<int>(l) * 10 + static_cast<int>(sc));
       const auto consistent = run(kc, u, v, l, sc, 2);
-      EXPECT_EQ(kc.set_explicit_mass(true), 3 * 2 * 10);
+      EXPECT_EQ(kc.set_explicit_mass(true), count);
       const auto lumped = run(kc, u, v, l, sc, 2), reference = run(kl, u, v, l, sc, 2);
       EXPECT_EQ(std::memcmp(lumped.data(), reference.data(), lumped.size() * sizeof(double)), 0);
       EXPECT_NE(std::memcmp(lumped.data(), consistent.data(), lumped.size() * sizeof(double)), 0);
-      EXPECT_EQ(kc.set_explicit_mass(false), 3 * 2 * 10);
+      EXPECT_EQ(kc.set_explicit_mass(false), count);
       const auto back = run(kc, u, v, l, sc, 2);
       EXPECT_EQ(std::memcmp(back.data(), consistent.data(), back.size() * sizeof(double)), 0);
     }
   }
+ }
 }
 
 TEST(InternalForce, RenumberingChangesOnlyTheRounding) {
@@ -472,7 +479,7 @@ TEST(ForceSettings, SSPbrickDefaultsToTheCachedGeometry) {
 
 TEST(ForceSettings, AutoTakesTheLayoutThatFitsTheBatch) {
   // Hosts: one thread per element and the cache. Devices: a team per stdBrick in a batch too small to fill the device,
-  // one thread per element in a large one; stdBrick recomputes its geometry (no history here), SSPbrick reads it.
+  // one thread per element in a large one; stdBrick recomputes its geometry (no history here), the others read it.
   using femorax::exec::Geometry;
   using femorax::exec::Layout;
   const bool device = !femorax::exec::layouts_share_arithmetic();
@@ -482,13 +489,13 @@ TEST(ForceSettings, AutoTakesTheLayoutThatFitsTheBatch) {
       spec.element = type;
       spec.nx = spec.ny = 4;
       const int threads = femorax::default_concurrency();
-      spec.nz = large ? threads / femorax::exec::kTeamShare / 16 + 1 : 4;
+      spec.nz = large ? threads / femorax::exec::team_share(8, false) / 16 + 1 : 4;
       if (large && !device) continue;
       const Compiled c = compile_model(femorax::testing::soil_column(spec), CompileOptions{});
       InternalForce k(c, femorax::exec::GeometryCache::On);
       const auto s = k.resolve(femorax::exec::default_force_settings());
       const bool std_brick = type == femorax::io::ElementType::StdBrick;
-      const bool small = 64 * femorax::exec::kTeamShare <= threads;
+      const bool small = 64 * femorax::exec::team_share(8, false) <= threads;
       EXPECT_EQ(s.layout, device && std_brick && !large && small ? Layout::Team : Layout::Flat);
       EXPECT_EQ(s.geometry, device && std_brick ? Geometry::Recompute : Geometry::Cached);
     }

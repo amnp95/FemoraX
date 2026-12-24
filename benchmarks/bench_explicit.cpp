@@ -2,6 +2,9 @@
 // renumbering on.
 //   explicit_force/<n>^3/<variant>         Rayleigh damping (the soil column's two regions),
 //                                          every layout x scatter x geometry variant
+//   explicit_force_tet4/<n>^3/<variant>    the same with each brick cut into six 4-node tetrahedra,
+//   explicit_force_tet10/<n>^3/<variant>   or 10-node ones (6 n^3 elements)
+//   explicit_force[_ssp|_tet4|_tet10]/<n>^3/stable_step   the exact stable step of every element
 //   explicit_force_ssp/<n>^3/<variant>     the same with SSPbrick (one point and the
 //                                          hourglass term; the geometry cache adds its
 //                                          element constants); FLOPs not counted yet
@@ -122,9 +125,23 @@ namespace femorax::bench {
 
 namespace {
 
+// The element's part of a benchmark's name (stdBrick has none).
+const char* suffix(io::ElementType t) {
+  switch (t) {
+    case io::ElementType::SSPbrick: return "_ssp";
+    case io::ElementType::FourNodeTetrahedron: return "_tet4";
+    case io::ElementType::TenNodeTetrahedron: return "_tet10";
+    default: return "";
+  }
+}
+
+int integration_points(io::ElementType t) {
+  return t == io::ElementType::StdBrick ? 8 : t == io::ElementType::TenNodeTetrahedron ? 4 : 1;
+}
+
 void register_model(Registry& registry, const Options& options, bool damped,
                     io::ElementType type = io::ElementType::StdBrick) {
-  const bool ssp = type == io::ElementType::SSPbrick;
+  const bool brick = type == io::ElementType::StdBrick;
   testing::ColumnSpec s;
   s.nx = s.ny = s.nz = options.side();
   s.damping = damped;
@@ -141,15 +158,16 @@ void register_model(Registry& registry, const Options& options, bool damped,
 
   const std::int64_t neq = k->num_equations(), nel = k->num_elements();
   const std::int64_t N = compiled->dofs.num_nodes();
-  const std::int64_t common = 2 * neq * 8 + 3 * neq * 8 + nel * 33 * 4;
+  const std::int64_t nnode = compiled->batches.at(0).nnode, ndof = compiled->batches.at(0).ndof;
+  const std::int64_t common = 2 * neq * 8 + 3 * neq * 8 + nel * (nnode + ndof + 1) * 4;
   auto bytes_of = [&](const exec::ForceSettings& v) {
     std::int64_t b = common + (v.geometry == exec::Geometry::Cached ? k->geometry_cache_bytes() : 3 * N * 8);
-    if (v.scatter == exec::Scatter::Gather) b += 2 * nel * 24 * 8 + nel * 24 * 8 + neq * 8;
+    if (v.scatter == exec::Scatter::Gather) b += 2 * nel * ndof * 8 + nel * ndof * 4 + neq * 8;
     return b;
   };
   auto flops_of = [&](bool team, bool cached) {
     double total = 0;
-    if (ssp) return total;
+    if (!brick) return total;
     for (const auto& b : compiled->batches)
       for (std::int32_t e = 0; e < b.count; ++e) {
         const auto& ps = b.params[b.param[e]];
@@ -171,8 +189,7 @@ void register_model(Registry& registry, const Options& options, bool damped,
                 {exec::Layout::Flat, exec::Scatter::Atomic, 0, exec::Geometry::Cached}};
   }
   const std::string def = exec::to_string(k->resolve(exec::default_force_settings()));
-  const std::string group = std::string(ssp ? "explicit_force_ssp/" : damped ? "explicit_force/" : "explicit_force_nodamp/") +
-                            options.column() + "/";
+  const std::string group = std::string("explicit_force") + suffix(type) + (damped ? "/" : "_nodamp/") + options.column() + "/";
   for (const auto& v0 : variants) {
     const auto v = k->resolve(v0);
     const std::string name = exec::to_string(v);
@@ -185,8 +202,19 @@ void register_model(Registry& registry, const Options& options, bool damped,
                   // Gate this device's default (and the undamped comparison runs); the other
                   // variants inform the defaults and the auto-tune.
                   .gated = !damped || name == def,
-                  .bound = ssp ? "compute" : ""});
+                  .bound = brick ? "" : "compute"});
   }
+  // Every element's own stable step (its stiffness formed and its largest eigenvalue found): once an explicit stage, and
+  // at the periodic checks of materials without a cheap bound.
+  if (damped)
+    registry.add({.name = group + "stable_step",
+                  .unit = "call",
+                  .bytes = 3 * N * 8 + nel * nnode * 4,
+                  .flops = 0.0,
+                  .items = nel,
+                  .run = [k] { k->min_critical_dt(ExplicitScheme::ExplicitDifference); },
+                  .gated = false,
+                  .bound = "compute"});
 }
 
 io::PressureDependMultiYieldData soil(bool loose) {  // Femora's dense and loose Ottawa sand
@@ -325,14 +353,13 @@ io::ManzariDafaliasData manzari_dafalias(bool upper) {
 template <class Data>
 void register_soil(Registry& registry, const Options& options, io::ElementType type, const std::string& name,
                    Data (*data)(bool loose)) {
-  const bool ssp = type == io::ElementType::SSPbrick;
   testing::ColumnSpec s;
   s.nx = s.ny = s.nz = options.side();
   s.element = type;
   s.distortion = options.distortion();
   const std::vector<std::string> fields = {"elastic", "mixed", "plastic", "step", "reverse", "unload"};
   const auto group_of = [&](const std::string& field, bool stiff) {
-    return "explicit_force_" + name + (ssp ? "_ssp/" : "/") + options.column() + "/" + field +
+    return "explicit_force_" + name + suffix(type) + "/" + options.column() + "/" + field +
            (stiff ? "" : "_alphaM") + "/";
   };
   for (const bool stiff : {true, false}) {
@@ -351,7 +378,7 @@ void register_soil(Registry& registry, const Options& options, io::ElementType t
     for (const auto& field : fields) {
       const std::string group = group_of(field, stiff);
       if (!may_match(group, options.filter, true)) continue;
-      registry.add_group([compiled, field, group, name, ssp, mix = field + (stiff ? "" : "_alphaM")](Registry& cases,
+      registry.add_group([compiled, field, group, name, type, mix = field + (stiff ? "" : "_alphaM")](Registry& cases,
                                                                                                     const Options&) {
         const std::int64_t neq = compiled->dofs.num_equations;
         auto k = std::make_shared<exec::InternalForce>(*compiled, exec::GeometryCache::On);
@@ -416,18 +443,20 @@ void register_soil(Registry& registry, const Options& options, io::ElementType t
         exec::ForceSettings probe = exec::default_force_settings();
         probe.material = exec::MaterialPath::Compacted;
         k->compute(probe);
-        const std::int64_t points = k->num_elements() * (ssp ? 1 : 8);
+        const std::int64_t points = k->num_elements() * integration_points(type);
         if (!k->has_split_material())
           std::printf("[ explicit_force_%s%s %s: no predictor / corrector split (every point runs the full update) ]\n",
-                      name.c_str(), ssp ? "_ssp" : "", mix.c_str());
+                      name.c_str(), suffix(type), mix.c_str());
         else
           std::printf("[ explicit_force_%s%s %s: %lld of %lld points need the corrector ]\n", name.c_str(),
-                      ssp ? "_ssp" : "", mix.c_str(), static_cast<long long>(k->last_plastic_points()),
+                      suffix(type), mix.c_str(), static_cast<long long>(k->last_plastic_points()),
                       static_cast<long long>(points));
+        const std::int64_t nnode = compiled->batches.at(0).nnode, ndof = compiled->batches.at(0).ndof;
         std::int64_t nstate = 0;
         for (const auto& b : compiled->batches) nstate += static_cast<std::int64_t>(b.nstate) * b.count;
-        const std::int64_t common = 2 * neq * 8 + 3 * neq * 8 + k->num_elements() * 33 * 4 + k->geometry_cache_bytes() +
-                                    2 * nstate * 8 + 2 * k->num_elements() * 24 * 8 * 2;
+        const std::int64_t common = 2 * neq * 8 + 3 * neq * 8 + k->num_elements() * (nnode + ndof + 1) * 4 +
+                                    k->geometry_cache_bytes() + 2 * nstate * 8 + 2 * k->num_elements() * ndof * 8 +
+                                    k->num_elements() * ndof * 4;
         for (const auto& v0 : exec::all_variants(*k)) {
           if (v0.scatter != exec::Scatter::Gather) continue;
           if (v0.geometry != exec::Geometry::Cached && v0.material == exec::MaterialPath::Compacted) continue;
@@ -801,18 +830,20 @@ void register_explicit(Registry& registry, const Options&) {
   registry.add_group(register_beams);
   registry.add_group([](Registry& r, const Options& o) { register_model(r, o, true); });
   registry.add_group([](Registry& r, const Options& o) { register_model(r, o, false); });
-  registry.add_group([](Registry& r, const Options& o) { register_model(r, o, true, io::ElementType::SSPbrick); });
-  const auto soil_on_both_bricks = [&registry](const char* name, auto data) {
-    for (const auto type : {io::ElementType::StdBrick, io::ElementType::SSPbrick})
+  for (const auto type : {io::ElementType::SSPbrick, io::ElementType::FourNodeTetrahedron, io::ElementType::TenNodeTetrahedron})
+    registry.add_group([type](Registry& r, const Options& o) { register_model(r, o, true, type); });
+  const auto soil_on_every_solid = [&registry](const char* name, auto data) {
+    for (const auto type : {io::ElementType::StdBrick, io::ElementType::SSPbrick, io::ElementType::FourNodeTetrahedron,
+                            io::ElementType::TenNodeTetrahedron})
       registry.add_group([=](Registry& r, const Options& o) { register_soil(r, o, type, name, data); });
   };
-  soil_on_both_bricks("pdmy", soil);
-  soil_on_both_bricks("pimy", pimy);
-  soil_on_both_bricks("pdmy02", soil02);
-  soil_on_both_bricks("pdmy03", soil03);
-  soil_on_both_bricks("dp", drucker_prager);
-  soil_on_both_bricks("j2cyclic", j2_cyclic);
-  soil_on_both_bricks("manzari", manzari_dafalias);
+  soil_on_every_solid("pdmy", soil);
+  soil_on_every_solid("pimy", pimy);
+  soil_on_every_solid("pdmy02", soil02);
+  soil_on_every_solid("pdmy03", soil03);
+  soil_on_every_solid("dp", drucker_prager);
+  soil_on_every_solid("j2cyclic", j2_cyclic);
+  soil_on_every_solid("manzari", manzari_dafalias);
 }
 
 }  // namespace femorax::bench

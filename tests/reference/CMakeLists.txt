@@ -15,7 +15,9 @@ project(FemoraXReference LANGUAGES C CXX Fortran)
 
 set(OPENSEES_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../OpenSees" CACHE PATH
     "OpenSees source tree (read-only)")
-set(OPENSEES_PINNED_COMMIT "955ceb0a55f7b5764856ea82fc9a9cc7f07a1eea")
+# The commit the reference data comes from. The tetrahedra were ported later, from
+# 7c26b36b711664930be16e585a7daa82d6a5a918: build their driver with that commit here (docs/dependencies.md).
+set(OPENSEES_PINNED_COMMIT "955ceb0a55f7b5764856ea82fc9a9cc7f07a1eea" CACHE STRING "OpenSees commit to build")
 get_filename_component(OPENSEES_SOURCE_DIR "${OPENSEES_SOURCE_DIR}" ABSOLUTE)
 
 # The reference data is only meaningful at the pinned commit (docs/dependencies.md).
@@ -105,3 +107,4 @@ femorax_reference_driver(pdmy03_material)
 femorax_reference_driver(drucker_prager_material)
 femorax_reference_driver(j2_cyclic_bounding_surface_material)
 femorax_reference_driver(manzari_dafalias_material)
+femorax_reference_driver(tetrahedron_element)

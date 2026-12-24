@@ -158,7 +158,8 @@ std::vector<double> host(const exec::Vec& d) {
 // Elastic soil below, PressureIndependMultiYield clay (with a history) above, both Rayleigh regions of the column; the
 // bricks of the top layer distorted, so shared and own shapes meet in one batch.
 TEST(Shapes, EveryKernelGivesTheForceOfEachBricksOwnGeometry) {
-  for (const auto type : {io::ElementType::StdBrick, io::ElementType::SSPbrick}) {
+  for (const auto type : {io::ElementType::StdBrick, io::ElementType::SSPbrick, io::ElementType::FourNodeTetrahedron,
+                          io::ElementType::TenNodeTetrahedron}) {
     SCOPED_TRACE(io::to_string(type));
     femorax::testing::ColumnSpec spec;
     spec.nx = 5, spec.ny = 4, spec.nz = 12;
@@ -242,7 +243,8 @@ TEST(Shapes, EveryKernelGivesTheForceOfEachBricksOwnGeometry) {
 // of 0.3 x 0.7 m, whose computed values can differ in the last bit.
 TEST(Shapes, AHostKeepsEveryBit) {
   if (exec::kernels::kDeviceSpace) GTEST_SKIP() << "a device's shapes take their first element's values";
-  for (const auto type : {io::ElementType::StdBrick, io::ElementType::SSPbrick})
+  for (const auto type : {io::ElementType::StdBrick, io::ElementType::SSPbrick, io::ElementType::FourNodeTetrahedron,
+                          io::ElementType::TenNodeTetrahedron})
     for (const bool exact : {true, false}) {
       SCOPED_TRACE(std::string(io::to_string(type)) + (exact ? ", half metres" : ", 0.3 x 0.7 m"));
       femorax::testing::ColumnSpec spec;

@@ -324,7 +324,7 @@ concept ExplicitElement =
 template <class E>
 concept PointwiseElement =
     Element<E> && (E::NGP > 0) && requires { typename E::PointShape; } &&
-    requires(const typename E::Params& p, const double (*xl)[8], int gp,
+    requires(const typename E::Params& p, const double (*xl)[E::NNODE], int gp,
              typename E::PointShape& s, const typename E::PointShape& cs, const double* u,
              double* strain, const double* stress, double* fI,
              const double (*dd)[6], double (*KIJ)[3]) {
@@ -337,12 +337,12 @@ concept PointwiseElement =
 
 // Geometry sources of a MatrixFreeElement (RecomputedGeometry, CachedGeometry), made by
 // the element itself so the launch layer never needs their layout:
-//   recomputed_geometry(xl, p)   from the local coordinates xl[3][8] and the parameters
+//   recomputed_geometry(xl, p)   from the local coordinates xl[3][NNODE] and the parameters
 //   cached_geometry(g, c)        from the geometry cache (per point) and the element
 //                                constants (per element; empty for elements without them)
 // and geometry.shape(gp, s) gives point gp's shape functions.
 template <class E>
-concept GeometryFactories = requires(const typename E::Params& p, const double (*xl)[8],
+concept GeometryFactories = requires(const typename E::Params& p, const double (*xl)[E::NNODE],
                                      PointArray<const double> g, Strided<const double> c) {
   { E::recomputed_geometry(xl, p) } -> std::same_as<typename E::RecomputedGeometry>;
   { E::cached_geometry(g, c) } -> std::same_as<typename E::CachedGeometry>;
@@ -356,6 +356,7 @@ inline constexpr bool kReadShapeAgain = FEMORAX_DEVICE_CODE && Geometry::STORED 
 
 // A pointwise element that also gives its mass per point, so the matrix-free operator
 // (physics/operators/element_operator.hpp) and its diagonal apply M without forming it:
+//   point_motion:        what point s contributes once for all nodes: v there (consistent mass; else unused)
 //   point_mass_apply:    (M v) at node j from point s, all components (out[ndf of j])
 //   point_mass_entry:    the entry of M between nodes j and k from point s, for the same
 //                        component (M couples no components)
@@ -368,8 +369,9 @@ concept MatrixFreeElement =
     } &&
     GeometryFactories<E> &&
     requires(const typename E::Params& p, const typename E::PointShape& cs, const double* v,
-             int j, double* out) {
-      { E::point_mass_apply(p, cs, v, j, out) } -> std::same_as<void>;
+             double* vp, int j, double* out) {
+      { E::point_motion(p, cs, v, vp) } -> std::same_as<void>;
+      { E::point_mass_apply(p, cs, v, vp, j, out) } -> std::same_as<void>;
       { E::point_mass_entry(p, cs, j, j) } -> std::same_as<double>;
     };
 
@@ -393,7 +395,7 @@ template <class E>
 concept ElementTermElement =
     detail::is_constexpr_int<decltype(E::NCONST)> && detail::is_constexpr_int<decltype(E::NTERM)> &&
     (E::NCONST > 0) && (E::NTERM > 0) &&
-    requires(const typename E::Params& p, const double (*xl)[8], Strided<double> cw,
+    requires(const typename E::Params& p, const double (*xl)[E::NNODE], Strided<double> cw,
              Strided<const double> c, const double* v, double* z, int j, double* out) {
       { E::element_constants(p, xl, cw) } -> std::same_as<void>;
       { E::element_term_reduce(p, c, v, z) } -> std::same_as<void>;

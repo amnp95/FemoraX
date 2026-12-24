@@ -23,6 +23,7 @@
 // (initial_stiffness_is_tangent: SSPbrick) use D_t for the betaKinit term.
 
 #include "physics/common/element_term.hpp"
+#include "physics/common/inner.hpp"
 #include "physics/contracts.hpp"
 #include "physics/macros.hpp"
 
@@ -103,15 +104,19 @@ FEMORAX_HD void element_operator_apply(const typename Elem::Params& p, const Ray
       for (int c = 0; c < NS; ++c) sum += Deff[a][c] * eps[c];
       sig[a] = sum;
     }
-    for (int j = 0; j < NNODE; ++j) {
+    unrolled_for<NNODE>([&](int j) {
       double fj[3];
       Elem::point_node_force(s, sig, j, fj);
       for (int q = 0; q < 3; ++q) ye[3 * j + q] += fj[q];
-      if (f.cM != 0.0) {
+    });
+    if (f.cM != 0.0) {
+      double vp[3];
+      Elem::point_motion(p, s, ve, vp);
+      unrolled_for<NNODE>([&](int j) {
         double mj[3];
-        Elem::point_mass_apply(p, s, ve, j, mj);
+        Elem::point_mass_apply(p, s, ve, vp, j, mj);
         for (int q = 0; q < 3; ++q) ye[3 * j + q] += f.cM * mj[q];
-      }
+      });
     }
   }
   if constexpr (ElementTermElement<Elem>) {
@@ -164,12 +169,12 @@ FEMORAX_HD void element_operator_diagonal(const typename Elem::Params& p, const 
     geometry.shape(gp, s);
     double Deff[NS][NS];
     element_operator_detail::effective_tangent<Elem>(f, D0, gp, s, tangent_at, committed_at, Deff);
-    for (int j = 0; j < NNODE; ++j) {
+    unrolled_for<NNODE>([&](int j) {
       double blk[3][3];
       Elem::point_block_tangent(s, Deff, j, j, blk);
       const double m = f.cM != 0.0 ? f.cM * Elem::point_mass_entry(p, s, j, j) : 0.0;
       for (int q = 0; q < 3; ++q) de[3 * j + q] += blk[q][q] + m;
-    }
+    });
     if (!merged) continue;
     // Cross terms between distinct local DOFs that share an equation.
     for (int J = 0; J < NNODE; ++J)

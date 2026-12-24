@@ -31,6 +31,16 @@ namespace femorax {
 // Plain loops: CPU kernels, tests, and elements that do not split their inner work.
 struct SerialInner {};
 
+// Iterations 0 to N - 1 of a short loop whose body depends on i through look-ups and branches (which corners an edge node
+// lies between). A GPU gets the loop unrolled, and they vanish; as a loop they cost it more than the arithmetic.
+template <int N, class F>
+FEMORAX_HD inline void unrolled_for(F&& f) {
+#if FEMORAX_DEVICE_CODE
+#pragma unroll
+#endif
+  for (int i = 0; i < N; ++i) f(i);
+}
+
 template <class F>
 FEMORAX_HD inline void inner_for(const SerialInner&, int n, F&& f) {
   for (int i = 0; i < n; ++i) f(i);

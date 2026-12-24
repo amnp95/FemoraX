@@ -124,6 +124,8 @@ TEST(MemoryEstimate, WithinTenPercentOfTheAllocatedPeak) {
       {"stdBrick elastic implicit", io::ElementType::StdBrick, false, true, false},
       {"stdBrick PDMY implicit, VTKHDF", io::ElementType::StdBrick, true, true, true},
       {"SSPbrick PDMY explicit, VTKHDF", io::ElementType::SSPbrick, true, false, true},
+      {"FourNodeTetrahedron PDMY explicit, VTKHDF", io::ElementType::FourNodeTetrahedron, true, false, true},
+      {"TenNodeTetrahedron elastic implicit, VTKHDF", io::ElementType::TenNodeTetrahedron, false, true, true},
   };
   const std::string dir = temp_dir();
   for (const bool alike : {false, true})

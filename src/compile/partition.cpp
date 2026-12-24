@@ -31,8 +31,13 @@ double element_cost(const io::Model& m, const io::ElementGroup& g) {
   };
   switch (g.type) {
     case io::ElementType::StdBrick:
-    case io::ElementType::SSPbrick: {
-      const double base = g.type == io::ElementType::SSPbrick ? 0.7 : 1.0;
+    case io::ElementType::SSPbrick:
+    case io::ElementType::FourNodeTetrahedron:
+    case io::ElementType::TenNodeTetrahedron: {
+      const double base = g.type == io::ElementType::SSPbrick              ? 0.7
+                          : g.type == io::ElementType::FourNodeTetrahedron ? 0.4
+                          : g.type == io::ElementType::TenNodeTetrahedron  ? 0.8
+                                                                           : 1.0;
       const bool yielding = mat && (std::holds_alternative<io::PressureDependMultiYieldData>(mat->data) ||
                                     std::holds_alternative<io::PressureIndependMultiYieldData>(mat->data));
       return yielding ? 30.0 * base : base;

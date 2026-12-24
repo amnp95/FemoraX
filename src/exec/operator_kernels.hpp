@@ -104,7 +104,7 @@ void launch_operator(const DevBatch<Elem>& b, const DevTangents<Elem>& t, const 
           else xe_e[a] = (!Diagonal && q >= 0) ? x(q) : 0.0;
           ue[a] = (SourceI == static_cast<int>(Source::Recomputed) && q >= 0) ? u(q) - (has_uref ? uref(value_at(Elem::NDOF, a, e, P)) : 0.0) : 0.0;
         }
-        double xel[NNODE][NDM], xl[3][8] = {};
+        double xel[NNODE][NDM], xl[3][NNODE] = {};
         if (!Cached) {
           for (int a = 0; a < NNODE; ++a) {
             const Index n = node(value_at(Elem::NNODE, a, e, P));
@@ -193,7 +193,7 @@ void launch_drm_forces(const DevBatch<Elem>& b, const DevTangents<Elem>& t, cons
             ae_b[3 * a + c] = boundary ? aa : 0.0;
           }
         }
-        double xel[NNODE][NDM], xl[3][8] = {};
+        double xel[NNODE][NDM], xl[3][NNODE] = {};
         if (!Cached) {
           for (int a = 0; a < NNODE; ++a) {
             const Index nd = node(value_at(Elem::NNODE, a, e, P));
@@ -333,7 +333,7 @@ void launch_store_tangents(const DevBatch<Elem>& b, const DevTangents<Elem>& t, 
           const Index q = eq(value_at(Elem::NDOF, a, e, P));
           ue[a] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(value_at(Elem::NDOF, a, e, P)) : 0.0);
         }
-        double xel[NNODE][NDM], xl[3][8];
+        double xel[NNODE][NDM], xl[3][NNODE];
         if (!Cached) {
           for (int a = 0; a < NNODE; ++a) {
             const Index n = node(value_at(Elem::NNODE, a, e, P));

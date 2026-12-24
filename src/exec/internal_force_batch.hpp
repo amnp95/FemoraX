@@ -265,30 +265,39 @@ struct TypedBatch final : InternalForce::Batch {
     constexpr bool history = Elem::Material::NSTATE > 0;
     if constexpr (PointwiseElement<Elem>) {
       if (s.layout == Layout::Auto) {
-        const bool idle = static_cast<std::int64_t>(b.count) * (history ? kTeamShareHistory : kTeamShare) <= default_concurrency();
-        s.layout = kernels::kDeviceSpace && Elem::NGP > 1 && idle ? Layout::Team : Layout::Flat;
+        constexpr int share = Elem::NGP > 1 ? team_share(Elem::NGP, history) : 0;
+        const bool idle = share > 0 && static_cast<std::int64_t>(b.count) * share <= default_concurrency();
+        s.layout = kernels::kDeviceSpace && idle ? Layout::Team : Layout::Flat;
       }
     }
     if constexpr (Elem::GEOMETRY_CACHEABLE) {
       // A device forms stdBrick's shape functions from its 24 coordinates faster than it reads the stored ones (elastic,
       // H200, 64,000 elements: 108 us against 127), unless a material with history leaves no registers for it (PDMY's
-      // step 909 against 831) or few shapes repeat (few_shapes). Element constants (SSPbrick) are always read: 566
-      // against 206.
+      // step 909 against 831) or few shapes repeat (few_shapes).
       if (s.geometry == Geometry::Auto)
-        s.geometry = kernels::kDeviceSpace && !history && !kernels::kHasTerm<Elem> && !few_shapes() ? Geometry::Recompute : Geometry::Cached;
+        s.geometry = kernels::kDeviceSpace && !history && kStoresMuch && !few_shapes() ? Geometry::Recompute : Geometry::Cached;
     }
     return s;
   }
+
+  // Reading an element's stored geometry takes a device longer than forming it from the coordinates: stdBrick, whose 200
+  // values stand for 24 coordinates. Tetrahedra read about as much either way (13 values for 12 coordinates, 40 for 30)
+  // and save the arithmetic: H200, 384,000 elastic elements, stored against formed, 87 us and 90 (4 nodes), 264 and 288
+  // (10). SSPbrick's element constants are always read: 206 us against 566, its operator 78 against 436.
+  static constexpr bool kStoresMuch = [] {
+    if constexpr (Elem::GEOMETRY_CACHEABLE && !kernels::kHasTerm<Elem>)
+      return kernels::kGeometry<Elem> * Elem::NGP > 4 * Elem::NDM * Elem::NNODE;
+    else return false;
+  }();
 
   // The stored geometry is so small that the elements find it in the device's caches.
   bool few_shapes() const { return b.geometry.shared() && b.geometry.rows <= b.count / kernels::kFewShapes; }
 
   Geometry operator_geometry(Geometry g) const override {
     // A device forms stdBrick's shape functions faster than it reads them, whatever the material (H200, 64,000
-    // elements: constant tangents 80 us against 94, stored ones 108 against 115), and reads SSPbrick's, with its
-    // element constants (78 against 436).
+    // elements: constant tangents 80 us against 94, stored ones 108 against 115).
     if constexpr (Elem::GEOMETRY_CACHEABLE)
-      if (g == Geometry::Auto) return kernels::kDeviceSpace && !kernels::kHasTerm<Elem> && !few_shapes() ? Geometry::Recompute : Geometry::Cached;
+      if (g == Geometry::Auto) return kernels::kDeviceSpace && kStoresMuch && !few_shapes() ? Geometry::Recompute : Geometry::Cached;
     return g;
   }
 

@@ -73,6 +73,18 @@ Selection selection_of(const io::Model& m, const io::VtkhdfRecorder& v) {
   return s;
 }
 
+// The VTK cell of an element type (OpenSees' vtktypes; its recorder has none for the TenNodeTetrahedron).
+std::uint8_t vtk_type(io::ElementType t) {
+  if (io::uses_section(t)) return io::kVtkLine;
+  if (t == io::ElementType::FourNodeTetrahedron) return io::kVtkTetra;
+  if (t == io::ElementType::TenNodeTetrahedron) return io::kVtkQuadraticTetra;
+  return io::kVtkHexahedron;
+}
+
+// The element's node at place k of its VTK cell: VTK has the TenNodeTetrahedron's edge nodes 3-4 and 2-4 the other way
+// round; every other type's order is VTK's.
+int vtk_node(io::ElementType t, int k) { return t == io::ElementType::TenNodeTetrahedron && k >= 8 ? 17 - k : k; }
+
 // VTKHDF_Recorder::writeMesh: points and cells, in OpenSees' domain order (tags ascending) or, for a list of elements,
 // in list order with their nodes in ascending tag order; regions and stations as Selection says.
 io::VtkhdfMesh build_mesh(const io::Model& m, const Selection& sel, std::vector<io::Tag>& point_nodes) {
@@ -82,17 +94,15 @@ io::VtkhdfMesh build_mesh(const io::Model& m, const Selection& sel, std::vector<
   struct Ele {
     const io::Tag* conn;
     int nn;
-    std::uint8_t vtk;
+    io::ElementType type;
   };
   std::map<io::Tag, Ele> all;
   if (sel.kind != Kind::Nodes)
     for (const auto& g : m.elements) {
       const int nn = io::node_count(g);
-      // OpenSees' vtktypes: VTK_LINE for the beams and the truss, VTK_HEXAHEDRON for the bricks; an element type
-      // without one (EmbeddedNodeContact) is not in the file, as in OpenSees.
+      // An element type without a VTK cell (EmbeddedNodeContact) is not in the file, as in OpenSees.
       if (g.type == io::ElementType::EmbeddedNodeContact) continue;
-      const std::uint8_t vtk = io::uses_section(g.type) ? io::kVtkLine : io::kVtkHexahedron;
-      for (std::size_t e = 0; e < g.tags.size(); ++e) all[g.tags[e]] = {g.connectivity.data() + e * nn, nn, vtk};
+      for (std::size_t e = 0; e < g.tags.size(); ++e) all[g.tags[e]] = {g.connectivity.data() + e * nn, nn, g.type};
     }
   std::vector<io::Tag> ele_tags;
   std::set<io::Tag> nodes;
@@ -146,9 +156,9 @@ io::VtkhdfMesh build_mesh(const io::Model& m, const Selection& sel, std::vector<
   } else {
     for (const auto t : ele_tags) {
       const auto& e = all.at(t);
-      for (int k = 0; k < e.nn; ++k) mesh.connectivity.push_back(point_of.at(e.conn[k]));
+      for (int k = 0; k < e.nn; ++k) mesh.connectivity.push_back(point_of.at(e.conn[vtk_node(e.type, k)]));
       mesh.offsets.push_back(static_cast<std::int32_t>(mesh.connectivity.size()));
-      mesh.types.push_back(e.vtk);
+      mesh.types.push_back(vtk_type(e.type));
     }
   }
   mesh.node_tags = point_nodes;
@@ -186,7 +196,7 @@ PieceVtkhdf::Local piece_vtkhdf(const io::Model& m, const compile::Compiled& c, 
     for (const auto& b : c.batches) {
       if (b.element == io::ElementType::EmbeddedNodeContact) continue;  // no VTK type, as in OpenSees
       const auto padded = b.tag.size();
-      const std::uint8_t vtk = io::uses_section(b.element) ? io::kVtkLine : io::kVtkHexahedron;
+      const std::uint8_t vtk = vtk_type(b.element);
       for (std::size_t e = 0; e < padded; ++e) {
         const io::Tag tag = b.tag[e];
         if (tag < 0) continue;
@@ -203,7 +213,7 @@ PieceVtkhdf::Local piece_vtkhdf(const io::Model& m, const compile::Compiled& c, 
         l.cell_types.push_back(vtk);
         l.cell_start.push_back(static_cast<std::int32_t>(l.cell_nodes.size()));
         for (int a = 0; a < b.nnode; ++a) {
-          const io::Tag n = c.dofs.node_tag[static_cast<std::size_t>(b.node[static_cast<std::size_t>(a) * padded + e])];
+          const io::Tag n = c.dofs.node_tag[static_cast<std::size_t>(b.node[static_cast<std::size_t>(vtk_node(b.element, a)) * padded + e])];
           l.cell_nodes.push_back(n);
           if (sel.kind != Kind::Whole) nodes.insert(n);
         }

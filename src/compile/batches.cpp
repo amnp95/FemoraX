@@ -615,6 +615,21 @@ void assemble_masses(const io::Model& m, Compiled& c, const std::vector<std::int
           for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = c.coords[static_cast<std::size_t>(d) * static_cast<std::size_t>(N) + static_cast<std::size_t>(node)];
         }
         const ParamSet& ps = b.params[static_cast<std::size_t>(b.param[static_cast<std::size_t>(e)])];
+        if constexpr (io::is_tetrahedron(E::type)) {
+          // Mesh generators write tetrahedra either way round; one turned inside out would get a negative mass.
+          double xl[3][Elem::NNODE];
+          Elem::local_coords(xe, xl);
+          for (int gp = 0; gp < Elem::NGP; ++gp) {
+            typename Elem::PointShape s;
+            Elem::point_geometry(xl, gp, s);
+            if (!(s.dvol > 0.0))
+              throw io::ModelError(std::string(io::to_string(b.element)) + " element " +
+                                   std::to_string(b.tag[static_cast<std::size_t>(e)]) +
+                                   " has no positive volume at every integration point: its nodes n1 to n4 must be a "
+                                   "right-handed corner (n2 - n1, n3 - n1, n4 - n1); swap two of them" +
+                                   (Elem::NNODE == 10 ? ", with their edge nodes, or bring the edge nodes closer to the middle of their edges" : ""));
+          }
+        }
         double mk[Elem::NDOF];
         if constexpr (requires(double* x) { Elem::lumped_mass_dof(ps.template params<Elem>(), xe, x); }) {
           Elem::lumped_mass_dof(ps.template params<Elem>(), xe, mk);
