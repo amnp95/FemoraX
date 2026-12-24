@@ -136,7 +136,9 @@ Current:
   call from the initial state, and `step`: one explicit step (2e-6 of shear) of a soil that was
   compressed (growing with depth) and sheared to 1e-3 in 140 committed steps. `step` is what a step
   of a run costs and the case to optimize for: PressureDependMultiYield02 and 03 split the 2e-3 of
-  `plastic` into about 160 sub-increments (one per 1e-5 of octahedral shear), a run's step into one. The gather
+  `plastic` into about 160 sub-increments (one per 1e-5 of octahedral shear), a run's step into one. `reverse` is the step back (a load reversal) and
+  `unload` the third step back, an elastic step of a soil that has yielded (each call of `elastic` repeats the one
+  switch to the material's own law). The gather
   cached variants, fused and with the compacted plastic corrector
   (`src/exec/compacted_kernels.hpp`). The run prints the number of plastic points per mix.
   Compulsory traffic adds the material state (committed read, trial written) and, for the

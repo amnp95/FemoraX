@@ -73,14 +73,14 @@ struct PressureIndependMultiYield {
   // --- State layout (offsets in one buffer) -------------------------------------------
   struct STATE {
     static constexpr int STRESS = 0;   // currentStress / trialStress
-    static constexpr int STRAIN = 13;  // currentStrain (trial: the strain at commit)
-    static constexpr int ACTIVE = 26;  // activeSurfaceNum / committedActiveSurf
-    static constexpr int E2P = 27;
-    static constexpr int G = 28;  // refShearModulus of the instance (scaled at the switch)
-    static constexpr int K = 29;  // refBulkModulus of the instance
-    static constexpr int SIZES = 30;        // surface i (1..NS): SIZES + i - 1
-    static constexpr int MODULI = 30 + NS;  // surface i: MODULI + i - 1
-    static constexpr int CENTERS = 30 + 2 * NS;  // surface i: CENTERS + 6 (i - 1)
+    static constexpr int STRAIN = 10;  // currentStrain (trial: the strain at commit)
+    static constexpr int ACTIVE = 20;  // activeSurfaceNum / committedActiveSurf
+    static constexpr int E2P = 21;
+    static constexpr int G = 22;  // refShearModulus of the instance (scaled at the switch)
+    static constexpr int K = 23;  // refBulkModulus of the instance
+    static constexpr int SIZES = 24;        // surface i (1..NS): SIZES + i - 1
+    static constexpr int MODULI = 24 + NS;  // surface i: MODULI + i - 1
+    static constexpr int CENTERS = 24 + 2 * NS;  // surface i: CENTERS + 6 (i - 1)
     // The generation of the buffer's surfaces (sizes, moduli, centers; not OpenSees'): an update that writes one sets
     // the trial's to the committed's plus one, any other the committed's. Both buffers start from initial_state
     // (generation 1; a buffer of zeros has 0, so it copies), and commit swaps

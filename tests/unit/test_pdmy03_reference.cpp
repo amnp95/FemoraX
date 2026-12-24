@@ -146,7 +146,7 @@ Replayed replay(const ReferenceFile& ref, Mode mode, bool split, bool opensees_c
       if (mode != Mode::FemoraX) C[M::STATE::DAMAGE] = T[M::STATE::DAMAGE];  // what OpenSees' instance keeps
       if (mode == Mode::OpenSees) C[M::STATE::UPDATEDVOL] = T[M::STATE::UPDATEDVOL];
     }
-    r.committed_volume.push_back(C[M::STATE::STRESS + 12]);
+    r.committed_volume.push_back(C[M::STATE::STRESS + femorax::soil::T2::VOL]);
     step(&row[c_eps]);
     std::vector<double> v(sig, sig + N);
     v.insert(v.end(), &D[0][0], &D[0][0] + N * N);

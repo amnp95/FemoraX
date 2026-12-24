@@ -110,32 +110,32 @@ struct PressureDependMultiYield03 {
 
   // --- State layout (offsets in one buffer) -------------------------------------------
   struct STATE {
-    static constexpr int STRESS = 0;            // currentStress / trialStress (T2, 13)
-    static constexpr int STRAIN = 13;           // currentStrain (trial: the strain at commit)
-    static constexpr int PPZPIVOT = 26;         // T2
-    static constexpr int PPZCENTER = 39;        // T2
-    static constexpr int PIVOTSTRAINRATE = 52;  // PivotStrainRate (6)
-    static constexpr int STRESS0 = 58;          // stress0, the stress at the switch (6)
-    static constexpr int ACTIVE = 64;           // activeSurfaceNum / committedActiveSurf
-    static constexpr int PRESSURED = 65;
-    static constexpr int ONPPZ = 66;
-    static constexpr int PPZSIZE = 67;
-    static constexpr int CUMUDILATE = 68;       // cumuDilateStrainOcta
-    static constexpr int MAXCUMUDILATE = 69;    // maxCumuDilateStrainOcta
-    static constexpr int CUMUTRANSLATE = 70;    // cumuTranslateStrainOcta
-    static constexpr int PREPPZ = 71;           // prePPZStrainOcta
-    static constexpr int OPPOPREPPZ = 72;       // oppoPrePPZStrainOcta
-    static constexpr int MAXPRESS = 73;
-    static constexpr int E2P = 74;
-    static constexpr int DAMAGE = 75;           // damage (committed here; see the header)
-    static constexpr int UPDATEDVOL = 76;       // updatedTrialStress.volume() (the same)
-    static constexpr int CENTERS = 77;          // surface i (1..NS): CENTERS + 6 (i - 1)
+    static constexpr int STRESS = 0;            // currentStress / trialStress (T2, 10)
+    static constexpr int STRAIN = 10;           // currentStrain (trial: the strain at commit)
+    static constexpr int PPZPIVOT = 20;         // T2
+    static constexpr int PPZCENTER = 30;        // T2
+    static constexpr int PIVOTSTRAINRATE = 40;  // PivotStrainRate (6)
+    static constexpr int STRESS0 = 46;          // stress0, the stress at the switch (6)
+    static constexpr int ACTIVE = 52;           // activeSurfaceNum / committedActiveSurf
+    static constexpr int PRESSURED = 53;
+    static constexpr int ONPPZ = 54;
+    static constexpr int PPZSIZE = 55;
+    static constexpr int CUMUDILATE = 56;       // cumuDilateStrainOcta
+    static constexpr int MAXCUMUDILATE = 57;    // maxCumuDilateStrainOcta
+    static constexpr int CUMUTRANSLATE = 58;    // cumuTranslateStrainOcta
+    static constexpr int PREPPZ = 59;           // prePPZStrainOcta
+    static constexpr int OPPOPREPPZ = 60;       // oppoPrePPZStrainOcta
+    static constexpr int MAXPRESS = 61;
+    static constexpr int E2P = 62;
+    static constexpr int DAMAGE = 63;           // damage (committed here; see the header)
+    static constexpr int UPDATEDVOL = 64;       // updatedTrialStress.volume() (the same)
+    static constexpr int CENTERS = 65;          // surface i (1..NS): CENTERS + 6 (i - 1)
     // The generation of the buffer's surfaces and plastic values (not OpenSees'): the centers and [PPZPIVOT, STRESS0) and [PRESSURED, MAXPRESS),
     // which only the corrector and a load reversal's updateInnerSurface change. An update that runs the corrector
     // or writes a center sets the trial's generation to the committed's plus one, any other to the committed's.
     // Both buffers start from initial_state (generation 1; a buffer of zeros has 0, so it copies), and commit
     // swaps them, so a trial whose generation equals the committed one holds the committed values already: an
-    // elastic update then neither copies the 6 NS centers nor reads or writes the 46 plastic values (it loads
+    // elastic update then neither copies the 6 NS centers nor reads or writes the 40 plastic values (it loads
     // only the stress, the strain, ACTIVE, MAXPRESS, E2P, STRESS0, DAMAGE and UPDATEDVOL). The same values in every case. The update reads the generation
     // before its first write and writes it last: a lane-parallel update (not done: the header) would need the
     // lanes to agree on it before any lane writes.

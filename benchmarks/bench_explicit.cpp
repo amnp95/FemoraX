@@ -17,7 +17,9 @@
 //                                          point needs the corrector), each reached in one call,
 //                                          and "step": one explicit step (2e-6 of shear) of a
 //                                          soil compressed and sheared to 1e-3 in 140 committed
-//                                          steps, what a step of a run costs; the gather
+//                                          steps, what a step of a run costs ("reverse": the
+//                                          step back; "unload": the third step back,
+//                                          elastic); the gather
 //                                          variants, fused and with the compacted corrector
 //                                          (exec/compacted_kernels.hpp).
 //                                          The column's Rayleigh damping has betaK, so every
@@ -335,7 +337,7 @@ void register_soil(Registry& registry, const Options& options, io::ElementType t
   testing::ColumnSpec s;
   s.nx = s.ny = s.nz = options.side();
   s.element = type;
-  const std::vector<std::string> fields = {"elastic", "mixed", "plastic", "step"};
+  const std::vector<std::string> fields = {"elastic", "mixed", "plastic", "step", "reverse", "unload"};
   const auto group_of = [&](const std::string& field, bool stiff) {
     return "explicit_force_" + name + (ssp ? "_ssp/" : "/") + std::to_string(s.nx) + "^3/" + field +
            (stiff ? "" : "_alphaM") + "/";
@@ -383,12 +385,15 @@ void register_soil(Registry& registry, const Options& options, io::ElementType t
           const double ux = gamma * H * std::pow(h / H, power + 1) / (power + 1);
           hu(q) = d == 0 ? ux : d == 2 ? -0.1 * ux : 0.0;
         }
-      if (field == "step") {
+      if (field == "step" || field == "reverse" || field == "unload") {
         // One explicit step of a yielding soil: in the material's own law, 1D compression growing with
         // depth (vertical strain 1e-4 at the top to 2e-3 at the base) in 40 committed steps, shear to
         // 1e-3 in 100 more, then the timed step, 2e-6 of shear further (a 2 Hz wave of 1e-3 strain at
         // steps of 1.6e-4 s). The other fields reach their strain in one call, which
         // PressureDependMultiYield02 and 03 split into about 160 sub-increments; a run's step takes one.
+        // reverse: the timed step goes back instead (a load reversal: the inner surfaces move). unload: the third
+        // step back, after two committed ones, an elastic step of a soil that has yielded (elastic starts from the
+        // initial state, so each of its calls repeats the one switch to the material's own law).
         const auto place = [&](double compression, double shear) {
           for (std::int32_t i = 0; i < N; ++i)
             for (int d = 0; d < 3; ++d) {
@@ -404,7 +409,12 @@ void register_soil(Registry& registry, const Options& options, io::ElementType t
           k->compute(exec::default_force_settings());
           k->commit_state();
         }
-        place(1.0, 1e-3 + 2e-6);
+        for (int n = 1; n <= 2 && field == "unload"; ++n) {
+          place(1.0, 1e-3 - n * 2e-6);
+          k->compute(exec::default_force_settings());
+          k->commit_state();
+        }
+        place(1.0, 1e-3 + (field == "step" ? 2e-6 : field == "reverse" ? -2e-6 : -6e-6));
       } else {
         Kokkos::deep_copy(k->u, hu);
       }

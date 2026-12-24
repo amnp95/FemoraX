@@ -97,29 +97,29 @@ struct PressureDependMultiYield02 {
   // --- State layout (offsets in one buffer) -------------------------------------------
   struct STATE {
     static constexpr int STRESS = 0;            // currentStress / trialStress
-    static constexpr int STRAIN = 13;           // currentStrain (trial: the strain at commit)
-    static constexpr int PPZPIVOT = 26;
-    static constexpr int PPZCENTER = 39;
-    static constexpr int PIVOTSTRAINRATE = 52;  // PivotStrainRate (6 values)
-    static constexpr int ACTIVE = 58;           // activeSurfaceNum / committedActiveSurf
-    static constexpr int PRESSURED = 59;
-    static constexpr int ONPPZ = 60;
-    static constexpr int PPZSIZE = 61;
-    static constexpr int CUMUDILATE = 62;       // cumuDilateStrainOcta
-    static constexpr int MAXCUMUDILATE = 63;    // maxCumuDilateStrainOcta
-    static constexpr int CUMUTRANSLATE = 64;    // cumuTranslateStrainOcta
-    static constexpr int PREPPZ = 65;           // prePPZStrainOcta
-    static constexpr int OPPOPREPPZ = 66;       // oppoPrePPZStrainOcta
-    static constexpr int MAXPRESS = 67;
-    static constexpr int E2P = 68;
-    static constexpr int DAMAGE = 69;           // damage (not committed in OpenSees: see the header)
-    static constexpr int CENTERS = 70;          // surface i (1..NS): CENTERS + 6 (i - 1)
+    static constexpr int STRAIN = 10;           // currentStrain (trial: the strain at commit)
+    static constexpr int PPZPIVOT = 20;
+    static constexpr int PPZCENTER = 30;
+    static constexpr int PIVOTSTRAINRATE = 40;  // PivotStrainRate (6 values)
+    static constexpr int ACTIVE = 46;           // activeSurfaceNum / committedActiveSurf
+    static constexpr int PRESSURED = 47;
+    static constexpr int ONPPZ = 48;
+    static constexpr int PPZSIZE = 49;
+    static constexpr int CUMUDILATE = 50;       // cumuDilateStrainOcta
+    static constexpr int MAXCUMUDILATE = 51;    // maxCumuDilateStrainOcta
+    static constexpr int CUMUTRANSLATE = 52;    // cumuTranslateStrainOcta
+    static constexpr int PREPPZ = 53;           // prePPZStrainOcta
+    static constexpr int OPPOPREPPZ = 54;       // oppoPrePPZStrainOcta
+    static constexpr int MAXPRESS = 55;
+    static constexpr int E2P = 56;
+    static constexpr int DAMAGE = 57;           // damage (not committed in OpenSees: see the header)
+    static constexpr int CENTERS = 58;          // surface i (1..NS): CENTERS + 6 (i - 1)
     // The generation of the buffer's surfaces and plastic values (not OpenSees'): the centers and [PPZPIVOT, ACTIVE), [PRESSURED, MAXPRESS) and DAMAGE,
     // which only the corrector and a load reversal's updateInnerSurface change. An update that runs the corrector
     // or writes a center sets the trial's generation to the committed's plus one, any other to the committed's.
     // Both buffers start from initial_state (generation 1; a buffer of zeros has 0, so it copies), and commit
     // swaps them, so a trial whose generation equals the committed one holds the committed values already: an
-    // elastic update then neither copies the 6 NS centers nor reads or writes the 41 plastic values (it loads
+    // elastic update then neither copies the 6 NS centers nor reads or writes the 35 plastic values (it loads
     // only the stress, the strain, ACTIVE, MAXPRESS and E2P). The same values in every case. The update reads the generation
     // before its first write and writes it last: a lane-parallel update (not done: the header) would need the
     // lanes to agree on it before any lane writes.

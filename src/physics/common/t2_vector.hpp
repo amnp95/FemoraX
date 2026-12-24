@@ -11,7 +11,8 @@
 //
 // A T2 keeps what an OpenSees T2Vector keeps: the 6-component vector (11 22 33 12 23 31,
 // tensor shear), its deviator and its volume (mean). The two setData forms derive them in
-// different orders, so all 13 values are kept rather than recomputed.
+// different orders, so they are kept rather than recomputed; only the deviator's shear components, always equal to the
+// vector's, are left out of the state (load, store: 10 values).
 
 #include <cfloat>
 #include <cmath>
@@ -163,17 +164,22 @@ struct T2 {
     return true;
   }
 
-  // 13 values in a strided state array at offset k.
-  static constexpr int SIZE = 13;
+  // 10 values in a strided state array at offset k: t2, dev[0..2] and vol at VOL. The deviator's shear components are
+  // t2's (set, set_dev and zero give both the same value), so they are not stored.
+  static constexpr int SIZE = 10;
+  static constexpr int VOL = 9;
   FEMORAX_HD void load(Strided<const double> s, int k) {
     for (int i = 0; i < 6; i++) t2[i] = s[k + i];
-    for (int i = 0; i < 6; i++) dev[i] = s[k + 6 + i];
-    vol = s[k + 12];
+    for (int i = 0; i < 3; i++) {
+      dev[i] = s[k + 6 + i];
+      dev[i + 3] = t2[i + 3];
+    }
+    vol = s[k + VOL];
   }
   FEMORAX_HD void store(Strided<double> s, int k) const {
     for (int i = 0; i < 6; i++) s[k + i] = t2[i];
-    for (int i = 0; i < 6; i++) s[k + 6 + i] = dev[i];
-    s[k + 12] = vol;
+    for (int i = 0; i < 3; i++) s[k + 6 + i] = dev[i];
+    s[k + VOL] = vol;
   }
 };
 

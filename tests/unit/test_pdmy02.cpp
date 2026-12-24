@@ -28,8 +28,8 @@ static_assert(femorax::Material<P20>);
 static_assert(femorax::Material<P40>);
 static_assert(femorax::SplitMaterial<P20>);
 static_assert(femorax::ScaledStability<P20>);
-static_assert(P20::NSTATE == 70 + 6 * 20 + 2);
-static_assert(P40::NSTATE == 70 + 6 * 40 + 2);
+static_assert(P20::NSTATE == 58 + 6 * 20 + 2);
+static_assert(P40::NSTATE == 58 + 6 * 40 + 2);
 static_assert(P20::TANGENT == femorax::TangentSymmetry::SymmetricPositiveSemidefinite);
 static_assert(std::is_trivially_copyable_v<P20::Params>);
 
@@ -152,9 +152,10 @@ Vec eigenvalues(double (*D)[N]) {
 // The yield function of surface i at the stress and centers of a state (OpenSees' yieldFunc).
 template <class M>
 double yield_function(const typename M::Params& p, const std::vector<double>& s, int i) {
-  const double* sig = &s[M::STATE::STRESS];
-  const double* dev = sig + 6;
-  const double cone = sig[12] - p.residualPress;
+  femorax::soil::T2 stress;
+  stress.load(femorax::Strided<const double>{s.data(), 1}, M::STATE::STRESS);
+  const double* dev = stress.dev;
+  const double cone = stress.vol - p.residualPress;
   double w[6];
   for (int k = 0; k < 6; ++k) w[k] = dev[k] - cone * s[M::STATE::CENTERS + 6 * (i - 1) + k];
   const double dd = w[0] * w[0] + w[1] * w[1] + w[2] * w[2] + 2.0 * (w[3] * w[3] + w[4] * w[4] + w[5] * w[5]);
@@ -167,8 +168,8 @@ TEST(PressureDependMultiYield02, StateSizePerPoint) {
   std::printf("[ PDMY02 state per Gauss point: NS 20: %d doubles x 2 = %.2f KiB; NS 40: %d x 2 = %.2f KiB ]\n",
               P20::NSTATE, kb20, P40::NSTATE, kb40);
   std::printf("[ Params: NS 20 %zu bytes, NS 40 %zu bytes ]\n", sizeof(P20::Params), sizeof(P40::Params));
-  EXPECT_EQ(P20::NSTATE, 192);
-  EXPECT_EQ(P40::NSTATE, 312);
+  EXPECT_EQ(P20::NSTATE, 180);
+  EXPECT_EQ(P40::NSTATE, 300);
 }
 
 TEST(PressureDependMultiYield02, SetupChecksTheInputAsOpenSees) {
@@ -411,7 +412,7 @@ TEST(PressureDependMultiYield02, StressIsOnOrInsideTheSurfaces) {
       eps[5] = 2e-3 * std::sin(2 * 3.14159265358979 * k / 17.0);
       pt.step(eps, sig, D);
       const auto& s = pt.C;
-      const double cone = s[P20::STATE::STRESS + 12] - p.residualPress;
+      const double cone = s[P20::STATE::STRESS + femorax::soil::T2::VOL] - p.residualPress;
       const double scale = p.size[p.numOfSurfaces] * cone * p.size[p.numOfSurfaces] * cone;
       worst_outer = std::max(worst_outer, yield_function<P20>(p, s, p.numOfSurfaces) / scale);
       const int active = static_cast<int>(s[P20::STATE::ACTIVE]);
@@ -637,7 +638,7 @@ TEST(PressureDependMultiYield02, BucketsAndStabilityTangent) {
   P20::stability_tangent(a.p, {a.C.data(), 1}, S);
   P20::stability_reference(a.p, R);
   const double f = P20::stability_scale(a.p, {a.C.data(), 1});
-  const double pm = a.C[P20::STATE::STRESS + 12];
+  const double pm = a.C[P20::STATE::STRESS + femorax::soil::T2::VOL];
   const double want = std::pow((pm - p.residualPress) / (p.refPressure - p.residualPress), p.pressDependCoeff);
   EXPECT_DOUBLE_EQ(f, std::max(want, 1e-10));
   for (int i = 0; i < N; ++i)

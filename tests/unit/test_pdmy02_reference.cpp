@@ -150,7 +150,7 @@ std::vector<Step> replay(const ReferenceFile& ref, bool split) {
     if (s.elastic_exit) {
       // The stress at the start of the step: the committed one (elast2Plast, on the first
       // plastic-stage update, keeps its volume except in tension, where it sets it to 0).
-      double vol = c[M::STATE::STRESS + 12];
+      double vol = c[M::STATE::STRESS + femorax::soil::T2::VOL];
       if (c[M::STATE::E2P] == 0.0 && vol > 0.) vol = 0.;
       s.factor = std::pow((vol - p.residualPress) / (p.refPressure - p.residualPress), p.pressDependCoeff);
       if (s.factor < 1.e-10) s.factor = 1.e-10;
