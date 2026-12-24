@@ -35,7 +35,11 @@ KOKKOS_INLINE_FUNCTION void emit(Out out, const Vec& target, const Vec& slots,
   }
 }
 
-// targets(t) = sum of t's slots, in the order the (target, slot) pairs were given.
+// targets(t) = sum of t's slots, in the order the (target, slot) pairs were given. One thread per target; on a device a
+// target with many slots (an equation of a laminar box's tied sides has hundreds, the others at most 8) would hold up
+// the whole launch, so its sum is split: chunks of consecutive slots, summed beside the short targets, then the chunks'
+// sums in order. The split depends on the lists only, so the bits are the same run after run; host backends keep the
+// plain sum.
 class SlotGather {
  public:
   SlotGather() = default;
@@ -51,7 +55,13 @@ class SlotGather {
  private:
   std::int32_t num_targets_ = 0;
   Vec slots_;
+  // Row r adds slots_(list_(j)), j in [start_(r), start_(r + 1)). Rows [0, num_targets_): the targets (a split one is
+  // empty); then the chunks, whose sums go to chunk_sum_. Split target i (long_target_) adds the chunks
+  // [chunk_start_(i), chunk_start_(i + 1)).
   Kokkos::View<std::int64_t*, Space> start_, list_;
+  std::int32_t num_chunks_ = 0;
+  Kokkos::View<std::int32_t*, Space> long_target_, chunk_start_;
+  Vec chunk_sum_;
 };
 
 }  // namespace femorax::exec
