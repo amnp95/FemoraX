@@ -15,6 +15,7 @@
 
 #include <cfloat>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 
 #include "physics/common/strided.hpp"
@@ -218,5 +219,31 @@ FEMORAX_HD inline double second_order_eqn(double A, double B, double C, int i, b
     return val;
   }
 }
+
+// The yield surfaces of a multi-yield point live in both state buffers, and an update moves few of them (the active one;
+// the inner ones at a load reversal). Each buffer carries a generation (STATE::GEN) and the set of surfaces in which it
+// differs from the generation before (STATE::MOVED). The surfaces a trial buffer must copy to hold the committed ones
+// follow from the two generations: none when they are equal; the committed buffer's set when the trial is the buffer it
+// was updated from (commit swaps the two); the trial's own set after an update from this committed buffer that was not
+// committed; otherwise all of them. An update sets the trial's pair to (committed + 1, the surfaces it moved), or to the
+// committed's when it moved none.
+// A set is kept exactly in a double, whose integers have 52 bits to spare: a bit for each surface up to NS = 52, for
+// GROUP consecutive ones beyond (a surface copied with its group although it did not move gets the value it has).
+template <int NS>
+struct MovedSurfaces {
+  static constexpr int GROUP = (NS + 51) / 52;
+  FEMORAX_HD static std::uint64_t one(int i) { return std::uint64_t{1} << ((i - 1) / GROUP); }  // surface i (1..NS)
+  FEMORAX_HD static std::uint64_t first(int n) {                                               // surfaces 1..n
+    return (std::uint64_t{1} << ((n + GROUP - 1) / GROUP)) - 1;
+  }
+  FEMORAX_HD static bool has(std::uint64_t set, int i) { return (set & one(i)) != 0; }
+  FEMORAX_HD static std::uint64_t to_copy(double gen_c, double gen_t, Strided<const double> C, Strided<double> T,
+                                          int moved) {
+    if (gen_t == gen_c) return 0;
+    if (gen_t == gen_c - 1.0) return static_cast<std::uint64_t>(C[moved]);
+    if (gen_t == gen_c + 1.0) return static_cast<std::uint64_t>(T[moved]);
+    return first(NS);
+  }
+};
 
 }  // namespace femorax::soil

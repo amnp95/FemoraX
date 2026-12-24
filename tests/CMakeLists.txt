@@ -29,6 +29,7 @@ add_executable(femorax_unit_tests
   unit/test_pdmy02_reference.cpp
   unit/test_pdmy03.cpp
   unit/test_pdmy03_reference.cpp
+  unit/test_multi_yield_state.cpp
   unit/test_drucker_prager.cpp
   unit/test_drucker_prager_reference.cpp
   unit/test_uniform_damping.cpp

@@ -19,8 +19,8 @@ using P40 = femorax::PressureDependMultiYield<40>;
 
 static_assert(femorax::Material<P20>);
 static_assert(femorax::Material<P40>);
-static_assert(P20::NSTATE == 89 + 6 * 20 + 1);
-static_assert(P40::NSTATE == 89 + 6 * 40 + 1);
+static_assert(P20::NSTATE == 89 + 6 * 20 + 2);
+static_assert(P40::NSTATE == 89 + 6 * 40 + 2);
 static_assert(P20::TANGENT == femorax::TangentSymmetry::SymmetricPositiveSemidefinite);
 static_assert(std::is_trivially_copyable_v<P20::Params>);
 
@@ -50,14 +50,14 @@ P20::Input dense_ottawa() {
 }
 
 TEST(PressureDependMultiYield, StateSizePerPoint) {
-  // Committed and trial buffers: 2 x (89 + 6 NS + 1) doubles per Gauss point.
+  // Committed and trial buffers: 2 x (89 + 6 NS + 2) doubles per Gauss point.
   const double kb20 = 2.0 * P20::NSTATE * 8 / 1024.0, kb40 = 2.0 * P40::NSTATE * 8 / 1024.0;
   std::printf("[ PDMY state per Gauss point: NS 20: %d doubles x 2 = %.2f KiB; NS 40: %d x 2 = %.2f KiB ]\n",
               P20::NSTATE, kb20, P40::NSTATE, kb40);
   std::printf("[ Params: NS 20 %zu bytes, NS 40 %zu bytes (one per material and damping region) ]\n",
               sizeof(P20::Params), sizeof(P40::Params));
-  EXPECT_EQ(P20::NSTATE, 210);
-  EXPECT_EQ(P40::NSTATE, 330);
+  EXPECT_EQ(P20::NSTATE, 211);
+  EXPECT_EQ(P40::NSTATE, 331);
 }
 
 TEST(PressureDependMultiYield, SetupChecksTheBucketAndTheBackbone) {
