@@ -408,7 +408,7 @@ stays in the code, the tests and the benchmarks.
 
 Found with hardware counters and stall samples (ncu), each fixed on its own and measured
 (`explicit_force_<mat>[_ssp]/40^3/{step,reverse,unload}`, 64,000 bricks; the commits have the numbers).
-PDMY's explicit step went from 2,480 to about 830 us in stdBrick and from 450 to 206 us in SSPbrick.
+PDMY's explicit step went from 2,480 to about 740 us in stdBrick and from 450 to 183 us in SSPbrick.
 
 - **History copied for nothing.** A trial buffer must hold what the next commit keeps, but most of
   a multi-yield point's state does not change in a step. The state names what differs from the
@@ -419,6 +419,10 @@ PDMY's explicit step went from 2,480 to about 830 us in stdBrick and from 450 to
 - **Division.** A GPU has no double division: each one tests its numerator, and a zero (a stress
   component often is) goes through a slow routine that was 16 % of the instructions executed.
   Tensors divided by one number use `Divisor` (one reciprocal, each quotient corrected).
+- **Two sums per node.** The element kept the internal and the damping force apart (48 values on the thread's
+  stack, read and written at every point) and pushed the stress and the damping stress through B^T one after
+  the other. Devices add the two stresses first and keep one sum (`force_sum.hpp`): 4 to 34 % off every
+  explicit kernel. Hosts keep OpenSees' order, and its bits.
 - **The gather's long rows.** An equation tied along the sides of a laminar box has up to 632 slots; one
   thread summing them set the gather's time (87 us of every step, 15 after). `SlotGather` splits
   them into chunks on devices and adds the chunks in order.

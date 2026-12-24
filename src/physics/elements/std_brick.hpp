@@ -29,6 +29,7 @@
 #include <array>
 #include <cmath>
 
+#include "physics/common/force_sum.hpp"
 #include "physics/common/inner.hpp"
 #include "physics/common/strided.hpp"
 #include "physics/common/sym_eigen.hpp"
@@ -442,6 +443,11 @@ struct StdBrick {
         }
         r.dampStress[a] = sum;
       }
+#if FEMORAX_DEVICE_CODE
+      // One B^T product for both stresses; a host keeps OpenSees' two, and its bits.
+      for (int a = 0; a < NSTRESS; ++a) r.stress[a] += r.dampStress[a];
+      r.stiffDamping = false;
+#endif
     }
     r.rho = Mat::density(p.mat);
   }
@@ -525,9 +531,7 @@ struct StdBrick {
         double residJ[3], body[3], dampJ[3];
         point_node_contribution(p, damp, r, ve, j, residJ, body, dampJ);
         for (int q = 0; q < 3; q++) {
-          work.resid[3 * j + q] += residJ[q];
-          work.resid[3 * j + q] -= body[q];
-          work.fdamp[3 * j + q] += dampJ[q];
+          force_sum_add(work.resid[3 * j + q], work.fdamp[3 * j + q], residJ[q], body[q], dampJ[q]);
         }
       });
 
@@ -543,7 +547,7 @@ struct StdBrick {
     }
     // Same index space as the writes above, so each lane reads only its own nodes.
     inner_for(ctx, NNODE, [&](int j) {
-      for (int q = 0; q < 3; q++) fe[3 * j + q] = work.resid[3 * j + q] + work.fdamp[3 * j + q];
+      for (int q = 0; q < 3; q++) fe[3 * j + q] = force_sum(work.resid[3 * j + q], work.fdamp[3 * j + q]);
     });
   }
 

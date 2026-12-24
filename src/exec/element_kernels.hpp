@@ -617,11 +617,9 @@ void launch_team(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
             }
             for (int gp = 0; gp < NGP; ++gp) {
               const double* cj = c + gp * NNODE * 3 * NDFN + 3 * NDFN * j;
-              resid += cj[q3];
-              resid -= cj[NDFN + q3];
-              fdamp += cj[2 * NDFN + q3];
+              force_sum_add(resid, fdamp, cj[q3], cj[NDFN + q3], cj[2 * NDFN + q3]);
             }
-            g[S::FE + NDFN * j + q3] = resid + fdamp;
+            g[S::FE + NDFN * j + q3] = force_sum(resid, fdamp);
           }
         });
         m.team_barrier();
