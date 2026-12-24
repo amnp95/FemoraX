@@ -97,6 +97,7 @@
 #include <cmath>
 
 #include "physics/common/divisor.hpp"
+#include "physics/common/isotropic.hpp"
 #include "physics/common/strided.hpp"
 #include "physics/contracts.hpp"
 #include "physics/macros.hpp"
@@ -330,8 +331,8 @@ struct J2CyclicBoundingSurfaceT {
       case 3: modifier = 1.0; break;
       default: break;
     }
-    for (int i = 0; i < n; i++)
-      inner += x[i] * y[i] + static_cast<double>(i > 2) * (modifier - 1.0) * x[i] * y[i];
+    // OpenSees adds (i > 2) * (modifier - 1) * x(i) * y(i) to x(i) * y(i): the same bits.
+    for (int i = 0; i < n; i++) inner += i > 2 ? modifier * (x[i] * y[i]) : x[i] * y[i];
     return inner;
   }
   FEMORAX_HD static double vector_norm(const double* x, int n, int type) { return std::sqrt(inner_product(x, x, n, type)); }
@@ -348,13 +349,6 @@ struct J2CyclicBoundingSurfaceT {
       for (int i = 0; i < n; i++) v[i] = by.divide(v[i]);
     }
   }
-  // Matrix * Vector (OpenSees' column loop: result(j) += M(j, i) * V(i), from 0).
-  FEMORAX_HD static void mat_vec(const double (*M)[6], const double* V, double* r) {
-    for (int j = 0; j < 6; j++) r[j] = 0.0;
-    for (int i = 0; i < 6; i++)
-      for (int j = 0; j < 6; j++) r[j] += M[j][i] * V[i];
-  }
-
   // The hardening function H' = h kappa^m (1e-10 for kappa < 0).
   FEMORAX_HD static double H(const Params& p, double kappa) {
     if (kappa < 0) return 1.0e-10;
@@ -473,8 +467,9 @@ struct J2CyclicBoundingSurfaceT {
       double Ce[6][6];
       calcInitialTangent(p, Ce);
       const double fact = 1.0 / ops_Dt;
-      for (int i = 0; i < 6; i++)
-        for (int j = 0; j < 6; j++) Cep[i][j] += (Ce[i][j] * p.m_chi) * fact;
+      for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) Cep[i][j] += (Ce[i][j] * p.m_chi) * fact;
+      for (int i = 3; i < 6; i++) Cep[i][i] += (Ce[i][i] * p.m_chi) * fact;
     }
   }
 
@@ -482,11 +477,9 @@ struct J2CyclicBoundingSurfaceT {
   FEMORAX_HD static void viscous_stress(const Params& p, double ops_Dt, const double* dStrain,
                                         Strided<const double> C, double* vis) {
     if (ops_Dt > 0.0) {
-      double Ce[6][6], m_D[6][6];
+      double Ce[6][6];
       calcInitialTangent(p, Ce);
-      for (int i = 0; i < 6; i++)
-        for (int j = 0; j < 6; j++) m_D[i][j] = Ce[i][j] * p.m_chi;  // m_chi * m_Ce
-      mat_vec(m_D, dStrain, vis);
+      isotropic_product(Ce[0][0] * p.m_chi, Ce[0][1] * p.m_chi, Ce[3][3] * p.m_chi, dStrain, vis);  // m_chi * m_Ce
       divide(vis, 6, ops_Dt);
     } else {
       for (int i = 0; i < 6; i++) vis[i] = C[STATE::STRESS_VIS + i];
@@ -522,7 +515,7 @@ struct J2CyclicBoundingSurfaceT {
     if (p.loadStage == 0) {  // elastic_integrator: m_stress_np1 = m_stress_n + m_Ce * dStrain
       double Ce[6][6], r[6];
       calcInitialTangent(p, Ce);
-      mat_vec(Ce, dStrain, r);
+      isotropic_product(Ce[0][0], Ce[0][1], Ce[3][3], dStrain, r);
       for (int i = 0; i < 6; i++) {
         T[STATE::STRESS + i] = m_stress_n[i] + r[i];
         m_stress_t_n1[i] = T[STATE::STRESS + i];
@@ -533,7 +526,7 @@ struct J2CyclicBoundingSurfaceT {
       double vis[6], Ce[6][6], r[6];
       viscous_stress(p, ops_Dt, dStrain, C, vis);
       calcInitialTangent(p, Ce);
-      mat_vec(Ce, dStrain, r);
+      isotropic_product(Ce[0][0], Ce[0][1], Ce[3][3], dStrain, r);
       for (int i = 0; i < 6; i++) {
         T[STATE::STRESS_VIS + i] = vis[i];
         T[STATE::STRESS + i] = m_stress_n[i] + r[i];
@@ -665,96 +658,61 @@ struct J2CyclicBoundingSurfaceT {
     const int max_iterations = 50;
     int iteration_counter = 0;
 
-    if (initial) {  // unloading (or beginning of loading) just happened
+    // OpenSees writes this Newton twice, for a step that starts with an unloading (or the first loading), where H_n
+    // and dev_stress_n - dev_sigma0_np1 = 0 drop out, and for loading that continues. One loop here, so that a GPU's
+    // threads run it together; where the two forms round differently, each keeps its own.
+    if (initial) {
       m_psi_np1 = 2 * m_shear;
       m_kappa_np1 = 1.0e10;
-      H_np1 = H(p, m_kappa_np1);
-
-      auto image = [&](double* t) {  // dev_stress_n + (1.0 + kappa) * psi * convert_to_stressLike(dStrain_dev)
-        const double f = (1.0 + m_kappa_np1) * m_psi_np1;
-        for (int i = 0; i < 6; i++) t[i] = dev_stress_n[i] + conv[i] * f;
-      };
-      double t[6];
-      res[0] = m_psi_np1 * (1.0 + 3.0 * m_shear * m_beta / H_np1) / (2.0 * m_shear) - 1.0;
-      image(t);
-      res[1] = vector_norm(t, 6, 1) / m_R - 1.0;
-      res_norm = vector_norm(res, 2, 3);
-      // FIX 5 (OpenSees: tol_rel * res_norm; see plastic_tolerance)
-      const double tol_material = tol_rel * plastic_tolerance_base(res_norm);
-      if (tr) {
-        tr->branch = initial ? 1 : 2;
-        tr->res0 = res_norm;
-      }
-
-      for (iteration_counter = 0; iteration_counter < max_iterations; iteration_counter++) {
-        if (res_norm < tol_material + small) {
-          stress_update(m_psi_np1);
-          break;
-        }
-        double temp[6];
-        image(temp);
-        divide(temp, 6, vector_norm(temp, 6, 1));
-        Ktan[0][0] = (1.0 + 3.0 * m_shear * m_beta / H_np1) / (2.0 * m_shear);
-        Ktan[0][1] = (-3.0 * m_shear * m_psi_np1 * m_beta * m_m_par / m_h_par / std::pow(m_kappa_np1, m_m_par + 1.0)) /
-                     (2.0 * m_shear);
-        Ktan[1][0] = ((1 + m_kappa_np1) * inner_product(temp, dStrain_dev, 6, 3)) / m_R;
-        double pc[6];
-        for (int i = 0; i < 6; i++) pc[i] = conv[i] * m_psi_np1;
-        Ktan[1][1] = (inner_product(temp, pc, 6, 1)) / m_R;
-        solve_step(Ktan, res, incVar, tr);
-        m_psi_np1 = m_psi_np1 - incVar[0];
-        m_kappa_np1 = m_kappa_np1 - incVar[1];
-        H_np1 = H(p, m_kappa_np1);
-        res[0] = m_psi_np1 * (1.0 + 3.0 * m_shear * (+m_beta / H_np1)) / (2.0 * m_shear) - 1.0;
-        image(t);
-        res[1] = vector_norm(t, 6, 1) / m_R - 1.0;
-        res_norm = vector_norm(res, 2, 3);
-      }
-    } else {  // loading continues
+    } else {
       H_n = H(p, m_kappa_n);
-      H_np1 = H(p, m_kappa_np1);
-
-      // dev_stress_n + (1.0 + kappa) * psi * convert_to_stressLike(dStrain_dev) + kappa * (dev_stress_n - dev_sigma0_np1)
-      auto image = [&](double* t) {
-        const double f = (1.0 + m_kappa_np1) * m_psi_np1;
-        for (int i = 0; i < 6; i++) t[i] = (dev_stress_n[i] + conv[i] * f) + diff[i] * m_kappa_np1;
-      };
-      double t[6];
-      res[0] = m_psi_np1 * (1.0 + 3.0 * m_shear * ((1 - m_beta) / H_n + m_beta / H_np1)) / (2.0 * m_shear) - 1.0;
-      image(t);
-      res[1] = vector_norm(t, 6, 1) / m_R - 1.0;
+    }
+    H_np1 = H(p, m_kappa_np1);
+    // 3 G ((1 - beta) / H_n + beta / H_np1)
+    auto hardening = [&](bool residual) {
+      if (!initial) return 3.0 * m_shear * ((1 - m_beta) / H_n + m_beta / H_np1);
+      return residual ? 3.0 * m_shear * (m_beta / H_np1) : 3.0 * m_shear * m_beta / H_np1;
+    };
+    // dev_stress_n + (1.0 + kappa) * psi * convert_to_stressLike(dStrain_dev) + kappa * (dev_stress_n - dev_sigma0_np1)
+    auto image = [&](double* t) {
+      const double f = (1.0 + m_kappa_np1) * m_psi_np1;
+      for (int i = 0; i < 6; i++) t[i] = (dev_stress_n[i] + conv[i] * f) + diff[i] * m_kappa_np1;
+    };
+    double image_np1[6], image_norm;
+    auto residual = [&](bool first) {
+      res[0] = m_psi_np1 * (1.0 + hardening(!first)) / (2.0 * m_shear) - 1.0;
+      image(image_np1);
+      image_norm = vector_norm(image_np1, 6, 1);
+      res[1] = image_norm / m_R - 1.0;
       res_norm = vector_norm(res, 2, 3);
-      // FIX 5 (OpenSees: tol_rel * res_norm; see plastic_tolerance)
-      const double tol_material = tol_rel * plastic_tolerance_base(res_norm);
-      if (tr) {
-        tr->branch = initial ? 1 : 2;
-        tr->res0 = res_norm;
-      }
+    };
+    residual(true);
+    // FIX 5 (OpenSees: tol_rel * res_norm; see plastic_tolerance)
+    const double tol_material = tol_rel * plastic_tolerance_base(res_norm);
+    if (tr) {
+      tr->branch = initial ? 1 : 2;
+      tr->res0 = res_norm;
+    }
 
-      for (iteration_counter = 0; iteration_counter < max_iterations; iteration_counter++) {
-        if (res_norm < tol_material + small) {
-          stress_update(m_psi_np1);
-          break;
-        }
-        double temp[6];
-        image(temp);
-        divide(temp, 6, vector_norm(temp, 6, 1));
-        Ktan[0][0] = (1.0 + 3.0 * m_shear * ((1 - m_beta) / H_n + m_beta / H_np1)) / (2.0 * m_shear);
-        Ktan[0][1] = (-3.0 * m_shear * m_psi_np1 * m_beta * m_m_par / m_h_par / std::pow(m_kappa_np1, m_m_par + 1.0)) /
-                     (2.0 * m_shear);
-        Ktan[1][0] = ((1 + m_kappa_np1) * inner_product(temp, dStrain_dev, 6, 3)) / m_R;
-        double v[6];  // dev_stress_n + m_psi_np1 * convert_to_stressLike(dStrain_dev) - dev_sigma0_np1
-        for (int i = 0; i < 6; i++) v[i] = (dev_stress_n[i] + conv[i] * m_psi_np1) - dev_sigma0_np1[i];
-        Ktan[1][1] = (inner_product(temp, v, 6, 1)) / m_R;
-        solve_step(Ktan, res, incVar, tr);
-        m_psi_np1 = m_psi_np1 - incVar[0];
-        m_kappa_np1 = m_kappa_np1 - incVar[1];
-        H_np1 = H(p, m_kappa_np1);
-        res[0] = m_psi_np1 * (1.0 + 3.0 * m_shear * ((1 - m_beta) / H_n + m_beta / H_np1)) / (2.0 * m_shear) - 1.0;
-        image(t);
-        res[1] = vector_norm(t, 6, 1) / m_R - 1.0;
-        res_norm = vector_norm(res, 2, 3);
+    for (iteration_counter = 0; iteration_counter < max_iterations; iteration_counter++) {
+      if (res_norm < tol_material + small) {
+        stress_update(m_psi_np1);
+        break;
       }
+      divide(image_np1, 6, image_norm);
+      Ktan[0][0] = (1.0 + hardening(false)) / (2.0 * m_shear);
+      Ktan[0][1] = (-3.0 * m_shear * m_psi_np1 * m_beta * m_m_par / m_h_par / std::pow(m_kappa_np1, m_m_par + 1.0)) /
+                   (2.0 * m_shear);
+      Ktan[1][0] = ((1 + m_kappa_np1) * inner_product(image_np1, dStrain_dev, 6, 3)) / m_R;
+      double v[6];  // m_psi_np1 * convert_to_stressLike(dStrain_dev) + dev_stress_n - dev_sigma0_np1
+      for (int i = 0; i < 6; i++)
+        v[i] = initial ? conv[i] * m_psi_np1 : (dev_stress_n[i] + conv[i] * m_psi_np1) - dev_sigma0_np1[i];
+      Ktan[1][1] = (inner_product(image_np1, v, 6, 1)) / m_R;
+      solve_step(Ktan, res, incVar, tr);
+      m_psi_np1 = m_psi_np1 - incVar[0];
+      m_kappa_np1 = m_kappa_np1 - incVar[1];
+      H_np1 = H(p, m_kappa_np1);
+      residual(false);
     }
     // OpenSees: a Newton that has not converged in 50 iterations leaves m_stress_np1 at zero
     // (and kappa, psi at the last iterate, often NaN); one that converged to kappa < 0 (where

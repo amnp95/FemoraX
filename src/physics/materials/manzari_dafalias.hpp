@@ -73,6 +73,7 @@
 #include <cmath>
 
 #include "physics/common/divisor.hpp"
+#include "physics/common/isotropic.hpp"
 #include "physics/common/strided.hpp"
 #include "physics/contracts.hpp"
 #include "physics/macros.hpp"
@@ -164,10 +165,8 @@ FEMORAX_HD inline V6 SingleDot(const V6& v1, const V6& v2) {
 // Both contravariant: result += v1(i) * v2(i) + (i > 2) * v1(i) * v2(i).
 FEMORAX_HD inline double DoubleDot2_2_Contr(const V6& v1, const V6& v2) {
   double result = 0.0;
-  for (int i = 0; i < 6; ++i) {
-    const double shear = i > 2 ? 1.0 : 0.0;
-    result += v1[i] * v2[i] + shear * v1[i] * v2[i];
-  }
+  for (int i = 0; i < 3; ++i) result += v1[i] * v2[i];
+  for (int i = 3; i < 6; ++i) result += v1[i] * v2[i] + v1[i] * v2[i];
   return result;
 }
 
@@ -213,15 +212,10 @@ FEMORAX_HD inline M66 GetStiffness(double K, double G) {
   return C;
 }
 
-// DoubleDot4_2(m1, v1) = m1 * v1 (OpenSees' Matrix * Vector: each component summed from 0 over
-// the columns in order).
-FEMORAX_HD inline V6 DoubleDot4_2(const M66& m1, const V6& v1) {
+// DoubleDot4_2(GetStiffness(K, G), v1), without forming the matrix.
+FEMORAX_HD inline V6 StiffnessTimes(double K, double G, const V6& v1) {
   V6 result;
-  for (int j = 0; j < 6; ++j) {
-    double s = 0.0;
-    for (int i = 0; i < 6; ++i) s += m1.m[j][i] * v1[i];
-    result[j] = s;
-  }
+  isotropic_product(K + 4.0 * one3 * G, K - 2.0 * one3 * G, G, v1.v, result.v);
   return result;
 }
 
@@ -299,6 +293,7 @@ struct ManzariDafalias {
     double cosTol;      // sqrt of the input's TolF: OpenSees' bound on a direction cosine
     double smallStress;  // 1e-10 kPa in the model's unit of stress
     double Pmin, Presidual;  // initialize(): 1e-4 P_atm, 1e-2 P_atm
+    double Gref, K_G;        // GetElasticModuli's constants: G where the pressure factor is 1, and K / G
   };
 
   using Input = ManzariDafaliasInput;
@@ -359,6 +354,8 @@ struct ManzariDafalias {
     p.smallStress = md::small * p.kPa;
     p.Pmin = 1.0e-4 * p.P_atm;
     p.Presidual = 1.0e-2 * p.P_atm;
+    p.Gref = p.G0 * p.P_atm * std::pow((2.97 - p.e_init), 2.0) / (1 + p.e_init);
+    p.K_G = md::two3 * (1 + p.nu) / (1 - 2 * p.nu);
     if (!scheme_supported(in.IntScheme)) return UnsupportedScheme;
     if (in.TanType != 0) return UnsupportedTangent;
     const double vals[] = {in.G0, in.nu, in.e_init, in.Mc, in.c, in.lambda_c, in.e0, in.ksi, in.P_atm,
@@ -490,10 +487,10 @@ struct ManzariDafalias {
     double pn = one3 * GetTrace(sigma);
     pn = (pn <= p.Pmin) ? p.Pmin : pn;
     if (flag == 0)
-      G = p.G0 * p.P_atm * std::pow((2.97 - p.e_init), 2.0) / (1 + p.e_init);
+      G = p.Gref;
     else
-      G = p.G0 * p.P_atm * std::pow((2.97 - p.e_init), 2.0) / (1 + p.e_init) * std::sqrt(pn / p.P_atm);
-    K = two3 * (1 + p.nu) / (1 - 2 * p.nu) * G;
+      G = p.Gref * std::sqrt(pn / p.P_atm);
+    K = p.K_G * G;
   }
 
  private:
@@ -558,7 +555,7 @@ struct ManzariDafalias {
       // integrate(): alpha_in follows a reversal of the trial direction (the previous trial's mCe).
       V6 tmp = mEpsilon;
       tmp -= mEpsilon_n;
-      const V6 trialDirection = DoubleDot4_2(GetStiffness(mCeK, mCeG), tmp);
+      const V6 trialDirection = StiffnessTimes(mCeK, mCeG, tmp);
       tmp = mAlpha_n;
       tmp -= mAlpha_in_n;
       if (DoubleDot2_2_Contr(tmp, trialDirection) < 0.0)
@@ -610,9 +607,8 @@ struct ManzariDafalias {
       V6 dStrain0 = NextStrain;
       dStrain0 -= CurStrain;
       GetElasticModuli(p, CurStress, 0, K, G);
-      const M66 aC = GetStiffness(K, G);
       NextStress = CurStress;
-      NextStress += DoubleDot4_2(aC, dStrain0);
+      NextStress += StiffnessTimes(K, G, dStrain0);
       const double pp = one3 * GetTrace(NextStress) + p.Presidual;
       if (pp > p.smallStress) NextAlpha = GetDevPart(NextStress) / pp;
     }
@@ -626,8 +622,7 @@ struct ManzariDafalias {
       CeG = mG;
       dStrain = NextStrain;
       dStrain -= CurStrain;
-      const M66 aC = GetStiffness(mK, mG);
-      dSigma = DoubleDot4_2(aC, dStrain);
+      dSigma = StiffnessTimes(mK, mG, dStrain);
       NextStress = CurStress;
       NextStress += dSigma;
       const double f = GetF(NextStress, CurAlpha);
@@ -648,7 +643,6 @@ struct ManzariDafalias {
                                      md::V6& NextStress, md::V6& NextAlpha, md::V6& NextFabric) const {
       using namespace md;
       const double G = mG, K = mK;
-      const M66 aC = GetStiffness(K, G);
       const double fn = GetF(CurStress, CurAlpha);
       const double pn = one3 * GetTrace(CurStress) + p.Presidual;
       if (pn < p.Presidual) {
@@ -657,36 +651,30 @@ struct ManzariDafalias {
         NextAlpha = zero6();
         return;
       }
-      if (fn > p.TolF) {
-        // An illegal stress state (outside the yield surface): integrate from it.
-        ModifiedEuler(CurStress, CurStrain, CurAlpha, CurFabric, alpha_in, NextStrain, NextStress, NextAlpha,
-                      NextFabric, G, K);
-      } else if (fn < -p.TolF) {
-        // A transition from elastic to plastic.
-        const double elasticRatio = IntersectionFactor(CurStress, CurStrain, NextStrain, CurAlpha, 0.0, 1.0);
-        V6 dElasStrain = dStrain;
-        dElasStrain *= elasticRatio;
-        const V6 dSigmaE = DoubleDot4_2(aC, dElasStrain);
-        ModifiedEuler(CurStress + dSigmaE, CurStrain + dElasStrain, CurAlpha, CurFabric, alpha_in, NextStrain,
-                      NextStress, NextAlpha, NextFabric, G, K);
-      } else if (std::fabs(fn) < p.TolF) {
-        const double nrm = GetNorm_Contr(dSigma);
-        if (DoubleDot2_2_Contr(GetNormalToYield(CurStress, CurAlpha), dSigma) / (nrm == 0 ? 1.0 : nrm) >
-            (-p.cosTol)) {
-          // A pure plastic step.
-          ModifiedEuler(CurStress, CurStrain, CurAlpha, CurFabric, alpha_in, NextStrain, NextStress, NextAlpha,
-                        NextFabric, G, K);
+      // Where the plastic part starts. One call of ModifiedEuler for every way in: a GPU's threads then integrate
+      // together, and its code exists once.
+      V6 stress = CurStress, strain = CurStrain;
+      if (!(std::fabs(fn) > p.TolF) && !(std::fabs(fn) < p.TolF)) return;  // OpenSees sets nothing more: the trial stress
+      // fn > TolF: an illegal stress state (outside the yield surface), integrated from it.
+      if (!(fn > p.TolF)) {
+        double elasticRatio = 0.0;
+        if (fn < -p.TolF) {
+          // A transition from elastic to plastic.
+          elasticRatio = IntersectionFactor(CurStress, CurStrain, NextStrain, CurAlpha, 0.0, 1.0);
         } else {
-          // An elastic unloading followed by plastic loading.
-          const double elasticRatio = IntersectionFactor_Unloading(CurStress, CurStrain, NextStrain, CurAlpha);
+          const double nrm = GetNorm_Contr(dSigma);
+          // An elastic unloading followed by plastic loading; else a pure plastic step.
+          if (!(DoubleDot2_2_Contr(GetNormalToYield(CurStress, CurAlpha), dSigma) / (nrm == 0 ? 1.0 : nrm) > (-p.cosTol)))
+            elasticRatio = IntersectionFactor_Unloading(CurStress, CurStrain, NextStrain, CurAlpha);
+        }
+        if (elasticRatio != 0.0) {
           V6 dElasStrain = dStrain;
           dElasStrain *= elasticRatio;
-          const V6 dSigmaE = DoubleDot4_2(aC, dElasStrain);
-          ModifiedEuler(CurStress + dSigmaE, CurStrain + dElasStrain, CurAlpha, CurFabric, alpha_in, NextStrain,
-                        NextStress, NextAlpha, NextFabric, G, K);
+          stress += StiffnessTimes(K, G, dElasStrain);
+          strain += dElasStrain;
         }
       }
-      // |fn| == TolF exactly: OpenSees sets nothing more (NextStress is the trial stress).
+      ModifiedEuler(stress, strain, CurAlpha, CurFabric, alpha_in, NextStrain, NextStress, NextAlpha, NextFabric, G, K);
     }
 
     FEMORAX_HD void ModifiedEuler(const md::V6& CurStress, const md::V6& CurStrain, const md::V6& CurAlpha,
@@ -953,28 +941,28 @@ struct ManzariDafalias {
       V6 nAlpha = NextAlpha;
       for (int i = 1; i <= maxIter; i++) {
         devStress = GetDevPart(nStress);
-        const M66 aC = GetStiffness(K, G);
         GetStateDependent(nStress, nAlpha, NextFabric, NextVoidRatio, alpha_in, n, d, b, Cos3Theta, h, psi,
                           alphaBtheta, alphaDtheta, b0, A, D, B, C, R);
-        dSigmaP = DoubleDot4_2(aC, ToCovariant(R));
+        dSigmaP = StiffnessTimes(K, G, ToCovariant(R));
         aBar = two3 * h * b;
         r = devStress / pp;
         dfrOverdSigma = n - one3 * DoubleDot2_2_Contr(n, r) * mI1;
         dfrOverdAlpha = -pp * n;
         lambda = fr / (DoubleDot2_2_Contr(dfrOverdSigma, dSigmaP) - DoubleDot2_2_Contr(dfrOverdAlpha, aBar));
 
-        if (std::fabs(GetF(nStress - lambda * dSigmaP, nAlpha + lambda * aBar)) < std::fabs(fr)) {
-          nStress -= lambda * dSigmaP;
-          nAlpha += lambda * aBar;
-        } else {
+        V6 sigma1 = nStress - lambda * dSigmaP;
+        V6 alpha1 = nAlpha + lambda * aBar;
+        double fr1 = GetF(sigma1, alpha1);
+        if (!(std::fabs(fr1) < std::fabs(fr))) {
           lambda = fr / DoubleDot2_2_Contr(dfrOverdSigma, dfrOverdSigma);
-          if (std::fabs(GetF(nStress - lambda * dfrOverdSigma, nAlpha)) < std::fabs(fr))
-            nStress -= lambda * dfrOverdSigma;
-          else
-            return;  // OpenSees: "Couldn't decrease the yield function."
+          sigma1 = nStress - lambda * dfrOverdSigma;
+          alpha1 = nAlpha;
+          fr1 = GetF(sigma1, alpha1);
+          if (!(std::fabs(fr1) < std::fabs(fr))) return;  // OpenSees: "Couldn't decrease the yield function."
         }
-
-        fr = GetF(nStress, nAlpha);
+        nStress = sigma1;
+        nAlpha = alpha1;
+        fr = fr1;
         if (std::fabs(fr) < p.TolF) {
           NextStress = nStress;
           NextAlpha = nAlpha;
@@ -1021,16 +1009,16 @@ struct ManzariDafalias {
       const V6 strainInc = NextStrain - CurStrain;
 
       GetElasticModuli(p, CurStress, 1, K, G);
-      const V6 dSigma0 = a0 * DoubleDot4_2(GetStiffness(K, G), strainInc);
+      const V6 dSigma0 = a0 * StiffnessTimes(K, G, strainInc);
       f0 = GetF(CurStress + dSigma0, CurAlpha);
 
       GetElasticModuli(p, CurStress, 1, K, G);
-      const V6 dSigma1 = a1 * DoubleDot4_2(GetStiffness(K, G), strainInc);
+      const V6 dSigma1 = a1 * StiffnessTimes(K, G, strainInc);
       f1 = GetF(CurStress + dSigma1, CurAlpha);
 
       for (int i = 1; i <= 10; i++) {
         a = a1 - f1 * (a1 - a0) / (f1 - f0);
-        const V6 dSigmaI = a * DoubleDot4_2(GetStiffness(K, G), strainInc);
+        const V6 dSigmaI = a * StiffnessTimes(K, G, strainInc);
         f = GetF(CurStress + dSigmaI, CurAlpha);
         if (std::fabs(f) < p.TolF) break;
         if (f * f0 < 0) {
@@ -1060,7 +1048,7 @@ struct ManzariDafalias {
       const V6 strainInc = NextStrain - CurStrain;
 
       GetElasticModuli(p, CurStress, 1, K, G);
-      const V6 dSigmaU = DoubleDot4_2(GetStiffness(K, G), strainInc);
+      const V6 dSigmaU = StiffnessTimes(K, G, strainInc);
 
       for (int i = 1; i < nSub; i++) {
         da = (a1 - a0) / 2.0;

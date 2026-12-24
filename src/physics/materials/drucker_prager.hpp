@@ -74,6 +74,8 @@
 
 #include <cmath>
 
+#include "physics/common/divisor.hpp"
+#include "physics/common/isotropic.hpp"
 #include "physics/common/inner.hpp"
 #include "physics/common/strided.hpp"
 #include "physics/contracts.hpp"
@@ -194,12 +196,9 @@ struct DruckerPrager {
   FEMORAX_HD static void committed_tangent(const Params& p, Strided<const double> committed, double (*D)[NSTRAIN]) {
     const double factor = committed[STATE::FACTOR];
     const double mK = p.mKref * factor, mG = p.mGref * factor;
-    double mCe[6][6];
-    elastic_tangent(mK, mG, mCe);
     const int code = static_cast<int>(committed[STATE::JACT]);
     if (code == 0) {
-      for (int i = 0; i < 6; i++)
-        for (int j = 0; j < 6; j++) D[i][j] = mCe[i][j];
+      elastic_tangent(mK, mG, D);
       return;
     }
     const int Jact0 = code & 1, Jact1 = (code >> 1) & 1;
@@ -217,7 +216,7 @@ struct DruckerPrager {
     assemble<false>(p, mK, mG, Jact0, Jact1, norm_trial, I1, gamma, committed[STATE::ALPHA1],
                     committed[STATE::ALPHA2], R, g);
     invert(g, g_contra);
-    consistent_tangent<false>(p, mK, mG, mCe, Jact0, Jact1, n, norm_trial, norm_trial, gamma0, g_contra, D);
+    consistent_tangent<false>(p, mK, mG, Jact0, Jact1, n, norm_trial, norm_trial, gamma0, g_contra, D);
   }
 
   // The stable step's tangent (contracts.hpp): the elastic tangent with the point's moduli,
@@ -301,10 +300,14 @@ struct DruckerPrager {
   }
   FEMORAX_HD static double T(const Params& p, double alpha2) { return p.mTo * std::exp(-p.mdelta2 * alpha2); }
 
-  // mCe = mK * mIIvol + 2 * mG * mIIdev (OpenSees' Matrix operators, element by element).
+  // mCe(i, j) = mK * mIIvol(i, j) + 2 * mG * mIIdev(i, j), without the products with zero (the same bits).
+  FEMORAX_HD static double elastic_entry(double mK, double mG, int i, int j) {
+    if (i < 3 && j < 3) return mK + IIdev(i, j) * (2 * mG);
+    return i == j ? 0.5 * (2 * mG) : 0.0;
+  }
   FEMORAX_HD static void elastic_tangent(double mK, double mG, double (*Ce)[NSTRAIN]) {
     for (int i = 0; i < 6; i++)
-      for (int j = 0; j < 6; j++) Ce[i][j] = IIvol(i, j) * mK + IIdev(i, j) * (2 * mG);
+      for (int j = 0; j < 6; j++) Ce[i][j] = elastic_entry(mK, mG, i, j);
   }
 
   // g.Invert(g_contra): Matrix::Invert is LAPACK's dgetrf (partial pivoting) and dgetri, written
@@ -402,8 +405,8 @@ struct DruckerPrager {
   // The tangent after a plastic return (OpenSees' "update Cep"). norm_eta: the norm OpenSees
   // divides by (eta_n+1, error (3)); norm_trial: the trial norm the corrected tangent uses.
   template <bool OPENSEES>
-  FEMORAX_HD static void consistent_tangent(const Params& p, double mK, double mG, const double (*mCe)[6], int Jact0,
-                                            int Jact1, const double n[6], double norm_eta, double norm_trial,
+  FEMORAX_HD static void consistent_tangent(const Params& p, double mK, double mG, int Jact0, int Jact1,
+                                            const double n[6], double norm_eta, double norm_trial,
                                             double gamma0, const double g_contra[2][2], double (*mCep)[6]) {
     const double mrho = p.mrho, mrho_bar = p.mrho_bar;
     double b1[6] = {}, b2[6] = {}, temp1[6], temp2[6];
@@ -430,14 +433,14 @@ struct DruckerPrager {
     double NormCep = 0.0;
     for (int i = 0; i < 6; i++) {
       for (int j = 0; j < 6; j++) {
-        mCep[i][j] = mCe[i][j] + 3 * mK * I1v(i) * temp2[j] + 2 * mG * n[i] * temp1[j] -
+        mCep[i][j] = elastic_entry(mK, mG, i, j) + 3 * mK * I1v(i) * temp2[j] + 2 * mG * n[i] * temp1[j] -
                      coef * (IIdev(i, j) - n[i] * n[j]);
         NormCep += mCep[i][j] * mCep[i][j];
       }
     }
     if (NormCep < 1e-10) {
       for (int i = 0; i < 6; i++)
-        for (int j = 0; j < 6; j++) mCep[i][j] = mCe[i][j] * 1.0e-3;
+        for (int j = 0; j < 6; j++) mCep[i][j] = elastic_entry(mK, mG, i, j) * 1.0e-3;
     }
   }
 
@@ -454,7 +457,7 @@ struct DruckerPrager {
     double mEpsilon_n_p[6], mBeta_n[6], mAlpha1_n, mAlpha2_n;
     double mEpsilon_n1_p[6], mBeta_n1[6], mAlpha1_n1, mAlpha2_n1;
     double factor, flag;  // the trial moduli factor and mFlag
-    double mK, mG, mCe[6][6], mCep[6][6];
+    double mK, mG, mCep[6][6];
     double mSigma[6], s[6], eta[6], Invariant_1, norm_eta, f1, f2;
     int Jact0 = 0, Jact1 = 0;
     double gamma0 = 0.0;
@@ -472,7 +475,6 @@ struct DruckerPrager {
       flag = c[STATE::FLAG];
       mK = p.mKref * factor;
       mG = p.mGref * factor;
-      elastic_tangent(mK, mG, mCe);
 
       // set trial state: epsilon_n1_p_trial = ..._n1_p = ..._n_p, alpha_n+1_trial, beta_n+1_trial
       for (int i = 0; i < 6; i++) mEpsilon_n1_p[i] = mEpsilon_n_p[i];
@@ -484,9 +486,8 @@ struct DruckerPrager {
       // (Matrix * Vector: column by column, each row summed from 0 in column order)
       double epsilon_e[6];
       for (int i = 0; i < 6; i++) epsilon_e[i] = mEpsilon[i] - mEpsilon_n1_p[i];
-      for (int j = 0; j < 6; j++) mSigma[j] = 0.0;
-      for (int i = 0; i < 6; i++)
-        for (int j = 0; j < 6; j++) mSigma[j] += mCe[j][i] * epsilon_e[i];
+      isotropic_product(elastic_entry(mK, mG, 0, 0), elastic_entry(mK, mG, 0, 1), elastic_entry(mK, mG, 3, 3), epsilon_e,
+                        mSigma);
 
       Invariant_1 = (mSigma[0] + mSigma[1] + mSigma[2]);
       for (int i = 0; i < 6; i++) s[i] = mSigma[i] - I1v(i) * (Invariant_1 / 3.0);
@@ -503,15 +504,13 @@ struct DruckerPrager {
         factor = std::pow(1 + (Sigma_mean / p.mPatm), 0.5);
         mK = p.mKref * factor;
         mG = p.mGref * factor;
-        elastic_tangent(mK, mG, mCe);
         flag = 0.0;
       } else if (p.mElastFlag != 1) {
         flag = 1.0;
       }
 
       if (((f1 <= fTOL) && (f2 <= fTOL)) || p.mElastFlag < 2) {
-        for (int i = 0; i < 6; i++)
-          for (int j = 0; j < 6; j++) mCep[i][j] = mCe[i][j];
+        elastic_tangent(mK, mG, mCep);
         return false;
       }
       // determine the active surfaces
@@ -540,7 +539,8 @@ struct DruckerPrager {
         alpha1 = mAlpha1_n;
         alpha2 = mAlpha2_n;
         // n = eta / norm_eta (contravariant)
-        for (int i = 0; i < 6; i++) n[i] = norm_eta < 1.0e-13 ? 0.0 : eta[i] / norm_eta;
+        const Divisor by(norm_eta < 1.0e-13 ? 1.0 : norm_eta);
+        for (int i = 0; i < 6; i++) n[i] = norm_eta < 1.0e-13 ? 0.0 : by.divide(eta[i]);
         gamma[0] = gamma[1] = 0.0;
         dgamma[0] = dgamma[1] = 0.0;
         assemble<OPENSEES>(p, mK, mG, Jact0, Jact1, norm_eta, Invariant_1, gamma, alpha1, alpha2, R, g);
@@ -632,7 +632,7 @@ struct DruckerPrager {
       for (int i = 0; i < 6; i++) eta[i] = s[i] - mBeta_n1[i];
       norm_eta = tensor_norm(eta);
 
-      consistent_tangent<OPENSEES>(p, mK, mG, mCe, Jact0, Jact1, n, norm_eta, norm_trial, gamma[0], g_contra, mCep);
+      consistent_tangent<OPENSEES>(p, mK, mG, Jact0, Jact1, n, norm_eta, norm_trial, gamma[0], g_contra, mCep);
     }
 
     // getStress, getTangent, and the trial state.
