@@ -65,6 +65,22 @@ bool selected(const std::string& name, const std::string& filter) {
 
 }  // namespace
 
+bool may_match(const std::string& prefix, const std::string& filter) {
+  if (selected(prefix, filter)) return true;
+  std::size_t start = 0;
+  while (start <= filter.size()) {
+    const std::size_t end = std::min(filter.find(',', start), filter.size());
+    const std::string part = filter.substr(start, end - start);
+    start = end + 1;
+    if (part.empty()) continue;
+    if (part.find("explicit_force") == std::string::npos) return true;
+    // The part starts inside the prefix and goes on after it.
+    for (std::size_t i = 0; i < prefix.size(); ++i)
+      if (part.compare(0, prefix.size() - i, prefix, i, std::string::npos) == 0) return true;
+  }
+  return false;
+}
+
 std::vector<Result> run_all(const Registry& registry, const Options& options) {
   std::vector<Result> results;
   for (const auto& b : registry.all()) {

@@ -57,6 +57,10 @@ class Registry {
   std::vector<Benchmark> benchmarks_;
 };
 
+// Whether a benchmark whose name starts with `prefix` can match the filter, so that a group's models are set up only
+// when it will run. A filter part that does not name an explicit_force group may match any variant: true.
+bool may_match(const std::string& prefix, const std::string& filter);
+
 // Runs every registered benchmark that matches the filter: warmup runs, then reps timed
 // runs, each bracketed by fences.
 std::vector<Result> run_all(const Registry& registry, const Options& options);

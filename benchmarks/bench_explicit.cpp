@@ -14,8 +14,12 @@
 //                                          sizes: "elastic" (1e-7, every point stays elastic),
 //                                          "mixed" (growing as h^8 to 2e-3 at the top: only
 //                                          the upper part yields) and "plastic" (2e-3, every
-//                                          point needs the corrector); the gather variants, fused and with the
-//                                          compacted corrector (exec/compacted_kernels.hpp).
+//                                          point needs the corrector), each reached in one call,
+//                                          and "step": one explicit step (2e-6 of shear) of a
+//                                          soil compressed and sheared to 1e-3 in 140 committed
+//                                          steps, what a step of a run costs; the gather
+//                                          variants, fused and with the compacted corrector
+//                                          (exec/compacted_kernels.hpp).
 //                                          The column's Rayleigh damping has betaK, so every
 //                                          point forms its tangent; <mix>_alphaM: the same
 //                                          with alphaM only (a model damped by Uniform or mass
@@ -25,8 +29,8 @@
 //                                          report line. Traffic adds the material state
 //                                          (committed read, trial written: NSTATE doubles per
 //                                          point each) and, compacted, the per-point results
-//                                          (48 doubles written and read, 12 without the
-//                                          tangent) and flag and list.
+//                                          (48 doubles written and read) and flag and
+//                                          list.
 //   explicit_force_<mat>[_ssp]/<n>^3/<mix>/<variant>
 //                                          the same for the soil materials of schema 1.22 (pdmy02, ...),
 //                                          each with its own dense and loose sand
@@ -101,6 +105,7 @@
 #include "physics/materials/pressure_depend_multi_yield.hpp"
 #include "../tests/common/synthetic_models.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <unordered_map>
@@ -330,7 +335,15 @@ void register_soil(Registry& registry, const Options& options, io::ElementType t
   testing::ColumnSpec s;
   s.nx = s.ny = s.nz = options.side();
   s.element = type;
+  const std::vector<std::string> fields = {"elastic", "mixed", "plastic", "step"};
+  const auto group_of = [&](const std::string& field, bool stiff) {
+    return "explicit_force_" + name + (ssp ? "_ssp/" : "/") + std::to_string(s.nx) + "^3/" + field +
+           (stiff ? "" : "_alphaM") + "/";
+  };
   for (const bool stiff : {true, false}) {
+    if (std::none_of(fields.begin(), fields.end(),
+                     [&](const std::string& f) { return may_match(group_of(f, stiff), options.filter); }))
+      continue;
     auto model = testing::soil_column(s);
     model.materials[0].data = data(false);
     model.materials[1].data = data(true);
@@ -341,7 +354,9 @@ void register_soil(Registry& registry, const Options& options, io::ElementType t
     co.simd_width = simd_width();
     const auto compiled = std::make_shared<compile::Compiled>(compile::compile_model(model, co));
     const std::int64_t neq = compiled->dofs.num_equations;
-    for (const std::string field : {"elastic", "mixed", "plastic"}) {
+    for (const auto& field : fields) {
+      const std::string group = group_of(field, stiff);
+      if (!may_match(group, options.filter)) continue;
       const std::string mix = field + (stiff ? "" : "_alphaM");
       auto k = std::make_shared<exec::InternalForce>(*compiled, exec::GeometryCache::On);
       k->set_material_stage(0, 1);
@@ -368,7 +383,31 @@ void register_soil(Registry& registry, const Options& options, io::ElementType t
           const double ux = gamma * H * std::pow(h / H, power + 1) / (power + 1);
           hu(q) = d == 0 ? ux : d == 2 ? -0.1 * ux : 0.0;
         }
-      Kokkos::deep_copy(k->u, hu);
+      if (field == "step") {
+        // One explicit step of a yielding soil: in the material's own law, 1D compression growing with
+        // depth (vertical strain 1e-4 at the top to 2e-3 at the base) in 40 committed steps, shear to
+        // 1e-3 in 100 more, then the timed step, 2e-6 of shear further (a 2 Hz wave of 1e-3 strain at
+        // steps of 1.6e-4 s). The other fields reach their strain in one call, which
+        // PressureDependMultiYield02 and 03 split into about 160 sub-increments; a run's step takes one.
+        const auto place = [&](double compression, double shear) {
+          for (std::int32_t i = 0; i < N; ++i)
+            for (int d = 0; d < 3; ++d) {
+              const auto q = compiled->dofs.equation(i, d);
+              if (q < 0) continue;
+              const double h = compiled->coords[2 * N + i] - zmin;
+              hu(q) = d == 0 ? shear * h : d == 2 ? -compression * (2e-3 * h - 1.9e-3 * h * h / (2.0 * H)) : 0.0;
+            }
+          Kokkos::deep_copy(k->u, hu);
+        };
+        for (int n = 1; n <= 140; ++n) {
+          place(std::min(n, 40) / 40.0, std::max(n - 40, 0) * 1e-5);
+          k->compute(exec::default_force_settings());
+          k->commit_state();
+        }
+        place(1.0, 1e-3 + 2e-6);
+      } else {
+        Kokkos::deep_copy(k->u, hu);
+      }
       Kokkos::deep_copy(k->v, 1e-3);
       exec::ForceSettings probe = exec::default_force_settings();
       probe.material = exec::MaterialPath::Compacted;
@@ -385,13 +424,11 @@ void register_soil(Registry& registry, const Options& options, io::ElementType t
       for (const auto& b : compiled->batches) nstate += static_cast<std::int64_t>(b.nstate) * b.count;
       const std::int64_t common = 2 * neq * 8 + 3 * neq * 8 + k->num_elements() * 33 * 4 + k->geometry_cache_bytes() +
                                   2 * nstate * 8 + 2 * k->num_elements() * 24 * 8 * 2;
-      const std::string group =
-          "explicit_force_" + name + (ssp ? "_ssp/" : "/") + std::to_string(s.nx) + "^3/" + mix + "/";
       for (const auto& v0 : exec::all_variants(*k)) {
         if (v0.scatter != exec::Scatter::Gather || v0.geometry != exec::Geometry::Cached) continue;
         const auto v = k->resolve(v0);
         const bool compacted = v.material == exec::MaterialPath::Compacted;
-        const std::int64_t results = stiff ? 48 : 12;  // stress, strain and (with betaK) the tangent
+        constexpr std::int64_t results = 48;  // stress, strain and tangent
         registry.add({.name = group + exec::to_string(v),
                       .unit = "call",
                       .bytes = common + (compacted ? points * (2 * results * 8 + 3 * 4) : 0),
@@ -452,6 +489,7 @@ io::Model with_piles(int n) {
 }
 
 void register_constraints(Registry& registry, const Options& options) {
+  if (!may_match("explicit_force_piles/", options.filter) && !may_match("constraints/", options.filter)) return;
   const int n = options.side();
   compile::CompileOptions co;
   co.renumbering = compile::Renumbering::RCM;
@@ -509,6 +547,8 @@ void register_constraints(Registry& registry, const Options& options) {
 
 // n x n vertical cantilevers of n beams each (see the header).
 void register_beams(Registry& registry, const Options& options) {
+  if (!may_match("explicit_force_beams/", options.filter) && !may_match("explicit_force_fiber_beams/", options.filter))
+    return;
   int n = options.side();
   compile::CompileOptions co;
   co.renumbering = compile::Renumbering::RCM;
@@ -678,6 +718,7 @@ void register_pile_springs(Registry& registry, const Options& options) {
 }
 
 void register_pml(Registry& registry, const Options& options) {
+  if (!may_match("explicit_force_pml/", options.filter)) return;
   const int n = std::max(2, options.side() / 2);
   const int NX = n + 1;
   auto tag = [&](int i, int j, int k) { return 1 + i + NX * (j + NX * k); };
