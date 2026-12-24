@@ -1089,6 +1089,9 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     const ExplicitScheme scheme = ed ? ExplicitScheme::ExplicitDifference : ExplicitScheme::CentralDifference;
     // Batches whose stable step cannot change keep it for the whole stage: computed once
     // here; the periodic re-check below covers only the others, with the cheap bound.
+    // Its reference values come first: with them the exact check looks only at the elements that can set the step.
+    const bool step_may_change = opt.stable_step_check_interval > 0 && force.stability_may_change();
+    if (step_may_change && !opt.local_time_stepping) force.prepare_stability_bounds();
     const double fixed_dt = global_min(force.min_critical_dt(scheme, InternalForce::Batches::Fixed));
     st.critical_dt = std::min(fixed_dt, global_min(force.min_critical_dt(scheme, InternalForce::Batches::Changing)));
     // A dynamic purpose step (docs/design.md, "Stages by purpose"): equal steps of at most its safety factor times the
@@ -1215,8 +1218,8 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     st.min_critical_dt = st.critical_dt;
     // Under LTS the step is the coarse level's, far above the model's smallest stable step, and
     // an LTS stage takes linear elements only, whose stable steps do not change: no re-check.
-    const bool recheck = !lts && opt.stable_step_check_interval > 0 && force.stability_may_change();
-    if (recheck) force.prepare_stability_bounds();
+    const bool recheck = !lts && step_may_change;
+    if (recheck && opt.local_time_stepping) force.prepare_stability_bounds();
     bool warned = false;
     // domainChanged: the integrator starts from the committed state.
     // A dynamic purpose step may shorten its step during the stage (the re-check below); the other stages keep theirs.

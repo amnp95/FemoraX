@@ -28,6 +28,7 @@
 #include "exec/explicit_analysis.hpp"
 #include "exec/force_settings.hpp"
 #include "exec/internal_force.hpp"
+#include "exec/layout.hpp"
 #include "exec/runtime.hpp"
 
 namespace {
@@ -634,17 +635,27 @@ TEST(MaterialState, TheStableStepBoundNeverOverstatesTheStep) {
       EXPECT_LE(bound, exact);
       EXPECT_NEAR(bound / exact, 1.0, 1e-11);  // stage 0: every factor is 1
     }
+    // With the reference values the exact check solves only the elements that can set the step (min_critical_dt_selected);
+    // the reference: the smallest of every element's own step.
+    const auto smallest = [&](ExplicitScheme scheme) {
+      double m = 1e300;
+      for (const auto& batch : k.element_critical_dts(scheme))
+        for (const double dt : batch) m = std::min(m, dt);
+      return m;
+    };
     double lo = 1.0;
     for (int step = 1; step <= 10; ++step) {
       if (step == 3) {
         EXPECT_TRUE(k.set_material_stage(0, 1));
         EXPECT_TRUE(k.set_material_stage(1, 1));
       }
+      if (step == 6) k.prepare_stability_bounds();  // at the state of a later stage's start
       run(k, field(c, step, 1.0), field(c, step, 0.01), exec::default_force_settings());
       k.commit_state();
       const auto scheme = ExplicitScheme::ExplicitDifference;
       const double exact = k.min_critical_dt(scheme, B::Changing), bound = k.min_critical_dt_bound(scheme);
       EXPECT_LE(bound, exact) << step;
+      EXPECT_NEAR(exact / smallest(scheme), 1.0, exec::kernels::kDeviceSpace ? 1e-13 : 0.0) << step;
       lo = std::min(lo, bound / exact);
     }
     std::printf("[ %s %s column: the bound's stable step is %.4f-1 of the exact one ]\n", io::to_string(type), kind,

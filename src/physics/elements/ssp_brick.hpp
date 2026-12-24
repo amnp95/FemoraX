@@ -1229,41 +1229,48 @@ struct SSPbrick {
   // ScaledStability materials (contracts.hpp): reference values once per stage, the bound at
   // each re-check. With the point's factor s the stiffness is Kstab + s K_ref (Kstab
   // constant), and w(s), its largest omega^2, is convex in s (a maximum of functions linear
-  // in s). ref[k] = w(s_k) at s_k = 2^((k - 4) / 2), 0.25 to 16: between two of them the chord
-  // lies above w; below s_0, w(s) <= w(s_0); above the last, w(s) <= (s / s_last) w(s_last)
-  // (Kstab + s K_ref <= (s / s_last) (Kstab + s_last K_ref)). A hair above, so rounding never
-  // makes the bound too small.
-  static constexpr int NSTABILITY_REFERENCE = 13;
+  // in s). ref[0] = s_c, the point's factor when the values are formed (at least 0.5), and ref[1 + k] = w(s_k) at
+  // s_k = 0, s_c / 2, s_c, sqrt(2) s_c and 2 s_c: between two of them the chord lies above w; above the last,
+  // w(s) <= (s / s_last) w(s_last) (Kstab + s K_ref <= (s / s_last) (Kstab + s_last K_ref)). A hair above, so
+  // rounding never makes the bound too small.
+  static constexpr int NSTABILITY_GRID = 5;
+  static constexpr int NSTABILITY_REFERENCE = 1 + NSTABILITY_GRID;
   static constexpr bool STABILITY_BOUND = true;  // the launch layer's cheap re-check (element_kernels.hpp)
-  FEMORAX_HD static double stability_grid(int k) { return std::exp2(0.5 * (k - 4)); }
-  FEMORAX_HD static void max_omega_sq_reference(const Params& p, const double (*xe)[NDM], Strided<double> ref)
+  FEMORAX_HD static double stability_grid(double center, int k) {
+    return k == 0 ? 0.0 : k == 1 ? 0.5 * center : center * std::exp2(0.5 * (k - 2));
+  }
+  FEMORAX_HD static void max_omega_sq_reference(const Params& p, const double (*xe)[NDM],
+                                                PointArray<const double> committed, Strided<double> ref)
     requires ScaledStability<Mat>
   {
+    const double s = Mat::stability_scale(p.mat, committed.point(0));
+    const double center = s > 0.5 ? s : 0.5;
+    ref[0] = center;
     double dd[NSTRESS][NSTRESS], Kel[NLOWER], point[NLOWER], A[NLOWER];
     Mat::stability_reference(p.mat, dd);
     const bool massive = scaled_stiffness(p, xe, dd, Kel, point);
-    for (int k = 0; k < NSTABILITY_REFERENCE; ++k) {
-      const double sk = stability_grid(k);
+    for (int k = 0; k < NSTABILITY_GRID; ++k) {
+      const double sk = stability_grid(center, k);
       for (int n = 0; n < NLOWER; ++n) A[n] = Kel[n] + sk * point[n];
-      ref[k] = massive ? max_eigenvalue_packed<NDOF>(A) : 0.0;
+      ref[1 + k] = massive ? max_eigenvalue_packed<NDOF>(A) : 0.0;
     }
   }
   FEMORAX_HD static double max_omega_sq_bound(const Params& p, Strided<const double> ref,
                                               PointArray<const double> committed)
     requires ScaledStability<Mat>
   {
-    constexpr int L = NSTABILITY_REFERENCE - 1;
-    const double s = Mat::stability_scale(p.mat, committed.point(0));
+    constexpr int L = NSTABILITY_GRID - 1;
+    const double s = Mat::stability_scale(p.mat, committed.point(0)), center = ref[0];
     double w;
-    if (s <= stability_grid(0)) {
-      w = ref[0];
-    } else if (s >= stability_grid(L)) {
-      w = s / stability_grid(L) * ref[L];
+    if (s <= stability_grid(center, 0)) {
+      w = ref[1];
+    } else if (s >= stability_grid(center, L)) {
+      w = s / stability_grid(center, L) * ref[1 + L];
     } else {
       int k = 0;
-      while (k < L - 1 && s > stability_grid(k + 1)) ++k;
-      const double s0 = stability_grid(k), s1 = stability_grid(k + 1);
-      w = ref[k] + (s - s0) / (s1 - s0) * (ref[k + 1] - ref[k]);
+      while (k < L - 1 && s > stability_grid(center, k + 1)) ++k;
+      const double s0 = stability_grid(center, k), s1 = stability_grid(center, k + 1);
+      w = ref[1 + k] + (s - s0) / (s1 - s0) * (ref[2 + k] - ref[1 + k]);
     }
     return w * (1.0 + 1e-12);
   }

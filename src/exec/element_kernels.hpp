@@ -10,6 +10,7 @@
 #include <Kokkos_Core.hpp>
 
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -682,10 +683,38 @@ KOKKOS_INLINE_FUNCTION double element_dt(const DevParams<Elem>& pr, ExplicitSche
   }
 }
 
-// Smallest stable explicit step over the batch's elements (Elem::critical_dt at the
-// committed state).
+// Whether an element with its material has the cheap bound of the stable step (reference_omega_sq,
+// min_critical_dt_bound).
+// The element declares STABILITY_BOUND (it provides NSTABILITY_REFERENCE,
+// max_omega_sq_reference and max_omega_sq_bound) and its material ScaledStability. A plain
+// trait, not a requires-expression over the element's functions: nvcc 12.4-12.6 (cicc)
+// crashes on that expression in this translation unit (Vista gh, 2026-11-17).
 template <class Elem>
-double min_critical_dt(const DevBatch<Elem>& b, const Vec& coords, Index N, ExplicitScheme scheme) {
+inline constexpr bool kScaledStability = [] {
+  if constexpr (requires { Elem::STABILITY_BOUND; }) return Elem::STABILITY_BOUND && ScaledStability<typename Elem::Material>;
+  else return false;
+}();
+
+// A lower bound of element e's stable step from its reference values (ScaledStability materials).
+template <class Elem>
+KOKKOS_INLINE_FUNCTION double element_dt_bound(const DevParams<Elem>& pr, ExplicitScheme scheme, const Vec& ref,
+                                               PointArray<const double> committed, Index e, Index P) {
+  if constexpr (kScaledStability<Elem>) {
+    const Strided<const double> r = element_values<Elem::NSTABILITY_REFERENCE>(static_cast<const double*>(ref.data()), e, P);
+    return stable_dt(scheme, step_damping<Elem>(pr), Elem::max_omega_sq_bound(pr.p, r, committed));
+  } else {
+    (void)pr, (void)scheme, (void)ref, (void)committed, (void)e, (void)P;
+    return 0.0;
+  }
+}
+
+// Smallest stable explicit step over the batch's elements (Elem::critical_dt at the
+// committed state). With reference values (ref not empty) only over the elements whose bound lies in [from, below):
+// the others are left out without solving their eigenproblem.
+template <class Elem>
+double min_critical_dt(const DevBatch<Elem>& b, const Vec& coords, Index N, ExplicitScheme scheme, const Vec& ref = Vec(),
+                       double from = 0.0, double below = 0.0) {
+  const bool chosen = ref.extent(0) > 0;
   const auto node = b.node, param = b.param, eq = b.eq;
   const Vec share = b.nodal_share;
   const auto params = b.params;
@@ -695,12 +724,16 @@ double min_critical_dt(const DevBatch<Elem>& b, const Vec& coords, Index N, Expl
   Kokkos::parallel_reduce(
       "element_critical_dt", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
       KOKKOS_LAMBDA(const Index e, double& m) {
+        const DevParams<Elem>& pr = params(param(e));
+        if (chosen) {
+          const double bound = element_dt_bound<Elem>(pr, scheme, ref, state_of<Elem>(sc, e, P), e, P);
+          if (bound < from || !(bound < below)) return;
+        }
         double xe[Elem::NNODE][Elem::NDM];
         for (int a = 0; a < Elem::NNODE; ++a) {
           const Index n = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = coords(d * N + n);
         }
-        const DevParams<Elem>& pr = params(param(e));
         const double dt = element_dt<Elem>(pr, scheme, xe, state_of<Elem>(sc, e, P), share, eq, e, P);
         if (dt < m) m = dt;
       },
@@ -732,20 +765,11 @@ void element_critical_dts(const DevBatch<Elem>& b, const Vec& coords, Index N, E
 
 // The cheap periodic re-check for materials with ScaledStability (contracts.hpp): each
 // element's omega^2 with the reference tangent, once per stage, into `ref` (per element)...
-// The element declares STABILITY_BOUND (it provides NSTABILITY_REFERENCE,
-// max_omega_sq_reference and max_omega_sq_bound) and its material ScaledStability. A plain
-// trait, not a requires-expression over the element's functions: nvcc 12.4-12.6 (cicc)
-// crashes on that expression in this translation unit (Vista gh, 2026-11-17).
-template <class Elem>
-inline constexpr bool kScaledStability = [] {
-  if constexpr (requires { Elem::STABILITY_BOUND; }) return Elem::STABILITY_BOUND && ScaledStability<typename Elem::Material>;
-  else return false;
-}();
-
 template <class Elem>
 void reference_omega_sq(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec& ref) {
   const auto node = b.node, param = b.param;
   const auto params = b.params;
+  const auto sc = b.state[b.current];
   const Index P = b.padded;
   Kokkos::parallel_for(
       "element_reference_omega_sq", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
@@ -755,7 +779,8 @@ void reference_omega_sq(const DevBatch<Elem>& b, const Vec& coords, Index N, con
           const Index n = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = coords(d * N + n);
         }
-        Elem::max_omega_sq_reference(params(param(e)).p, xe, element_values<Elem::NSTABILITY_REFERENCE>(ref.data(), e, P));
+        Elem::max_omega_sq_reference(params(param(e)).p, xe, state_of<Elem>(sc, e, P),
+                                     element_values<Elem::NSTABILITY_REFERENCE>(ref.data(), e, P));
       });
 }
 
@@ -772,14 +797,25 @@ double min_critical_dt_bound(const DevBatch<Elem>& b, const Vec& ref, ExplicitSc
   Kokkos::parallel_reduce(
       "element_critical_dt_bound", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
       KOKKOS_LAMBDA(const Index e, double& m) {
-        const DevParams<Elem>& pr = params(param(e));
-        const double w2 =
-            Elem::max_omega_sq_bound(pr.p, element_values<Elem::NSTABILITY_REFERENCE>(ref.data(), e, P), state_of<Elem>(sc, e, P));
-        const double dt = stable_dt(scheme, step_damping<Elem>(pr), w2);
+        const double dt = element_dt_bound<Elem>(params(param(e)), scheme, ref, state_of<Elem>(sc, e, P), e, P);
         if (dt < m) m = dt;
       },
       Kokkos::Min<double>(result));
   return result;
+}
+
+// min_critical_dt with the reference values at hand: the same value, from the few elements that can set it. The bound
+// is never above an element's own step, so the smallest own step among the elements with the lowest bounds is above
+// the answer or is it, and an element whose bound is not below that step cannot change it.
+template <class Elem>
+double min_critical_dt_selected(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec& ref, ExplicitScheme scheme) {
+  if (b.count == 0) return min_critical_dt<Elem>(b, coords, N, scheme);
+  const double lowest = min_critical_dt_bound<Elem>(b, ref, scheme);
+  const double near = lowest * (1.0 + 1.0e-3);
+  if (!(lowest > 0.0 && near < std::numeric_limits<double>::infinity())) return min_critical_dt<Elem>(b, coords, N, scheme);
+  const double m = min_critical_dt<Elem>(b, coords, N, scheme, ref, 0.0, near);
+  const double below = m * (1.0 + 1.0e-9);  // rounding in an element's own step
+  return near < below ? std::min(m, min_critical_dt<Elem>(b, coords, N, scheme, ref, near, below)) : m;
 }
 
 }  // namespace femorax::exec::kernels

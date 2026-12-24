@@ -148,6 +148,7 @@ struct TypedBatch final : InternalForce::Batch {
   static constexpr bool kBound =
       kernels::kScaledStability<Elem> && femorax::stability_may_change<typename Elem::Material>();
   Vec omega_ref;  // per element, the reference omega^2 (kBound)
+  bool bound_ready = false;  // omega_ref holds the values of the parameter sets on the device
 
   std::vector<kernels::DevParams<Elem>> host_params;
   std::vector<std::int32_t> param_material;
@@ -224,6 +225,15 @@ struct TypedBatch final : InternalForce::Batch {
         kernels::fill_constants<Elem>(b, coords, N);
       }
     }
+  }
+
+  // Changed parameter sets to the device; the stable step's reference values were formed with the old ones.
+  void upload_params() {
+    auto m = Kokkos::create_mirror_view(b.params);
+    for (std::size_t i = 0; i < host_params.size(); ++i) m(i) = host_params[i];
+    Kokkos::deep_copy(b.params, m);
+    upload_replay_params();
+    bound_ready = false;
   }
 
   // The parameter sets retyped for the Replay element (the same bytes: Replay's Params is
@@ -384,6 +394,8 @@ struct TypedBatch final : InternalForce::Batch {
     }
   }
   double min_critical_dt(const Vec& coords, Index N, ExplicitScheme s) const override {
+    if constexpr (kBound)
+      if (bound_ready) return kernels::min_critical_dt_selected<Elem>(b, coords, N, omega_ref, s);
     return kernels::min_critical_dt<Elem>(b, coords, N, s);
   }
   std::vector<double> element_critical_dts(const Vec& coords, Index N, ExplicitScheme s) const override {
@@ -398,8 +410,12 @@ struct TypedBatch final : InternalForce::Batch {
     return static_cast<std::int64_t>(Elem::NSTATE) * kernels::batch_rows(2 * n);
   }
   void prepare_stability_bound(const Vec& coords, Index N) override {
-    if constexpr (kBound) kernels::reference_omega_sq<Elem>(b, coords, N, omega_ref);
-    else (void)coords, (void)N;
+    if constexpr (kBound) {
+      kernels::reference_omega_sq<Elem>(b, coords, N, omega_ref);
+      bound_ready = true;
+    } else {
+      (void)coords, (void)N;
+    }
   }
   double min_critical_dt_bound(const Vec& coords, Index N, ExplicitScheme s) const override {
     if constexpr (kBound) return kernels::min_critical_dt_bound<Elem>(b, omega_ref, s);
@@ -657,10 +673,7 @@ struct TypedBatch final : InternalForce::Batch {
           any = true;
         }
       if (any) {
-        auto m = Kokkos::create_mirror_view(b.params);
-        for (std::size_t i = 0; i < host_params.size(); ++i) m(i) = host_params[i];
-        Kokkos::deep_copy(b.params, m);
-        upload_replay_params();
+        upload_params();
       }
       return any;
     } else if constexpr (requires(typename Elem::Params q) { Elem::set_material_stage(q, 0, 0); }) {
@@ -668,9 +681,7 @@ struct TypedBatch final : InternalForce::Batch {
       bool any = false;
       for (auto& hp : host_params) any = Elem::set_material_stage(hp.p, material, stage) || any;
       if (any) {
-        auto m = Kokkos::create_mirror_view(b.params);
-        for (std::size_t i = 0; i < host_params.size(); ++i) m(i) = host_params[i];
-        Kokkos::deep_copy(b.params, m);
+        upload_params();
       }
       return any;
     } else {
@@ -687,10 +698,7 @@ struct TypedBatch final : InternalForce::Batch {
       if constexpr (requires(P q) { q.massType = 0; }) host_params[i].p.massType = lumped ? 1 : 0;
       else if constexpr (requires(P q) { q.cMass = 0; }) host_params[i].p.cMass = lumped ? 0 : 1;
     }
-    auto m = Kokkos::create_mirror_view(b.params);
-    for (std::size_t i = 0; i < host_params.size(); ++i) m(i) = host_params[i];
-    Kokkos::deep_copy(b.params, m);
-    upload_replay_params();
+    upload_params();
     mass_lumped = lumped;
     return consistent_elements;
   }

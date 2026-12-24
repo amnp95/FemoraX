@@ -295,9 +295,10 @@ the step:
   of each explicit stage every element stores reference eigenvalues
   (`max_omega_sq_reference`), and each re-check only reads its points' factors
   (`max_omega_sq_bound`). stdBrick: the largest factor times the reference (exact when every
-  point has the same factor). SSPbrick (with its constant Kstab): the eigenvalue at 13
-  factors from 0.25 to 16, interpolated linearly, an upper bound because the eigenvalue is
-  convex in the factor. The bound is never below the true value; when it puts the step below
+  point has the same factor). SSPbrick (with its constant Kstab): the eigenvalue at 5
+  factors, 0 and half to twice the point's own at the start of the stage, interpolated
+  linearly, an upper bound because the eigenvalue is convex in the factor (13 fixed factors
+  from 0.25 to 16 until 2026-12-24). The bound is never below the true value; when it puts the step below
   `dt`, the exact check decides, so a run stops only when the stable step itself is below
   `dt`. The stage summary's smallest limit is the bound's (within about 1 % of the exact one
   on the test columns).
@@ -308,6 +309,14 @@ form and its largest eigenvalue found by bisection, from above (`max_eigenvalue_
 59 us per element on a Grace core for SSPbrick's reference values, 125 to 8 us for stdBrick's. In a run of a
 million plastic SSPbricks on the H200 (gravity, 274 steps) that table and three exact checks were 29 of
 34 s of GPU time.
+
+The exact check solves only the elements that can set the step (2026-12-24, `min_critical_dt_selected`). An
+element's bound is never above its own step, so (1) the own steps of the elements whose bound is within 0.1 % of the
+lowest give a step m that is the answer or above it, and (2) of the others only those with a bound below m can lower
+it. The value is that of the check over every element (test `TheStableStepBoundNeverOverstatesTheStep`).
+With the smaller table (5 eigenvalues an element, not 13) it takes the run of a million plastic SSPbricks (2,279
+shaking steps, its step shortened 9 times) from 11.3 to 10.3 s, the shaking from 1.90 to 1.71 ms a step, with the same
+output bit for bit.
 
 ## Element kernels
 
