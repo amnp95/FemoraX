@@ -121,8 +121,8 @@ Current:
 - `explicit_force/<n>^3/<layout>_<scatter>[_ept<k>]`: stdBrick + ElasticIsotropic internal
   and Rayleigh damping force on an n x n x n Femora-style soil column (renumbering on), in
   every layout and scatter mode; team variants for each elements-per-team that fits the
-  backend's scratch. The fastest variant per backend goes into
-  `src/exec/force_settings.cpp`.
+  backend's scratch. The fastest variants per backend, element, material and batch size go into
+  `InternalForce::Batch::choose` (`src/exec/internal_force_batch.hpp`), the default of a GPU run.
 - `explicit_force_ssp/<n>^3/<variant>` and `operator_ssp/<n>^3/<variant>`: the same with
   SSPbrick (one integration point, lumped mass, the hourglass term `Kstab` from the element
   constants, cached with the geometry, or recomputed). FLOPs are not counted for SSPbrick
@@ -139,8 +139,8 @@ Current:
   `plastic` into about 160 sub-increments (one per 1e-5 of octahedral shear), a run's step into one. `reverse` is the step back (a load reversal) and
   `unload` the third step back, an elastic step of a soil that has yielded (each call of `elastic` repeats the one
   switch to the material's own law). The gather
-  cached variants, fused and with the compacted plastic corrector
-  (`src/exec/compacted_kernels.hpp`). The run prints the number of plastic points per mix.
+  variants, fused with cached and with recomputed geometry, and with the compacted plastic corrector
+  (`src/exec/compacted_kernels.hpp`; cached). The run prints the number of plastic points per mix.
   Compulsory traffic adds the material state (committed read, trial written) and, for the
   compacted path, 48 doubles per point written and read, plus a flag and a list entry. The
   column's Rayleigh damping has betaK, so every point forms its tangent; `<mix>_alphaM` is the

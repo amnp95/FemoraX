@@ -321,15 +321,6 @@ io::ManzariDafaliasData manzari_dafalias(bool upper) {
   return d;
 }
 
-// A soil material of the column (dense below, loose above) under the shear fields of register_soil.
-template <class Data>
-void register_soil(Registry& registry, const Options& options, io::ElementType type, const std::string& name,
-                   Data (*data)(bool loose));
-
-void register_pdmy(Registry& registry, const Options& options, io::ElementType type) {
-  register_soil(registry, options, type, "pdmy", soil);
-}
-
 template <class Data>
 void register_soil(Registry& registry, const Options& options, io::ElementType type, const std::string& name,
                    Data (*data)(bool loose)) {
@@ -344,7 +335,7 @@ void register_soil(Registry& registry, const Options& options, io::ElementType t
   };
   for (const bool stiff : {true, false}) {
     if (std::none_of(fields.begin(), fields.end(),
-                     [&](const std::string& f) { return may_match(group_of(f, stiff), options.filter); }))
+                     [&](const std::string& f) { return may_match(group_of(f, stiff), options.filter, true); }))
       continue;
     auto model = testing::soil_column(s);
     model.materials[0].data = data(false);
@@ -355,99 +346,102 @@ void register_soil(Registry& registry, const Options& options, io::ElementType t
     co.renumbering = compile::Renumbering::RCM;
     co.simd_width = simd_width();
     const auto compiled = std::make_shared<compile::Compiled>(compile::compile_model(model, co));
-    const std::int64_t neq = compiled->dofs.num_equations;
     for (const auto& field : fields) {
       const std::string group = group_of(field, stiff);
-      if (!may_match(group, options.filter)) continue;
-      const std::string mix = field + (stiff ? "" : "_alphaM");
-      auto k = std::make_shared<exec::InternalForce>(*compiled, exec::GeometryCache::On);
-      k->set_material_stage(0, 1);
-      k->set_material_stage(1, 1);
-      // Shear u_x with strain gamma(h) (and a small compression), from the committed initial
-      // state; no commit, so every call does the same work. elastic and plastic: uniform
-      // strain; mixed: strain growing as h^8 to 2e-3 at the top, so only the upper part yields.
-      const double gamma = field == "elastic" ? 1e-7 : 2e-3;
-      const int power = field == "mixed" ? 8 : 0;
-      auto hu = Kokkos::create_mirror_view(k->u);
-      const std::int32_t N = compiled->dofs.num_nodes();
-      double zmin = 1e300, zmax = -1e300;
-      for (std::int32_t i = 0; i < N; ++i) {
-        zmin = std::min(zmin, compiled->coords[2 * N + i]);
-        zmax = std::max(zmax, compiled->coords[2 * N + i]);
-      }
-      const double H = zmax - zmin;
-      for (std::int32_t i = 0; i < N; ++i)
-        for (int d = 0; d < 3; ++d) {
-          const auto q = compiled->dofs.equation(i, d);
-          if (q < 0) continue;
-          const double h = compiled->coords[2 * N + i] - zmin;
-          // u = integral of gamma (h/H)^power: gamma H (h/H)^(power+1) / (power+1)
-          const double ux = gamma * H * std::pow(h / H, power + 1) / (power + 1);
-          hu(q) = d == 0 ? ux : d == 2 ? -0.1 * ux : 0.0;
+      if (!may_match(group, options.filter, true)) continue;
+      registry.add_group([compiled, field, group, name, ssp, mix = field + (stiff ? "" : "_alphaM")](Registry& cases,
+                                                                                                    const Options&) {
+        const std::int64_t neq = compiled->dofs.num_equations;
+        auto k = std::make_shared<exec::InternalForce>(*compiled, exec::GeometryCache::On);
+        k->set_material_stage(0, 1);
+        k->set_material_stage(1, 1);
+        // Shear u_x with strain gamma(h) (and a small compression), from the committed initial
+        // state; no commit, so every call does the same work. elastic and plastic: uniform
+        // strain; mixed: strain growing as h^8 to 2e-3 at the top, so only the upper part yields.
+        const double gamma = field == "elastic" ? 1e-7 : 2e-3;
+        const int power = field == "mixed" ? 8 : 0;
+        auto hu = Kokkos::create_mirror_view(k->u);
+        const std::int32_t N = compiled->dofs.num_nodes();
+        double zmin = 1e300, zmax = -1e300;
+        for (std::int32_t i = 0; i < N; ++i) {
+          zmin = std::min(zmin, compiled->coords[2 * N + i]);
+          zmax = std::max(zmax, compiled->coords[2 * N + i]);
         }
-      if (field == "step" || field == "reverse" || field == "unload") {
-        // One explicit step of a yielding soil: in the material's own law, 1D compression growing with
-        // depth (vertical strain 1e-4 at the top to 2e-3 at the base) in 40 committed steps, shear to
-        // 1e-3 in 100 more, then the timed step, 2e-6 of shear further (a 2 Hz wave of 1e-3 strain at
-        // steps of 1.6e-4 s). The other fields reach their strain in one call, which
-        // PressureDependMultiYield02 and 03 split into about 160 sub-increments; a run's step takes one.
-        // reverse: the timed step goes back instead (a load reversal: the inner surfaces move). unload: the third
-        // step back, after two committed ones, an elastic step of a soil that has yielded (elastic starts from the
-        // initial state, so each of its calls repeats the one switch to the material's own law).
-        const auto place = [&](double compression, double shear) {
-          for (std::int32_t i = 0; i < N; ++i)
-            for (int d = 0; d < 3; ++d) {
-              const auto q = compiled->dofs.equation(i, d);
-              if (q < 0) continue;
-              const double h = compiled->coords[2 * N + i] - zmin;
-              hu(q) = d == 0 ? shear * h : d == 2 ? -compression * (2e-3 * h - 1.9e-3 * h * h / (2.0 * H)) : 0.0;
-            }
+        const double H = zmax - zmin;
+        for (std::int32_t i = 0; i < N; ++i)
+          for (int d = 0; d < 3; ++d) {
+            const auto q = compiled->dofs.equation(i, d);
+            if (q < 0) continue;
+            const double h = compiled->coords[2 * N + i] - zmin;
+            // u = integral of gamma (h/H)^power: gamma H (h/H)^(power+1) / (power+1)
+            const double ux = gamma * H * std::pow(h / H, power + 1) / (power + 1);
+            hu(q) = d == 0 ? ux : d == 2 ? -0.1 * ux : 0.0;
+          }
+        if (field == "step" || field == "reverse" || field == "unload") {
+          // One explicit step of a yielding soil: in the material's own law, 1D compression growing with
+          // depth (vertical strain 1e-4 at the top to 2e-3 at the base) in 40 committed steps, shear to
+          // 1e-3 in 100 more, then the timed step, 2e-6 of shear further (a 2 Hz wave of 1e-3 strain at
+          // steps of 1.6e-4 s). The other fields reach their strain in one call, which
+          // PressureDependMultiYield02 and 03 split into about 160 sub-increments; a run's step takes one.
+          // reverse: the timed step goes back instead (a load reversal: the inner surfaces move). unload: the third
+          // step back, after two committed ones, an elastic step of a soil that has yielded (elastic starts from the
+          // initial state, so each of its calls repeats the one switch to the material's own law).
+          const auto place = [&](double compression, double shear) {
+            for (std::int32_t i = 0; i < N; ++i)
+              for (int d = 0; d < 3; ++d) {
+                const auto q = compiled->dofs.equation(i, d);
+                if (q < 0) continue;
+                const double h = compiled->coords[2 * N + i] - zmin;
+                hu(q) = d == 0 ? shear * h : d == 2 ? -compression * (2e-3 * h - 1.9e-3 * h * h / (2.0 * H)) : 0.0;
+              }
+            Kokkos::deep_copy(k->u, hu);
+          };
+          for (int n = 1; n <= 140; ++n) {
+            place(std::min(n, 40) / 40.0, std::max(n - 40, 0) * 1e-5);
+            k->compute(exec::default_force_settings());
+            k->commit_state();
+          }
+          for (int n = 1; n <= 2 && field == "unload"; ++n) {
+            place(1.0, 1e-3 - n * 2e-6);
+            k->compute(exec::default_force_settings());
+            k->commit_state();
+          }
+          place(1.0, 1e-3 + (field == "step" ? 2e-6 : field == "reverse" ? -2e-6 : -6e-6));
+        } else {
           Kokkos::deep_copy(k->u, hu);
-        };
-        for (int n = 1; n <= 140; ++n) {
-          place(std::min(n, 40) / 40.0, std::max(n - 40, 0) * 1e-5);
-          k->compute(exec::default_force_settings());
-          k->commit_state();
         }
-        for (int n = 1; n <= 2 && field == "unload"; ++n) {
-          place(1.0, 1e-3 - n * 2e-6);
-          k->compute(exec::default_force_settings());
-          k->commit_state();
+        Kokkos::deep_copy(k->v, 1e-3);
+        exec::ForceSettings probe = exec::default_force_settings();
+        probe.material = exec::MaterialPath::Compacted;
+        k->compute(probe);
+        const std::int64_t points = k->num_elements() * (ssp ? 1 : 8);
+        if (!k->has_split_material())
+          std::printf("[ explicit_force_%s%s %s: no predictor / corrector split (every point runs the full update) ]\n",
+                      name.c_str(), ssp ? "_ssp" : "", mix.c_str());
+        else
+          std::printf("[ explicit_force_%s%s %s: %lld of %lld points need the corrector ]\n", name.c_str(),
+                      ssp ? "_ssp" : "", mix.c_str(), static_cast<long long>(k->last_plastic_points()),
+                      static_cast<long long>(points));
+        std::int64_t nstate = 0;
+        for (const auto& b : compiled->batches) nstate += static_cast<std::int64_t>(b.nstate) * b.count;
+        const std::int64_t common = 2 * neq * 8 + 3 * neq * 8 + k->num_elements() * 33 * 4 + k->geometry_cache_bytes() +
+                                    2 * nstate * 8 + 2 * k->num_elements() * 24 * 8 * 2;
+        for (const auto& v0 : exec::all_variants(*k)) {
+          if (v0.scatter != exec::Scatter::Gather) continue;
+          if (v0.geometry != exec::Geometry::Cached && v0.material == exec::MaterialPath::Compacted) continue;
+          const auto v = k->resolve(v0);
+          const bool compacted = v.material == exec::MaterialPath::Compacted;
+          constexpr std::int64_t results = 48;  // stress, strain and tangent
+          cases.add({.name = group + exec::to_string(v),
+                        .unit = "call",
+                        .bytes = common + (compacted ? points * (2 * results * 8 + 3 * 4) : 0),
+                        .flops = 0,
+                        .items = k->num_elements(),
+                        .run = [k, v] { k->compute(v); },
+                        .gated = false,
+                        .bound = "compute"});
         }
-        place(1.0, 1e-3 + (field == "step" ? 2e-6 : field == "reverse" ? -2e-6 : -6e-6));
-      } else {
-        Kokkos::deep_copy(k->u, hu);
-      }
-      Kokkos::deep_copy(k->v, 1e-3);
-      exec::ForceSettings probe = exec::default_force_settings();
-      probe.material = exec::MaterialPath::Compacted;
-      k->compute(probe);
-      const std::int64_t points = k->num_elements() * (ssp ? 1 : 8);
-      if (!k->has_split_material())
-        std::printf("[ explicit_force_%s%s %s: no predictor / corrector split (every point runs the full update) ]\n",
-                    name.c_str(), ssp ? "_ssp" : "", mix.c_str());
-      else
-        std::printf("[ explicit_force_%s%s %s: %lld of %lld points need the corrector ]\n", name.c_str(),
-                    ssp ? "_ssp" : "", mix.c_str(), static_cast<long long>(k->last_plastic_points()),
-                    static_cast<long long>(points));
-      std::int64_t nstate = 0;
-      for (const auto& b : compiled->batches) nstate += static_cast<std::int64_t>(b.nstate) * b.count;
-      const std::int64_t common = 2 * neq * 8 + 3 * neq * 8 + k->num_elements() * 33 * 4 + k->geometry_cache_bytes() +
-                                  2 * nstate * 8 + 2 * k->num_elements() * 24 * 8 * 2;
-      for (const auto& v0 : exec::all_variants(*k)) {
-        if (v0.scatter != exec::Scatter::Gather || v0.geometry != exec::Geometry::Cached) continue;
-        const auto v = k->resolve(v0);
-        const bool compacted = v.material == exec::MaterialPath::Compacted;
-        constexpr std::int64_t results = 48;  // stress, strain and tangent
-        registry.add({.name = group + exec::to_string(v),
-                      .unit = "call",
-                      .bytes = common + (compacted ? points * (2 * results * 8 + 3 * 4) : 0),
-                      .flops = 0,
-                      .items = k->num_elements(),
-                      .run = [k, v] { k->compute(v); },
-                      .gated = false,
-                      .bound = "compute"});
-      }
+      });
     }
   }
 }
@@ -798,28 +792,25 @@ void register_pml(Registry& registry, const Options& options) {
   }
 }
 
-void register_explicit(Registry& registry, const Options& options) {
-  register_pml(registry, options);
-  register_constraints(registry, options);
-  register_pile_springs(registry, options);
-  register_beams(registry, options);
-  register_model(registry, options, true);
-  register_model(registry, options, false);
-  register_model(registry, options, true, io::ElementType::SSPbrick);
-  register_pdmy(registry, options, io::ElementType::StdBrick);
-  register_pdmy(registry, options, io::ElementType::SSPbrick);
-  register_soil(registry, options, io::ElementType::StdBrick, "pimy", pimy);
-  register_soil(registry, options, io::ElementType::SSPbrick, "pimy", pimy);
-  register_soil(registry, options, io::ElementType::StdBrick, "pdmy02", soil02);
-  register_soil(registry, options, io::ElementType::SSPbrick, "pdmy02", soil02);
-  register_soil(registry, options, io::ElementType::StdBrick, "pdmy03", soil03);
-  register_soil(registry, options, io::ElementType::SSPbrick, "pdmy03", soil03);
-  register_soil(registry, options, io::ElementType::StdBrick, "dp", drucker_prager);
-  register_soil(registry, options, io::ElementType::SSPbrick, "dp", drucker_prager);
-  register_soil(registry, options, io::ElementType::StdBrick, "j2cyclic", j2_cyclic);
-  register_soil(registry, options, io::ElementType::SSPbrick, "j2cyclic", j2_cyclic);
-  register_soil(registry, options, io::ElementType::StdBrick, "manzari", manzari_dafalias);
-  register_soil(registry, options, io::ElementType::SSPbrick, "manzari", manzari_dafalias);
+void register_explicit(Registry& registry, const Options&) {
+  registry.add_group(register_pml);
+  registry.add_group(register_constraints);
+  registry.add_group(register_pile_springs);
+  registry.add_group(register_beams);
+  registry.add_group([](Registry& r, const Options& o) { register_model(r, o, true); });
+  registry.add_group([](Registry& r, const Options& o) { register_model(r, o, false); });
+  registry.add_group([](Registry& r, const Options& o) { register_model(r, o, true, io::ElementType::SSPbrick); });
+  const auto soil_on_both_bricks = [&registry](const char* name, auto data) {
+    for (const auto type : {io::ElementType::StdBrick, io::ElementType::SSPbrick})
+      registry.add_group([=](Registry& r, const Options& o) { register_soil(r, o, type, name, data); });
+  };
+  soil_on_both_bricks("pdmy", soil);
+  soil_on_both_bricks("pimy", pimy);
+  soil_on_both_bricks("pdmy02", soil02);
+  soil_on_both_bricks("pdmy03", soil03);
+  soil_on_both_bricks("dp", drucker_prager);
+  soil_on_both_bricks("j2cyclic", j2_cyclic);
+  soil_on_both_bricks("manzari", manzari_dafalias);
 }
 
 }  // namespace femorax::bench

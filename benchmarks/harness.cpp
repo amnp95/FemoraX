@@ -65,7 +65,7 @@ bool selected(const std::string& name, const std::string& filter) {
 
 }  // namespace
 
-bool may_match(const std::string& prefix, const std::string& filter) {
+bool may_match(const std::string& prefix, const std::string& filter, bool variant_follows) {
   if (selected(prefix, filter)) return true;
   std::size_t start = 0;
   while (start <= filter.size()) {
@@ -73,7 +73,9 @@ bool may_match(const std::string& prefix, const std::string& filter) {
     const std::string part = filter.substr(start, end - start);
     start = end + 1;
     if (part.empty()) continue;
-    if (part.find("explicit_force") == std::string::npos) return true;
+    if (part.find("explicit_force") == std::string::npos &&
+        !(variant_follows && part.find('/') != std::string::npos))
+      return true;
     // The part starts inside the prefix and goes on after it.
     for (std::size_t i = 0; i < prefix.size(); ++i)
       if (part.compare(0, prefix.size() - i, prefix, i, std::string::npos) == 0) return true;
@@ -81,9 +83,16 @@ bool may_match(const std::string& prefix, const std::string& filter) {
   return false;
 }
 
-std::vector<Result> run_all(const Registry& registry, const Options& options) {
-  std::vector<Result> results;
-  for (const auto& b : registry.all()) {
+namespace {
+
+void run_entries(const Registry& registry, const Options& options, std::vector<Result>& results) {
+  for (const auto& [b, group] : registry.entries()) {
+    if (group) {
+      Registry members;
+      group(members, options);
+      run_entries(members, options, results);
+      continue;
+    }
     if (!selected(b.name, options.filter)) continue;
     for (int i = 0; i < options.warmup; ++i) b.run();
     fence();
@@ -98,12 +107,20 @@ std::vector<Result> run_all(const Registry& registry, const Options& options) {
     std::sort(t.begin(), t.end());
     Result r;
     r.bench = b;
+    r.bench.run = nullptr;  // it holds the model
     r.reps = options.reps;
     r.min_s = t.front();
     r.median_s = t[t.size() / 2];
     r.max_s = t.back();
     results.push_back(std::move(r));
   }
+}
+
+}  // namespace
+
+std::vector<Result> run_all(const Registry& registry, const Options& options) {
+  std::vector<Result> results;
+  run_entries(registry, options, results);
   return results;
 }
 

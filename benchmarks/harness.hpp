@@ -48,18 +48,27 @@ struct Options {
   int side() const { return quick ? 6 : size; }
 };
 
+// Benchmarks in the order they run. A group is set up when its turn comes and released before the next one: a GPU does
+// not hold the models of a whole run at once.
 class Registry {
  public:
-  void add(Benchmark b) { benchmarks_.push_back(std::move(b)); }
-  const std::vector<Benchmark>& all() const { return benchmarks_; }
+  using Setup = std::function<void(Registry&, const Options&)>;
+  struct Entry {
+    Benchmark bench;
+    Setup group;  // when set, the entry is the benchmarks this adds
+  };
+  void add(Benchmark b) { entries_.push_back({std::move(b), nullptr}); }
+  void add_group(Setup setup) { entries_.push_back({{}, std::move(setup)}); }
+  const std::vector<Entry>& entries() const { return entries_; }
 
  private:
-  std::vector<Benchmark> benchmarks_;
+  std::vector<Entry> entries_;
 };
 
 // Whether a benchmark whose name starts with `prefix` can match the filter, so that a group's models are set up only
-// when it will run. A filter part that does not name an explicit_force group may match any variant: true.
-bool may_match(const std::string& prefix, const std::string& filter);
+// when it will run. A filter part that does not name an explicit_force group may match any variant: true, unless the
+// part has a '/' and only the variant, which has none, follows the prefix (variant_follows).
+bool may_match(const std::string& prefix, const std::string& filter, bool variant_follows = false);
 
 // Runs every registered benchmark that matches the filter: warmup runs, then reps timed
 // runs, each bracketed by fences.
