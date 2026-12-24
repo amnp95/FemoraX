@@ -151,6 +151,16 @@ state, or from a stored copy when the material is expensive; the material decide
 optional `stability_tangent(p, committed, D)` gives the stable step its tangent ("Stable
 time step"); without it the committed tangent serves.
 
+An explicit force reads no tangent unless stiffness-proportional damping acts, yet every kernel
+has the material form it. Skipping it was measured and dropped (2026-12-23, H200, the eight soil
+materials, `explicit_force_<mat>/40^3/<mix>[_alphaM]`): a tangent formed under a run-time flag
+grows a large kernel's stack by about 288 bytes per thread (36 doubles), in the fused kernels when
+the material skips it (the fused stdBrick kernel with PDMY 14 % slower with betaK) and in the
+compacted path's `Replay` when only the stored tangent is skipped (1-3 % slower with betaK);
+without betaK the gain was at most 3 % on the fused kernels and 3-11 % on the compacted path,
+which is the slower variant in most of those cases. A compile-time choice (a kernel per damping
+kind) would avoid the stack but doubles the force kernels' instantiations.
+
 ### Registration
 
 `src/compile/registry.hpp` is the one place that maps model types onto physics types:

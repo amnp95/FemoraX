@@ -16,11 +16,17 @@
 //                                          the upper part yields) and "plastic" (2e-3, every
 //                                          point needs the corrector); the gather variants, fused and with the
 //                                          compacted corrector (exec/compacted_kernels.hpp).
+//                                          The column's Rayleigh damping has betaK, so every
+//                                          point forms its tangent; <mix>_alphaM: the same
+//                                          with alphaM only (a model damped by Uniform or mass
+//                                          damping alone), where no force reads the
+//                                          tangent.
 //                                          The fraction of plastic points is in the name's
 //                                          report line. Traffic adds the material state
 //                                          (committed read, trial written: NSTATE doubles per
 //                                          point each) and, compacted, the per-point results
-//                                          (48 doubles written and read) and flag and list.
+//                                          (48 doubles written and read, 12 without the
+//                                          tangent) and flag and list.
 //   explicit_force_<mat>[_ssp]/<n>^3/<mix>/<variant>
 //                                          the same for the soil materials of schema 1.22 (pdmy02, ...),
 //                                          each with its own dense and loose sand
@@ -324,71 +330,77 @@ void register_soil(Registry& registry, const Options& options, io::ElementType t
   testing::ColumnSpec s;
   s.nx = s.ny = s.nz = options.side();
   s.element = type;
-  auto model = testing::soil_column(s);
-  model.materials[0].data = data(false);
-  model.materials[1].data = data(true);
-  compile::CompileOptions co;
-  co.renumbering = compile::Renumbering::RCM;
-  co.simd_width = simd_width();
-  const auto compiled = std::make_shared<compile::Compiled>(compile::compile_model(model, co));
-  const std::int64_t neq = compiled->dofs.num_equations;
-  for (const char* mix : {"elastic", "mixed", "plastic"}) {
-    auto k = std::make_shared<exec::InternalForce>(*compiled, exec::GeometryCache::On);
-    k->set_material_stage(0, 1);
-    k->set_material_stage(1, 1);
-    // Shear u_x with strain gamma(h) (and a small compression), from the committed initial
-    // state; no commit, so every call does the same work. elastic and plastic: uniform
-    // strain; mixed: strain growing as h^8 to 2e-3 at the top, so only the upper part yields.
-    const std::string m(mix);
-    const double gamma = m == "elastic" ? 1e-7 : 2e-3;
-    const int power = m == "mixed" ? 8 : 0;
-    auto hu = Kokkos::create_mirror_view(k->u);
-    const std::int32_t N = compiled->dofs.num_nodes();
-    double zmin = 1e300, zmax = -1e300;
-    for (std::int32_t i = 0; i < N; ++i) {
-      zmin = std::min(zmin, compiled->coords[2 * N + i]);
-      zmax = std::max(zmax, compiled->coords[2 * N + i]);
-    }
-    const double H = zmax - zmin;
-    for (std::int32_t i = 0; i < N; ++i)
-      for (int d = 0; d < 3; ++d) {
-        const auto q = compiled->dofs.equation(i, d);
-        if (q < 0) continue;
-        const double h = compiled->coords[2 * N + i] - zmin;
-        // u = integral of gamma (h/H)^power: gamma H (h/H)^(power+1) / (power+1)
-        const double ux = gamma * H * std::pow(h / H, power + 1) / (power + 1);
-        hu(q) = d == 0 ? ux : d == 2 ? -0.1 * ux : 0.0;
+  for (const bool stiff : {true, false}) {
+    auto model = testing::soil_column(s);
+    model.materials[0].data = data(false);
+    model.materials[1].data = data(true);
+    if (!stiff)
+      for (auto& r : model.rayleigh) r.betaK = r.betaKinit = r.betaKcomm = 0.0;
+    compile::CompileOptions co;
+    co.renumbering = compile::Renumbering::RCM;
+    co.simd_width = simd_width();
+    const auto compiled = std::make_shared<compile::Compiled>(compile::compile_model(model, co));
+    const std::int64_t neq = compiled->dofs.num_equations;
+    for (const std::string field : {"elastic", "mixed", "plastic"}) {
+      const std::string mix = field + (stiff ? "" : "_alphaM");
+      auto k = std::make_shared<exec::InternalForce>(*compiled, exec::GeometryCache::On);
+      k->set_material_stage(0, 1);
+      k->set_material_stage(1, 1);
+      // Shear u_x with strain gamma(h) (and a small compression), from the committed initial
+      // state; no commit, so every call does the same work. elastic and plastic: uniform
+      // strain; mixed: strain growing as h^8 to 2e-3 at the top, so only the upper part yields.
+      const double gamma = field == "elastic" ? 1e-7 : 2e-3;
+      const int power = field == "mixed" ? 8 : 0;
+      auto hu = Kokkos::create_mirror_view(k->u);
+      const std::int32_t N = compiled->dofs.num_nodes();
+      double zmin = 1e300, zmax = -1e300;
+      for (std::int32_t i = 0; i < N; ++i) {
+        zmin = std::min(zmin, compiled->coords[2 * N + i]);
+        zmax = std::max(zmax, compiled->coords[2 * N + i]);
       }
-    Kokkos::deep_copy(k->u, hu);
-    Kokkos::deep_copy(k->v, 1e-3);
-    exec::ForceSettings probe = exec::default_force_settings();
-    probe.material = exec::MaterialPath::Compacted;
-    k->compute(probe);
-    const std::int64_t points = k->num_elements() * (ssp ? 1 : 8);
-    if (!k->has_split_material())
-      std::printf("[ explicit_force_%s%s %s: no predictor / corrector split (every point runs the full update) ]\n",
-                  name.c_str(), ssp ? "_ssp" : "", mix);
-    else
-      std::printf("[ explicit_force_%s%s %s: %lld of %lld points need the corrector ]\n", name.c_str(),
-                  ssp ? "_ssp" : "", mix, static_cast<long long>(k->last_plastic_points()),
-                  static_cast<long long>(points));
-    std::int64_t nstate = 0;
-    for (const auto& b : compiled->batches) nstate += static_cast<std::int64_t>(b.nstate) * b.count;
-    const std::int64_t common = 2 * neq * 8 + 3 * neq * 8 + k->num_elements() * 33 * 4 + k->geometry_cache_bytes() +
-                                2 * nstate * 8 + 2 * k->num_elements() * 24 * 8 * 2;
-    const std::string group = "explicit_force_" + name + (ssp ? "_ssp/" : "/") + std::to_string(s.nx) + "^3/" + mix + "/";
-    for (const auto& v0 : exec::all_variants(*k)) {
-      if (v0.scatter != exec::Scatter::Gather || v0.geometry != exec::Geometry::Cached) continue;
-      const auto v = k->resolve(v0);
-      const bool compacted = v.material == exec::MaterialPath::Compacted;
-      registry.add({.name = group + exec::to_string(v),
-                    .unit = "call",
-                    .bytes = common + (compacted ? points * (2 * 48 * 8 + 3 * 4) : 0),
-                    .flops = 0,
-                    .items = k->num_elements(),
-                    .run = [k, v] { k->compute(v); },
-                    .gated = false,
-                    .bound = "compute"});
+      const double H = zmax - zmin;
+      for (std::int32_t i = 0; i < N; ++i)
+        for (int d = 0; d < 3; ++d) {
+          const auto q = compiled->dofs.equation(i, d);
+          if (q < 0) continue;
+          const double h = compiled->coords[2 * N + i] - zmin;
+          // u = integral of gamma (h/H)^power: gamma H (h/H)^(power+1) / (power+1)
+          const double ux = gamma * H * std::pow(h / H, power + 1) / (power + 1);
+          hu(q) = d == 0 ? ux : d == 2 ? -0.1 * ux : 0.0;
+        }
+      Kokkos::deep_copy(k->u, hu);
+      Kokkos::deep_copy(k->v, 1e-3);
+      exec::ForceSettings probe = exec::default_force_settings();
+      probe.material = exec::MaterialPath::Compacted;
+      k->compute(probe);
+      const std::int64_t points = k->num_elements() * (ssp ? 1 : 8);
+      if (!k->has_split_material())
+        std::printf("[ explicit_force_%s%s %s: no predictor / corrector split (every point runs the full update) ]\n",
+                    name.c_str(), ssp ? "_ssp" : "", mix.c_str());
+      else
+        std::printf("[ explicit_force_%s%s %s: %lld of %lld points need the corrector ]\n", name.c_str(),
+                    ssp ? "_ssp" : "", mix.c_str(), static_cast<long long>(k->last_plastic_points()),
+                    static_cast<long long>(points));
+      std::int64_t nstate = 0;
+      for (const auto& b : compiled->batches) nstate += static_cast<std::int64_t>(b.nstate) * b.count;
+      const std::int64_t common = 2 * neq * 8 + 3 * neq * 8 + k->num_elements() * 33 * 4 + k->geometry_cache_bytes() +
+                                  2 * nstate * 8 + 2 * k->num_elements() * 24 * 8 * 2;
+      const std::string group =
+          "explicit_force_" + name + (ssp ? "_ssp/" : "/") + std::to_string(s.nx) + "^3/" + mix + "/";
+      for (const auto& v0 : exec::all_variants(*k)) {
+        if (v0.scatter != exec::Scatter::Gather || v0.geometry != exec::Geometry::Cached) continue;
+        const auto v = k->resolve(v0);
+        const bool compacted = v.material == exec::MaterialPath::Compacted;
+        const std::int64_t results = stiff ? 48 : 12;  // stress, strain and (with betaK) the tangent
+        registry.add({.name = group + exec::to_string(v),
+                      .unit = "call",
+                      .bytes = common + (compacted ? points * (2 * results * 8 + 3 * 4) : 0),
+                      .flops = 0,
+                      .items = k->num_elements(),
+                      .run = [k, v] { k->compute(v); },
+                      .gated = false,
+                      .bound = "compute"});
+      }
     }
   }
 }

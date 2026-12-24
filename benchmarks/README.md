@@ -136,7 +136,10 @@ Current:
   cached variants, fused and with the compacted plastic corrector
   (`src/exec/compacted_kernels.hpp`). The run prints the number of plastic points per mix.
   Compulsory traffic adds the material state (committed read, trial written) and, for the
-  compacted path, 48 doubles per point written and read, plus a flag and a list entry.
+  compacted path, 48 doubles per point written and read, plus a flag and a list entry. The
+  column's Rayleigh damping has betaK, so every point forms its tangent; `<mix>_alphaM` is the
+  same case with alphaM only (a model damped by Uniform or mass damping alone), where no force
+  reads the tangent (docs/design.md, "Material traits": why the kernels form it anyway).
 - `explicit_force_<mat>[_ssp]/<n>^3/<mix>/<variant>`: the same cases for the soil materials of schema 1.22
   (`pdmy02`: PressureDependMultiYield02, a medium-dense sand below and a loose one above; `pdmy03`:
   PressureDependMultiYield03, the same sands with the contraction factor's parameters; `pimy`:

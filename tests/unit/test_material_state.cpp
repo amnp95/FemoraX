@@ -3,7 +3,8 @@
 // displacement fields with the switch to the plastic stage, against a host reference that
 // runs the same element physics with its own committed and trial state per point.
 //   - forces bit-identical to the reference on host backends at every step (gather), to
-//     rounding on GPUs; every layout and geometry mode gives the same bits;
+//     rounding on GPUs; every layout and geometry mode gives the same bits; the reference
+//     forms each point's tangent and the kernels' explicit force does not (stress only);
 //   - a force evaluation without a commit changes nothing (trial work is redone from the
 //     committed state), so Newton iterations and the auto-tune may call it freely;
 //   - set_material_stage changes only the materials named;
@@ -176,8 +177,10 @@ io::ManzariDafaliasData md(bool upper) {
   return d;
 }
 
-// kind "PDMY", "PIMY", "PDMY02", "PDMY03", "DP", "J2" or "MD".
-io::Model column(io::ElementType type, const std::string& kind = "PDMY") {
+// kind "PDMY", "PIMY", "PDMY02", "PDMY03", "DP", "J2" or "MD". Without stiffness damping the
+// Rayleigh regions keep alphaM only, so the force reads no tangent; with it every point's tangent
+// enters the force through betaK.
+io::Model column(io::ElementType type, const std::string& kind = "PDMY", bool stiffness_damping = true) {
   femorax::testing::ColumnSpec s;
   s.nx = 2;
   s.ny = 2;
@@ -206,6 +209,8 @@ io::Model column(io::ElementType type, const std::string& kind = "PDMY") {
     m.materials[0].data = clay(true);
     m.materials[1].data = clay(false);
   }
+  if (!stiffness_damping)
+    for (auto& r : m.rayleigh) r.betaK = r.betaKinit = r.betaKcomm = 0.0;
   return m;
 }
 
@@ -271,7 +276,7 @@ std::vector<double> field(const Compiled& c, int k, double scale, Shear shear = 
   return u;
 }
 
-// Host reference: every element with its own committed and trial state.
+// Host reference: every element with its own committed and trial state, its tangent formed.
 struct Reference {
   const Compiled& c;
   std::map<std::pair<int, std::int32_t>, std::vector<double>> committed, trial;  // (batch, element)
@@ -305,7 +310,10 @@ struct Reference {
     }
     const PointArray<const double> cv{co.data(), 1, Mat::NSTATE};
     const PointArray<double> tv{tr.data(), 1, Mat::NSTATE};
-    Elem::template compute<false>(p, ps.damping, xe, ue, ve, cv, tv, fe, nullptr);
+    // With the tangent formed (Ke), as an implicit stage forms it: the explicit force reads none
+    // without stiffness damping, so the stress and the state must not depend on it.
+    double Ke[Elem::NDOF][Elem::NDOF];
+    Elem::template compute<true>(p, ps.damping, xe, ue, ve, cv, tv, fe, Ke);
   }
 
   // The gather order: each equation adds its contributions in (batch, element, DOF) order.
@@ -361,56 +369,59 @@ double max_abs(const std::vector<double>& a) {
 }
 
 TEST(MaterialState, MultiYieldColumnMatchesTheHostReference) {
-  for (const auto& [kind, type] : kColumns) {
-    SCOPED_TRACE(std::string(kind) + " " + io::to_string(type));
-    const io::Model m = column(type, kind);
-    CompileOptions co;
-    co.simd_width = femorax::simd_width();
-    const Compiled c = compile_model(m, co);
-    // The multi-yield materials: NS 40 (25 surfaces) and NS 20; DruckerPrager: one batch, two parameter sets.
-    const std::string kd = kind;
-    const Shear shear = device_shear(kd);
-    ASSERT_EQ(c.batches.size(), kd == "DP" || kd == "J2" || kd == "MD" ? 1u : 2u);
-    InternalForce k(c, exec::GeometryCache::On);
-    ASSERT_TRUE(k.has_state());
-    k.set_material_stage(0, 0);  // the elastic stage first, as the reference (the multi-yield materials start there)
-    k.set_material_stage(1, 0);
-    Reference ref(c);
-    const auto variants = exec::tunable_variants(k);
-    int stage = 0;
-    double worst = 0.0;
-    for (int step = 1; step <= 14; ++step) {
-      SCOPED_TRACE("step " + std::to_string(step));
-      if (step == 5) {  // updateMaterialStage -stage 1 for both materials
-        stage = 1;
-        EXPECT_TRUE(k.set_material_stage(0, 1));
-        EXPECT_TRUE(k.set_material_stage(1, 1));
-      }
-      const auto u = field(c, step, 1.0, shear), v = field(c, step, 0.01, shear);
-      const auto want = ref.force(u, v, stage);
-      const auto got = run(k, u, v, exec::default_force_settings());
-      for (double x : want) ASSERT_TRUE(std::isfinite(x));  // a memcmp alone would pass a NaN response
-      if (kHost) {
-        ASSERT_EQ(std::memcmp(got.data(), want.data(), got.size() * sizeof(double)), 0);
-      } else {
-        for (std::size_t q = 0; q < got.size(); ++q) EXPECT_NEAR(got[q], want[q], 1e-9 * max_abs(want));
-      }
-      for (std::size_t q = 0; q < got.size(); ++q) worst = std::max(worst, std::abs(got[q] - want[q]) / max_abs(want));
-      // Without a commit, any number of evaluations (other variants, a trial far away) leave
-      // the next one unchanged.
-      for (const auto& s : variants) {
-        const auto again = run(k, u, v, s);
-        if (exec::layouts_share_arithmetic() || s.layout == exec::default_force_settings().layout) {
-          EXPECT_EQ(again, got) << exec::to_string(s);
+  for (const bool stiff : {true, false}) {
+    for (const auto& [kind, type] : kColumns) {
+      SCOPED_TRACE(std::string(kind) + " " + io::to_string(type) + (stiff ? "" : ", alphaM only"));
+      const io::Model m = column(type, kind, stiff);
+      CompileOptions co;
+      co.simd_width = femorax::simd_width();
+      const Compiled c = compile_model(m, co);
+      // The multi-yield materials: NS 40 (25 surfaces) and NS 20; DruckerPrager: one batch, two parameter sets.
+      const std::string kd = kind;
+      const Shear shear = device_shear(kd);
+      ASSERT_EQ(c.batches.size(), kd == "DP" || kd == "J2" || kd == "MD" ? 1u : 2u);
+      InternalForce k(c, exec::GeometryCache::On);
+      ASSERT_TRUE(k.has_state());
+      k.set_material_stage(0, 0);  // the elastic stage first, as the reference (the multi-yield materials start there)
+      k.set_material_stage(1, 0);
+      Reference ref(c);
+      const auto variants = exec::tunable_variants(k);
+      int stage = 0;
+      double worst = 0.0;
+      for (int step = 1; step <= 14; ++step) {
+        SCOPED_TRACE("step " + std::to_string(step));
+        if (step == 5) {  // updateMaterialStage -stage 1 for both materials
+          stage = 1;
+          EXPECT_TRUE(k.set_material_stage(0, 1));
+          EXPECT_TRUE(k.set_material_stage(1, 1));
         }
+        const auto u = field(c, step, 1.0, shear), v = field(c, step, 0.01, shear);
+        const auto want = ref.force(u, v, stage);
+        const auto got = run(k, u, v, exec::default_force_settings());
+        for (double x : want) ASSERT_TRUE(std::isfinite(x));  // a memcmp alone would pass a NaN response
+        if (kHost) {
+          ASSERT_EQ(std::memcmp(got.data(), want.data(), got.size() * sizeof(double)), 0);
+        } else {
+          for (std::size_t q = 0; q < got.size(); ++q) EXPECT_NEAR(got[q], want[q], 1e-9 * max_abs(want));
+        }
+        for (std::size_t q = 0; q < got.size(); ++q)
+          worst = std::max(worst, std::abs(got[q] - want[q]) / max_abs(want));
+        // Without a commit, any number of evaluations (other variants, a trial far away) leave
+        // the next one unchanged.
+        for (const auto& s : variants) {
+          const auto again = run(k, u, v, s);
+          if (exec::layouts_share_arithmetic() || s.layout == exec::default_force_settings().layout) {
+            EXPECT_EQ(again, got) << exec::to_string(s);
+          }
+        }
+        run(k, field(c, step + 7, 3.0), v, exec::default_force_settings());
+        EXPECT_EQ(run(k, u, v, exec::default_force_settings()), got);
+        k.commit_state();
+        ref.commit();
       }
-      run(k, field(c, step + 7, 3.0), v, exec::default_force_settings());
-      EXPECT_EQ(run(k, u, v, exec::default_force_settings()), got);
-      k.commit_state();
-      ref.commit();
+      std::printf("[ %s %s column%s, 14 steps with the stage switch: largest difference from the host reference "
+                  "%.2e ]\n", io::to_string(type), kind, stiff ? "" : " (alphaM only)", worst);
     }
-    std::printf("[ %s %s column, 14 steps with the stage switch: largest difference from the host reference "
-                "%.2e ]\n", io::to_string(type), kind, worst);
   }
 }
 
@@ -419,63 +430,66 @@ TEST(MaterialState, MultiYieldColumnMatchesTheHostReference) {
 // reference. Bit-identical on host backends; on GPUs the corrector is its own kernel and
 // agrees to rounding.
 TEST(MaterialState, CompactedCorrectorPathMatchesTheHostReference) {
-  for (const auto& [kind, type] : kColumns) {
-    if (std::string(kind) == "J2") continue;  // not a SplitMaterial: no predictor / corrector split
-    SCOPED_TRACE(std::string(kind) + " " + io::to_string(type));
-    const Shear shear = device_shear(kind);
-    const io::Model m = column(type, kind);
-    CompileOptions co;
-    co.simd_width = femorax::simd_width();
-    const Compiled c = compile_model(m, co);
-    InternalForce k(c, exec::GeometryCache::On);
-    ASSERT_TRUE(k.has_split_material());
-    exec::ForceSettings s = exec::default_force_settings();
-    s.material = exec::MaterialPath::Compacted;
-    EXPECT_EQ(exec::to_string(s).substr(exec::to_string(s).size() - 10), "_compacted");
-    exec::ForceSettings parsed;
-    ASSERT_TRUE(exec::parse_settings(exec::to_string(s), parsed));
-    EXPECT_EQ(parsed.material, exec::MaterialPath::Compacted);
-    std::vector<exec::ForceSettings> variants;
-    for (const auto& v : exec::all_variants(k))
-      if (v.material == exec::MaterialPath::Compacted && v.deterministic()) variants.push_back(v);
-    ASSERT_FALSE(variants.empty());
-    k.set_material_stage(0, 0);
-    k.set_material_stage(1, 0);
-    Reference ref(c);
-    int stage = 0;
-    double worst = 0.0;
-    std::int64_t plastic = 0, points = 0;
-    for (int step = 1; step <= 14; ++step) {
-      SCOPED_TRACE("step " + std::to_string(step));
-      if (step == 5) {
-        stage = 1;
-        EXPECT_TRUE(k.set_material_stage(0, 1));
-        EXPECT_TRUE(k.set_material_stage(1, 1));
-      }
-      const auto u = field(c, step, 1.0, shear), v = field(c, step, 0.01, shear);
-      const auto want = ref.force(u, v, stage);
-      for (double x : want) ASSERT_TRUE(std::isfinite(x));
-      for (const auto& vs : variants) {  // every compacted variant, no commit between them
-        const auto got = run(k, u, v, vs);
-        if (kHost) {
-          ASSERT_EQ(std::memcmp(got.data(), want.data(), got.size() * sizeof(double)), 0) << exec::to_string(vs);
-        } else {
-          for (std::size_t q = 0; q < got.size(); ++q) EXPECT_NEAR(got[q], want[q], 1e-9 * max_abs(want));
+  for (const bool stiff : {true, false}) {
+    for (const auto& [kind, type] : kColumns) {
+      if (std::string(kind) == "J2") continue;  // not a SplitMaterial: no predictor / corrector split
+      SCOPED_TRACE(std::string(kind) + " " + io::to_string(type) + (stiff ? "" : ", alphaM only"));
+      const Shear shear = device_shear(kind);
+      const io::Model m = column(type, kind, stiff);
+      CompileOptions co;
+      co.simd_width = femorax::simd_width();
+      const Compiled c = compile_model(m, co);
+      InternalForce k(c, exec::GeometryCache::On);
+      ASSERT_TRUE(k.has_split_material());
+      exec::ForceSettings s = exec::default_force_settings();
+      s.material = exec::MaterialPath::Compacted;
+      EXPECT_EQ(exec::to_string(s).substr(exec::to_string(s).size() - 10), "_compacted");
+      exec::ForceSettings parsed;
+      ASSERT_TRUE(exec::parse_settings(exec::to_string(s), parsed));
+      EXPECT_EQ(parsed.material, exec::MaterialPath::Compacted);
+      std::vector<exec::ForceSettings> variants;
+      for (const auto& v : exec::all_variants(k))
+        if (v.material == exec::MaterialPath::Compacted && v.deterministic()) variants.push_back(v);
+      ASSERT_FALSE(variants.empty());
+      k.set_material_stage(0, 0);
+      k.set_material_stage(1, 0);
+      Reference ref(c);
+      int stage = 0;
+      double worst = 0.0;
+      std::int64_t plastic = 0, points = 0;
+      for (int step = 1; step <= 14; ++step) {
+        SCOPED_TRACE("step " + std::to_string(step));
+        if (step == 5) {
+          stage = 1;
+          EXPECT_TRUE(k.set_material_stage(0, 1));
+          EXPECT_TRUE(k.set_material_stage(1, 1));
         }
-        for (std::size_t q = 0; q < got.size(); ++q)
-          worst = std::max(worst, std::abs(got[q] - want[q]) / max_abs(want));
+        const auto u = field(c, step, 1.0, shear), v = field(c, step, 0.01, shear);
+        const auto want = ref.force(u, v, stage);
+        for (double x : want) ASSERT_TRUE(std::isfinite(x));
+        for (const auto& vs : variants) {  // every compacted variant, no commit between them
+          const auto got = run(k, u, v, vs);
+          if (kHost) {
+            ASSERT_EQ(std::memcmp(got.data(), want.data(), got.size() * sizeof(double)), 0) << exec::to_string(vs);
+          } else {
+            for (std::size_t q = 0; q < got.size(); ++q) EXPECT_NEAR(got[q], want[q], 1e-9 * max_abs(want));
+          }
+          for (std::size_t q = 0; q < got.size(); ++q)
+            worst = std::max(worst, std::abs(got[q] - want[q]) / max_abs(want));
+        }
+        run(k, u, v, s);  // the trial state that is committed: the compacted path's
+        plastic += k.last_plastic_points();
+        points += k.num_elements() * (type == io::ElementType::StdBrick ? 8 : 1);
+        k.commit_state();
+        ref.commit();
       }
-      run(k, u, v, s);  // the trial state that is committed: the compacted path's
-      plastic += k.last_plastic_points();
-      points += k.num_elements() * (type == io::ElementType::StdBrick ? 8 : 1);
-      k.commit_state();
-      ref.commit();
+      EXPECT_GT(plastic, 0);
+      EXPECT_LT(plastic, points);
+      std::printf("[ %s %s column%s, compacted corrector: %lld of %lld point updates took the corrector; largest "
+                  "difference from the host reference %.2e ]\n",
+                  io::to_string(type), kind, stiff ? "" : " (alphaM only)", static_cast<long long>(plastic),
+                  static_cast<long long>(points), worst);
     }
-    EXPECT_GT(plastic, 0);
-    EXPECT_LT(plastic, points);
-    std::printf("[ %s %s column, compacted corrector: %lld of %lld point updates took the corrector; largest "
-                "difference from the host reference %.2e ]\n",
-                io::to_string(type), kind, static_cast<long long>(plastic), static_cast<long long>(points), worst);
   }
 }
 
