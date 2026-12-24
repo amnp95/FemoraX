@@ -6237,8 +6237,8 @@ Correctness is checked against physics first and OpenSees second.
 ## Supported-component target (from Femora's API)
 
 - Elements: SSPbrick, stdBrick, PML3D, SSPquad, ElasticBeamColumn, DispBeamColumn,
-  ForceBeamColumn, Truss, ASDEmbeddedNodeElement3D, embedded node contact,
-  ZeroLengthContactASDimplex.
+  ForceBeamColumn, Truss, ASDEmbeddedNodeElement3D, embedded node contact
+  (ZeroLengthContactASDimplex removed from Femora, 2026-12-24).
 - nD materials: ElasticIsotropic, DruckerPrager, J2CyclicBoundingSurface,
   PressureDependMultiYield, PressureIndependMultiYield (LinearElasticGGmax removed from Femora,
   2026-12-19).
