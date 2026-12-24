@@ -1220,7 +1220,11 @@ struct SSPbrick {
   // (contracts.hpp; Kstab included). Runs once per element at each stable step check, so the
   // 24 x 24 matrix in one thread is acceptable here.
   FEMORAX_HD static double max_omega_sq(const Params& p, const double (*xe)[NDM], PointArray<const double> committed) {
-    return max_omega_sq_with(p, xe, [&](double (*dd)[NSTRESS]) { stability_tangent<Mat>(p.mat, committed.point(0), dd); });
+    double dd[NSTRESS][NSTRESS], A[NLOWER], point[NLOWER];
+    stability_tangent<Mat>(p.mat, committed.point(0), dd);
+    if (!scaled_stiffness(p, xe, dd, A, point)) return 0.0;
+    for (int n = 0; n < NLOWER; ++n) A[n] += point[n];
+    return max_eigenvalue_packed<NDOF>(A);
   }
   // ScaledStability materials (contracts.hpp): reference values once per stage, the bound at
   // each re-check. With the point's factor s the stiffness is Kstab + s K_ref (Kstab
@@ -1235,13 +1239,13 @@ struct SSPbrick {
   FEMORAX_HD static void max_omega_sq_reference(const Params& p, const double (*xe)[NDM], Strided<double> ref)
     requires ScaledStability<Mat>
   {
+    double dd[NSTRESS][NSTRESS], Kel[NLOWER], point[NLOWER], A[NLOWER];
+    Mat::stability_reference(p.mat, dd);
+    const bool massive = scaled_stiffness(p, xe, dd, Kel, point);
     for (int k = 0; k < NSTABILITY_REFERENCE; ++k) {
       const double sk = stability_grid(k);
-      ref[k] = max_omega_sq_with(p, xe, [&](double (*dd)[NSTRESS]) {
-        Mat::stability_reference(p.mat, dd);
-        for (int a = 0; a < NSTRESS; ++a)
-          for (int b = 0; b < NSTRESS; ++b) dd[a][b] *= sk;
-      });
+      for (int n = 0; n < NLOWER; ++n) A[n] = Kel[n] + sk * point[n];
+      ref[k] = massive ? max_eigenvalue_packed<NDOF>(A) : 0.0;
     }
   }
   FEMORAX_HD static double max_omega_sq_bound(const Params& p, Strided<const double> ref,
@@ -1264,35 +1268,36 @@ struct SSPbrick {
     return w * (1.0 + 1e-12);
   }
 
-  template <class TangentAt>
-  FEMORAX_HD static double max_omega_sq_with(const Params& p, const double (*xe)[NDM], const TangentAt& tangent_at) {
+  // The two parts of M^-1/2 K M^-1/2 (M lumped): Kstab's, and the point's with the tangent dd. Lower triangles, packed
+  // by rows. False for an element without mass, which sets no limit.
+  static constexpr int NLOWER = NDOF * (NDOF + 1) / 2;
+  FEMORAX_HD static bool scaled_stiffness(const Params& p, const double (*xe)[NDM], const double (*dd)[NSTRESS],
+                                          double (&Kel)[NLOWER], double (&point)[NLOWER]) {
     double xl[3][8];
     local_coords(xe, xl);
     const RecomputedGeometry geo(xl, p);
     const Strided<const double> c = geo.constants();
     PointShape s;
     point_geometry(xl, 0, s);
-    double A[NDOF][NDOF];
-    for (int a = 0; a < NDOF; ++a)
-      for (int b = 0; b < NDOF; ++b) A[a][b] = element_term_entry(p, c, a, b);
-    double dd[NSTRESS][NSTRESS];
-    tangent_at(dd);
-    for (int j = 0; j < NNODE; j++)
-      for (int k = 0; k < NNODE; k++) {
-        double stiffJK[3][3];
-        point_block_tangent(s, dd, j, k, stiffJK);
-        for (int a = 0; a < 3; a++)
-          for (int b = 0; b < 3; b++) A[3 * j + a][3 * k + b] += stiffJK[a][b];
-      }
     double inv_sqrt_m[NNODE];
     for (int j = 0; j < NNODE; j++) {
       const double m = node_mass(p, s, j);
-      if (!(m > 0.0)) return 0.0;  // massless element: sets no limit
+      if (!(m > 0.0)) return false;
       inv_sqrt_m[j] = 1.0 / std::sqrt(m);
     }
-    for (int a = 0; a < NDOF; ++a)
-      for (int b = 0; b < NDOF; ++b) A[a][b] *= inv_sqrt_m[a / 3] * inv_sqrt_m[b / 3];
-    return max_eigenvalue_symmetric(A);
+    for (int j = 0; j < NNODE; j++)
+      for (int k = 0; k <= j; k++) {
+        const double scale = inv_sqrt_m[j] * inv_sqrt_m[k];
+        double stiffJK[3][3];
+        point_block_tangent(s, dd, j, k, stiffJK);
+        for (int a = 0; a < 3; a++)
+          for (int b = 0; b < (j == k ? a + 1 : 3); b++) {
+            const int row = 3 * j + a, col = 3 * k + b, n = row * (row + 1) / 2 + col;
+            Kel[n] = scale * element_term_entry(p, c, row, col);
+            point[n] = scale * stiffJK[a][b];
+          }
+      }
+    return true;
   }
 
   FEMORAX_HD static double critical_dt(const Params& p, const Rayleigh& damp, ExplicitScheme scheme,

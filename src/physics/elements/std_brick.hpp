@@ -679,7 +679,7 @@ struct StdBrick {
       double dd[NSTRESS][NSTRESS];
       tangent_at(i, dd);
       for (int j = 0; j < NNODE; j++)
-        for (int k = 0; k < NNODE; k++) {
+        for (int k = 0; k <= j; k++) {  // the eigenvalue routine reads the lower triangle
           double stiffJK[3][3];
           point_block_tangent(s, dd, j, k, stiffJK);
           for (int a = 0; a < 3; a++)
@@ -692,7 +692,7 @@ struct StdBrick {
       inv_sqrt_m[j] = 1.0 / std::sqrt(m[j]);
     }
     for (int a = 0; a < NDOF; ++a)
-      for (int c = 0; c < NDOF; ++c) A[a][c] *= inv_sqrt_m[a / 3] * inv_sqrt_m[c / 3];
+      for (int c = 0; c <= a; ++c) A[a][c] *= inv_sqrt_m[a / 3] * inv_sqrt_m[c / 3];
     return max_eigenvalue_symmetric(A);
   }
 

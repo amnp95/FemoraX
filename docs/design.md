@@ -302,6 +302,13 @@ the step:
   `dt`. The stage summary's smallest limit is the bound's (within about 1 % of the exact one
   on the test columns).
 
+The eigenproblem itself was solved by Jacobi rotations until 2026-12-23. It is now reduced to tridiagonal
+form and its largest eigenvalue found by bisection, from above (`max_eigenvalue_lower`: the same value within
+1e-14, 24 to 41 times less time), and SSPbrick's 13 matrices are combined from two parts formed once: 1,681 to
+59 us per element on a Grace core for SSPbrick's reference values, 125 to 8 us for stdBrick's. In a run of a
+million plastic SSPbricks on the H200 (gravity, 274 steps) that table and three exact checks were 29 of
+34 s of GPU time.
+
 ## Element kernels
 
 Applies from the stdBrick kernel on. The goal is that every element runs in the thread
