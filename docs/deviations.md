@@ -520,7 +520,7 @@ library, not to either program. (No Windows build of OpenSees was run for this e
   elastic stage, purity, the tangent against differences, the yield surfaces, objectivity, step size, the backbone,
   buckets); the kernels: `MaterialState.*` columns against the host reference, bit for bit in every layout.
 
-### PressureDependMultiYield03 — the elastic-path tangent, uncommitted members, the frame of the C factor
+### PressureDependMultiYield03 — the elastic-path tangent, uncommitted members, the C factor's shear ratio
 - OpenSees: `SRC/material/nD/soil/PressureDependMultiYield03.cpp`, commit 955ceb0 (Khosravifar, Elgamal, Lu and Li
   2018, Soil Dyn. Earthq. Eng. 110:43-52). Port: `physics/materials/pressure_depend_multi_yield03.hpp`, on a copy of the
   PressureDependMultiYield port (static arrays as Params, workspaces as locals, `elast2Plast` inside the update, `pAtm`
@@ -536,15 +536,25 @@ library, not to either program. (No Windows build of OpenSees was run for this e
     trial leaves its values for the next call. With one trial per commit the results are the same bit for bit; with
     discarded trials that reverse the increment OpenSees' stress changes by up to 4.6e-5 of its peak and FemoraX's does
     not (`FemoraXDiffersOnlyByItsTwoFixes`).
-  - Kept as OpenSees, a question for the user: the contraction factor C uses tau12^2 + tau23^2 + tau13^2 in global axes
-    and the mean stress at the switch. It is not invariant under a general rotation (with cd 16 and ce 2 a rotated
-    history differs by 0.69 of the largest stress; about z with equal normal stresses it is invariant).
+  - **The contraction factor's shear ratio (a fix, decided with the user 2026-12-23).** C = (1 + (|CSR - CSR0| cd)^3)
+    (1 + ce CSR0)^2 measures the static shear ratio (the K-alpha effect). The 2D original takes tau12, the shear on the
+    horizontal plane there; OpenSees' 3D form adds all three shears, sqrt(tau12^2 + tau23^2 + tau13^2), so tau12 (the
+    shear on a vertical plane, z vertical) enters and the response depends on how the model is turned in plan once
+    sigma_xx and sigma_yy differ (bidirectional shaking). FemoraX takes the horizontal plane's shear,
+    sqrt(tau23^2 + tau13^2), over OpenSees' mean stress at the switch (so calibrations keep their meaning); z is
+    vertical, as in Femora's models. `Params::cFactorAllShears = 1` restores OpenSees' sum (the comparison tests
+    only). Evidence (`ObjectiveAboutTheVerticalAxis`, cd 16, ce 2, a history with all six strains): turned about z the
+    response is the same within 6.3e-15 of the largest stress (OpenSees' factor: 0.28); where tau12 stays 0 the two
+    factors agree (7.9e-16). Along the reference paths the stress changes in the 4 random walks (which carry tau12),
+    by up to 0.17 of the largest stress, and nowhere else. A rotation that tilts z changes the problem (0.58), by
+    design.
   - PTAng above the friction angle is kept for automatic surfaces (OpenSees' reset is commented out); stages 2 and 3
     and `updateParameter` 10 to 13 are not ported.
 - Evidence: `test_pdmy03_reference` (four sands, mType 0, 1 and 2 and a user backbone, 23 strain-path files with stage
   switches and discarded trials, strided state: 58,758 values bit for bit in OpenSees' mode), `test_pdmy03` (14
-  formulation checks: the mType slopes, setup, purity, the tangent against differences, objectivity, step size, the
-  undrained plateau, the C factor's closed form); the kernels: `MaterialState.*` columns, bit for bit in every layout.
+  formulation checks: the mType slopes, setup, purity, the tangent against differences, objectivity about the vertical
+  axis, step size, the undrained plateau, the C factor's closed form); the kernels: `MaterialState.*` columns, bit for
+  bit in every layout.
 
 ### DruckerPrager — the tension cutoff, the back stress, the consistent tangent, the stage
 - OpenSees: `SRC/material/nD/UWmaterials/DruckerPrager.cpp`, `DruckerPrager3D.cpp`, commit 955ceb0. Port:

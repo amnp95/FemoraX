@@ -6,19 +6,23 @@
 // values would show).
 //
 // Three replays:
-// - "OpenSees": OpenSees' getTangent (Params::tangentFromUpdated = 1) and OpenSees' two
+// - "OpenSees": OpenSees' getTangent (Params::tangentFromUpdated = 1), OpenSees' contraction
+//   factor (Params::cFactorAllShears = 1: tau12 in the shear ratio) and OpenSees' two
 //   members that are neither committed nor reverted (damage, updatedTrialStress): after a
 //   discarded trial their trial values are copied into the committed buffer, which is what
 //   OpenSees' instance carries into the next call. Every stress and tangent agrees with
 //   OpenSees bit for bit (the test's tolerance is the material tests' relative 1e-14 for
 //   other math libraries; it reports how many values match bit for bit).
 // - "FemoraX": the port as the solver runs it (the tangent of the elastic path from the
-//   committed stress; damage and updatedTrialStress committed with the state).
-// - "FemoraX, damage carried": FemoraX with only the discarded trials' damage carried over as
-//   OpenSees does. Its stress equals OpenSees' bit for bit everywhere, so the stress of the
-//   FemoraX replay differs from OpenSees' only through the damage a discarded trial leaves;
-//   its tangent equals OpenSees' except after the elastic path, where it is the elastic
-//   tangent at the committed confinement.
+//   committed stress; damage and updatedTrialStress committed with the state; the contraction
+//   factor from the horizontal-plane shears tau23 and tau13). With OpenSees' contraction factor
+//   (cFactorAllShears = 1) it is compared with the third replay; its own factor's effect is
+//   reported (FemoraXDiffersOnlyByItsFixes).
+// - "FemoraX, damage carried": FemoraX with OpenSees' contraction factor and the discarded
+//   trials' damage carried over as OpenSees does. Its stress equals OpenSees' bit for bit
+//   everywhere, so the stress of FemoraX with OpenSees' factor differs from OpenSees' only
+//   through the damage a discarded trial leaves; its tangent equals OpenSees' except after the
+//   elastic path, where it is the elastic tangent at the committed confinement.
 //
 // Also: the predictor/corrector split gives the bits of update at every step, and the surface
 // bucket (NS = 20 or 40) changes nothing.
@@ -114,11 +118,12 @@ struct Buffer {
 };
 
 template <int NS>
-Replayed replay(const ReferenceFile& ref, Mode mode, bool split) {
+Replayed replay(const ReferenceFile& ref, Mode mode, bool split, bool opensees_c = false) {
   using M = Mat<NS>;
   std::vector<double> pairs;
   auto p = params_of<NS>(ref, pairs);
   p.tangentFromUpdated = mode == Mode::OpenSees ? 1 : 0;
+  p.cFactorAllShears = mode != Mode::FemoraX || opensees_c ? 1 : 0;
   Buffer C(M::NSTATE), T(M::NSTATE);
   M::initial_state(p, C.t());
   M::initial_state(p, T.t());
@@ -207,19 +212,21 @@ TEST(PressureDependMultiYield03Reference, MatchesOpenSeesAlongStrainPaths) {
               steps, bitwise, values, files_bitwise, fs.size(), worst);
 }
 
-// The port as the solver runs it differs from OpenSees in two ways only: the damage of
-// discarded trials (the stress) and the elastic path's tangent.
-TEST(PressureDependMultiYield03Reference, FemoraXDiffersOnlyByItsTwoFixes) {
+// The port as the solver runs it differs from OpenSees in three ways only: the damage of
+// discarded trials (the stress), the elastic path's tangent, and the contraction factor's
+// shear ratio (the stress, where tau12 is not zero; cd = ce = 0 makes it no difference).
+TEST(PressureDependMultiYield03Reference, FemoraXDiffersOnlyByItsFixes) {
   const auto fs = files();
   ASSERT_GE(fs.size(), 20u);
-  long stale = 0, plastic_steps = 0, damage_files = 0;
-  double stale_worst = 1.0, damage_worst = 0.0;
+  long stale = 0, plastic_steps = 0, damage_files = 0, c_files = 0;
+  double stale_worst = 1.0, damage_worst = 0.0, c_worst = 0.0;
   for (const auto& path : fs) {
     SCOPED_TRACE(path.filename().string());
     const ReferenceFile ref = read_reference(path);
     const auto os = replay<20>(ref, Mode::OpenSees, false);
-    const auto fx = replay<20>(ref, Mode::FemoraX, false);
+    const auto fx = replay<20>(ref, Mode::FemoraX, false, true);  // with OpenSees' contraction factor
     const auto fc = replay<20>(ref, Mode::FemoraXDamageCarried, false);
+    const auto own = replay<20>(ref, Mode::FemoraX, false);  // with its own
     std::vector<double> pairs;
     const auto p = params_of<20>(ref, pairs);
     const int c_stage = ref.column("stage");
@@ -255,6 +262,18 @@ TEST(PressureDependMultiYield03Reference, FemoraXDiffersOnlyByItsTwoFixes) {
         }
       stale_worst = std::min(stale_worst, os.out[k][N + 21] / fc.out[k][N + 21]);
     }
+    double c_max = 0.0;  // the contraction factor's effect: FemoraX against FemoraX with OpenSees' factor
+    for (std::size_t k = 0; k < ref.rows.size(); ++k)
+      for (int i = 0; i < N; ++i) c_max = std::max(c_max, std::abs(own.out[k][i] - fx.out[k][i]) / sc.sig);
+    if (ref.param("cd") == 0.0 && ref.param("ce") == 0.0) {
+      EXPECT_EQ(own.out, fx.out);  // C = 1 either way
+    }
+    if (c_max > 0.0) {
+      ++c_files;
+      c_worst = std::max(c_worst, c_max);
+      std::printf("  %-66s the contraction factor without tau12 changes the stress by %.2e of its largest value\n",
+                  path.filename().string().c_str(), c_max);
+    }
     if (sig_max > 0.0) {
       ++damage_files;
       damage_worst = std::max(damage_worst, sig_max);
@@ -267,6 +286,9 @@ TEST(PressureDependMultiYield03Reference, FemoraXDiffersOnlyByItsTwoFixes) {
               "steps (OpenSees' stale elastic moduli; its shear modulus down to %.3f of the committed one); the stress "
               "differs in %ld of %zu files, by up to %.2e of the file's largest value\n",
               stale, plastic_steps, stale_worst, damage_files, fs.size(), damage_worst);
+  std::printf("PressureDependMultiYield03, FemoraX's contraction factor (no tau12): the stress differs in %ld of %zu "
+              "files, by up to %.2e of the file's largest value\n",
+              c_files, fs.size(), c_worst);
 }
 
 TEST(PressureDependMultiYield03Reference, PredictorCorrectorSplitAndBucketChangeNoBits) {

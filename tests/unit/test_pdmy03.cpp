@@ -445,11 +445,12 @@ TEST(PressureDependMultiYield03, PlasticTangentIsTheContinuumTangent) {
 
 // Objectivity. Every quantity of PressureDependMultiYield's formulation is a tensor or an
 // invariant, so a rotated strain history gives the rotated stresses (to rounding) when C = 1
-// (cd = ce = 0). ContractionFactorC measures the static shear ratio from the three shear
-// components in the global axes (OpenSees: tau12^2 + tau23^2 + tau13^2), which is not
-// invariant: with cd, ce > 0 the response depends on the frame, except for rotations that
-// keep that sum (about z, for a stress with only the 13 and 23 shears and equal normals).
-TEST(PressureDependMultiYield03, ObjectiveExceptForTheContractionFactor) {
+// (cd = ce = 0). ContractionFactorC measures the static shear ratio on the horizontal plane
+// (tau23, tau13; z vertical), which keeps any rotation about z, for any history. OpenSees adds
+// tau12 (cFactorAllShears = 1), so a history with tau12 and unequal horizontal normal stresses
+// depends on how it is turned about z. A rotation that tilts z changes the horizontal plane:
+// with cd, ce > 0 that is a different problem, by design.
+TEST(PressureDependMultiYield03, ObjectiveAboutTheVerticalAxis) {
   auto rotate = [](const double R[3][3], const double* v, bool engr, double* out) {
     const double f = engr ? 0.5 : 1.0;  // engineering shear strains
     const double t[3][3] = {{v[0], f * v[3], f * v[5]}, {f * v[3], v[1], f * v[4]}, {f * v[5], f * v[4], v[2]}};
@@ -482,10 +483,12 @@ TEST(PressureDependMultiYield03, ObjectiveExceptForTheContractionFactor) {
       }
   };
   // Isotropic consolidation (invariant), the switch, then 120 steps of shear in 13 and 23
-  // (cycles of growing amplitude); returns the largest difference between the rotated
-  // history's stresses and the rotated stresses, over the largest stress.
-  auto run = [&](const P20::Input& in, const double R[3][3]) {
+  // (cycles of growing amplitude), with `all` also shear in 12 and unequal horizontal normal
+  // strains; returns the largest difference between the rotated history's stresses and the
+  // rotated stresses, over the largest stress.
+  auto run = [&](const P20::Input& in, const double R[3][3], bool all, bool opensees_c) {
     auto p = params<P20>(in);
+    p.cFactorAllShears = opensees_c ? 1 : 0;
     Point<P20> a(p), b(p);
     double e0[N];
     consolidate(a, 100.0, e0);
@@ -497,6 +500,11 @@ TEST(PressureDependMultiYield03, ObjectiveExceptForTheContractionFactor) {
       const double amp = 4e-4 * (1.0 + k / 30.0);
       eps[5] = amp * std::sin(0.35 * k);
       eps[4] = 0.5 * amp * std::sin(0.35 * k + 1.0);
+      if (all) {
+        eps[3] = 0.7 * amp * std::sin(0.35 * k + 2.0);
+        eps[0] += 0.3 * amp * std::sin(0.35 * k + 0.5);
+        eps[1] -= 0.2 * amp * std::sin(0.35 * k + 0.5);
+      }
       rotate(R, eps, true, er);
       a.go(eps);
       b.go(er);
@@ -512,14 +520,19 @@ TEST(PressureDependMultiYield03, ObjectiveExceptForTheContractionFactor) {
   auto c1 = loose_sand();
   c1.cd = 0.0;
   c1.ce = 0.0;
-  const double general_c1 = run(c1, Rg);
-  const double about_z = run(loose_sand(), Rz);
-  const double general = run(loose_sand(), Rg);
-  std::printf("[ rotated histories: C = 1, a general rotation %.2e; cd 16, ce 2: about z %.2e, general %.2e ]\n",
-              general_c1, about_z, general);
+  const double general_c1 = run(c1, Rg, true, false);
+  const double about_z = run(loose_sand(), Rz, true, false);
+  const double about_z_opensees = run(loose_sand(), Rz, true, true);
+  const double about_z_opensees_13_23 = run(loose_sand(), Rz, false, true);
+  const double general = run(loose_sand(), Rg, true, false);
+  std::printf("[ rotated histories: C = 1, a general rotation %.2e; cd 16, ce 2: about z %.2e (OpenSees' C %.2e; "
+              "with shear in 13 and 23 only %.2e), a rotation that tilts z %.2e ]\n",
+              general_c1, about_z, about_z_opensees, about_z_opensees_13_23, general);
   EXPECT_LT(general_c1, 1e-8);
   EXPECT_LT(about_z, 1e-8);
-  EXPECT_GT(general, 1e-4);  // OpenSees' C is frame dependent (reported)
+  EXPECT_GT(about_z_opensees, 1e-4);  // OpenSees' C depends on the turn about z (docs/deviations.md)
+  EXPECT_LT(about_z_opensees_13_23, 1e-8);  // where tau12 stays 0 the two agree
+  EXPECT_GT(general, 1e-4);  // the horizontal plane is the model's own
 }
 
 // Undrained monotonic simple shear to 2 % in 20 to 640 commits: the final stress converges
@@ -677,7 +690,7 @@ TEST(PressureDependMultiYield03, ContractionFactor) {
   const double* s0 = &pt.C[P20::STATE::STRESS0];
   const double r = p.residualPress;
   const double p0 = std::abs(s0[0] + s0[1] + s0[2]) / 3 + r;
-  const double csr0 = std::hypot(s0[3], s0[4], s0[5]) / p0;
+  const double csr0 = std::hypot(s0[4], s0[5]) / p0;  // the horizontal plane's shear
   EXPECT_GT(csr0, 0.15);
   double cmax = 0.0;
   for (int k = 1; k <= 40; ++k) {
@@ -686,7 +699,7 @@ TEST(PressureDependMultiYield03, ContractionFactor) {
     eps[5] += 1e-3 * std::sin(0.3 * k);
     pt.go(eps);
     const double* s = &pt.C[P20::STATE::STRESS];
-    const double csr = std::hypot(s[3], s[4], s[5]) / p0;
+    const double csr = std::hypot(s[4], s[5]) / p0;
     const double want = (1.0 + std::pow(std::abs(csr - csr0) * 16.0, 3.0)) * std::pow(1.0 + 2.0 * csr0, 2.0);
     const double got = P20::contraction_factor(pt.p, pt.cc());
     EXPECT_NEAR(got, want, 1e-13 * want) << "step " << k;

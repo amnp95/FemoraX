@@ -55,6 +55,12 @@
 //   stress. Here the elastic path uses the committed stress (what the loop would set for a
 //   single increment), which is the exact derivative. Params::tangentFromUpdated = 1 restores
 //   OpenSees' tangent (the comparison tests only; the stress is the same either way).
+// - ContractionFactorC (a fix, docs/deviations.md): the static shear ratio CSR is the shear on
+//   the horizontal plane, sqrt(tau23^2 + tau13^2) with z vertical (the K-alpha ratio of the 2D
+//   original, whose tau12 is that shear), over the mean stress at the switch. OpenSees' 3D form
+//   adds tau12^2, the shear on a vertical plane, which makes the response depend on how the
+//   model is turned in plan. Params::cFactorAllShears = 1 restores OpenSees' sum (the
+//   comparison tests only).
 // - Load stages 2 and 3 (elastic with the initial pressure; 3: zero bulk modulus in
 //   compression, used by u-p elements) are not supported: every stage other than 1 is the
 //   elastic stage 0, as in PressureDependMultiYield's port.
@@ -145,6 +151,10 @@ struct PressureDependMultiYield03 {
     // OpenSees (comparison tests only; see the header). 0 (setup's value): the committed
     // stress, the derivative of the stress.
     int tangentFromUpdated;
+    // 1: ContractionFactorC's shear ratio from tau12, tau23 and tau13, as OpenSees (comparison
+    // tests only; see the header). 0 (setup's value): tau23 and tau13, the shear on the
+    // horizontal plane (z vertical).
+    int cFactorAllShears;
     double rho, refShearModulus, refBulkModulus, frictionAngle, peakShearStrain;
     double refPressure;  // negative (compression), as OpenSees stores it
     double cohesion, pressDependCoeff, phaseTransfAngle;
@@ -186,6 +196,7 @@ struct PressureDependMultiYield03 {
     p.numOfSurfaces = numberOfYieldSurf;
     p.mType = in.mType;
     p.tangentFromUpdated = 0;
+    p.cFactorAllShears = 0;
     p.rho = in.rho;
     p.refShearModulus = in.refShearModul;
     p.refBulkModulus = in.refBulkModul;
@@ -1025,7 +1036,8 @@ struct PressureDependMultiYield03 {
 
     // The contraction factor of the static shear ratio at the switch (CSR0, from stress0)
     // and the committed one (CSR), both over the confinement at the switch:
-    // C = (1 + (|CSR - CSR0| cd)^3) (1 + ce CSR0)^2.
+    // C = (1 + (|CSR - CSR0| cd)^3) (1 + ce CSR0)^2. The shear ratio: tau23 and tau13 (the
+    // horizontal plane, z vertical); with cFactorAllShears also tau12, as OpenSees.
     FEMORAX_HD double ContractionFactorC() const {
       const double residualPress = p.residualPress;
       const double cd = p.contractParam4;
@@ -1039,13 +1051,15 @@ struct PressureDependMultiYield03 {
       double tau230 = stress0[4];
       double tau130 = stress0[5];
       double factorP0 = std::fabs(sig110 + sig220 + sig330) / 3 + std::fabs(residualPress);
-      double factorCSR0 = std::pow(tau120 * tau120 + tau230 * tau230 + tau130 * tau130, 0.5) / factorP0;
+      const double tau120sq = p.cFactorAllShears ? tau120 * tau120 : 0.0;  // 0 + x is x: OpenSees' bits with 1
+      double factorCSR0 = std::pow(tau120sq + tau230 * tau230 + tau130 * tau130, 0.5) / factorP0;
 
       const double* stress = currentStress.t2;
       double tau12 = stress[3];
       double tau23 = stress[4];
       double tau13 = stress[5];
-      double factorCSR = std::pow(tau12 * tau12 + tau23 * tau23 + tau13 * tau13, 0.5) / factorP0;
+      const double tau12sq = p.cFactorAllShears ? tau12 * tau12 : 0.0;
+      double factorCSR = std::pow(tau12sq + tau23 * tau23 + tau13 * tau13, 0.5) / factorP0;
 
       double C_ = (1.0 + std::pow(std::fabs(factorCSR - factorCSR0) * cd, 3.0)) * std::pow(1.0 + ce * factorCSR0, 2.0);
       // End
