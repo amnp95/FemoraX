@@ -216,9 +216,9 @@ class InternalForce {
                   const Vec& slots, std::int64_t base);
   // Whether batch `batch`'s DRM forces use the element's own force with a DRM state of their
   // own (a linear material with state: Uniform-damped elastic), and the doubles of that state
-  // per DRM element and buffer (both sides of the split).
+  // in one buffer for n DRM elements (both sides of the split).
   bool drm_needs_state(int batch) const;
-  std::int64_t drm_state_doubles(int batch) const;
+  std::int64_t drm_state_doubles(int batch, std::int32_t n) const;
 
   // Element subsets (local time stepping, docs/design.md): member[b][e] marks element e of
   // batch b (the compile step's order, real elements); returns the subset's id. Setup work.

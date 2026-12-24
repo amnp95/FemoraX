@@ -121,12 +121,13 @@ InternalForce::InternalForce(const compile::Compiled& c, GeometryCache cache)
   std::int64_t nslots = 0;
   for (const auto& hb : c.batches) {
     offsets.push_back(nslots);
+    const Index rows = kernels::batch_rows(hb.padded);
     for (Index e = 0; e < hb.count; ++e)
       for (int k = 0; k < hb.ndof; ++k) {
         const Index q = hb.eq[static_cast<std::size_t>(k) * hb.padded + e];
-        if (q >= 0) pairs.emplace_back(q, nslots + static_cast<std::int64_t>(k) * hb.padded + e);
+        if (q >= 0) pairs.emplace_back(q, nslots + kernels::value_at<std::int64_t>(hb.ndof, k, e, rows));
       }
-    nslots += static_cast<std::int64_t>(hb.ndof) * hb.padded;
+    nslots += static_cast<std::int64_t>(hb.ndof) * rows;
     if (!hb.has_coloring()) has_coloring_ = false;
   }
 
@@ -668,8 +669,8 @@ bool InternalForce::drm_needs_state(int batch) const {
   return batches_[static_cast<std::size_t>(batch)]->drm_needs_state();
 }
 
-std::int64_t InternalForce::drm_state_doubles(int batch) const {
-  return batches_[static_cast<std::size_t>(batch)]->drm_state_doubles();
+std::int64_t InternalForce::drm_state_doubles(int batch, Index n) const {
+  return batches_[static_cast<std::size_t>(batch)]->drm_state_doubles(n);
 }
 
 bool InternalForce::has_split_material() const {

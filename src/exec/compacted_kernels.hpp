@@ -15,8 +15,8 @@
 //               element instantiated on Replay<Mat>, whose update reads the stored stress
 //               and tangent instead of computing them.
 //
-// Per point it stores the stress (6), the tangent (36) and the strain (6), in the per-point
-// layout of the material state (value[k * (NGP * padded) + e * NGP + gp]), plus a flag and a
+// Per point it stores the stress (6), the tangent (36) and the strain (6), in the order of
+// the material state (layout.hpp), plus a flag and a
 // list entry: 48 doubles and 8 bytes per point, allocated with the batch.
 //
 // Same bits as the fused path where the compiler does not contract (host backends: predict
@@ -102,8 +102,8 @@ void launch_predict(const DevBatch<Elem>& b, const DevCompact<Elem>& d, const Ve
         const int gp = static_cast<int>(i - e * NGP);
         double ue[NDOF];
         for (int k = 0; k < NDOF; ++k) {
-          const Index q = eq(k * P + e);
-          ue[k] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(k * P + e) : 0.0);
+          const Index q = eq(value_at(Elem::NDOF, k, e, P));
+          ue[k] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(value_at(Elem::NDOF, k, e, P)) : 0.0);
         }
         typename Elem::PointShape s;
         if (Cached) {  // a constant (template argument); nvcc cannot capture inside if constexpr
@@ -111,7 +111,7 @@ void launch_predict(const DevBatch<Elem>& b, const DevCompact<Elem>& d, const Ve
         } else {
           double xe[NNODE][NDM], xl[NDM][NNODE];
           for (int a = 0; a < NNODE; ++a) {
-            const Index n = node(a * P + e);
+            const Index n = node(value_at(Elem::NNODE, a, e, P));
             for (int dd = 0; dd < NDM; ++dd) xe[a][dd] = coords(dd * N + n);
           }
           Elem::local_coords(xe, xl);
@@ -119,7 +119,7 @@ void launch_predict(const DevBatch<Elem>& b, const DevCompact<Elem>& d, const Ve
         }
         double eps[NS], sig[NS], D[NS][NS];
         Elem::point_strain(s, ue, eps);
-        const Strided<double> o = state_of<Elem>(res, e, P).point(gp);
+        const Strided<double> o = element_points<NGP, R::NSTATE>(res.data(), e, P).point(gp);
         for (int a = 0; a < NS; ++a) o[R::R_STRAIN + a] = eps[a];
         const bool plastic = Mat::predict(SerialInner{}, params(param(e)).p.mat, state_of<Elem>(sc, e, P).point(gp),
                                           state_of<Elem>(st, e, P).point(gp), eps, sig, D);
@@ -168,7 +168,7 @@ void launch_correct(const DevBatch<Elem>& b, const DevCompact<Elem>& d, Index co
       KOKKOS_LAMBDA(const Index i) {
         const Index pt = list(i), e = pt / NGP;
         const int gp = static_cast<int>(pt - e * NGP);
-        const Strided<double> o = state_of<Elem>(res, e, P).point(gp);
+        const Strided<double> o = element_points<NGP, R::NSTATE>(res.data(), e, P).point(gp);
         double eps[NS], sig[NS], D[NS][NS];
         for (int a = 0; a < NS; ++a) eps[a] = o[R::R_STRAIN + a];
         Mat::correct(SerialInner{}, params(param(e)).p.mat, state_of<Elem>(sc, e, P).point(gp),

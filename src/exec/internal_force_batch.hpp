@@ -39,6 +39,16 @@ inline Kokkos::View<T*, Space> upload(const char* label, const std::vector<T>& h
   Kokkos::deep_copy(d, m);
   return d;
 }
+
+// An element map of the compile step, value[k * padded + e] with n values per element, in the order of layout.hpp.
+inline Kokkos::View<Index*, Space> upload_map(const char* label, const std::vector<Index>& h, int n, Index padded) {
+  const Index rows = kernels::batch_rows(padded);
+  std::vector<Index> m(static_cast<std::size_t>(n) * static_cast<std::size_t>(rows), -1);
+  for (int k = 0; k < n; ++k)
+    for (Index e = 0; e < padded; ++e)
+      m[kernels::value_at<std::size_t>(n, k, e, rows)] = h[static_cast<std::size_t>(k) * static_cast<std::size_t>(padded) + static_cast<std::size_t>(e)];
+  return upload(label, m);
+}
 }  // namespace batch_impl
 
 // Type-erased batch: the typed kernels behind one interface (virtual dispatch on the host,
@@ -119,7 +129,7 @@ struct InternalForce::Batch {
                           const Vec& dv, bool damped, const Vec& sc, const Vec& st, const Vec& slots,
                           std::int64_t base) = 0;
   virtual bool drm_needs_state() const = 0;
-  virtual std::int64_t drm_state_doubles() const = 0;
+  virtual std::int64_t drm_state_doubles(Index n) const = 0;
   virtual void element_output(int which, const Kokkos::View<Index*, Space>& elems,
                               const Kokkos::View<Index*, Space>& rows, const Vec& out, std::int64_t offset,
                               const Vec& coords, Index N, const Vec& u) = 0;
@@ -148,9 +158,9 @@ struct TypedBatch final : InternalForce::Batch {
   TypedBatch(const compile::Batch& hb, std::int64_t slot_offset, bool cache, const Vec& coords,
              Index N) {
     b.count = hb.count;
-    b.padded = hb.padded;
-    b.node = upload("batch_node", hb.node);
-    b.eq = upload("batch_eq", hb.eq);
+    b.padded = kernels::batch_rows(hb.padded);
+    b.node = upload_map("batch_node", hb.node, Elem::NNODE, hb.padded);
+    b.eq = upload_map("batch_eq", hb.eq, Elem::NDOF, hb.padded);
     b.param = upload("batch_param", hb.param);
     b.color_elements = upload("batch_colors", hb.color_elements);
     b.color_start = hb.color_start;
@@ -384,7 +394,9 @@ struct TypedBatch final : InternalForce::Batch {
   }
   bool stability_may_change() const override { return femorax::stability_may_change<typename Elem::Material>(); }
   bool drm_needs_state() const override { return kernels::kLinearWithState<typename Elem::Material>; }
-  std::int64_t drm_state_doubles() const override { return 2 * static_cast<std::int64_t>(Elem::NSTATE); }
+  std::int64_t drm_state_doubles(Index n) const override {
+    return static_cast<std::int64_t>(Elem::NSTATE) * kernels::batch_rows(2 * n);
+  }
   void prepare_stability_bound(const Vec& coords, Index N) override {
     if constexpr (kBound) kernels::reference_omega_sq<Elem>(b, coords, N, omega_ref);
     else (void)coords, (void)N;
@@ -476,7 +488,6 @@ struct TypedBatch final : InternalForce::Batch {
       t.stored = Vec("batch_stored_tangent", n);
       return static_cast<std::int64_t>(n) * 8;
     } else if constexpr (requires { Elem::NTANGENT; }) {
-      // per-element layout: value k of element e at [k * padded + e]
       const auto n = static_cast<std::size_t>(Elem::NTANGENT) * b.padded;
       t.stored = Vec("batch_stored_element_tangent", n);
       return static_cast<std::int64_t>(n) * 8;
@@ -616,8 +627,8 @@ struct TypedBatch final : InternalForce::Batch {
     Kokkos::parallel_for(
         "batch_activate", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count), KOKKOS_LAMBDA(const Index e) {
           for (int k = 0; k < NDOF; ++k) {
-            const Index q = eq(k * P + e);
-            ur(k * P + e) = q >= 0 ? u(q) : 0.0;
+            const Index q = eq(kernels::value_at(Elem::NDOF, k, e, P));
+            ur(kernels::value_at(Elem::NDOF, k, e, P)) = q >= 0 ? u(q) : 0.0;
           }
         });
     kernels::init_state<Elem>(b);

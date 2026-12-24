@@ -30,12 +30,12 @@ using Storage = TangentStorage<Elem::Material::NSTRAIN, is_symmetric(Elem::Mater
 template <class Elem>
 struct DevTangents {
   Vec constant;  // [nparams * NS * NS]: D of each parameter set (Constant)
-  Vec stored;    // per Gauss point, Storage::SIZE values, in the order of points_of
+  Vec stored;    // per Gauss point, Storage::SIZE values, in the order of element_points
 };
 
 template <class Elem>
 KOKKOS_INLINE_FUNCTION PointArray<const double> tangents_of(const Vec& t, Index e, Index padded) {
-  return points_of<Elem>(static_cast<const double*>(t.data()), e, padded);
+  return element_points<Elem::NGP, Storage<Elem>::SIZE>(static_cast<const double*>(t.data()), e, padded);
 }
 
 // D of the material at the strain of ue at point s, from the point's committed state; the
@@ -98,16 +98,16 @@ void launch_operator(const DevBatch<Elem>& b, const DevTangents<Elem>& t, const 
         double xe_e[NDOF], ue[NDOF], ye[NDOF];
         int eqe[NDOF];
         for (int a = 0; a < NDOF; ++a) {
-          const Index q = eq(a * P + e);
+          const Index q = eq(value_at(Elem::NDOF, a, e, P));
           eqe[a] = q;
           if (unit_dir >= 0) xe_e[a] = (a % kNodeNdf) == unit_dir ? 1.0 : 0.0;
           else xe_e[a] = (!Diagonal && q >= 0) ? x(q) : 0.0;
-          ue[a] = (SourceI == static_cast<int>(Source::Recomputed) && q >= 0) ? u(q) - (has_uref ? uref(a * P + e) : 0.0) : 0.0;
+          ue[a] = (SourceI == static_cast<int>(Source::Recomputed) && q >= 0) ? u(q) - (has_uref ? uref(value_at(Elem::NDOF, a, e, P)) : 0.0) : 0.0;
         }
         double xel[NNODE][NDM], xl[3][8] = {};
         if (!Cached) {
           for (int a = 0; a < NNODE; ++a) {
-            const Index n = node(a * P + e);
+            const Index n = node(value_at(Elem::NNODE, a, e, P));
             for (int d = 0; d < NDM; ++d) xel[a][d] = coords(d * N + n);
           }
           Elem::local_coords(xel, xl);
@@ -140,7 +140,7 @@ void launch_operator(const DevBatch<Elem>& b, const DevTangents<Elem>& t, const 
           else element_operator_apply<Elem>(pr.p, pr.damp, k, recomputed, tangent_at, committed_at, xe_e, ye);
         }
         for (int a = 0; a < NDOF; ++a)
-          emit(out, y, slots, base + static_cast<std::int64_t>(a) * P + e, eq(a * P + e), ye[a]);
+          emit(out, y, slots, base + value_at<std::int64_t>(Elem::NDOF, a, e, P), eq(value_at(Elem::NDOF, a, e, P)), ye[a]);
       });
 }
 
@@ -175,7 +175,7 @@ void launch_drm_forces(const DevBatch<Elem>& b, const DevTangents<Elem>& t, cons
         const DevParams<Elem>& pr = params(pi);
         double ue_x[NDOF], ae_x[NDOF], ue_b[NDOF], ae_b[NDOF];
         for (int a = 0; a < NNODE; ++a) {
-          const Index sl = node_slot(node(a * P + e));
+          const Index sl = node_slot(node(value_at(Elem::NNODE, a, e, P)));
           const bool boundary = ((mask >> a) & 1u) != 0;
           for (int c = 0; c < 3; ++c) {
             double uu = du(3 * static_cast<std::int64_t>(sl) + c), aa = da(3 * static_cast<std::int64_t>(sl) + c);
@@ -196,7 +196,7 @@ void launch_drm_forces(const DevBatch<Elem>& b, const DevTangents<Elem>& t, cons
         double xel[NNODE][NDM], xl[3][8] = {};
         if (!Cached) {
           for (int a = 0; a < NNODE; ++a) {
-            const Index nd = node(a * P + e);
+            const Index nd = node(value_at(Elem::NNODE, a, e, P));
             for (int d = 0; d < NDM; ++d) xel[a][d] = coords(d * N + nd);
           }
           Elem::local_coords(xel, xl);
@@ -275,7 +275,7 @@ void launch_drm_forces_compute(const DevBatch<Elem>& b, const Vec& coords, Index
         pz.b[0] = pz.b[1] = pz.b[2] = 0.0;
         double ue_x[NDOF], ve_x[NDOF], ae_x[NDOF], ue_b[NDOF], ve_b[NDOF], ae_b[NDOF], xe[NNODE][NDM];
         for (int a = 0; a < NNODE; ++a) {
-          const Index nd = node(a * P + e);
+          const Index nd = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < NDM; ++d) xe[a][d] = coords(d * N + nd);
           const std::int64_t sl = 3 * static_cast<std::int64_t>(node_slot(nd));
           const bool boundary = ((mask >> a) & 1u) != 0;
@@ -330,18 +330,18 @@ void launch_store_tangents(const DevBatch<Elem>& b, const DevTangents<Elem>& t, 
         const DevParams<Elem>& pr = params(param(e));
         double ue[NDOF];
         for (int a = 0; a < NDOF; ++a) {
-          const Index q = eq(a * P + e);
-          ue[a] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(a * P + e) : 0.0);
+          const Index q = eq(value_at(Elem::NDOF, a, e, P));
+          ue[a] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(value_at(Elem::NDOF, a, e, P)) : 0.0);
         }
         double xel[NNODE][NDM], xl[3][8];
         if (!Cached) {
           for (int a = 0; a < NNODE; ++a) {
-            const Index n = node(a * P + e);
+            const Index n = node(value_at(Elem::NNODE, a, e, P));
             for (int d = 0; d < NDM; ++d) xel[a][d] = coords(d * N + n);
           }
           Elem::local_coords(xel, xl);
         }
-        const PointArray<double> out = points_of<Elem>(ts.data(), e, P);
+        const PointArray<double> out = element_points<Elem::NGP, Storage<Elem>::SIZE>(ts.data(), e, P);
         for (int gp = 0; gp < Elem::NGP; ++gp) {
           typename Elem::PointShape s;
           if (Cached) Elem::point_load_geometry(gp, cache_of<Elem>(geo, e, P).point(gp), s);

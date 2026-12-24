@@ -228,9 +228,9 @@ Performance is the top priority after correctness. These rules apply to every ke
    (`benchmarks/README.md`).
 8. **Memory and parallelism contract** (docs/design.md):
    - Physics reads state through `Strided`/`PointArray` views, never a raw per-point
-     pointer. Per-element data is `value[k * nElements + e]`; per-point data is
-     `value[k * nPoints + e * NGP + gp]` on hosts, `value[(k * NGP + gp) * nElements + e]` on devices
-     (`kernels::points_of`).
+     pointer. On hosts per-element data is `value[k * nElements + e]` and per-point data
+     `value[k * nPoints + e * NGP + gp]`; on devices both lie in blocks of a warp's elements
+     (`src/exec/layout.hpp`, the only place that knows the order).
    - Inner loops inside an element or point use `inner_for` / `inner_reduce`, never raw
      Kokkos. Their outputs go to caller-provided (scratch) memory, and a lane reads only what
      the same index wrote.

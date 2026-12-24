@@ -66,7 +66,7 @@ DrmLoad::DrmLoad(const io::H5DrmPattern& p, const compile::Compiled& c, Internal
     lists_.push_back({bi, upload("drm_elements", elems), upload("drm_masks", masks), base, {}, 0});
     if (force.drm_needs_state(bi)) {
       // Zero is the initial state of the damped elastic wrapper (filters at rest).
-      const auto doubles = static_cast<std::size_t>(force.drm_state_doubles(bi) * n);
+      const auto doubles = static_cast<std::size_t>(force.drm_state_doubles(bi, static_cast<Index>(n)));
       lists_.back().state[0] = Vec("drm_state", doubles);
       lists_.back().state[1] = Vec("drm_state", doubles);
       damped_ = true;  // the element's force takes the free field's velocity (Rayleigh terms)

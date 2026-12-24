@@ -378,7 +378,7 @@ concept MatrixFreeElement =
 // interfaces' element matrices. The term K_el is built from per-element constants:
 //   NCONST                        doubles per element, built once from the coordinates and
 //                                 the parameters by element_constants(p, xl, c) (stored in
-//                                 the element-constants array, value k at [k * nElements + e],
+//                                 the element-constants array, exec/layout.hpp,
 //                                 or recomputed in each kernel: the same function either way;
 //                                 geometry.constants() gives them to the element's code)
 //   element_term_reduce(p, c, v, z)        z[NTERM]: the element-wide part of K_el v
@@ -403,8 +403,8 @@ concept ElementTermElement =
 
 // An element whose force and own operator apply constant per-element operators (a linear element
 // such as the PML): NPRECOMPUTED doubles built once by precompute(p, xe, out) from its coordinates and
-// parameters. The launch layer keeps them per element when they fit (value[k * nElements + e], the
-// element-constants array) and calls compute_pre / operator_apply_pre with them; otherwise the
+// parameters. The launch layer keeps them per element when they fit (the element-constants
+// array, exec/layout.hpp) and calls compute_pre / operator_apply_pre with them; otherwise the
 // element's own compute / operator_apply build them in every evaluation with the same function, so
 // both give the same bits.
 template <class E>

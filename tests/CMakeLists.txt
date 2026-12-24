@@ -48,6 +48,7 @@ add_executable(femorax_unit_tests
   unit/test_sym_eigen.cpp
   unit/test_internal_force.cpp
   unit/test_ground_motion.cpp
+  unit/test_layout.cpp
   unit/test_vector_ops.cpp
   unit/test_sparsity.cpp
   unit/test_reference_assembly.cpp

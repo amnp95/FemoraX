@@ -192,7 +192,7 @@ matrices and interface elements. The contract has an optional part for them
 
 - **Element constants:** `NCONST` doubles per element, built once from the coordinates and
   the parameters by `element_constants(p, xl, c)`. They live in the element-constants array
-  (per-element layout, `value[k * nElements + e]`), built together with the geometry cache;
+  (per element, memory contract rule 2), built together with the geometry cache;
   without the cache every kernel recomputes them with the same function, so both paths give
   the same bits. The element's geometry sources carry them (`geometry.constants()`), made
   by the element's own factories `recomputed_geometry(xl, p)` and `cached_geometry(g, c)`.
@@ -438,7 +438,8 @@ PDMY's explicit step went from 2,480 to about 740 us in stdBrick and from 450 to
 
 Tried and dropped, no gain or a loss: skipping the tangent under a run-time flag (above), square roots in
 place of powers with exponent 0.5, a gather that reads 8 or 16 slots at once, limits on the
-registers. On CPUs a copy of a benchmark binary can land in memory so that its kernel waits for its own
+registers, the plastic update as a function of its own (not inlined: elastic steps up to 20 % faster with
+ManzariDafalias, plastic ones 10 % slower; with PDMY 2.5 times slower). On CPUs a copy of a benchmark binary can land in memory so that its kernel waits for its own
 instructions (up to 5 times slower, about one copy in five, on Grace): compare medians over
 several fresh copies.
 
@@ -481,13 +482,20 @@ Rules every kernel follows, so the same physics code is fast on every backend. T
    (contiguous per point for some CPU kernels, a padded stride) without touching physics
    code. Offsets are computed in 64 bits; indices stay 32-bit. The same rule applies to
    any per-element or per-point array physics code reads from global memory.
-2. **Storage order follows the thread mapping.** Per-element data: `value[k * nElements + e]`.
-   Per-Gauss-point data (`kernels::points_of`): on hosts `value[k * nPoints + (e * NGP + gp)]`, on
-   devices `value[(k * NGP + gp) * nElements + e]`, so that neighbouring threads of the flat
-   layout (thread = element), which run the same point at the same time, read consecutive
-   addresses. With the hosts' order a warp read every 8th double: flat stdBrick kernels with a
-   history material took twice as long (H200, PDMY's step 1,847 against 910 us; the team layout
-   1,112 against 1,212).
+2. **Storage order follows the thread mapping** (`src/exec/layout.hpp`: the index maps, the output
+   slots, the geometry, the element constants, the state, the stored tangents). Hosts: per element
+   `value[k * nElements + e]`, per Gauss point `value[k * nPoints + (e * NGP + gp)]`. Devices: the
+   elements in blocks of a warp (B = 32; 64 on AMD), each block's values together,
+   `value[(e / B) * B * n + i * B + e % B]` with n values an element and i = k, or k * NGP + gp per
+   point. Neighbouring threads of the flat layout (thread = element), which run the same point at the
+   same time, read consecutive addresses; with the hosts' order a warp read every 8th double, and flat
+   stdBrick kernels with a history material took twice as long (H200, PDMY's step 1,847 against
+   910 us). The blocks (2026-12-24) came after `value[(k * NGP + gp) * nElements + e]`: a warp's data
+   lies in a few pages, not one for every value (PDMY in SSPbrick, a million elements: 2.62 -> 2.06
+   ms), and the distances are constants, so an address is one base and a number in the instruction
+   (64,000 elements: PDMY 739 -> 651 us in stdBrick, 182 -> 152 in SSPbrick). The blocks' size does not
+   matter (32 to 4,096 within 4 %); with the same order and distances read at run time the kernels
+   were slower than before.
 3. **Inner loops through our own helpers.** Work inside an element or point that can use
    several threads (node-pair tangent blocks, yield surfaces, fibers, network neurons) is
    written with `inner_for(ctx, n, f)` and `inner_reduce(ctx, n, f)`

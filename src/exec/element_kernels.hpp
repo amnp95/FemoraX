@@ -15,6 +15,7 @@
 
 #include "exec/inner_kokkos.hpp"
 #include "exec/assembly.hpp"
+#include "exec/layout.hpp"
 #include "physics/common/element_term.hpp"
 #include "physics/common/inner.hpp"
 #include "physics/common/strided.hpp"
@@ -44,21 +45,21 @@ struct DevBatch {
   // with ASSEMBLED_MASS_IN_STEP each equation's assembled lumped mass.
   Vec nodal_share;
   Kokkos::View<DevParams<Elem>*, Space> params;
-  // Geometry cache, per Gauss point: value[k * (NGP * padded) + e * NGP + gp], k < NGEOM.
+  // Geometry cache, per Gauss point: NGEOM values (the order of every array here: layout.hpp).
   Vec geometry;
-  // Element constants (ElementTermElement), per element: value[k * padded + e], k < NCONST.
+  // Element constants (ElementTermElement), per element: NCONST values.
   // Built with the geometry cache; without it the kernels recompute them.
   Vec constants;
   // History state, two buffers (committed and trial) of point_state_size<Elem>() values per
-  // Gauss point (the material's NSTATE unless the element declares POINT_STATE): value[k * (NGP * padded) + e * NGP + gp]. state[current] is committed;
+  // Gauss point (the material's NSTATE unless the element declares POINT_STATE). state[current] is committed;
   // commit swaps the roles (the update writes every trial value). Empty for materials
   // without state.
   Vec state[2];
   int current = 0;
   // Staged construction (docs/design.md, "Activation and deactivation"): a batch activated after the start reads its
-  // displacements relative to those at its activation, value[k * padded + e] (k < NDOF); empty otherwise.
+  // displacements relative to those at its activation, NDOF values an element; empty otherwise.
   Vec u_ref;
-  // Slot of element e's k-th value: slot_offset + k * padded + e.
+  // Slot of element e's k-th value: slot_offset + value_at(NDOF, k, e, padded).
   std::int64_t slot_offset = 0;
   // The step of the next force evaluation or state determination (set by InternalForce
   // before each launch): what every material update in the kernels receives.
@@ -90,27 +91,15 @@ struct TeamScratch {
   static constexpr int PER_ELEMENT = R0 + (kHasTerm<Elem> ? 2 * Elem::NDOF : 0);
 };
 
-inline constexpr bool kDeviceSpace = !Kokkos::SpaceAccessibility<Kokkos::HostSpace, Space::memory_space>::accessible;
-
-// Element e's points in a structure of arrays, each value of every point together:
-//   hosts:   value[k * nPoints + e * NGP + gp]            (one thread runs an element's points one after the other)
-//   devices: value[(k * NGP + gp) * padded + e]           (neighbouring threads run the same point of neighbouring
-//                                                          elements: the flat layout reads whole cache lines)
-template <class Elem, class T>
-KOKKOS_INLINE_FUNCTION PointArray<T> points_of(T* data, Index e, Index padded) {
-  if constexpr (kDeviceSpace) return {data + e, Elem::NGP * padded, static_cast<int>(padded)};
-  else return {data + static_cast<std::ptrdiff_t>(e) * Elem::NGP, Elem::NGP * padded, 1};
-}
-
+// Element e's points in the geometry cache (layout.hpp).
 template <class Elem>
 KOKKOS_INLINE_FUNCTION PointArray<const double> cache_of(const Vec& g, Index e, Index padded) {
-  return points_of<Elem>(static_cast<const double*>(g.data()), e, padded);
+  return element_points<Elem::NGP, Elem::NGEOM>(static_cast<const double*>(g.data()), e, padded);
 }
 
 // Element e's points in a state buffer. Two layouts (memory contract, rule 1: the launch layer
 // picks the stride, physics code is the same):
-// - the per-point layout of the geometry cache, value[k * nPoints + e * NGP + gp] (structure of
-//   arrays): neighbouring threads, one per element or point, read neighbouring memory;
+// - the order of layout.hpp: neighbouring threads, one per element or point, read neighbouring memory;
 // - on devices, for elements whose sections run their fibers on vector lanes (LANE_PARALLEL), each point's
 //   state contiguous, value[(e * NGP + gp) * POINT_STATE + k]: a team works on one element, and
 //   its lanes then read neighbouring fibers' state (the structure of arrays put every value of
@@ -121,25 +110,36 @@ KOKKOS_INLINE_FUNCTION PointArray<const double> cache_of(const Vec& g, Index e, 
 // 10 %), so they keep the structure of arrays until that is understood.
 
 template <class Elem>
+inline constexpr int kPointState = point_state_size<Elem>();
+
+template <class Elem>
 KOKKOS_INLINE_FUNCTION PointArray<double> state_of(const Vec& s, Index e, Index padded) {
   if constexpr (kDeviceSpace && requires { requires Elem::LANE_PARALLEL; }) {
     (void)padded;
-    const int ps = point_state_size<Elem>();
+    constexpr int ps = kPointState<Elem>;
     return {s.data() + static_cast<std::ptrdiff_t>(e) * Elem::NGP * ps, 1, ps};
   } else {
-    return points_of<Elem>(s.data(), e, padded);
+    return element_points<Elem::NGP, kPointState<Elem>>(s.data(), e, padded);
   }
 }
 
-KOKKOS_INLINE_FUNCTION Strided<const double> constants_of(const Vec& c, Index e, Index padded) {
-  return {c.data() + e, padded};
+// The doubles an element keeps in DevBatch::constants.
+template <class Elem>
+inline constexpr int kConstants = [] {
+  if constexpr (PrecomputedElement<Elem>) return Elem::NPRECOMPUTED;
+  else if constexpr (kHasTerm<Elem>) return Elem::NCONST;
+  else return 0;
+}();
+template <class Elem>
+KOKKOS_INLINE_FUNCTION Strided<double> constants_of(const Vec& c, Index e, Index padded) {
+  return element_values<kConstants<Elem>>(c.data(), e, padded);
 }
 
 // The element's cached geometry source: the geometry cache and the element constants.
 template <class Elem>
 KOKKOS_INLINE_FUNCTION typename Elem::CachedGeometry cached_geometry(const Vec& g, const Vec& c, Index e,
                                                                      Index padded) {
-  return Elem::cached_geometry(cache_of<Elem>(g, e, padded), constants_of(c, e, padded));
+  return Elem::cached_geometry(cache_of<Elem>(g, e, padded), constants_of<Elem>(c, e, padded));
 }
 
 // K_el's initial internal and damping force of one element (element_term_force_node at
@@ -173,11 +173,11 @@ void fill_geometry(const DevBatch<Elem>& b, const Vec& coords, Index N) {
       KOKKOS_LAMBDA(const Index e) {
         double xe[Elem::NNODE][Elem::NDM], xl[Elem::NDM][Elem::NNODE];
         for (int a = 0; a < Elem::NNODE; ++a) {
-          const Index n = node(a * P + e);
+          const Index n = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = coords(d * N + n);
         }
         Elem::local_coords(xe, xl);
-        const PointArray<double> out = points_of<Elem>(g.data(), e, P);
+        const PointArray<double> out = element_points<Elem::NGP, Elem::NGEOM>(g.data(), e, P);
         for (int gp = 0; gp < Elem::NGP; ++gp) Elem::point_store_geometry(xl, gp, out.point(gp));
       });
 }
@@ -195,11 +195,11 @@ void fill_constants(const DevBatch<Elem>& b, const Vec& coords, Index N) {
         KOKKOS_LAMBDA(const Index e) {
           double xe[Elem::NNODE][Elem::NDM], xl[Elem::NDM][Elem::NNODE];
           for (int a = 0; a < Elem::NNODE; ++a) {
-            const Index n = node(a * P + e);
+            const Index n = node(value_at(Elem::NNODE, a, e, P));
             for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = coords(d * N + n);
           }
           Elem::local_coords(xe, xl);
-          Elem::element_constants(params(param(e)).p, xl, Strided<double>{c.data() + e, P});
+          Elem::element_constants(params(param(e)).p, xl, constants_of<Elem>(c, e, P));
         });
   } else {
     (void)b;
@@ -222,10 +222,10 @@ void fill_precomputed(const DevBatch<Elem>& b, const Vec& coords, Index N) {
         KOKKOS_LAMBDA(const Index e) {
           double xe[Elem::NNODE][Elem::NDM];
           for (int a = 0; a < Elem::NNODE; ++a) {
-            const Index n = node(a * P + e);
+            const Index n = node(value_at(Elem::NNODE, a, e, P));
             for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = coords(d * N + n);
           }
-          Elem::precompute(params(param(e)).p, xe, Strided<double>{c.data() + e, P});
+          Elem::precompute(params(param(e)).p, xe, constants_of<Elem>(c, e, P));
         });
   } else {
     (void)b;
@@ -243,7 +243,7 @@ KOKKOS_INLINE_FUNCTION void flat_force(const DevParams<Elem>& pr, const StepCont
                                        PointArray<const double> sc, PointArray<double> st, double* fe) {
   if constexpr (PrecomputedElement<Elem>) {
     if (cst.extent(0) > 0) {
-      Elem::template compute_pre<false>(pr.p, with_step(pr.damp, step), constants_of(cst, e, P), xe, ue, ve, sc, st,
+      Elem::template compute_pre<false>(pr.p, with_step(pr.damp, step), constants_of<Elem>(cst, e, P), xe, ue, ve, sc, st,
                                         fe, nullptr);
       return;
     }
@@ -261,7 +261,7 @@ KOKKOS_INLINE_FUNCTION void own_operator(const DevParams<Elem>& pr, const StepCo
                                          double* ye) {
   if constexpr (PrecomputedElement<Elem>) {
     if (cst.extent(0) > 0) {
-      Elem::operator_apply_pre(pr.p, with_step(pr.damp, step), k, constants_of(cst, e, P), xv, diagonal, ye);
+      Elem::operator_apply_pre(pr.p, with_step(pr.damp, step), k, constants_of<Elem>(cst, e, P), xv, diagonal, ye);
       return;
     }
   }
@@ -307,8 +307,8 @@ void launch_flat(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
         const Index e = by_color ? colors(i) : i;
         double ue[NDOF], ve[NDOF], fe[NDOF];
         for (int k = 0; k < NDOF; ++k) {
-          const Index q = eq(k * P + e);
-          ue[k] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(k * P + e) : 0.0);
+          const Index q = eq(value_at(Elem::NDOF, k, e, P));
+          ue[k] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(value_at(Elem::NDOF, k, e, P)) : 0.0);
           ve[k] = q >= 0 ? v(q) : 0.0;
         }
         const DevParams<Elem>& pr = params(param(e));
@@ -318,13 +318,13 @@ void launch_flat(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
         } else {
           double xe[NNODE][NDM];
           for (int a = 0; a < NNODE; ++a) {
-            const Index n = node(a * P + e);
+            const Index n = node(value_at(Elem::NNODE, a, e, P));
             for (int d = 0; d < NDM; ++d) xe[a][d] = coords(d * N + n);
           }
           flat_force<Elem>(pr, step, cst, e, P, xe, ue, ve, state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P), fe);
         }
         for (int k = 0; k < NDOF; ++k)
-          emit(out, f, slots, base + static_cast<std::int64_t>(k) * P + e, eq(k * P + e), fe[k]);
+          emit(out, f, slots, base + value_at<std::int64_t>(Elem::NDOF, k, e, P), eq(value_at(Elem::NDOF, k, e, P)), fe[k]);
       });
 }
 
@@ -363,12 +363,12 @@ void launch_lanes(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec
         const VectorLanes<Member> ctx{m, buf.data() + NWORK, NRED};
         double ue[NDOF], ve[NDOF], fe[NDOF], xe[NNODE][NDM];
         for (int k = 0; k < NDOF; ++k) {
-          const Index q = eq(k * P + e);
-          ue[k] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(k * P + e) : 0.0);
+          const Index q = eq(value_at(Elem::NDOF, k, e, P));
+          ue[k] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(value_at(Elem::NDOF, k, e, P)) : 0.0);
           ve[k] = q >= 0 ? v(q) : 0.0;
         }
         for (int a = 0; a < NNODE; ++a) {
-          const Index nd = node(a * P + e);
+          const Index nd = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < NDM; ++d) xe[a][d] = coords(d * N + nd);
         }
         const DevParams<Elem>& pr = params(param(e));
@@ -376,7 +376,7 @@ void launch_lanes(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec
                                             state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P), fe, nullptr);
         Kokkos::single(Kokkos::PerThread(m), [&]() {
           for (int k = 0; k < NDOF; ++k)
-            emit(out, f, slots, base + static_cast<std::int64_t>(k) * P + e, eq(k * P + e), fe[k]);
+            emit(out, f, slots, base + value_at<std::int64_t>(Elem::NDOF, k, e, P), eq(value_at(Elem::NDOF, k, e, P)), fe[k]);
         });
       });
 }
@@ -390,7 +390,7 @@ KOKKOS_INLINE_FUNCTION bool element_operator_stored(const DevParams<Elem>& pr, c
                                                     Index P, const double* xv, bool diagonal, double* ye) {
   if constexpr (requires { Elem::NTANGENT; }) {
     Elem::operator_apply_stored(pr.p, with_step(pr.damp, step), k, xel,
-                                Strided<const double>{stored.data() + e, static_cast<int>(P)}, xv, diagonal, ye);
+                                element_values<Elem::NTANGENT>(stored.data(), e, P), xv, diagonal, ye);
     return true;
   } else {
     (void)pr, (void)step, (void)k, (void)xel, (void)stored, (void)e, (void)P, (void)xv, (void)diagonal, (void)ye;
@@ -402,8 +402,8 @@ KOKKOS_INLINE_FUNCTION bool element_operator_stored(const DevParams<Elem>& pr, c
 // thread per element: gather u and x (or the rigid unit translation in unit_dir at every
 // element DOF, fixed ones included: the UniformExcitation load), apply or take the diagonal,
 // emit through the same scatter as the force.
-// stored: the element's stored operator data (Elem::NTANGENT doubles per element, value k of
-// element e at stored[k * padded + e], written by launch_element_store_tangent) is applied instead
+// stored: the element's stored operator data (Elem::NTANGENT doubles per element, element_values),
+// written by launch_element_store_tangent) is applied instead
 // of updating the element's state again.
 template <class Elem, bool Diagonal>
 void launch_element_operator(const DevBatch<Elem>& b, const Vec& coords, Index N, const OperatorCoefficients& k,
@@ -434,13 +434,13 @@ void launch_element_operator(const DevBatch<Elem>& b, const Vec& coords, Index N
         double ue[NDOF], xv[NDOF], ye[NDOF], xel[NNODE][NDM];
         for (int a = 0, kk = 0; a < NNODE; ++a)
           for (int d = 0; d < ndf[a]; ++d, ++kk) {
-            const Index q = eq(kk * P + e);
-            ue[kk] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(kk * P + e) : 0.0);
+            const Index q = eq(value_at(Elem::NDOF, kk, e, P));
+            ue[kk] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(value_at(Elem::NDOF, kk, e, P)) : 0.0);
             if (unit_dir >= 0) xv[kk] = d == unit_dir ? 1.0 : 0.0;
             else xv[kk] = q >= 0 ? x(q) : 0.0;
           }
         for (int a = 0; a < NNODE; ++a) {
-          const Index n = node(a * P + e);
+          const Index n = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < NDM; ++d) xel[a][d] = coords(d * N + n);
         }
         // nvcc: a device lambda cannot first-capture inside if constexpr, so the stored form is a
@@ -450,7 +450,7 @@ void launch_element_operator(const DevBatch<Elem>& b, const Vec& coords, Index N
           own_operator<Elem>(pr, step, k, cst, e, P, xel, ue, xv, state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P),
                              Diagonal, ye);
         for (int kk = 0; kk < NDOF; ++kk)
-          emit(out, y, slots, base + static_cast<std::int64_t>(kk) * P + e, eq(kk * P + e), ye[kk]);
+          emit(out, y, slots, base + value_at<std::int64_t>(Elem::NDOF, kk, e, P), eq(value_at(Elem::NDOF, kk, e, P)), ye[kk]);
       });
 }
 
@@ -476,15 +476,15 @@ void launch_element_store_tangent(const DevBatch<Elem>& b, const Vec& coords, In
         double ue[NDOF], xel[NNODE][NDM];
         for (int a = 0, kk = 0; a < NNODE; ++a)
           for (int d = 0; d < ndf[a]; ++d, ++kk) {
-            const Index q = eq(kk * P + e);
-            ue[kk] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(kk * P + e) : 0.0);
+            const Index q = eq(value_at(Elem::NDOF, kk, e, P));
+            ue[kk] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(value_at(Elem::NDOF, kk, e, P)) : 0.0);
           }
         for (int a = 0; a < NNODE; ++a) {
-          const Index n = node(a * P + e);
+          const Index n = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < NDM; ++d) xel[a][d] = coords(d * N + n);
         }
         Elem::store_tangent(pr.p, with_step(pr.damp, step), xel, ue, state_of<Elem>(sc, e, P),
-                            state_of<Elem>(st, e, P), Strided<double>{stored.data() + e, static_cast<int>(P)});
+                            state_of<Elem>(st, e, P), element_values<Elem::NTANGENT>(stored.data(), e, P));
       });
 }
 
@@ -538,12 +538,12 @@ void launch_team(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
           if (e < 0) return;
           double* g = &buf(slot * S::PER_ELEMENT);
           if (!Cached) {
-            const Index nd = node(a * P + e);
+            const Index nd = node(value_at(Elem::NNODE, a, e, P));
             for (int d = 0; d < NDM; ++d) g[S::X * 0 + NDM * a + d] = coords(d * N + nd);
           }
           for (int d = 0; d < NDFN; ++d) {
-            const Index q = eq((NDFN * a + d) * P + e);
-            g[S::U + NDFN * a + d] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref((NDFN * a + d) * P + e) : 0.0);
+            const Index q = eq(value_at(Elem::NDOF, NDFN * a + d, e, P));
+            g[S::U + NDFN * a + d] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(value_at(Elem::NDOF, NDFN * a + d, e, P)) : 0.0);
             g[S::V + NDFN * a + d] = q >= 0 ? v(q) : 0.0;
           }
         });
@@ -631,7 +631,7 @@ void launch_team(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
           if (e < 0) return;
           const double* fe = &buf(slot * S::PER_ELEMENT) + S::FE;
           for (int k = 0; k < NDOF; ++k)
-            emit(out, f, slots, base + static_cast<std::int64_t>(k) * P + e, eq(k * P + e), fe[k]);
+            emit(out, f, slots, base + value_at<std::int64_t>(Elem::NDOF, k, e, P), eq(value_at(Elem::NDOF, k, e, P)), fe[k]);
         });
       });
 }
@@ -672,7 +672,7 @@ KOKKOS_INLINE_FUNCTION double element_dt(const DevParams<Elem>& pr, ExplicitSche
   if constexpr (kNodalMassInStep<Elem> || kAssembledMassInStep<Elem>) {
     double extra[Elem::NDOF];
     for (int k = 0; k < Elem::NDOF; ++k) {
-      const Index q = eq(k * P + e);
+      const Index q = eq(value_at(Elem::NDOF, k, e, P));
       extra[k] = (q >= 0 && share.extent(0) > 0) ? share(q) : 0.0;
     }
     return Elem::critical_dt(pr.p, step_damping<Elem>(pr), scheme, xe, committed, extra);
@@ -697,7 +697,7 @@ double min_critical_dt(const DevBatch<Elem>& b, const Vec& coords, Index N, Expl
       KOKKOS_LAMBDA(const Index e, double& m) {
         double xe[Elem::NNODE][Elem::NDM];
         for (int a = 0; a < Elem::NNODE; ++a) {
-          const Index n = node(a * P + e);
+          const Index n = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = coords(d * N + n);
         }
         const DevParams<Elem>& pr = params(param(e));
@@ -722,7 +722,7 @@ void element_critical_dts(const DevBatch<Elem>& b, const Vec& coords, Index N, E
       KOKKOS_LAMBDA(const Index e) {
         double xe[Elem::NNODE][Elem::NDM];
         for (int a = 0; a < Elem::NNODE; ++a) {
-          const Index n = node(a * P + e);
+          const Index n = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = coords(d * N + n);
         }
         const DevParams<Elem>& pr = params(param(e));
@@ -752,10 +752,10 @@ void reference_omega_sq(const DevBatch<Elem>& b, const Vec& coords, Index N, con
       KOKKOS_LAMBDA(const Index e) {
         double xe[Elem::NNODE][Elem::NDM];
         for (int a = 0; a < Elem::NNODE; ++a) {
-          const Index n = node(a * P + e);
+          const Index n = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = coords(d * N + n);
         }
-        Elem::max_omega_sq_reference(params(param(e)).p, xe, Strided<double>{ref.data() + e, P});
+        Elem::max_omega_sq_reference(params(param(e)).p, xe, element_values<Elem::NSTABILITY_REFERENCE>(ref.data(), e, P));
       });
 }
 
@@ -774,7 +774,7 @@ double min_critical_dt_bound(const DevBatch<Elem>& b, const Vec& ref, ExplicitSc
       KOKKOS_LAMBDA(const Index e, double& m) {
         const DevParams<Elem>& pr = params(param(e));
         const double w2 =
-            Elem::max_omega_sq_bound(pr.p, Strided<const double>{ref.data() + e, P}, state_of<Elem>(sc, e, P));
+            Elem::max_omega_sq_bound(pr.p, element_values<Elem::NSTABILITY_REFERENCE>(ref.data(), e, P), state_of<Elem>(sc, e, P));
         const double dt = stable_dt(scheme, step_damping<Elem>(pr), w2);
         if (dt < m) m = dt;
       },
@@ -871,11 +871,11 @@ void launch_element_output(const DevBatch<Elem>& b, int which, const Kokkos::Vie
         const Index e = elems(i);
         double ue[NDOF], xel[NNODE][NDM], xl[3][8];
         for (int a = 0; a < NDOF; ++a) {
-          const Index q = eq(a * P + e);
-          ue[a] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(a * P + e) : 0.0);
+          const Index q = eq(value_at(Elem::NDOF, a, e, P));
+          ue[a] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(value_at(Elem::NDOF, a, e, P)) : 0.0);
         }
         for (int a = 0; a < NNODE; ++a) {
-          const Index n = node(a * P + e);
+          const Index n = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < NDM; ++d) xel[a][d] = coords(d * N + n);
         }
         Elem::local_coords(xel, xl);
@@ -917,11 +917,11 @@ void launch_member_output(const DevBatch<Elem>& b, int which, const Kokkos::View
         const Index e = elems(i);
         double ue[NDOF], xel[NNODE][NDM], vals[12];
         for (int a = 0; a < NDOF; ++a) {
-          const Index q = eq(a * P + e);
-          ue[a] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(a * P + e) : 0.0);
+          const Index q = eq(value_at(Elem::NDOF, a, e, P));
+          ue[a] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(value_at(Elem::NDOF, a, e, P)) : 0.0);
         }
         for (int a = 0; a < NNODE; ++a) {
-          const Index n = node(a * P + e);
+          const Index n = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < NDM; ++d) xel[a][d] = coords(d * N + n);
         }
         const auto& p = params(param(e)).p;
