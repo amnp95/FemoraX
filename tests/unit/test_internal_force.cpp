@@ -505,6 +505,35 @@ TEST(ForceSettings, SettingsStringsRoundTrip) {
   EXPECT_FALSE(femorax::exec::parse_settings("diagonal_magic", s));
 }
 
+TEST(SlotGather, TheWideListGivesTheNarrowOnesSums) {
+  // A batch of more slots than 32 bits count takes the 64-bit list, too large for a test: the limit is lowered instead.
+  // Target 3 has 400 slots, which a device splits into chunks; target 5 none.
+  using femorax::exec::SlotGather;
+  constexpr int targets = 40, slots = 1000;
+  std::vector<std::pair<std::int32_t, std::int64_t>> pairs;
+  for (int s = 0; s < slots; ++s) {
+    const int t = s % 5 < 2 ? 3 : (7 * s) % targets;
+    if (t != 5) pairs.push_back({t, (s * 37LL) % slots});
+  }
+  std::vector<double> want(targets, 0.0), value(slots);
+  for (int s = 0; s < slots; ++s) value[s] = std::ldexp(1.0 + s, -10);  // sums of these are exact in any order
+  for (const auto& [t, s] : pairs) want[t] += value[s];
+  for (const std::int64_t limit : {SlotGather::kNarrowSlots, std::int64_t{10}}) {
+    const SlotGather g(slots, targets, pairs, limit);
+    const auto h = Kokkos::create_mirror_view(g.slots());
+    for (int s = 0; s < slots; ++s) h(s) = value[s];
+    Kokkos::deep_copy(g.slots(), h);
+    const femorax::exec::Vec y("y", targets);
+    Kokkos::deep_copy(y, -1.0);
+    g.gather(y);
+    const auto got = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, y);
+    for (int t = 0; t < targets; ++t) EXPECT_EQ(got(t), want[t]) << "target " << t << ", limit " << limit;
+    if (limit == SlotGather::kNarrowSlots) {
+      EXPECT_GE(g.bytes(), SlotGather::bytes_for(slots, static_cast<std::int64_t>(pairs.size()), targets));
+    }
+  }
+}
+
 TEST(Compile, ColoringOnlyWhenRequested) {
   const Compiled plain = compile_model(column(), CompileOptions{});
   EXPECT_FALSE(plain.batches[0].has_coloring());

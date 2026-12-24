@@ -663,7 +663,7 @@ std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compil
       non_spd = true;
   }
   std::int64_t bytes = compile::memory_estimate_bytes(c);
-  bytes += 2 * nslots * 8 + (neq + 1) * 8;  // gather: slots, their list, each equation's start
+  bytes += SlotGather::bytes_for(nslots, nslots, neq);  // gather: slots, their list, each equation's start
   bytes += geometry;                        // geometry cache and element constants
   bytes += 3 * neq * 8;                     // velocity, previous displacement, acceleration
   bool implicit = false, gmres = non_spd;

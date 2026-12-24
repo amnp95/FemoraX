@@ -23,7 +23,7 @@ Kokkos::View<T*, Space> upload(const char* name, const std::vector<T>& v) {
 }  // namespace
 
 SlotGather::SlotGather(std::int64_t num_slots, std::int32_t num_targets,
-                       const std::vector<std::pair<std::int32_t, std::int64_t>>& pairs)
+                       const std::vector<std::pair<std::int32_t, std::int64_t>>& pairs, std::int64_t narrow_slots)
     : num_targets_(num_targets),
       slots_("gather_slots", static_cast<std::size_t>(num_slots)) {
   std::vector<std::int64_t> count(static_cast<std::size_t>(num_targets), 0);
@@ -48,19 +48,29 @@ SlotGather::SlotGather(std::int64_t num_slots, std::int32_t num_targets,
     chunk_start.push_back(static_cast<std::int32_t>(start.size() - 1 - static_cast<std::size_t>(num_targets)));
   }
   num_chunks_ = chunk_start.back();
-  std::vector<std::int64_t> list(pairs.size());
-  for (const auto& [t, s] : pairs) list[fill[t]++] = s;  // stable: keeps the given order
+  const auto in_order = [&](auto list) {  // stable: keeps the given order
+    using Slot = typename decltype(list)::value_type;
+    for (const auto& [t, s] : pairs) list[static_cast<std::size_t>(fill[t]++)] = static_cast<Slot>(s);
+    return upload("gather_list", list);
+  };
 
   start_ = upload("gather_start", start);
-  list_ = upload("gather_list", list);
+  if (num_slots <= narrow_slots) list_ = in_order(std::vector<std::uint32_t>(pairs.size()));
+  else list64_ = in_order(std::vector<std::int64_t>(pairs.size()));
   long_target_ = upload("gather_long_target", long_target);
   chunk_start_ = upload("gather_chunk_start", chunk_start);
   chunk_sum_ = Vec("gather_chunk_sum", static_cast<std::size_t>(num_chunks_));
 }
 
 void SlotGather::gather(const Vec& targets) const {
+  if (list64_.extent(0) > 0) gather_from(list64_, targets);
+  else gather_from(list_, targets);
+}
+
+template <class List>
+void SlotGather::gather_from(const List& list, const Vec& targets) const {
   const auto slots = slots_, chunk_sum = chunk_sum_;
-  const auto start = start_, list = list_;
+  const auto start = start_;
   const std::int32_t n = num_targets_;
   using Range = Kokkos::RangePolicy<Space, Kokkos::IndexType<std::int32_t>>;
   Kokkos::parallel_for(
@@ -82,8 +92,8 @@ void SlotGather::gather(const Vec& targets) const {
 }
 
 std::int64_t SlotGather::bytes() const {
-  return static_cast<std::int64_t>(slots_.extent(0) + start_.extent(0) + list_.extent(0) + chunk_sum_.extent(0)) * 8 +
-         static_cast<std::int64_t>(long_target_.extent(0) + chunk_start_.extent(0)) * 4;
+  return static_cast<std::int64_t>(slots_.extent(0) + start_.extent(0) + list64_.extent(0) + chunk_sum_.extent(0)) * 8 +
+         static_cast<std::int64_t>(list_.extent(0) + long_target_.extent(0) + chunk_start_.extent(0)) * 4;
 }
 
 }  // namespace femorax::exec

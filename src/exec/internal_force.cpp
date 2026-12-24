@@ -145,7 +145,7 @@ InternalForce::InternalForce(const compile::Compiled& c, GeometryCache cache)
   });
   if (cache == GeometryCache::Auto) {
     const std::int64_t need = compile::memory_estimate_bytes(c) + cache_bytes_ +
-                              (nslots + 2 * static_cast<std::int64_t>(pairs.size()) + neq_) * 8;
+                              SlotGather::bytes_for(nslots, static_cast<std::int64_t>(pairs.size()), neq_);
     const std::int64_t free_b = device_free_memory_bytes();
     has_cache_ = free_b > 0 && need <= free_b / 10 * 8;  // unknown free memory: no cache
   } else {
