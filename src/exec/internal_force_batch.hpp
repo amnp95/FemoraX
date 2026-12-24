@@ -52,6 +52,9 @@ struct InternalForce::Batch {
   virtual void activate_from(const Vec& u) = 0;
   // Deactivation: the batch's gather slots zeroed (they are not written while it is inactive).
   virtual void zero_slots(const Vec& slots) const = 0;
+  // The settings with this batch's own layout and geometry source in place of Auto, which stays where its element has no
+  // choice.
+  virtual ForceSettings choose(const ForceSettings& s) const = 0;
   // Returns the number of points that took the plastic corrector (compacted path; 0 else).
   virtual std::int64_t run(const ForceSettings& s, Out out, const Vec& coords, Index N, const Vec& u,
                            const Vec& v, const Vec& f, const Vec& slots) = 0;
@@ -226,8 +229,28 @@ struct TypedBatch final : InternalForce::Batch {
 
   bool split_material() const override { return kCompact; }
 
-  std::int64_t run(const ForceSettings& s, Out out, const Vec& coords, Index N, const Vec& u,
+  ForceSettings choose(const ForceSettings& settings) const override {
+    ForceSettings s = settings;
+    constexpr bool history = Elem::Material::NSTATE > 0;
+    if constexpr (PointwiseElement<Elem>) {
+      if (s.layout == Layout::Auto) {
+        const bool idle = static_cast<std::int64_t>(b.count) * (history ? kTeamShareHistory : kTeamShare) <= default_concurrency();
+        s.layout = kernels::kDeviceSpace && Elem::NGP > 1 && idle ? Layout::Team : Layout::Flat;
+      }
+    }
+    if constexpr (Elem::GEOMETRY_CACHEABLE) {
+      // A device forms stdBrick's shape functions from its 24 coordinates faster than it reads the stored ones (elastic,
+      // H200, 64,000 elements: 108 us against 127), unless a material with history leaves no registers for it (PDMY's
+      // step 909 against 831). Element constants (SSPbrick) are always read: 566 against 206.
+      if (s.geometry == Geometry::Auto)
+        s.geometry = kernels::kDeviceSpace && !history && !kernels::kHasTerm<Elem> ? Geometry::Recompute : Geometry::Cached;
+    }
+    return s;
+  }
+
+  std::int64_t run(const ForceSettings& settings, Out out, const Vec& coords, Index N, const Vec& u,
                    const Vec& v, const Vec& f, const Vec& slots) override {
+    const ForceSettings s = choose(settings);
     if constexpr (kCompact) {
       if (s.material == MaterialPath::Compacted) return run_compacted(s, out, coords, N, u, v, f, slots);
     }
@@ -235,9 +258,10 @@ struct TypedBatch final : InternalForce::Batch {
     return 0;
   }
 
-  void run_list(const ForceSettings& s, const Vec& coords, Index N, const Vec& u, const Vec& v, const Vec& slots,
+  void run_list(const ForceSettings& settings, const Vec& coords, Index N, const Vec& u, const Vec& v, const Vec& slots,
                 const Kokkos::View<Index*, Space>& list, Index n) override {
     if (n <= 0) return;
+    const ForceSettings s = choose(settings);  // by the batch's size: the kernel of its full evaluation
     kernels::DevBatch<Elem> lb = b;  // the same device data, launched over the list
     lb.color_elements = list;
     const bool cached = s.geometry == Geometry::Cached && Elem::GEOMETRY_CACHEABLE;
@@ -298,7 +322,7 @@ struct TypedBatch final : InternalForce::Batch {
         kernels::launch_flat<E, false>(b, coords, N, u, v, f, slots, out, begin, end, by_color);
         return;
       }
-      if (s.layout == Layout::Flat) {
+      if (s.layout != Layout::Team) {
         if (cached) kernels::launch_flat<E, true>(b, coords, N, u, v, f, slots, out, begin, end, by_color);
         else kernels::launch_flat<E, false>(b, coords, N, u, v, f, slots, out, begin, end, by_color);
       } else {

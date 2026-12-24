@@ -6,6 +6,7 @@
 #include "compile/registry.hpp"
 #include "exec/internal_force.hpp"
 #include "exec/force_settings.hpp"
+#include "exec/runtime.hpp"
 #include "physics/elements/std_brick.hpp"
 #include "physics/materials/elastic_isotropic.hpp"
 #include "../common/synthetic_models.hpp"
@@ -378,9 +379,9 @@ TEST(ForceSettings, EveryTunableVariantGivesIdenticalResults) {
   const auto u = random_vector(static_cast<std::size_t>(k.num_equations()), 1e-3, 5);
   const auto v = random_vector(static_cast<std::size_t>(k.num_equations()), 1e-2, 6);
   const auto variants = femorax::exec::tunable_variants(k);
-  // Host backends: every layout and geometry mode; GPUs: the default's, several elements
-  // per team (force_settings.cpp).
-  ASSERT_GE(variants.size(), femorax::exec::layouts_share_arithmetic() ? 4u : 2u);
+  // Host backends: every layout and geometry mode; GPUs: the default (force_settings.cpp).
+  if (femorax::exec::layouts_share_arithmetic()) ASSERT_GE(variants.size(), 4u);
+  else ASSERT_EQ(variants.size(), 1u);
   const auto first = run(k, u, v, variants[0].layout, variants[0].scatter,
                          variants[0].elements_per_team, variants[0].geometry);
   for (const auto& s : variants) {
@@ -396,6 +397,12 @@ TEST(ForceSettings, EveryTunableVariantGivesIdenticalResults) {
         maxrel = std::max(maxrel, std::abs(f[q] - first[q]) / scale);
       }
     EXPECT_EQ(ndiff, 0) << ndiff << " of " << f.size() << " differ, max " << maxrel << " of the largest";
+  }
+  // The elements per team are a run-time value of one kernel: the same bits on GPUs too.
+  for (const auto g : {femorax::exec::Geometry::Recompute, femorax::exec::Geometry::Cached}) {
+    const auto one = run(k, u, v, femorax::exec::Layout::Team, Scatter::Gather, 1, g);
+    for (int ept = 2; ept <= k.max_elements_per_team() && ept <= 8; ept *= 2)
+      EXPECT_EQ(run(k, u, v, femorax::exec::Layout::Team, Scatter::Gather, ept, g), one) << ept << " elements per team";
   }
   // The default is one of them, and so is a cached choice on a force object without a
   // cache (it falls back to recomputing, with the same bits).
@@ -435,10 +442,12 @@ TEST(ForceSettings, ChoiceOrderOverrideThenSavedThenTuned) {
   setenv("FEMORAX_TUNE_CACHE", cache.string().c_str(), 1);
   unsetenv("FEMORAX_FORCE_SETTINGS");
   const auto first = femorax::exec::choose_force_settings(k, c);
-  EXPECT_EQ(first.source, "tuned");
+  // GPUs take the default without timing anything (tunable_variants).
+  const bool tunes = femorax::exec::layouts_share_arithmetic();
+  EXPECT_EQ(first.source, tunes ? "tuned" : "default");
   EXPECT_EQ(first.settings.scatter, Scatter::Gather);
   const auto again = femorax::exec::choose_force_settings(k, c);
-  EXPECT_EQ(again.source, "saved");
+  EXPECT_EQ(again.source, tunes ? "saved" : "default");
   EXPECT_EQ(femorax::exec::to_string(again.settings), femorax::exec::to_string(first.settings));
   setenv("FEMORAX_FORCE_SETTINGS", "flat_atomic", 1);
   const auto over = femorax::exec::choose_force_settings(k, c);
@@ -461,9 +470,33 @@ TEST(ForceSettings, SSPbrickDefaultsToTheCachedGeometry) {
   EXPECT_GT(k.geometry_cache_bytes(), 0);
 }
 
+TEST(ForceSettings, AutoTakesTheLayoutThatFitsTheBatch) {
+  // Hosts: one thread per element and the cache. Devices: a team per stdBrick in a batch too small to fill the device,
+  // one thread per element in a large one; stdBrick recomputes its geometry (no history here), SSPbrick reads it.
+  using femorax::exec::Geometry;
+  using femorax::exec::Layout;
+  const bool device = !femorax::exec::layouts_share_arithmetic();
+  for (const auto type : kElementTypes)
+    for (const bool large : {false, true}) {
+      femorax::testing::ColumnSpec spec;
+      spec.element = type;
+      spec.nx = spec.ny = 4;
+      const int threads = femorax::default_concurrency();
+      spec.nz = large ? threads / femorax::exec::kTeamShare / 16 + 1 : 4;
+      if (large && !device) continue;
+      const Compiled c = compile_model(femorax::testing::soil_column(spec), CompileOptions{});
+      InternalForce k(c, femorax::exec::GeometryCache::On);
+      const auto s = k.resolve(femorax::exec::default_force_settings());
+      const bool std_brick = type == femorax::io::ElementType::StdBrick;
+      const bool small = 64 * femorax::exec::kTeamShare <= threads;
+      EXPECT_EQ(s.layout, device && std_brick && !large && small ? Layout::Team : Layout::Flat);
+      EXPECT_EQ(s.geometry, device && std_brick ? Geometry::Recompute : Geometry::Cached);
+    }
+}
+
 TEST(ForceSettings, SettingsStringsRoundTrip) {
   for (const auto* t : {"flat_gather", "flat_gather_cached", "team_gather_ept4_cached", "team_atomic_ept2",
-                        "flat_colored"}) {
+                        "flat_colored", "auto_gather_ept4_auto", "flat_gather_auto"}) {
     femorax::exec::ForceSettings s;
     ASSERT_TRUE(femorax::exec::parse_settings(t, s)) << t;
     EXPECT_EQ(femorax::exec::to_string(s), t);

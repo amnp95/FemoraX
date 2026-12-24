@@ -90,9 +90,21 @@ struct TeamScratch {
   static constexpr int PER_ELEMENT = R0 + (kHasTerm<Elem> ? 2 * Elem::NDOF : 0);
 };
 
+inline constexpr bool kDeviceSpace = !Kokkos::SpaceAccessibility<Kokkos::HostSpace, Space::memory_space>::accessible;
+
+// Element e's points in a structure of arrays, each value of every point together:
+//   hosts:   value[k * nPoints + e * NGP + gp]            (one thread runs an element's points one after the other)
+//   devices: value[(k * NGP + gp) * padded + e]           (neighbouring threads run the same point of neighbouring
+//                                                          elements: the flat layout reads whole cache lines)
+template <class Elem, class T>
+KOKKOS_INLINE_FUNCTION PointArray<T> points_of(T* data, Index e, Index padded) {
+  if constexpr (kDeviceSpace) return {data + e, Elem::NGP * padded, static_cast<int>(padded)};
+  else return {data + static_cast<std::ptrdiff_t>(e) * Elem::NGP, Elem::NGP * padded, 1};
+}
+
 template <class Elem>
 KOKKOS_INLINE_FUNCTION PointArray<const double> cache_of(const Vec& g, Index e, Index padded) {
-  return {g.data() + static_cast<std::ptrdiff_t>(e) * Elem::NGP, Elem::NGP * padded, 1};
+  return points_of<Elem>(static_cast<const double*>(g.data()), e, padded);
 }
 
 // Element e's points in a state buffer. Two layouts (memory contract, rule 1: the launch layer
@@ -107,7 +119,6 @@ KOKKOS_INLINE_FUNCTION PointArray<const double> cache_of(const Vec& g, Index e, 
 // measured faster for some sections and slower for others (72 Grace threads, 8,000 displacement
 // beams: 32 fibers 357 -> 154 us, 100 fibers 856 -> 1,290 us; force beams and 1,000 beams within
 // 10 %), so they keep the structure of arrays until that is understood.
-inline constexpr bool kDeviceSpace = !Kokkos::SpaceAccessibility<Kokkos::HostSpace, Space::memory_space>::accessible;
 
 template <class Elem>
 KOKKOS_INLINE_FUNCTION PointArray<double> state_of(const Vec& s, Index e, Index padded) {
@@ -116,7 +127,7 @@ KOKKOS_INLINE_FUNCTION PointArray<double> state_of(const Vec& s, Index e, Index 
     const int ps = point_state_size<Elem>();
     return {s.data() + static_cast<std::ptrdiff_t>(e) * Elem::NGP * ps, 1, ps};
   } else {
-    return {s.data() + static_cast<std::ptrdiff_t>(e) * Elem::NGP, Elem::NGP * padded, 1};
+    return points_of<Elem>(s.data(), e, padded);
   }
 }
 
@@ -166,8 +177,7 @@ void fill_geometry(const DevBatch<Elem>& b, const Vec& coords, Index N) {
           for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = coords(d * N + n);
         }
         Elem::local_coords(xe, xl);
-        const PointArray<double> out{g.data() + static_cast<std::ptrdiff_t>(e) * Elem::NGP,
-                                     Elem::NGP * P, 1};
+        const PointArray<double> out = points_of<Elem>(g.data(), e, P);
         for (int gp = 0; gp < Elem::NGP; ++gp) Elem::point_store_geometry(xl, gp, out.point(gp));
       });
 }

@@ -13,6 +13,8 @@
 //   Scatter::Colored    one launch per color (deterministic; needs the compile step's
 //                       coloring; developer option)
 //   Geometry::Recompute / Geometry::Cached
+//   Layout::Auto, Geometry::Auto   each batch its faster one on this backend (Batch::choose), a fixed rule of its element,
+//                       material and size, never a timing: the same choice in every run
 //   MaterialPath::Fused      the material update inside the element kernel
 //   MaterialPath::Compacted  for split materials (PressureDependMultiYield): predictor pass,
 //                            the plastic points compacted, corrector on those only, then
@@ -35,9 +37,16 @@
 
 namespace femorax::exec {
 
-enum class Layout { Flat, Team };
+enum class Layout { Flat, Team, Auto };
 enum class Scatter { Gather, Atomic, Colored };
-enum class Geometry { Recompute, Cached };
+enum class Geometry { Recompute, Cached, Auto };
+// Layout::Auto. A CPU runs one thread per element. So does a device once a batch fills it; a smaller batch leaves threads
+// idle, and a team per element with a thread per point uses them. Team is taken for elements with several points when the
+// batch has at most default_concurrency() / kTeamShare elements (/ kTeamShareHistory for a material with history, whose
+// update takes longer). stdBrick on an H200 (270,336 threads): 4,224 and 11,264 elements; measured crossovers 4,000 to 7,000
+// (elastic) and 10,000 to 15,000 (PDMY, PIMY and ManzariDafalias, yielding and unloading); at 512 elements Team is 1.4 and
+// 2.5 to 4 times faster, at 262,144 Flat 2.8 and 1.1 to 1.4 times.
+inline constexpr int kTeamShare = 64, kTeamShareHistory = 24;
 enum class MaterialPath { Fused, Compacted };
 // Beams with fiber sections (docs/design.md, "Fiber sections"): Flat is one thread per element;
 // Lanes a team per element with its vector lanes over the fibers; Auto takes Lanes on a device
@@ -56,14 +65,15 @@ const char* to_string(MaterialPath m);
 struct ForceSettings {
   Layout layout = Layout::Flat;
   Scatter scatter = Scatter::Gather;
-  int elements_per_team = 0;  // team layout; 0 = the backend's default
+  int elements_per_team = 0;  // team layout (and Auto's); 0 = the backend's default
   Geometry geometry = Geometry::Recompute;
   MaterialPath material = MaterialPath::Fused;  // batches without a split material: Fused
   FiberLayout fibers = FiberLayout::Auto;        // beams with fiber sections
   bool deterministic() const { return scatter != Scatter::Atomic; }
 };
 
-// "flat_gather_cached", "team_gather_ept4", "flat_gather_cached_compacted", ...;
+// "flat_gather_cached", "team_gather_ept4", "flat_gather_cached_compacted", "auto_gather_ept4_auto" (batches that choose
+// differently), ...;
 // parse_settings reads the same form.
 std::string to_string(const ForceSettings& s);
 bool parse_settings(const std::string& text, ForceSettings& out);

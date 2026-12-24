@@ -370,12 +370,19 @@ through one interface, `ExplicitForce::compute(ForceSettings)`, with layout, sca
 elements per team and geometry mode as settings. No code assumes a variant; every variant
 stays in the code, the tests and the benchmarks.
 
-- **Defaults** are per device, chosen by benchmark (`src/exec/force_settings.cpp`), for two
-  purposes: production (fastest) and deterministic (validation, bit-identical run to run).
-  An entry changes only with benchmark numbers in the commit message.
-- **Auto-tune** (`exec::autotune`) times every valid variant on the actual model and
-  hardware at startup and returns the fastest, for when the table has no entry for the
-  device or a run wants to check it.
+- **The default** (`default_force_settings`) leaves the layout and the geometry source to each batch
+  (`Layout::Auto`, `Geometry::Auto`; `InternalForce::Batch::choose`), a rule of its element,
+  material and size measured by benchmark, never a timing, so a model gives the same bits in
+  every run. CPUs: one thread per element, cached geometry. GPUs: one thread per element, but a
+  team per element (a thread per Gauss point) for batches of elements with several points too
+  small to fill the device (at most a 24th of its threads in elements with a history material, a
+  64th without: 11,264 and 4,224 on an H200); cached geometry, except stdBrick with a material
+  without history, which recomputes faster than it reads. A rule changes only with benchmark
+  numbers in the commit message.
+- **Auto-tune** (`exec::autotune`) times every valid variant on the actual model and hardware at
+  startup and returns the fastest: CPU backends only, where every variant gives the same bits. On
+  GPUs the kernels of two layouts, and of cached and recomputed geometry, differ in the last bit,
+  and a choice by timing could change from run to run.
 - **Scatter modes:** atomic (production); colored (one launch per color); gather (each
   element writes its 24 values to its own slots in locality order, then each equation adds
   its slots in a fixed precomputed order). Colored and gather are deterministic. Elements
@@ -391,12 +398,38 @@ stays in the code, the tests and the benchmarks.
   fit in 80% of the device's free memory (`exec::device_free_memory_bytes`). Otherwise
   `Geometry::Cached` falls back to recomputing, with the same bits on host backends; on
   GPUs the two are different kernel instantiations, which nvcc may contract differently
-  (seen with PressureIndependMultiYield on SSPbrick: last bits), so there the auto-tune
-  keeps to the default's geometry mode.
+  (seen with PressureIndependMultiYield on SSPbrick: last bits).
 - Later: share the geometry between elements of identical shape (regular grids, the common
   case in soil columns and boxes): store each distinct shape once and give elements a shape
   index, so the cache costs almost no memory. Elements are identical when their nodal
   coordinates differ by a translation only.
+
+### What costs time in the soil kernels on a GPU (2026-12-23, H200)
+
+Found with hardware counters and stall samples (ncu), each fixed on its own and measured
+(`explicit_force_<mat>[_ssp]/40^3/{step,reverse,unload}`, 64,000 bricks; the commits have the numbers).
+PDMY's explicit step went from 2,480 to about 830 us in stdBrick and from 450 to 206 us in SSPbrick.
+
+- **History copied for nothing.** A trial buffer must hold what the next commit keeps, but most of
+  a multi-yield point's state does not change in a step. The state names what differs from the
+  committed buffer (`STATE::GEN`, `STATE::MOVED`), and only those yield surfaces are copied.
+- **Registers.** What is live across the material's update goes to the thread's stack and back.
+  Whatever needs the shape functions (strain, strain rate) is computed before the update and the
+  shape is read from the cache again after it (`kReadShapeAgain`): cheaper than keeping 30 doubles.
+- **Division.** A GPU has no double division: each one tests its numerator, and a zero (a stress
+  component often is) goes through a slow routine that was 16 % of the instructions executed.
+  Tensors divided by one number use `Divisor` (one reciprocal, each quotient corrected).
+- **The gather's long rows.** An equation tied along the sides of a laminar box has up to 632 slots; one
+  thread summing them set the gather's time (87 us of every step, 15 after). `SlotGather` splits
+  them into chunks on devices and adds the chunks in order.
+- **The wrong thread layout and memory order**, the largest factor for elastic bricks ("Settings,
+  defaults and auto-tune", memory contract rule 2).
+
+Tried and dropped, no gain or a loss: skipping the tangent under a run-time flag (above), square roots in
+place of powers with exponent 0.5, a gather that reads 8 or 16 slots at once, limits on the
+registers. On CPUs a copy of a benchmark binary can land in memory so that its kernel waits for its own
+instructions (up to 5 times slower, about one copy in five, on Grace): compare medians over
+several fresh copies.
 
 ### Later
 
@@ -438,9 +471,12 @@ Rules every kernel follows, so the same physics code is fast on every backend. T
    code. Offsets are computed in 64 bits; indices stay 32-bit. The same rule applies to
    any per-element or per-point array physics code reads from global memory.
 2. **Storage order follows the thread mapping.** Per-element data: `value[k * nElements + e]`.
-   Per-Gauss-point data: `value[k * nPoints + (e * NGP + gp)]`. Consecutive threads read
-   consecutive addresses in the flat layout (thread = element) and in the team layout
-   (thread = Gauss point).
+   Per-Gauss-point data (`kernels::points_of`): on hosts `value[k * nPoints + (e * NGP + gp)]`, on
+   devices `value[(k * NGP + gp) * nElements + e]`, so that neighbouring threads of the flat
+   layout (thread = element), which run the same point at the same time, read consecutive
+   addresses. With the hosts' order a warp read every 8th double: flat stdBrick kernels with a
+   history material took twice as long (H200, PDMY's step 1,847 against 910 us; the team layout
+   1,112 against 1,212).
 3. **Inner loops through our own helpers.** Work inside an element or point that can use
    several threads (node-pair tangent blocks, yield surfaces, fibers, network neurons) is
    written with `inner_for(ctx, n, f)` and `inner_reduce(ctx, n, f)`

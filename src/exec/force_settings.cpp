@@ -66,11 +66,9 @@ void write_cache(const std::filesystem::path& p, const std::map<std::string, std
 }  // namespace
 
 ForceSettings default_force_settings() {
-  // CPU (i7-11370H, 8 OpenMP threads), 64k stdBrick, 2026-11-06: flat gather cached 18.7 ms
-  // (flat atomic cached 18.2, team 178 ms or more). GPU (RTX 3050 Ti Laptop): team gather
-  // ept4 cached 6.07 ms, the fastest variant of all (flat atomic cached 6.48).
-  if (kDevice) return {Layout::Team, Scatter::Gather, 4, Geometry::Cached};
-  return {Layout::Flat, Scatter::Gather, 0, Geometry::Cached};
+  // Each batch its own layout and geometry source (InternalForce::Batch::choose, with the numbers). On CPUs: flat, cached
+  // (i7-11370H, 8 OpenMP threads, 64k stdBrick, 2026-11-06: 18.7 ms; flat atomic cached 18.2, team 178 or more).
+  return {Layout::Auto, Scatter::Gather, 0, Geometry::Auto};
 }
 
 bool layouts_share_arithmetic() { return !kDevice; }
@@ -78,34 +76,23 @@ bool layouts_share_arithmetic() { return !kDevice; }
 std::vector<ForceSettings> tunable_variants(const InternalForce& force) {
   // On GPU backends the compiler fuses multiply-adds differently in the flat and the team
   // kernels, so the two layouts can differ in the last bit; within a layout every variant
-  // is bit-identical. There the tuner keeps to the default's layout. Host compilers do not
+  // is bit-identical. The same holds for the geometry modes: the cached and the recomputed
+  // kernels are different instantiations, and with a material as large as
+  // PressureIndependMultiYield nvcc contracts some of the inlined update differently in each
+  // (last-bit differences in test_material_state). A choice by timing would then change the
+  // bits from run to run, so a GPU takes the default, a fixed rule. Host compilers do not
   // fuse (GCC, -std=c++20), and every variant is bit-identical.
-  //
-  // The same holds for the geometry modes: the cached and the recomputed kernels are
-  // different instantiations, and with a material as large as PressureIndependMultiYield
-  // nvcc contracts some of the inlined update differently in each (last-bit differences in
-  // test_material_state). There the tuner also keeps to the default's geometry mode (or
-  // recomputes without a cache), and varies only the elements per team, which is a run-time
-  // value of one kernel.
-  const Layout family = default_force_settings().layout;
+  if (!layouts_share_arithmetic()) return {default_force_settings()};
   std::vector<ForceSettings> out;
-  std::vector<Geometry> geometries;
-  if (layouts_share_arithmetic()) {
-    geometries = {Geometry::Recompute};
-    if (force.has_geometry_cache()) geometries.push_back(Geometry::Cached);
-  } else {
-    geometries = {force.has_geometry_cache() ? default_force_settings().geometry : Geometry::Recompute};
-  }
+  std::vector<Geometry> geometries = {Geometry::Recompute};
+  if (force.has_geometry_cache()) geometries.push_back(Geometry::Cached);
   for (auto g : geometries) {
-    if (layouts_share_arithmetic() || family == Layout::Flat)
-      out.push_back({Layout::Flat, Scatter::Gather, 0, g});
-    if (layouts_share_arithmetic() || family == Layout::Team)
-      for (int ept : {1, 2, 4, 8})
-        if (ept <= force.max_elements_per_team()) out.push_back({Layout::Team, Scatter::Gather, ept, g});
+    out.push_back({Layout::Flat, Scatter::Gather, 0, g});
+    for (int ept : {1, 2, 4, 8})
+      if (ept <= force.max_elements_per_team()) out.push_back({Layout::Team, Scatter::Gather, ept, g});
   }
-  // The compacted corrector path: bit-identical to the fused one where the compiler does not
-  // contract (the same condition as the layouts).
-  if (force.has_split_material() && layouts_share_arithmetic()) {
+  // The compacted corrector path: bit-identical to the fused one on hosts as well.
+  if (force.has_split_material()) {
     const std::size_t n = out.size();
     for (std::size_t i = 0; i < n; ++i) {
       ForceSettings c = out[i];
@@ -199,6 +186,8 @@ Choice choose_force_settings(InternalForce& force, const compile::Compiled& c) {
     ForceSettings s;
     if (parse_settings(o, s)) return {force.resolve(s), "override"};
   }
+  const auto variants = tunable_variants(force);
+  if (variants.size() == 1) return {force.resolve(variants[0]), "default"};  // GPUs: nothing to time
   const auto path = tune_cache_path();
   const std::string key = machine_key() + "|" + tune_key(c);
   auto cache = path.empty() ? std::map<std::string, std::string>{} : read_cache(path);
@@ -206,7 +195,7 @@ Choice choose_force_settings(InternalForce& force, const compile::Compiled& c) {
     ForceSettings s;
     if (parse_settings(it->second, s)) return {force.resolve(s), "saved"};
   }
-  const TuneResult t = autotune(force, tunable_variants(force));
+  const TuneResult t = autotune(force, variants);
   const ForceSettings best = force.resolve(t.best);
   if (!path.empty()) {
     cache[key] = to_string(best);

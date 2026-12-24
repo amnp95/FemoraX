@@ -19,17 +19,19 @@
 
 namespace femorax::exec {
 
-const char* to_string(Layout l) { return l == Layout::Flat ? "flat" : "team"; }
+const char* to_string(Layout l) { return l == Layout::Flat ? "flat" : l == Layout::Team ? "team" : "auto"; }
 const char* to_string(Scatter s) {
   return s == Scatter::Atomic ? "atomic" : s == Scatter::Colored ? "colored" : "gather";
 }
-const char* to_string(Geometry g) { return g == Geometry::Recompute ? "recompute" : "cached"; }
+const char* to_string(Geometry g) {
+  return g == Geometry::Recompute ? "recompute" : g == Geometry::Cached ? "cached" : "auto";
+}
 const char* to_string(MaterialPath m) { return m == MaterialPath::Fused ? "fused" : "compacted"; }
 
 std::string to_string(const ForceSettings& s) {
   std::string r = std::string(to_string(s.layout)) + "_" + to_string(s.scatter);
-  if (s.layout == Layout::Team) r += "_ept" + std::to_string(s.elements_per_team);
-  if (s.geometry == Geometry::Cached) r += "_cached";
+  if (s.layout != Layout::Flat) r += "_ept" + std::to_string(s.elements_per_team);
+  if (s.geometry != Geometry::Recompute) r += std::string("_") + to_string(s.geometry);
   if (s.material == MaterialPath::Compacted) r += "_compacted";
   if (s.fibers == FiberLayout::Flat) r += "_fibersflat";
   if (s.fibers == FiberLayout::Lanes) r += "_fiberslanes";
@@ -45,6 +47,7 @@ bool parse_settings(const std::string& text, ForceSettings& out) {
     if (field == 0) {
       if (part == "flat") s.layout = Layout::Flat;
       else if (part == "team") s.layout = Layout::Team;
+      else if (part == "auto") s.layout = Layout::Auto;
       else return false;
     } else if (field == 1) {
       if (part == "gather") s.scatter = Scatter::Gather;
@@ -55,6 +58,8 @@ bool parse_settings(const std::string& text, ForceSettings& out) {
       s.elements_per_team = std::atoi(part.c_str() + 3);
     } else if (part == "cached") {
       s.geometry = Geometry::Cached;
+    } else if (part == "auto") {
+      s.geometry = Geometry::Auto;
     } else if (part == "compacted") {
       s.material = MaterialPath::Compacted;
     } else if (part == "fibersflat") {
@@ -303,8 +308,18 @@ int InternalForce::max_elements_per_team() const {
 
 ForceSettings InternalForce::resolve(const ForceSettings& s) const {
   ForceSettings r = s;
-  if (r.geometry == Geometry::Cached && !has_cache_) r.geometry = Geometry::Recompute;
-  if (r.layout == Layout::Team) {
+  if (!has_cache_) r.geometry = Geometry::Recompute;
+  // Auto: the batches' common choice when they agree, so that the settings name what runs; else each batch its own.
+  bool layouts[2] = {}, geometries[2] = {};
+  for (const auto& b : batches_) {
+    const ForceSettings c = b->choose(r);
+    if (c.layout != Layout::Auto) layouts[c.layout == Layout::Team] = true;
+    if (c.geometry != Geometry::Auto) geometries[c.geometry == Geometry::Cached] = true;
+  }
+  if (r.layout == Layout::Auto && !(layouts[0] && layouts[1])) r.layout = layouts[1] ? Layout::Team : Layout::Flat;
+  if (r.geometry == Geometry::Auto && !(geometries[0] && geometries[1]))
+    r.geometry = geometries[1] ? Geometry::Cached : Geometry::Recompute;
+  if (r.layout != Layout::Flat) {
     const int ept = r.elements_per_team > 0 ? r.elements_per_team : default_elements_per_team();
     r.elements_per_team = std::min(ept, max_elements_per_team());
   } else {
