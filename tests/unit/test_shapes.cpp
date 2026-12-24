@@ -15,6 +15,7 @@
 #include "compile/shapes.hpp"
 #include "exec/force_settings.hpp"
 #include "exec/internal_force.hpp"
+#include "exec/layout.hpp"
 #include "exec/runtime.hpp"
 
 namespace {
@@ -235,6 +236,35 @@ TEST(Shapes, EveryKernelGivesTheForceOfEachBricksOwnGeometry) {
                 io::to_string(type), shared.batches[0].geometry_rows(), shared.batches[1].geometry_rows(), shared.batches[0].count,
                 shared.batches[1].count, force, op);
   }
+}
+
+// Hosts: every element keeps the bits of its own geometry, on a mesh of half metres, whose bricks then share, and on one
+// of 0.3 x 0.7 m, whose computed values can differ in the last bit.
+TEST(Shapes, AHostKeepsEveryBit) {
+  if (exec::kernels::kDeviceSpace) GTEST_SKIP() << "a device's shapes take their first element's values";
+  for (const auto type : {io::ElementType::StdBrick, io::ElementType::SSPbrick})
+    for (const bool exact : {true, false}) {
+      SCOPED_TRACE(std::string(io::to_string(type)) + (exact ? ", half metres" : ", 0.3 x 0.7 m"));
+      femorax::testing::ColumnSpec spec;
+      spec.nx = 5, spec.ny = 5, spec.nz = 12;
+      if (!exact) spec.dx = 0.3, spec.dy = 0.7;
+      spec.element = type;
+      const io::Model m = femorax::testing::soil_column(spec);
+      CompileOptions co;
+      const Compiled shared = compile_model(m, co);
+      co.share_shapes = false;
+      const Compiled own = compile_model(m, co);
+      InternalForce ks(shared, exec::GeometryCache::On), ko(own, exec::GeometryCache::On);
+      if (exact && type == io::ElementType::SSPbrick) {
+        EXPECT_LT(ks.device_bytes(), ko.device_bytes());
+      }
+      for (InternalForce* k : {&ks, &ko}) k->fill(1e-4, 1e-3);
+      for (const exec::ForceSettings& s : exec::all_variants(ks)) {
+        if (!s.deterministic()) continue;
+        ks.compute(s), ko.compute(s);
+        EXPECT_EQ(host(ks.f), host(ko.f)) << exec::to_string(s);
+      }
+    }
 }
 
 }  // namespace

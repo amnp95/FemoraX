@@ -231,6 +231,8 @@ struct TypedBatch final : InternalForce::Batch {
       if constexpr (ElementTermElement<Elem>)
         b.geometry.constants = Vec("batch_element_constants", static_cast<std::size_t>(Elem::NCONST) * rows);
       kernels::fill_geometry<Elem>(b, coords, N, elements);
+      if constexpr (!kernels::kDeviceSpace)
+        if (hb.share_shapes) kernels::share_equal_rows<Elem>(b);
     }
   }
 
@@ -278,9 +280,8 @@ struct TypedBatch final : InternalForce::Batch {
     return s;
   }
 
-  // The stored geometry is so small that the elements find it in the device's caches: at least kFewShapes elements a shape.
-  static constexpr Index kFewShapes = 16;
-  bool few_shapes() const { return b.geometry.shared() && b.geometry.rows <= b.count / kFewShapes; }
+  // The stored geometry is so small that the elements find it in the device's caches.
+  bool few_shapes() const { return b.geometry.shared() && b.geometry.rows <= b.count / kernels::kFewShapes; }
 
   Geometry operator_geometry(Geometry g) const override {
     // A device forms stdBrick's shape functions faster than it reads them, whatever the material (H200, 64,000

@@ -439,6 +439,15 @@ stays in the code, the tests and the benchmarks.
   device memory, the same output bit for bit. On a mesh without two equal bricks (`femorax_bench --distorted`) every
   kernel keeps its time (within 1.5 %, ManzariDafalias in stdBrick 3 % less).
 
+  Hosts keep OpenSees' bits, so their elements share a row only where all its computed values are equal
+  (`kernels::share_equal_rows`: the rows formed as before, hashed, and cut to the different ones when there are at least 16
+  elements a row). SSPbrick forms its geometry from sums of coordinates, exact on a mesh of whole or half metres, and shares
+  there; a mesh of 0.3 m bricks may keep its own rows. 72 Grace cores, 64,000 bricks, us a step: SSPbrick elastic 410 -> 345,
+  PDMY 985 -> 906, PIMY 762 -> 660, DruckerPrager 624 -> 543, ManzariDafalias 1,036 -> 959; stdBrick 0 to 6 % less. A run of
+  216,000 plastic PDMY SSPbricks, whose own rows (250 MB) no longer fit in the caches: 5.1 -> 3.6 ms a step of shaking, the
+  whole run 8.6 -> 5.3 s, the same output files bit for bit. The memory estimate before a run counts every element's
+  geometry there, an upper bound (`test_memory_estimate`).
+
 ### What costs time in the soil kernels on a GPU (2026-12-23, H200)
 
 Found with hardware counters and stall samples (ncu), each fixed on its own and measured
@@ -466,8 +475,8 @@ to 1.40 ms (2026-12-24, the geometry per shape included).
 - **The wrong thread layout and memory order**, the largest factor for elastic bricks ("Settings,
   defaults and auto-tune", memory contract rule 2), and an address computed for every value: with the blocks'
   constant distances (rule 2) a soil's step is 1 to 17 % shorter, except in stdBrick with DruckerPrager and
-  ManzariDafalias (4 % longer; their updates, rewritten next, won it back, but ManzariDafalias' elastic steps stay
-  9 % longer).
+  ManzariDafalias (4 % longer; their updates, rewritten next, won it back, but ManzariDafalias' elastic steps stayed
+  9 % longer until the geometry was stored once per shape: 344 -> 264 us).
 
 Tried and dropped, no gain or a loss: skipping the tangent under a run-time flag (above), square roots in
 place of powers with exponent 0.5, a gather that reads 8 or 16 slots at once, limits on the

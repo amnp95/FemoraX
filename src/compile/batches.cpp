@@ -442,6 +442,7 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
             b.eq[static_cast<std::size_t>(k) * P + e] = n.equation(node, d);
         }
       }
+      b.share_shapes = opt.share_shapes;
       if constexpr (Elem::GEOMETRY_CACHEABLE) {
         if (opt.share_shapes && opt.simd_width > 1) {
           // The element constants depend on the parameters too.

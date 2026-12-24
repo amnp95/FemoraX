@@ -7,6 +7,7 @@
 //
 // Included only by exec .cpp files (it contains device lambdas).
 
+#include <unordered_map>
 #include <Kokkos_Core.hpp>
 
 #include <cstdint>
@@ -213,6 +214,61 @@ void fill_geometry(const DevBatch<Elem>& b, const Vec& coords, Index N, const Ko
         store_geometry<Elem>(params(param(e)), xe, element_points<Elem::NGP, kGeometry<Elem>>(g.points.data(), row, g.rows),
                              element_values<kConstants<Elem>>(g.constants.data(), row, g.rows));
       });
+}
+
+// At least so many elements a shape: the stored geometry then stays in the caches.
+inline constexpr Index kFewShapes = 16;
+
+// Value i of a row: the Gauss points' values, then the element constants.
+template <class Elem>
+KOKKOS_INLINE_FUNCTION double& stored_value(const StoredGeometry& g, Index row, int i) {
+  constexpr int NG = kGeometry<Elem>;
+  if (i < NG * Elem::NGP) return element_points<Elem::NGP, NG>(g.points.data(), row, g.rows).point(i / NG)[i % NG];
+  return element_values<kConstants<Elem>>(g.constants.data(), row, g.rows)[i - NG * Elem::NGP];
+}
+
+// Hosts: b.geometry, filled with a row per element, cut to its different rows when they are few. Elements share a row
+// only where all its values are equal, so every element keeps the bits of its own geometry, which are OpenSees'; a mesh
+// with exact coordinates (whole and half metres) has few different rows, one of 0.3 m bricks often has not.
+template <class Elem>
+void share_equal_rows(DevBatch<Elem>& b) {
+  constexpr int NV = kGeometry<Elem> * Elem::NGP + kConstants<Elem>;
+  const StoredGeometry own = b.geometry;
+  const Index count = b.count;
+  const Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>> all(0, count);
+  Kokkos::View<std::uint64_t*, Space> hash("row_hash", count);
+  Kokkos::parallel_for("row_hash", all, KOKKOS_LAMBDA(const Index e) {
+    std::uint64_t h = 1469598103934665603ull;
+    for (int i = 0; i < NV; ++i) {
+      h = (h ^ Kokkos::bit_cast<std::uint64_t>(stored_value<Elem>(own, e, i))) * 0x9E3779B97F4A7C15ull;
+      h ^= h >> 32;
+    }
+    hash(e) = h;
+  });
+  Kokkos::View<Index*, Space> row("batch_shape", b.padded);
+  std::unordered_map<std::uint64_t, Index> row_of;
+  std::vector<Index> first;
+  for (Index e = 0; e < count; ++e) {
+    const auto [it, fresh] = row_of.emplace(hash(e), static_cast<Index>(first.size()));
+    row(e) = it->second;
+    if (!fresh) continue;
+    first.push_back(e);
+    if (static_cast<std::int64_t>(first.size()) * kFewShapes > count) return;
+  }
+  StoredGeometry g;
+  g.rows = static_cast<Index>(first.size()) | 1;  // odd, as the batches' own (compile/batches.cpp)
+  g.shape = row;
+  g.points = Vec("batch_geometry", static_cast<std::size_t>(kGeometry<Elem>) * Elem::NGP * g.rows);
+  g.constants = Vec("batch_element_constants", static_cast<std::size_t>(kConstants<Elem>) * g.rows);
+  for (std::size_t r = 0; r < first.size(); ++r)
+    for (int i = 0; i < NV; ++i) stored_value<Elem>(g, static_cast<Index>(r), i) = stored_value<Elem>(own, first[r], i);
+  // Two different rows with one hash: never seen, and then nothing is shared.
+  std::int64_t different = 0;
+  Kokkos::parallel_reduce("row_check", all, KOKKOS_LAMBDA(const Index e, std::int64_t& n) {
+    for (int i = 0; i < NV; ++i)
+      n += Kokkos::bit_cast<std::uint64_t>(stored_value<Elem>(g, row(e), i)) != Kokkos::bit_cast<std::uint64_t>(stored_value<Elem>(own, e, i));
+  }, different);
+  if (different == 0) b.geometry = g;
 }
 
 // The force of one element without a geometry cache: with its precomputed operators when the batch
