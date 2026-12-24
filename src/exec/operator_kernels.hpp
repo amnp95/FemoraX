@@ -30,12 +30,12 @@ using Storage = TangentStorage<Elem::Material::NSTRAIN, is_symmetric(Elem::Mater
 template <class Elem>
 struct DevTangents {
   Vec constant;  // [nparams * NS * NS]: D of each parameter set (Constant)
-  Vec stored;    // per Gauss point, Storage::SIZE values: [k * (NGP * padded) + e * NGP + gp]
+  Vec stored;    // per Gauss point, Storage::SIZE values, in the order of points_of
 };
 
 template <class Elem>
 KOKKOS_INLINE_FUNCTION PointArray<const double> tangents_of(const Vec& t, Index e, Index padded) {
-  return {t.data() + static_cast<std::ptrdiff_t>(e) * Elem::NGP, Elem::NGP * padded, 1};
+  return points_of<Elem>(static_cast<const double*>(t.data()), e, padded);
 }
 
 // D of the material at the strain of ue at point s, from the point's committed state; the
@@ -339,7 +339,7 @@ void launch_store_tangents(const DevBatch<Elem>& b, const DevTangents<Elem>& t, 
           }
           Elem::local_coords(xel, xl);
         }
-        const PointArray<double> out{ts.data() + static_cast<std::ptrdiff_t>(e) * Elem::NGP, Elem::NGP * P, 1};
+        const PointArray<double> out = points_of<Elem>(ts.data(), e, P);
         for (int gp = 0; gp < Elem::NGP; ++gp) {
           typename Elem::PointShape s;
           if (Cached) Elem::point_load_geometry(gp, cache_of<Elem>(geo, e, P).point(gp), s);
