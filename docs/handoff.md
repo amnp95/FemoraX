@@ -8,7 +8,8 @@ user and built (PDMY03's horizontal shear, J2's stress beyond its strength, Manz
 kPa). Then the soil kernels, the stable step, the memory order and the Krylov solvers made faster (docs/design.md, "What
 costs time in the soil kernels on a GPU", "Stable time step", memory contract rule 2, "Linear solvers"): a million plastic
 SSPbricks on the H200 from 122 to 8.2 s, the last fifth by storing the bricks' geometry once per shape (approved by the
-user, 2026-12-24; docs/design.md, "Geometry cache"). All local, not pushed; logs in
+user, 2026-12-24; docs/design.md, "Geometry cache"), and 216,000 on 72 Grace cores from 28 to 5.3 s. The full check on c41a120 passed: the
+three Vista CPU presets (592, 1,054, 592), the H200 (592) and the 18 GPU + MPI tests. All local, not pushed; logs in
 /work/08189/amnp95/femorax_logs/nd_materials_20261223/.
 Known: ManzariDafalias' cyclic runs into liquefaction agree between CPU and GPU only
 statistically (docs/deviations.md); two Newmark pile tests take more than an hour each on the H200.
