@@ -793,7 +793,15 @@ OperatorSettings InternalForce::resolve(const OperatorSettings& s) const {
   OperatorSettings r = s;
   // The recomputed tangent would call the material without its history.
   if (r.tangent == TangentSource::Recomputed && has_state()) r.tangent = TangentSource::Stored;
-  if (r.geometry == Geometry::Cached && !has_cache_) r.geometry = Geometry::Recompute;
+  if (!has_cache_) r.geometry = Geometry::Recompute;
+  if (r.geometry == Geometry::Auto) {  // the batches' choice, where they agree
+    bool choices[2] = {false, false};
+    for (const auto& b : batches_) {
+      const Geometry g = b->operator_geometry(r.geometry);
+      if (g != Geometry::Auto) choices[g == Geometry::Cached] = true;
+    }
+    if (choices[0] != choices[1]) r.geometry = choices[1] ? Geometry::Cached : Geometry::Recompute;
+  }
   if (r.tangent == TangentSource::Auto) r.tangent = constant_tangents() ? TangentSource::Constant : TangentSource::Stored;
   if (r.tangent == TangentSource::Constant && !constant_tangents()) r.tangent = TangentSource::Stored;
   return r;

@@ -76,6 +76,8 @@ struct InternalForce::Batch {
   // start of a stage; then the stable step from the bound. Other batches: the exact check.
   virtual void prepare_stability_bound(const Vec& coords, Index N) = 0;
   virtual double min_critical_dt_bound(const Vec& coords, Index N, ExplicitScheme s) const = 0;
+  // The operator's geometry source: this batch's own in place of Auto, which stays where its element has no choice.
+  virtual Geometry operator_geometry(Geometry g) const = 0;
   // Matrix-free operator (resolved settings): y (or the diagonal) through `out`.
   virtual void run_operator(const OperatorSettings& s, bool diagonal, const OperatorCoefficients& k, Out out,
                             const Vec& coords, Index N, const Vec& u, const Vec& x, const Vec& y,
@@ -248,6 +250,15 @@ struct TypedBatch final : InternalForce::Batch {
     return s;
   }
 
+  Geometry operator_geometry(Geometry g) const override {
+    // A device forms stdBrick's shape functions faster than it reads them, whatever the material (H200, 64,000
+    // elements: constant tangents 80 us against 94, stored ones 108 against 115), and reads SSPbrick's, with its
+    // element constants (78 against 436).
+    if constexpr (Elem::GEOMETRY_CACHEABLE)
+      if (g == Geometry::Auto) return kernels::kDeviceSpace && !kernels::kHasTerm<Elem> ? Geometry::Recompute : Geometry::Cached;
+    return g;
+  }
+
   std::int64_t run(const ForceSettings& settings, Out out, const Vec& coords, Index N, const Vec& u,
                    const Vec& v, const Vec& f, const Vec& slots) override {
     const ForceSettings s = choose(settings);
@@ -386,7 +397,7 @@ struct TypedBatch final : InternalForce::Batch {
                     const Vec& coords, Index N, const Vec& u, const Vec& x, const Vec& y,
                     const Vec& slots, int unit_dir) override {
     if constexpr (MatrixFreeElement<Elem>) {
-      const bool cached = s.geometry == Geometry::Cached && Elem::GEOMETRY_CACHEABLE;
+      const bool cached = b.geometry.extent(0) > 0 && operator_geometry(s.geometry) == Geometry::Cached;
       const int src = s.tangent == TangentSource::Constant ? 0 : s.tangent == TangentSource::Stored ? 1 : 2;
       auto launch = [&](Index begin, Index end, bool by_color) {
         dispatch(cached, src, diagonal, k, coords, N, u, x, y, slots, out, begin, end, by_color, unit_dir);
@@ -450,7 +461,8 @@ struct TypedBatch final : InternalForce::Batch {
 
   void store_tangents(const OperatorSettings& s, const Vec& coords, Index N, const Vec& u) override {
     if constexpr (MatrixFreeElement<Elem>) {
-      if (s.geometry == Geometry::Cached) kernels::launch_store_tangents<Elem, true>(b, t, coords, N, u);
+      // A material with history: its shape functions from the cache, as the force kernel's.
+      if (b.geometry.extent(0) > 0 && s.geometry != Geometry::Recompute) kernels::launch_store_tangents<Elem, true>(b, t, coords, N, u);
       else kernels::launch_store_tangents<Elem, false>(b, t, coords, N, u);
     } else if constexpr (requires { Elem::NTANGENT; }) {
       (void)s;

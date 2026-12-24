@@ -113,7 +113,9 @@ void launch_operator(const DevBatch<Elem>& b, const DevTangents<Elem>& t, const 
           Elem::local_coords(xel, xl);
         }
         auto tangent_at = [&](int gp, const typename Elem::PointShape& s, double (*D)[NS]) {
-          if (SourceI == static_cast<int>(Source::Constant)) {
+          if (SourceI == static_cast<int>(Source::Constant) && kDeviceSpace && Mat::NSTATE == 0) {
+            Mat::initial_tangent(pr.p.mat, D);  // a few operations, against 36 reads at every point
+          } else if (SourceI == static_cast<int>(Source::Constant)) {
             for (int a = 0; a < NS; ++a)
               for (int c = 0; c < NS; ++c) D[a][c] = tc((static_cast<std::int64_t>(pi) * NS + a) * NS + c);
           } else if (SourceI == static_cast<int>(Source::Stored)) {

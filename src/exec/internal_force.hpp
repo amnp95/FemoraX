@@ -87,7 +87,7 @@ const char* to_string(TangentSource t);
 
 struct OperatorSettings {
   Scatter scatter = Scatter::Gather;
-  Geometry geometry = Geometry::Cached;  // falls back to Recompute without a cache
+  Geometry geometry = Geometry::Auto;  // each batch's own choice; Cached falls back to Recompute without a cache
   TangentSource tangent = TangentSource::Auto;
 };
 std::string to_string(const OperatorSettings& s);  // "gather_cached_constant", ...
