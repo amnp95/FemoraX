@@ -129,6 +129,7 @@ void register_model(Registry& registry, const Options& options, bool damped,
   s.nx = s.ny = s.nz = options.side();
   s.damping = damped;
   s.element = type;
+  s.distortion = options.distortion();
   const auto model = testing::soil_column(s);
   compile::CompileOptions co;
   co.renumbering = compile::Renumbering::RCM;
@@ -171,7 +172,7 @@ void register_model(Registry& registry, const Options& options, bool damped,
   }
   const std::string def = exec::to_string(k->resolve(exec::default_force_settings()));
   const std::string group = std::string(ssp ? "explicit_force_ssp/" : damped ? "explicit_force/" : "explicit_force_nodamp/") +
-                            std::to_string(s.nx) + "^3/";
+                            options.column() + "/";
   for (const auto& v0 : variants) {
     const auto v = k->resolve(v0);
     const std::string name = exec::to_string(v);
@@ -328,9 +329,10 @@ void register_soil(Registry& registry, const Options& options, io::ElementType t
   testing::ColumnSpec s;
   s.nx = s.ny = s.nz = options.side();
   s.element = type;
+  s.distortion = options.distortion();
   const std::vector<std::string> fields = {"elastic", "mixed", "plastic", "step", "reverse", "unload"};
   const auto group_of = [&](const std::string& field, bool stiff) {
-    return "explicit_force_" + name + (ssp ? "_ssp/" : "/") + std::to_string(s.nx) + "^3/" + field +
+    return "explicit_force_" + name + (ssp ? "_ssp/" : "/") + options.column() + "/" + field +
            (stiff ? "" : "_alphaM") + "/";
   };
   for (const bool stiff : {true, false}) {

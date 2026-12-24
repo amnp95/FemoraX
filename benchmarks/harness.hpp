@@ -45,7 +45,10 @@ struct Options {
   std::string filter;  // run only benchmarks whose name contains this
   bool quick = false;  // small problem sizes (for a fast smoke run in the test suite)
   int size = 40;       // n of the n x n x n soil-column models (--size)
+  bool distorted = false;  // the soil columns' nodes moved, no two bricks alike (--distorted)
   int side() const { return quick ? 6 : size; }
+  double distortion() const { return distorted ? 0.1 : 0.0; }
+  std::string column() const { return std::to_string(side()) + (distorted ? "^3_distorted" : "^3"); }
 };
 
 // Benchmarks in the order they run. A group is set up when its turn comes and released before the next one: a GPU does

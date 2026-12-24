@@ -34,6 +34,17 @@ struct DevParams {
   Rayleigh damp;
 };
 
+// The stored geometry of a batch's elements (docs/design.md, "Geometry cache"), one row of values per distinct shape or,
+// without repeated shapes, per element. Rows lie in the order of layout.hpp.
+struct StoredGeometry {
+  Vec points;     // per Gauss point: NGEOM values
+  Vec constants;  // element constants (ElementTermElement): NCONST values; or precomputed operators (PrecomputedElement)
+  Kokkos::View<Index*, Space> shape;  // each element's row; empty: its own
+  Index rows = 0;
+  KOKKOS_INLINE_FUNCTION Index row(Index e) const { return shape.extent(0) > 0 ? shape(e) : e; }
+  bool shared() const { return shape.extent(0) > 0; }
+};
+
 // Device data of one batch. Plain structs (not class members): nvcc does not allow private
 // types in device lambdas.
 template <class Elem>
@@ -46,11 +57,8 @@ struct DevBatch {
   // with ASSEMBLED_MASS_IN_STEP each equation's assembled lumped mass.
   Vec nodal_share;
   Kokkos::View<DevParams<Elem>*, Space> params;
-  // Geometry cache, per Gauss point: NGEOM values (the order of every array here: layout.hpp).
-  Vec geometry;
-  // Element constants (ElementTermElement), per element: NCONST values.
-  // Built with the geometry cache; without it the kernels recompute them.
-  Vec constants;
+  // Geometry cache and element constants; without them the kernels recompute both.
+  StoredGeometry geometry;
   // History state, two buffers (committed and trial) of point_state_size<Elem>() values per
   // Gauss point (the material's NSTATE unless the element declares POINT_STATE). state[current] is committed;
   // commit swaps the roles (the update writes every trial value). Empty for materials
@@ -92,10 +100,10 @@ struct TeamScratch {
   static constexpr int PER_ELEMENT = R0 + (kHasTerm<Elem> ? 2 * Elem::NDOF : 0);
 };
 
-// Element e's points in the geometry cache (layout.hpp).
+// Element e's points in the geometry cache.
 template <class Elem>
-KOKKOS_INLINE_FUNCTION PointArray<const double> cache_of(const Vec& g, Index e, Index padded) {
-  return element_points<Elem::NGP, Elem::NGEOM>(static_cast<const double*>(g.data()), e, padded);
+KOKKOS_INLINE_FUNCTION PointArray<const double> cache_of(const StoredGeometry& g, Index e) {
+  return element_points<Elem::NGP, Elem::NGEOM>(static_cast<const double*>(g.points.data()), g.row(e), g.rows);
 }
 
 // Element e's points in a state buffer. Two layouts (memory contract, rule 1: the launch layer
@@ -124,7 +132,7 @@ KOKKOS_INLINE_FUNCTION PointArray<double> state_of(const Vec& s, Index e, Index 
   }
 }
 
-// The doubles an element keeps in DevBatch::constants.
+// The doubles an element keeps in StoredGeometry::constants.
 template <class Elem>
 inline constexpr int kConstants = [] {
   if constexpr (PrecomputedElement<Elem>) return Elem::NPRECOMPUTED;
@@ -132,15 +140,17 @@ inline constexpr int kConstants = [] {
   else return 0;
 }();
 template <class Elem>
-KOKKOS_INLINE_FUNCTION Strided<double> constants_of(const Vec& c, Index e, Index padded) {
-  return element_values<kConstants<Elem>>(c.data(), e, padded);
+KOKKOS_INLINE_FUNCTION Strided<const double> constants_of(const StoredGeometry& g, Index e) {
+  return element_values<kConstants<Elem>>(static_cast<const double*>(g.constants.data()), g.row(e), g.rows);
 }
 
 // The element's cached geometry source: the geometry cache and the element constants.
 template <class Elem>
-KOKKOS_INLINE_FUNCTION typename Elem::CachedGeometry cached_geometry(const Vec& g, const Vec& c, Index e,
-                                                                     Index padded) {
-  return Elem::cached_geometry(cache_of<Elem>(g, e, padded), constants_of<Elem>(c, e, padded));
+KOKKOS_INLINE_FUNCTION typename Elem::CachedGeometry cached_geometry(const StoredGeometry& g, Index e) {
+  const Index row = g.row(e);
+  return Elem::cached_geometry(
+      element_points<Elem::NGP, Elem::NGEOM>(static_cast<const double*>(g.points.data()), row, g.rows),
+      element_values<kConstants<Elem>>(static_cast<const double*>(g.constants.data()), row, g.rows));
 }
 
 // K_el's initial internal and damping force of one element (element_term_force_node at
@@ -163,110 +173,80 @@ KOKKOS_INLINE_FUNCTION void element_term_initial(const DevParams<Elem>& pr, cons
   }
 }
 
-// Geometry cache on the device, by the same code path as recomputing.
+// The stored geometry on the device, one row after the other, each from the element elements(row) (empty: the row itself),
+// by the functions the kernels recompute it with: the geometry cache, the element constants or the precomputed operators.
 template <class Elem>
-void fill_geometry(const DevBatch<Elem>& b, const Vec& coords, Index N) {
-  const auto node = b.node;
+KOKKOS_INLINE_FUNCTION void store_geometry(const DevParams<Elem>& pr, const double (*xe)[Elem::NDM], PointArray<double> points,
+                                           Strided<double> constants) {
+  if constexpr (PrecomputedElement<Elem>) {
+    Elem::precompute(pr.p, xe, constants);
+  } else if constexpr (Elem::GEOMETRY_CACHEABLE) {
+    double xl[Elem::NDM][Elem::NNODE];
+    Elem::local_coords(xe, xl);
+    for (int gp = 0; gp < Elem::NGP; ++gp) Elem::point_store_geometry(xl, gp, points.point(gp));
+    if constexpr (kHasTerm<Elem>) Elem::element_constants(pr.p, xl, constants);
+  }
+  (void)pr, (void)xe, (void)points, (void)constants;
+}
+template <class Elem>
+inline constexpr int kGeometry = [] {
+  if constexpr (PrecomputedElement<Elem>) return 0;
+  else if constexpr (Elem::GEOMETRY_CACHEABLE) return Elem::NGEOM;
+  else return 0;
+}();
+template <class Elem>
+void fill_geometry(const DevBatch<Elem>& b, const Vec& coords, Index N, const Kokkos::View<Index*, Space>& elements) {
+  const auto node = b.node, param = b.param;
+  const auto params = b.params;
   const auto g = b.geometry;
   const Index P = b.padded;
+  const bool listed = elements.extent(0) > 0;
   Kokkos::parallel_for(
-      "element_geometry", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
-      KOKKOS_LAMBDA(const Index e) {
-        double xe[Elem::NNODE][Elem::NDM], xl[Elem::NDM][Elem::NNODE];
+      "element_geometry", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, listed ? g.rows : b.count),
+      KOKKOS_LAMBDA(const Index row) {
+        const Index e = listed ? elements(row) : row;
+        double xe[Elem::NNODE][Elem::NDM];
         for (int a = 0; a < Elem::NNODE; ++a) {
           const Index n = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = coords(d * N + n);
         }
-        Elem::local_coords(xe, xl);
-        const PointArray<double> out = element_points<Elem::NGP, Elem::NGEOM>(g.data(), e, P);
-        for (int gp = 0; gp < Elem::NGP; ++gp) Elem::point_store_geometry(xl, gp, out.point(gp));
+        store_geometry<Elem>(params(param(e)), xe, element_points<Elem::NGP, kGeometry<Elem>>(g.points.data(), row, g.rows),
+                             element_values<kConstants<Elem>>(g.constants.data(), row, g.rows));
       });
-}
-
-// Element constants on the device, by the same function as recomputing them.
-template <class Elem>
-void fill_constants(const DevBatch<Elem>& b, const Vec& coords, Index N) {
-  if constexpr (kHasTerm<Elem>) {
-    const auto node = b.node, param = b.param;
-    const auto params = b.params;
-    const auto c = b.constants;
-    const Index P = b.padded;
-    Kokkos::parallel_for(
-        "element_constants", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
-        KOKKOS_LAMBDA(const Index e) {
-          double xe[Elem::NNODE][Elem::NDM], xl[Elem::NDM][Elem::NNODE];
-          for (int a = 0; a < Elem::NNODE; ++a) {
-            const Index n = node(value_at(Elem::NNODE, a, e, P));
-            for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = coords(d * N + n);
-          }
-          Elem::local_coords(xe, xl);
-          Elem::element_constants(params(param(e)).p, xl, constants_of<Elem>(c, e, P));
-        });
-  } else {
-    (void)b;
-    (void)coords;
-    (void)N;
-  }
-}
-
-// Precomputed operators on the device (PrecomputedElement), by the same function the element uses
-// when it builds them in an evaluation.
-template <class Elem>
-void fill_precomputed(const DevBatch<Elem>& b, const Vec& coords, Index N) {
-  if constexpr (PrecomputedElement<Elem>) {
-    const auto node = b.node, param = b.param;
-    const auto params = b.params;
-    const auto c = b.constants;
-    const Index P = b.padded;
-    Kokkos::parallel_for(
-        "element_precompute", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
-        KOKKOS_LAMBDA(const Index e) {
-          double xe[Elem::NNODE][Elem::NDM];
-          for (int a = 0; a < Elem::NNODE; ++a) {
-            const Index n = node(value_at(Elem::NNODE, a, e, P));
-            for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = coords(d * N + n);
-          }
-          Elem::precompute(params(param(e)).p, xe, constants_of<Elem>(c, e, P));
-        });
-  } else {
-    (void)b;
-    (void)coords;
-    (void)N;
-  }
 }
 
 // The force of one element without a geometry cache: with its precomputed operators when the batch
 // keeps them (PrecomputedElement), otherwise its own compute. A function, not code inside the kernel
 // lambda: nvcc cannot capture inside if constexpr.
 template <class Elem>
-KOKKOS_INLINE_FUNCTION void flat_force(const DevParams<Elem>& pr, const StepContext& step, const Vec& cst, Index e,
-                                       Index P, const double (*xe)[Elem::NDM], const double* ue, const double* ve,
+KOKKOS_INLINE_FUNCTION void flat_force(const DevParams<Elem>& pr, const StepContext& step, const StoredGeometry& geo, Index e,
+                                       const double (*xe)[Elem::NDM], const double* ue, const double* ve,
                                        PointArray<const double> sc, PointArray<double> st, double* fe) {
   if constexpr (PrecomputedElement<Elem>) {
-    if (cst.extent(0) > 0) {
-      Elem::template compute_pre<false>(pr.p, with_step(pr.damp, step), constants_of<Elem>(cst, e, P), xe, ue, ve, sc, st,
+    if (geo.constants.extent(0) > 0) {
+      Elem::template compute_pre<false>(pr.p, with_step(pr.damp, step), constants_of<Elem>(geo, e), xe, ue, ve, sc, st,
                                         fe, nullptr);
       return;
     }
   }
-  (void)cst, (void)e, (void)P;
+  (void)geo, (void)e;
   Elem::template compute<false>(pr.p, with_step(pr.damp, step), xe, ue, ve, sc, st, fe, nullptr);
 }
 
 // The element's own operator (or its diagonal), with its precomputed operators when the batch keeps them.
 template <class Elem>
 KOKKOS_INLINE_FUNCTION void own_operator(const DevParams<Elem>& pr, const StepContext& step,
-                                         const OperatorCoefficients& k, const Vec& cst, Index e, Index P,
+                                         const OperatorCoefficients& k, const StoredGeometry& geo, Index e,
                                          const double (*xel)[Elem::NDM], const double* ue, const double* xv,
                                          PointArray<const double> sc, PointArray<double> st, bool diagonal,
                                          double* ye) {
   if constexpr (PrecomputedElement<Elem>) {
-    if (cst.extent(0) > 0) {
-      Elem::operator_apply_pre(pr.p, with_step(pr.damp, step), k, constants_of<Elem>(cst, e, P), xv, diagonal, ye);
+    if (geo.constants.extent(0) > 0) {
+      Elem::operator_apply_pre(pr.p, with_step(pr.damp, step), k, constants_of<Elem>(geo, e), xv, diagonal, ye);
       return;
     }
   }
-  (void)cst, (void)e, (void)P;
+  (void)geo, (void)e;
   Elem::operator_apply(pr.p, with_step(pr.damp, step), k, xel, ue, xv, sc, st, diagonal, ye);
 }
 
@@ -275,15 +255,15 @@ KOKKOS_INLINE_FUNCTION void own_operator(const DevParams<Elem>& pr, const StepCo
 // geometry cache (beams) never take this path (the dispatch instantiates Cached only for
 // GEOMETRY_CACHEABLE elements; this keeps the lambda compilable for them).
 template <class Elem>
-KOKKOS_INLINE_FUNCTION void flat_cached_force(const DevParams<Elem>& pr, const StepContext& step, const Vec& geo,
-                                              const Vec& cst, Index e, Index P, const double* ue, const double* ve,
+KOKKOS_INLINE_FUNCTION void flat_cached_force(const DevParams<Elem>& pr, const StepContext& step,
+                                              const StoredGeometry& geo, Index e, const double* ue, const double* ve,
                                               PointArray<const double> sc, PointArray<double> st, double* fe) {
   if constexpr (Elem::GEOMETRY_CACHEABLE) {
     typename Elem::Work work;
-    Elem::template compute_with<false>(SerialInner{}, cached_geometry<Elem>(geo, cst, e, P), pr.p,
+    Elem::template compute_with<false>(SerialInner{}, cached_geometry<Elem>(geo, e), pr.p,
                                        with_step(pr.damp, step), ue, ve, sc, st, fe, nullptr, work);
   } else {
-    (void)pr, (void)step, (void)geo, (void)cst, (void)e, (void)P, (void)ue, (void)ve, (void)sc, (void)st;
+    (void)pr, (void)step, (void)geo, (void)e, (void)ue, (void)ve, (void)sc, (void)st;
     for (int k = 0; k < Elem::NDOF; ++k) fe[k] = 0.0;
   }
 }
@@ -297,7 +277,7 @@ void launch_flat(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
   const Vec uref = b.u_ref;  // staged construction: the displacement at activation (empty: none)
   const bool has_uref = uref.extent(0) > 0;
   const auto params = b.params;
-  const auto geo = b.geometry, cst = b.constants;
+  const auto geo = b.geometry;
   const auto sc = b.state[b.current], st = b.state[1 - b.current];
   const Index P = b.padded;
   const std::int64_t base = b.slot_offset;
@@ -314,7 +294,7 @@ void launch_flat(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
         }
         const DevParams<Elem>& pr = params(param(e));
         if (Cached) {  // a constant (template argument); nvcc cannot capture inside if constexpr
-          flat_cached_force<Elem>(pr, step, geo, cst, e, P, ue, ve, state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P),
+          flat_cached_force<Elem>(pr, step, geo, e, ue, ve, state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P),
                                   fe);
         } else {
           double xe[NNODE][NDM];
@@ -322,7 +302,7 @@ void launch_flat(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
             const Index n = node(value_at(Elem::NNODE, a, e, P));
             for (int d = 0; d < NDM; ++d) xe[a][d] = coords(d * N + n);
           }
-          flat_force<Elem>(pr, step, cst, e, P, xe, ue, ve, state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P), fe);
+          flat_force<Elem>(pr, step, geo, e, xe, ue, ve, state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P), fe);
         }
         for (int k = 0; k < NDOF; ++k)
           emit(out, f, slots, base + value_at<std::int64_t>(Elem::NDOF, k, e, P), eq(value_at(Elem::NDOF, k, e, P)), fe[k]);
@@ -416,7 +396,7 @@ void launch_element_operator(const DevBatch<Elem>& b, const Vec& coords, Index N
   const Vec uref = b.u_ref;  // staged construction: the displacement at activation (empty: none)
   const bool has_uref = uref.extent(0) > 0;
   const auto params = b.params;
-  const auto cst = b.constants;  // precomputed operators (PrecomputedElement), when kept
+  const auto geo = b.geometry;  // precomputed operators (PrecomputedElement), when kept
   const auto sc = b.state[b.current], st = b.state[1 - b.current];
   const Index P = b.padded;
   const std::int64_t base = b.slot_offset;
@@ -448,7 +428,7 @@ void launch_element_operator(const DevBatch<Elem>& b, const Vec& coords, Index N
         // helper (found on the H200, 2026-11-22: the host compilers accept the direct form).
         const bool done = use_stored && element_operator_stored<Elem>(pr, step, k, xel, stored, e, P, xv, Diagonal, ye);
         if (!done)
-          own_operator<Elem>(pr, step, k, cst, e, P, xel, ue, xv, state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P),
+          own_operator<Elem>(pr, step, k, geo, e, xel, ue, xv, state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P),
                              Diagonal, ye);
         for (int kk = 0; kk < NDOF; ++kk)
           emit(out, y, slots, base + value_at<std::int64_t>(Elem::NDOF, kk, e, P), eq(value_at(Elem::NDOF, kk, e, P)), ye[kk]);
@@ -509,7 +489,7 @@ void launch_team(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
   const Vec uref = b.u_ref;  // staged construction: the displacement at activation (empty: none)
   const bool has_uref = uref.extent(0) > 0;
   const auto params = b.params;
-  const auto geo = b.geometry, cst = b.constants;
+  const auto geo = b.geometry;
   const auto sc = b.state[b.current], st = b.state[1 - b.current];
   const Index P = b.padded;
   const std::int64_t base = b.slot_offset;
@@ -562,7 +542,7 @@ void launch_team(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
           const DevParams<Elem>& pr = params(param(e));
           typename Elem::PointShape s;
           if (Cached) {  // a constant (template argument); nvcc cannot capture inside if constexpr
-            Elem::point_load_geometry(gp, cache_of<Elem>(geo, e, P).point(gp), s);
+            Elem::point_load_geometry(gp, cache_of<Elem>(geo, e).point(gp), s);
           } else {
             // Elem::NDM, not the local NDM: MSVC does not see an enclosing function's constexpr
             // local as a constant inside a nested lambda (C2131).
@@ -578,7 +558,7 @@ void launch_team(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
                                    state_of<Elem>(st, e, P).point(gp), D0, r, dd);
           // The shape again from the cache: a material with history needs every register during its update.
           if (Cached && kDeviceSpace && Elem::Material::NSTATE > 0)
-            Elem::point_load_geometry(gp, cache_of<Elem>(geo, e, P).point(gp), r.s);
+            Elem::point_load_geometry(gp, cache_of<Elem>(geo, e).point(gp), r.s);
           double* c = g + S::C + gp * NNODE * 3 * NDFN;
           for (int j = 0; j < NNODE; ++j)
             Elem::point_node_contribution(pr.p, pr.damp, r, ve, j, c + 3 * NDFN * j,
@@ -593,7 +573,7 @@ void launch_team(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
             double* g = &buf(slot * S::PER_ELEMENT);
             const DevParams<Elem>& pr = params(param(e));
             if (Cached) {
-              element_term_initial<Elem>(pr, cached_geometry<Elem>(geo, cst, e, P), g + S::U, g + S::V, g + S::R0);
+              element_term_initial<Elem>(pr, cached_geometry<Elem>(geo, e), g + S::U, g + S::V, g + S::R0);
             } else {
               double xl[Elem::NDM][Elem::NNODE];  // Elem::NDM: as above (MSVC)
               Elem::local_coords(reinterpret_cast<const double(*)[Elem::NDM]>(g), xl);

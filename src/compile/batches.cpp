@@ -1,6 +1,7 @@
 #include "compile/batches.hpp"
 #include "compile/distributed.hpp"
 #include "compile/partition.hpp"
+#include "compile/shapes.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -439,6 +440,19 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
           b.node[static_cast<std::size_t>(a) * P + e] = node;
           for (int d = 0; d < Elem::NODE_NDF[a]; ++d, ++k)
             b.eq[static_cast<std::size_t>(k) * P + e] = n.equation(node, d);
+        }
+      }
+      if constexpr (Elem::GEOMETRY_CACHEABLE) {
+        if (opt.share_shapes && opt.simd_width > 1) {
+          // The element constants depend on the parameters too.
+          constexpr bool kParams = element_constant_count<Elem>() > 0;
+          Shapes s = distinct_shapes(b.nnode, b.count, b.padded, b.node, c.coords, n.num_nodes(), kParams ? b.param : std::vector<std::int32_t>{});
+          if (!s.of.empty()) {
+            b.shape = std::move(s.of);
+            b.shape.resize(P, 0);
+            b.shape_element = std::move(s.element);
+            b.shape_element.resize(static_cast<std::size_t>(round_up(static_cast<std::int32_t>(b.shape_element.size()), opt.simd_width)), 0);
+          }
         }
       }
       if (opt.build_coloring) color(b, n.num_slots);

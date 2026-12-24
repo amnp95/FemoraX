@@ -656,7 +656,7 @@ std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compil
   bool non_spd = false;
   for (const auto& b : c.batches) {
     nslots += static_cast<std::int64_t>(b.ndof) * b.padded;
-    geometry += static_cast<std::int64_t>(b.geometry_doubles) * b.padded * 8;
+    geometry += b.geometry_bytes();
     tangents += static_cast<std::int64_t>(b.tangent_doubles) * b.padded * 8;
     if (b.tangent != TangentSymmetry::SymmetricPositiveDefinite &&
         b.tangent != TangentSymmetry::SymmetricPositiveSemidefinite)

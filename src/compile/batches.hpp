@@ -50,6 +50,13 @@ struct Batch {
   // Doubles per element of the geometry cache (and the element constants built with it); 0
   // when the element's geometry may not be cached.
   int geometry_doubles = 0;
+  // The elements' distinct shapes (compile/shapes.hpp): the geometry is stored once per shape. Empty: once per element.
+  std::vector<std::int32_t> shape;          // [padded]: the element's shape (0 for padding)
+  std::vector<std::int32_t> shape_element;  // [shapes, padded as the batch]: the element whose geometry the shape takes
+  std::int32_t geometry_rows() const { return shape.empty() ? padded : static_cast<std::int32_t>(shape_element.size()); }
+  std::int64_t geometry_bytes() const {
+    return static_cast<std::int64_t>(geometry_doubles) * geometry_rows() * 8 + static_cast<std::int64_t>(shape.size()) * 4;
+  }
   // Doubles per element of the stored Gauss-point tangents of implicit stages (packed when
   // the tangent is declared symmetric); 0 for materials with a constant tangent.
   int tangent_doubles = 0;
@@ -162,6 +169,9 @@ struct CompileOptions {
   Renumbering renumbering = Renumbering::RCM;
   int simd_width = 1;           // pad batches to a multiple of this (exec::simd_width()); 1: to an odd count
   bool build_coloring = false;  // only the colored scatter needs it
+  // Store the geometry of elements of the same shape once (Batch::shape). With a SIMD width only, that is on GPUs: a
+  // shape's geometry is its first element's, which can differ from another's in the last bits (a host keeps OpenSees').
+  bool share_shapes = true;
   // A multi-node run: compile only this piece of the cut (its elements, the equations they touch, renumbered locally;
   // Compiled::subdomain describes the piece). Null: the whole model.
   const Partition* partition = nullptr;

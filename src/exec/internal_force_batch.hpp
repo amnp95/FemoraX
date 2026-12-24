@@ -212,18 +212,25 @@ struct TypedBatch final : InternalForce::Batch {
     if constexpr (PrecomputedElement<Elem>) {
       // Precomputed operators, kept when the geometry cache would be (the same memory check).
       if (cache) {
-        b.constants = Vec("batch_precomputed", static_cast<std::size_t>(Elem::NPRECOMPUTED) * b.padded);
-        kernels::fill_precomputed<Elem>(b, coords, N);
+        b.geometry.rows = b.padded;
+        b.geometry.constants = Vec("batch_precomputed", static_cast<std::size_t>(Elem::NPRECOMPUTED) * b.padded);
+        kernels::fill_geometry<Elem>(b, coords, N, {});
       }
     } else if constexpr (!Elem::GEOMETRY_CACHEABLE) {
       (void)cache;
     } else if (cache) {
-      b.geometry = Vec("batch_geometry", static_cast<std::size_t>(Elem::NGEOM) * Elem::NGP * b.padded);
-      kernels::fill_geometry<Elem>(b, coords, N);
-      if constexpr (ElementTermElement<Elem>) {
-        b.constants = Vec("batch_element_constants", static_cast<std::size_t>(Elem::NCONST) * b.padded);
-        kernels::fill_constants<Elem>(b, coords, N);
+      Kokkos::View<Index*, Space> elements;  // each shape's first element
+      b.geometry.rows = b.padded;
+      if (!hb.shape.empty()) {
+        b.geometry.shape = upload("batch_shape", hb.shape);
+        elements = upload("batch_shape_element", hb.shape_element);
+        b.geometry.rows = kernels::batch_rows(static_cast<Index>(hb.shape_element.size()));
       }
+      const auto rows = static_cast<std::size_t>(b.geometry.rows);
+      b.geometry.points = Vec("batch_geometry", static_cast<std::size_t>(Elem::NGEOM) * Elem::NGP * rows);
+      if constexpr (ElementTermElement<Elem>)
+        b.geometry.constants = Vec("batch_element_constants", static_cast<std::size_t>(Elem::NCONST) * rows);
+      kernels::fill_geometry<Elem>(b, coords, N, elements);
     }
   }
 
@@ -263,19 +270,24 @@ struct TypedBatch final : InternalForce::Batch {
     if constexpr (Elem::GEOMETRY_CACHEABLE) {
       // A device forms stdBrick's shape functions from its 24 coordinates faster than it reads the stored ones (elastic,
       // H200, 64,000 elements: 108 us against 127), unless a material with history leaves no registers for it (PDMY's
-      // step 909 against 831). Element constants (SSPbrick) are always read: 566 against 206.
+      // step 909 against 831) or few shapes repeat (few_shapes). Element constants (SSPbrick) are always read: 566
+      // against 206.
       if (s.geometry == Geometry::Auto)
-        s.geometry = kernels::kDeviceSpace && !history && !kernels::kHasTerm<Elem> ? Geometry::Recompute : Geometry::Cached;
+        s.geometry = kernels::kDeviceSpace && !history && !kernels::kHasTerm<Elem> && !few_shapes() ? Geometry::Recompute : Geometry::Cached;
     }
     return s;
   }
+
+  // The stored geometry is so small that the elements find it in the device's caches: at least kFewShapes elements a shape.
+  static constexpr Index kFewShapes = 16;
+  bool few_shapes() const { return b.geometry.shared() && b.geometry.rows <= b.count / kFewShapes; }
 
   Geometry operator_geometry(Geometry g) const override {
     // A device forms stdBrick's shape functions faster than it reads them, whatever the material (H200, 64,000
     // elements: constant tangents 80 us against 94, stored ones 108 against 115), and reads SSPbrick's, with its
     // element constants (78 against 436).
     if constexpr (Elem::GEOMETRY_CACHEABLE)
-      if (g == Geometry::Auto) return kernels::kDeviceSpace && !kernels::kHasTerm<Elem> ? Geometry::Recompute : Geometry::Cached;
+      if (g == Geometry::Auto) return kernels::kDeviceSpace && !kernels::kHasTerm<Elem> && !few_shapes() ? Geometry::Recompute : Geometry::Cached;
     return g;
   }
 
@@ -377,9 +389,9 @@ struct TypedBatch final : InternalForce::Batch {
   std::int64_t count() const override { return b.count; }
   std::int64_t device_bytes() const override {
     return static_cast<std::int64_t>(b.node.extent(0) + b.eq.extent(0) + b.param.extent(0) +
-                                     b.color_elements.extent(0)) * 4 +
+                                     b.color_elements.extent(0) + b.geometry.shape.extent(0)) * 4 +
            static_cast<std::int64_t>(b.params.extent(0) * sizeof(kernels::DevParams<Elem>)) +
-           static_cast<std::int64_t>(b.geometry.extent(0) + b.constants.extent(0) + t.constant.extent(0) +
+           static_cast<std::int64_t>(b.geometry.points.extent(0) + b.geometry.constants.extent(0) + t.constant.extent(0) +
                                      t.stored.extent(0) + b.state[0].extent(0) + b.state[1].extent(0) +
                                      omega_ref.extent(0)) * 8 +
            compact_bytes();
@@ -425,7 +437,7 @@ struct TypedBatch final : InternalForce::Batch {
                     const Vec& coords, Index N, const Vec& u, const Vec& x, const Vec& y,
                     const Vec& slots, int unit_dir) override {
     if constexpr (MatrixFreeElement<Elem>) {
-      const bool cached = b.geometry.extent(0) > 0 && operator_geometry(s.geometry) == Geometry::Cached;
+      const bool cached = b.geometry.points.extent(0) > 0 && operator_geometry(s.geometry) == Geometry::Cached;
       const int src = s.tangent == TangentSource::Constant ? 0 : s.tangent == TangentSource::Stored ? 1 : 2;
       auto launch = [&](Index begin, Index end, bool by_color) {
         dispatch(cached, src, diagonal, k, coords, N, u, x, y, slots, out, begin, end, by_color, unit_dir);
@@ -490,7 +502,7 @@ struct TypedBatch final : InternalForce::Batch {
   void store_tangents(const OperatorSettings& s, const Vec& coords, Index N, const Vec& u) override {
     if constexpr (MatrixFreeElement<Elem>) {
       // A material with history: its shape functions from the cache, as the force kernel's.
-      if (b.geometry.extent(0) > 0 && s.geometry != Geometry::Recompute) kernels::launch_store_tangents<Elem, true>(b, t, coords, N, u);
+      if (b.geometry.points.extent(0) > 0 && s.geometry != Geometry::Recompute) kernels::launch_store_tangents<Elem, true>(b, t, coords, N, u);
       else kernels::launch_store_tangents<Elem, false>(b, t, coords, N, u);
     } else if constexpr (requires { Elem::NTANGENT; }) {
       (void)s;
@@ -620,7 +632,7 @@ struct TypedBatch final : InternalForce::Batch {
                                                base);
     } else if constexpr (MatrixFreeElement<Elem> && Elem::Material::CONSTANT_TANGENT) {
       (void)sc, (void)st;
-      if (cached && b.geometry.extent(0) > 0)
+      if (cached && b.geometry.points.extent(0) > 0)
         kernels::launch_drm_forces<Elem, true>(b, t, coords, N, elems, masks, node_slot, du, da, dv, damped, slots,
                                                base);
       else

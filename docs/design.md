@@ -415,20 +415,37 @@ stays in the code, the tests and the benchmarks.
   `Geometry::Cached` falls back to recomputing, with the same bits on host backends; on
   GPUs the two are different kernel instantiations, which nvcc may contract differently
   (seen with PressureIndependMultiYield on SSPbrick: last bits).
-- Later: share the geometry between elements of identical shape (regular grids, the common
-  case in soil columns and boxes): store each distinct shape once and give elements a shape
-  index, so the cache costs almost no memory. Elements are identical when their nodal
-  coordinates differ by a translation only. The most a smaller geometry could gain, measured (2026-12-24, H200) with
-  every element reading the geometry of the same 32: a million SSPbricks of PDMY 15 % of a plastic step and 30 % of an
-  elastic one; 64,000 bricks, plastic PDMY 9-10 %, ElasticIsotropic 26 % (stdBrick) and 38 % (SSPbrick).
+- **One row per shape (2026-12-24).** The geometry of a small-strain element depends only on where its nodes lie relative
+  to each other, and most meshes repeat a few shapes: of Femora's website models, the basin's 46,080 bricks have one a
+  layer, the two-pile bent's 18,900 have 3, the laterally loaded pile's graded 6,400 have 64. The compile step finds them
+  (`compile/shapes.hpp`: the nodes' offsets from the first node, equal within the coordinates' own rounding; the parameter
+  set too where the values depend on it, SSPbrick's element constants), the launch layer stores each shape's geometry once
+  and gives every element its row (`kernels::StoredGeometry`, which every kernel reads through). Not shared when more than
+  half of the elements would keep a shape of their own. With 16 elements a shape or more, a device reads stdBrick's stored
+  geometry even where it would otherwise recompute it. The most this could gain had been measured first, with every
+  element reading the same 32's, and it gains that. H200, 64,000 bricks, us, before and after (stdBrick / SSPbrick):
+
+  | kernel | stdBrick | SSPbrick |
+  |---|---|---|
+  | elastic force | 69.5 -> 59.9 | 59.2 -> 36.4 |
+  | PDMY step | 646 -> 577 | 152 -> 134 |
+  | PIMY step | 410 -> 340 | 96.9 -> 77.7 |
+  | DruckerPrager step | 276 -> 207 | 87.7 -> 66.1 |
+  | ManzariDafalias step | 540 -> 468 | 114 -> 95.5 |
+  | implicit operator, constant tangent | 80.9 -> 69.6 | 76.0 -> 51.3 |
+  | implicit operator, stored tangents | 107 -> 97.1 | |
+
+  A million plastic PDMY SSPbricks: 1.71 -> 1.40 ms a step of shaking, the whole run 10.4 -> 8.2 s, 5.98 -> 4.84 GB of
+  device memory, the same output bit for bit. On a mesh without two equal bricks (`femorax_bench --distorted`) every
+  kernel keeps its time (within 1.5 %, ManzariDafalias in stdBrick 3 % less).
 
 ### What costs time in the soil kernels on a GPU (2026-12-23, H200)
 
 Found with hardware counters and stall samples (ncu), each fixed on its own and measured
 (`explicit_force_<mat>[_ssp]/40^3/{step,reverse,unload}`, 64,000 bricks; the commits have the numbers).
 PDMY's explicit step went from 2,480 to about 650 us in stdBrick and from 450 to 153 us in SSPbrick; a run of a
-million plastic PDMY SSPbricks (gravity, 2,279 steps of shaking) from 122 to 10.3 s, a step of its shaking from 20.97
-to 1.71 ms (2026-12-24).
+million plastic PDMY SSPbricks (gravity, 2,279 steps of shaking) from 122 to 8.2 s, a step of its shaking from 20.97
+to 1.40 ms (2026-12-24, the geometry per shape included).
 
 - **History copied for nothing.** A trial buffer must hold what the next commit keeps, but most of
   a multi-yield point's state does not change in a step. The state names what differs from the

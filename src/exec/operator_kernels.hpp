@@ -83,7 +83,7 @@ void launch_operator(const DevBatch<Elem>& b, const DevTangents<Elem>& t, const 
   const Vec uref = b.u_ref;  // staged construction: the displacement at activation (empty: none)
   const bool has_uref = uref.extent(0) > 0;
   const auto params = b.params;
-  const auto geo = b.geometry, cst = b.constants;
+  const auto geo = b.geometry;
   const auto tc = t.constant, ts = t.stored;
   const auto sc = b.state[b.current];
   const Index P = b.padded;
@@ -131,7 +131,7 @@ void launch_operator(const DevBatch<Elem>& b, const DevTangents<Elem>& t, const 
         // Cached is a template constant (plain if: nvcc cannot capture inside if constexpr).
         // Only the source in use is built (a recomputed source may compute element constants).
         if (Cached) {
-          const auto cached = cached_geometry<Elem>(geo, cst, e, P);
+          const auto cached = cached_geometry<Elem>(geo, e);
           if (Diagonal) element_operator_diagonal<Elem>(pr.p, pr.damp, k, cached, tangent_at, committed_at, eqe, ye);
           else element_operator_apply<Elem>(pr.p, pr.damp, k, cached, tangent_at, committed_at, xe_e, ye);
         } else {
@@ -161,7 +161,7 @@ void launch_drm_forces(const DevBatch<Elem>& b, const DevTangents<Elem>& t, cons
   constexpr int NNODE = Elem::NNODE, NDOF = Elem::NDOF, NDM = Elem::NDM, NS = Mat::NSTRAIN;
   const auto node = b.node, param = b.param;
   const auto params = b.params;
-  const auto geo = b.geometry, cst = b.constants;
+  const auto geo = b.geometry;
   const auto tc = t.constant;
   const auto sc = b.state[b.current];
   const Index P = b.padded;
@@ -212,7 +212,7 @@ void launch_drm_forces(const DevBatch<Elem>& b, const DevTangents<Elem>& t, cons
         const OperatorCoefficients K{1.0, 0.0, 0.0}, M{0.0, 0.0, 1.0};
         double kx[NDOF], mx[NDOF], kb[NDOF], mb[NDOF];
         if (Cached) {
-          const auto g = cached_geometry<Elem>(geo, cst, e, P);
+          const auto g = cached_geometry<Elem>(geo, e);
           element_operator_apply<Elem>(pr.p, none, K, g, tangent_at, committed_at, ue_x, kx);
           element_operator_apply<Elem>(pr.p, none, M, g, tangent_at, committed_at, ae_x, mx);
           element_operator_apply<Elem>(pr.p, none, K, g, tangent_at, committed_at, ue_b, kb);
@@ -344,7 +344,7 @@ void launch_store_tangents(const DevBatch<Elem>& b, const DevTangents<Elem>& t, 
         const PointArray<double> out = element_points<Elem::NGP, Storage<Elem>::SIZE>(ts.data(), e, P);
         for (int gp = 0; gp < Elem::NGP; ++gp) {
           typename Elem::PointShape s;
-          if (Cached) Elem::point_load_geometry(gp, cache_of<Elem>(geo, e, P).point(gp), s);
+          if (Cached) Elem::point_load_geometry(gp, cache_of<Elem>(geo, e).point(gp), s);
           else Elem::point_geometry(xl, gp, s);
           double D[NS][NS];
           material_tangent<Elem>(step, pr.p, s, ue, state_of<Elem>(sc, e, P).point(gp), state_of<Elem>(st, e, P).point(gp),

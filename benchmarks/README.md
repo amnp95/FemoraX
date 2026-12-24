@@ -34,6 +34,9 @@ python3 benchmarks/check.py --no-build --preset tacc-vista-gh
 python3 benchmarks/check.py --no-build --preset tacc-vista-gh --update-baseline
 ```
 
+`femorax_bench --distorted` moves every node of the solid columns by up to a tenth of a brick (cases `<n>^3_distorted`): no
+two bricks have the same shape, so each keeps its own stored geometry (docs/design.md, "Geometry cache").
+
 Modules default to `gcc cuda cmake hdf5` (GPU nodes) or `gcc cmake hdf5` (CPU nodes);
 override with `FEMORAX_MODULES="gcc/13.2.0 cuda/12.6 cmake hdf5"`. The configure step
 downloads Kokkos and GoogleTest; if the compute node has no internet access, run

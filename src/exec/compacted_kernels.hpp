@@ -107,7 +107,7 @@ void launch_predict(const DevBatch<Elem>& b, const DevCompact<Elem>& d, const Ve
         }
         typename Elem::PointShape s;
         if (Cached) {  // a constant (template argument); nvcc cannot capture inside if constexpr
-          Elem::point_load_geometry(gp, cache_of<Elem>(geo, e, P).point(gp), s);
+          Elem::point_load_geometry(gp, cache_of<Elem>(geo, e).point(gp), s);
         } else {
           double xe[NNODE][NDM], xl[NDM][NNODE];
           for (int a = 0; a < NNODE; ++a) {
@@ -194,7 +194,6 @@ DevBatch<ReplayElement<Elem>> replay_batch(const DevBatch<Elem>& b, const DevCom
   r.color_start = b.color_start;
   r.params = d.params;
   r.geometry = b.geometry;
-  r.constants = b.constants;
   r.current = 0;
   r.state[0] = b.state[b.current];
   r.state[1] = d.results;

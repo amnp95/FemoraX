@@ -32,6 +32,7 @@ namespace {
 void register_ssp(Registry& registry, const Options& options) {
   testing::ColumnSpec s;
   s.nx = s.ny = s.nz = options.side();
+  s.distortion = options.distortion();
   s.element = io::ElementType::SSPbrick;
   const auto model = testing::soil_column(s);
   compile::CompileOptions co;
@@ -55,7 +56,7 @@ void register_ssp(Registry& registry, const Options& options) {
       std::int64_t bytes = 2 * neq * 8 + nel * 25 * 4;
       bytes += g == exec::Geometry::Cached ? k->geometry_cache_bytes() : 3 * N * 8;
       if (sc == exec::Scatter::Gather) bytes += 2 * nel * 24 * 8 + nel * 24 * 8 + neq * 8;
-      registry.add({.name = "operator_ssp/" + std::to_string(s.nx) + "^3/" + name,
+      registry.add({.name = "operator_ssp/" + options.column() + "/" + name,
                     .unit = "call",
                     .bytes = bytes,
                     .flops = 0.0,
@@ -72,6 +73,7 @@ void register_operator(Registry& registry, const Options& options) {
   register_ssp(registry, options);
   testing::ColumnSpec s;
   s.nx = s.ny = s.nz = options.side();
+  s.distortion = options.distortion();
   s.lumped = false;
   const auto model = testing::soil_column(s);
   compile::CompileOptions co;
@@ -99,7 +101,7 @@ void register_operator(Registry& registry, const Options& options) {
         if (t == exec::TangentSource::Stored) bytes += k->stored_tangent_bytes();
         if (t == exec::TangentSource::Recomputed) bytes += neq * 8;
         if (sc == exec::Scatter::Gather) bytes += 2 * nel * 24 * 8 + nel * 24 * 8 + neq * 8;
-        registry.add({.name = "operator/" + std::to_string(s.nx) + "^3/" + name,
+        registry.add({.name = "operator/" + options.column() + "/" + name,
                       .unit = "call",
                       .bytes = bytes,
                       .flops = 0.0,

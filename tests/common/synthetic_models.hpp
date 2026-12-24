@@ -19,19 +19,26 @@ struct ColumnSpec {
   bool lumped = true;  // stdBrick's mass; SSPbrick always lumps
   bool damping = true;
   io::ElementType element = io::ElementType::StdBrick;
+  double distortion = 0.0;  // every node moved by up to this share of the brick's sides: no two bricks alike
 };
 
 inline io::Model soil_column(const ColumnSpec& s) {
   io::Model m;
   const int NX = s.nx + 1, NY = s.ny + 1, NZ = s.nz + 1;
   auto tag = [&](int i, int j, int k) { return 1 + i + NX * (j + NY * k); };
+  std::uint32_t random = 1;
+  const auto moved = [&](double x, double side) {  // a linear congruential generator: the same mesh on every machine
+    if (s.distortion == 0.0) return x;
+    random = random * 1664525u + 1013904223u;
+    return x + s.distortion * side * (static_cast<double>(random >> 8) / 8388608.0 - 1.0);
+  };
   for (int k = 0; k < NZ; ++k)
     for (int j = 0; j < NY; ++j)
       for (int i = 0; i < NX; ++i) {
         m.nodes.tags.push_back(tag(i, j, k));
         m.nodes.ndf.push_back(3);
         m.nodes.coords.insert(m.nodes.coords.end(),
-                              {i * s.dx, j * s.dy, -s.nz * s.dz + k * s.dz});
+                              {moved(i * s.dx, s.dx), moved(j * s.dy, s.dy), moved(-s.nz * s.dz + k * s.dz, s.dz)});
       }
   m.materials.push_back({1, io::ElasticIsotropicData{377000.0, 0.3, 2.0285}, {}});
   m.materials.push_back({2, io::ElasticIsotropicData{109200.0, 0.3, 2.0183}, {}});

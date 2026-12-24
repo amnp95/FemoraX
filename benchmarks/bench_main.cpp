@@ -35,6 +35,7 @@ int main(int argc, char* argv[]) {
     else if (a == "--warmup") options.warmup = std::atoi(next());
     else if (a == "--quick") options.quick = true;
     else if (a == "--size") options.size = std::atoi(next());
+    else if (a == "--distorted") options.distorted = true;
     else {
       std::fprintf(stderr, "femorax_bench: unknown option '%s'\n", argv[i]);
       return 1;

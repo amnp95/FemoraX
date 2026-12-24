@@ -140,8 +140,7 @@ InternalForce::InternalForce(const compile::Compiled& c, GeometryCache cache)
     } else if constexpr (Elem::GEOMETRY_CACHEABLE) {
       for (const auto& hb : c.batches)
         if (hb.pair == index)
-          cache_bytes_ += (static_cast<std::int64_t>(Elem::NGEOM) * Elem::NGP + element_constant_count<Elem>()) *
-                          hb.padded * 8;
+          cache_bytes_ += hb.geometry_bytes();
     }
   });
   if (cache == GeometryCache::Auto) {
