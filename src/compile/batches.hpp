@@ -56,7 +56,7 @@ struct Batch {
   // The material's declared tangent symmetry.
   TangentSymmetry tangent = TangentSymmetry::SymmetricPositiveDefinite;
   std::int32_t count = 0;   // real elements
-  std::int32_t padded = 0;  // count rounded up to the SIMD width
+  std::int32_t padded = 0;  // count rounded up to the SIMD width; without one (a host), to an odd number
   std::vector<io::Tag> tag;         // [padded]; -1 for padding
   std::vector<std::int32_t> node;   // [nnode * padded]: internal node index, -1 padding
   std::vector<std::int32_t> eq;     // [ndof * padded]: equation, -1 fixed or padding
@@ -160,7 +160,7 @@ struct DistributedPiece;
 using CombineActivity = std::function<void(const Subdomain&, std::vector<std::int8_t>&)>;
 struct CompileOptions {
   Renumbering renumbering = Renumbering::RCM;
-  int simd_width = 1;           // pad batches to a multiple of this (exec::simd_width())
+  int simd_width = 1;           // pad batches to a multiple of this (exec::simd_width()); 1: to an odd count
   bool build_coloring = false;  // only the colored scatter needs it
   // A multi-node run: compile only this piece of the cut (its elements, the equations they touch, renumbered locally;
   // Compiled::subdomain describes the piece). Null: the whole model.

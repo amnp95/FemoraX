@@ -375,7 +375,10 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
         b.compact_bytes = Elem::NGP * ((2 * NS + NS * NS) * 8 + 2 * 4);
       }
       b.count = static_cast<std::int32_t>(list.size());
-      b.padded = round_up(b.count, opt.simd_width);
+      // Value k of an element lies padded values after value k - 1. On a host an odd count keeps an element's values in
+      // different sets of its caches: with 64,000 elements 200 of them met in one set of the first cache (4 lines), and
+      // one element more made the force 11 to 34 % faster (72 Grace threads).
+      b.padded = opt.simd_width > 1 ? round_up(b.count, opt.simd_width) : b.count | 1;
       const auto P = static_cast<std::size_t>(b.padded);
       b.tag.assign(P, -1);
       b.node.assign(static_cast<std::size_t>(b.nnode) * P, -1);

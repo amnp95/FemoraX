@@ -516,7 +516,10 @@ Rules every kernel follows, so the same physics code is fast on every backend. T
    - All data is device-resident; host copies exist only for I/O (recorders, reader).
    - Per-element and per-point work arrays live in Kokkos team scratch, not global memory.
    - Batches are padded to a multiple of the SIMD width; padding elements are inert
-     (zero mass and stiffness, scattered nowhere).
+     (zero mass and stiffness, scattered nowhere). On hosts (width 1) they are padded to an odd count:
+     with a stride that is a multiple of a large power of two (64,000 elements) an element's values
+     compete for a few sets of the first cache, and one more element made every force kernel 11 to 34 %
+     faster on 72 Grace threads (2026-12-23).
    - Before a run, a memory estimate (state, maps, vectors, recorder buffers, per backend)
      is compared with the device's free memory; the run stops with a clear message naming
      the estimate and the available memory if the model will not fit.
