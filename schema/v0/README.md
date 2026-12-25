@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.23
+# FemoraX model file, schema version 1.24
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04; 1.18 approved 2026-12-11; 1.19 approved 2026-12-18; 1.20 and 1.21 approved 2026-12-19; 1.22 approved 2026-12-23; 1.23 approved 2026-12-24**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04; 1.18 approved 2026-12-11; 1.19 approved 2026-12-18; 1.20 and 1.21 approved 2026-12-19; 1.22 approved 2026-12-23; 1.23 and 1.24 approved 2026-12-24**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -79,6 +79,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.21 | the element type `EmbeddedNodeContact` (OpenSees pull request #1828; section 3.4.5) |
 | 1.22 | the nD material types `DruckerPrager`, `J2CyclicBoundingSurface`, `PressureDependMultiYield02`, `PressureDependMultiYield03` and `ManzariDafalias` (section 3.3) |
 | 1.23 | the element types `FourNodeTetrahedron` and `TenNodeTetrahedron` (section 3.4) |
+| 1.24 | shells: the element types `FourNodeShell` and `ThreeNodeShell` (section 3.4.6), the section type `ElasticMembranePlate` (section 3.3.1), the VTKHDF response `shellForce8` (section 3.10) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -290,8 +291,17 @@ hold Femora's name.
 
 | Attribute | Type | Meaning |
 |---|---|---|
-| `type` | string | `"Elastic"`: `section Elastic <tag> E A Iz Iy G J` (3D); `"Fiber"` (1.4, below); `"Aggregator"`, `"Parallel"` (1.6, below). Another type is unsupported |
+| `type` | string | `"Elastic"`: `section Elastic <tag> E A Iz Iy G J` (3D); `"Fiber"` (1.4, below); `"Aggregator"`, `"Parallel"` (1.6, below); `"ElasticMembranePlate"` (1.24, below). Another type is unsupported |
 | `E`, `A`, `Iz`, `Iy`, `G`, `J` | float64 | as in the Tcl command; finite and positive |
+
+An **elastic shell section** *(1.24)*: `section ElasticMembranePlateSection <tag> E nu h rho [Ep_mod]`, for shells only.
+
+| Item | Shape, type | Meaning |
+|---|---|---|
+| attr `type` | string | `"ElasticMembranePlate"` |
+| attr `E`, `nu`, `h` | float64 | Young's modulus, Poisson's ratio, thickness; `E` and `h` positive, -1 < `nu` < 0.5 |
+| attr `rho` | float64 | mass per volume, >= 0 |
+| attr `Ep_mod` | float64 *(optional, 1)* | the modulus in bending over `E`; positive |
 
 A **fiber section** *(1.4)*: `section Fiber <tag> -GJ GJ { fiber ...; patch ...; layer ... }` (3D),
 with every `patch` and `layer` already turned into fibers by the writer (as OpenSees discretizes
@@ -498,6 +508,23 @@ The group has no material attribute. Invalid (exit 4): `Kn` or `Kt` not positive
 degenerate tetrahedron. Unsupported (exit 3): nodes with other than 3 DOFs. A build refuses what it cannot run,
 with a message (today: several processes). VTKHDF recorders leave these elements out of their cells, as OpenSees'
 recorder does.
+
+### 3.4.6 `FourNodeShell` and `ThreeNodeShell` groups *(1.24)*
+
+Shells for walls, slabs, mats and linings: OpenSees' `element ASDShellQ4 <tag> i j k l <secTag> [-local x y z]` and
+`element ASDShellT3 <tag> i j k <secTag> [-local x y z]`, small displacements. Their nodes have 6 DOFs.
+
+| Item | Shape, type | Meaning |
+|---|---|---|
+| attr `type` | string | `"FourNodeShell"` or `"ThreeNodeShell"` |
+| attr `section` | int32 | a shell section of `/sections` (`"ElasticMembranePlate"`) |
+| attr `local_axis` | `[3]` float64 *(optional)* | the section's x axis is this direction's part in the shell; absent: the element's default, OpenSees' (four nodes: from the middle of side 1-4 to the middle of side 2-3; three nodes: along side 1-2) |
+| `tags` | `[M]` int32 | element tags |
+| `connectivity` | `[M, 4]` or `[M, 3]` int32 | the nodes in order around the shell, counter-clockwise about its normal |
+
+The mass comes from the section's `rho` and `h`, with the section's rotary inertia, which OpenSees' shells leave out
+(docs/deviations.md, "Shells"). Invalid (exit 4): a shell without a positive area at every integration point (nodes not in
+order around it, or on a line), a zero `local_axis`, a shell that lies across its `local_axis`.
 
 ### 3.5 `/mass` *(optional)*
 
@@ -784,7 +811,7 @@ it. `<name>` is any unique string chosen by the exporter.
 | attr `file` | string | file name as Femora writes it (with `$pid`) |
 | attr `dT` | float64 *(optional)* | `-dT` |
 | attr `rTolDt` | float64 *(optional)* | `-rTolDt` |
-| attr `responses` | string | space-separated; any of `disp vel accel` (node data) and, since 0.4, `stress3D6 strain3D6` (element data: each element's stress or strain averaged over its integration points, as OpenSees' `stress3D6` / `strain3D6` element responses) and, since 1.10, `force3D localForce3D` (element data, 12 values per element: the end forces and moments of `dispBeamColumn`, `forceBeamColumn` and `trussSection` elements, as OpenSees' `force` and `localForce` responses; see below) |
+| attr `responses` | string | space-separated; any of `disp vel accel` (node data) and, since 0.4, `stress3D6 strain3D6` (element data: each element's stress or strain averaged over its integration points, as OpenSees' `stress3D6` / `strain3D6` element responses) and, since 1.10, `force3D localForce3D` (element data, 12 values per element: the end forces and moments of `dispBeamColumn`, `forceBeamColumn` and `trussSection` elements, as OpenSees' `force` and `localForce` responses; see below) and, since 1.24, `shellForce8` (element data, 8 values per element: the section forces of shells; see below) |
 | `elements` | `[M]` int32 *(optional, since 0.1)* | record only these elements (and their nodes), in this order; no tag twice |
 | attr `region` | string *(optional, since 1.18)* | the name of a `/regions/<name>` group: record its elements and their nodes; with `elements`, the union of the two. Before 1.18 an (int32) `region` is rejected as unsupported |
 | `nodes` | `[K]` int32 *(optional, since 1.18)* | stations: record only these nodes, as points, each with a single-point cell (`VTK_VERTEX`). Node responses only (`disp vel accel`); not together with `elements` or `region`; no tag twice |
@@ -797,6 +824,10 @@ each end and leaves the moments zero, on 3-DOF and 6-DOF nodes alike (its local 
 `P` in the first slot of each end). Written as `CellData/force3D` and `CellData/localForce3D`,
 `[steps * elements, 12]`. An element type without the response has zeros: solid elements in
 `force3D` / `localForce3D`, members in `stress3D6` / `strain3D6`.
+
+**Shell forces (since 1.24).** `shellForce8`: `N11 N22 N12 M11 M22 M12 Q13 Q23`, forces and moments per length in the
+section's axes with OpenSees' signs, the average over the element's integration points, without damping forces. Written as
+`CellData/shellForce8`, `[steps * elements, 8]`; zeros for elements that are not shells.
 
 **What a VTKHDF recorder records (1.18).** None of `elements`, `region`, `nodes`: the whole model, its cells in
 ascending tag order. `elements` alone: those elements, their cells in the list's order (OpenSees' `-ele`). `region`
@@ -1021,7 +1052,7 @@ The reader stops on these, naming the component and suggesting the OpenSees back
 - MP constraints other than equalDOF, rigidLink, rigidDiaphragm and the embedded node, node regions,
   global `rayleigh`, other damping types;
 - recorders other than Node and VTKHDF, Node recorder output other than `-file`
-  (`-xml`, `-binary`, `-tcp`), VTKHDF responses other than `disp vel accel stress3D6 strain3D6 force3D localForce3D`;
+  (`-xml`, `-binary`, `-tcp`), VTKHDF responses other than `disp vel accel stress3D6 strain3D6 force3D localForce3D shellForce8`;
 - analyses other than `Transient` and `Static` (`VariableTransient`, ramped `dt_min`/`dt_max`),
   static integrators other than `LoadControl` (`DisplacementControl`, ...), other
   integrators, algorithms, handlers;

@@ -48,13 +48,14 @@ inline int cell_response_index(const std::string& name) {
   if (name == "strain3D6") return 1;
   if (name == "force3D") return 2;
   if (name == "localForce3D") return 3;
+  if (name == "shellForce8") return 4;
   return -1;
 }
-inline int cell_response_width(int which) { return which < 2 ? 6 : 12; }
 inline const char* cell_response_name(int which) {
-  constexpr const char* names[4] = {"stress3D6", "strain3D6", "force3D", "localForce3D"};
+  constexpr const char* names[5] = {"stress3D6", "strain3D6", "force3D", "localForce3D", "shellForce8"};
   return names[which];
 }
+inline int cell_response_width(int which) { return io::cell_field_width(cell_response_name(which)); }
 
 class Recorders {
  public:

@@ -204,7 +204,8 @@ class InternalForce {
   // output rows, once; element_output writes, for the current u and the committed state, each
   // element's values to out(offset + row * width + c): which 0 stress3D6, 1 strain3D6 (width 6,
   // averaged over the points as the element does), 2 force3D, 3 localForce3D (width 12, the
-  // members' end forces; exec::cell_response_width). An element type without the response: zeros.
+  // members' end forces), 4 shellForce8 (width 8, the shells' section forces averaged over the points;
+  // exec::cell_response_width). An element type without the response: zeros.
   // missing_ok: a multi-node run's piece selects the elements it holds and skips the others' (their rows untouched).
   int select_elements(const std::vector<io::Tag>& tags, bool missing_ok = false);
   // The rows (positions in `tags`) a selection holds: on a piece, its own elements'.

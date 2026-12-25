@@ -341,6 +341,45 @@ def m_tets(nn=4, version=None, attrs=None, order=None, corners=None, columns=Non
     return m
 
 
+def m_shells(nn=4, version=None, attrs=None, section=None, order=None, corners=None, ndf=6, responses=None):
+    """An element group "shells" (schema 1.24): one FourNodeShell (`nn` 4) or ThreeNodeShell (3) on new nodes 9301.., with the
+    section 71 of type ElasticMembranePlate. `attrs`, `section`: attribute changes of the group and the section (None removes
+    one); `order`: the connectivity as positions of the right one; `corners`: other node coordinates; `ndf`: the nodes' DOFs;
+    `responses`: a VTKHDF recorder's responses."""
+    def change(g, changes):
+        for k, v in (changes or {}).items():
+            if v is None:
+                del g.attrs[k]
+            else:
+                g.attrs[k] = v
+
+    def m(f):
+        x = np.array(corners if corners is not None else [[0, 0, 0], [2, 0, 0], [2, 1, 0.5], [0, 1, 0.5]], dtype=float)[:nn]
+        nodes = f["nodes"]
+        new = np.arange(9301, 9301 + nn, dtype=np.int32)
+        replace(nodes, "tags", np.concatenate([nodes["tags"][...], new]))
+        replace(nodes, "coords", np.concatenate([nodes["coords"][...], x + np.array([80.0, 0.0, 0.0])]))
+        replace(nodes, "ndf", np.concatenate([nodes["ndf"][...], np.full(nn, ndf, dtype=np.int32)]))
+        s = f.require_group("sections").create_group("71")
+        s.attrs["type"] = "ElasticMembranePlate"
+        for k, v in dict(E=3.0e7, nu=0.2, h=0.3, rho=2.5, Ep_mod=0.35).items():
+            s.attrs[k] = np.float64(v)
+        change(s, section)
+        g = f["elements"].create_group("shells")
+        g.attrs["type"] = "FourNodeShell" if nn == 4 else "ThreeNodeShell"
+        g.attrs["section"] = np.int32(71)
+        g.attrs["local_axis"] = np.array([1.0, 1.0, 0.0])
+        change(g, attrs)
+        g.create_dataset("tags", data=np.array([9301], dtype=np.int32))
+        g.create_dataset("connectivity", data=(new[list(order)] if order is not None else new)[None, :])
+        if responses is not None:
+            m_responses(responses)(f)
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+
+    return m
+
+
 def m_contact(version=None, attrs=None, ndf=3, orient=None, flat=False):
     """An element group "contact" of type EmbeddedNodeContact (schema 1.21): the pull request's tetrahedron on new
     nodes 9601-9604 with the embedded node 9605 inside it, `ndf` DOFs at the embedded node, Kn = Kt = 1e4, mu 0.5.
@@ -1262,7 +1301,7 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 24)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 25)),
     # schema 1.9: the nodes of a Rayleigh region
     ("rayleigh_nodes", "explicit", "valid", "", m_rayleigh_nodes()),
     ("rayleigh_nodes_in_1_8_file", "explicit", "invalid", "was added in schema 1.9", m_rayleigh_nodes(version=[1, 8])),
@@ -1892,6 +1931,36 @@ TETRAHEDRON_CASES = [
      lambda f: (m_tets()(f), m_piles(bricks=(9201,))(f))),
 ]
 
+# Schema 1.24: FourNodeShell, ThreeNodeShell, the section ElasticMembranePlate, the response shellForce8.
+SHELL_CASES = [
+    ("shell4", "explicit", "valid", "", m_shells()),
+    ("shell3", "explicit", "valid", "", m_shells(3)),
+    ("shell_defaults", "explicit", "valid", "", m_shells(attrs={"local_axis": None}, section={"Ep_mod": None})),
+    ("shell_force8", "explicit", "valid", "", m_shells(responses="disp stress3D6 shellForce8")),
+    ("shell4_in_1_23_file", "explicit", "invalid", "ElasticMembranePlate\") was added in schema 1.24", m_shells(version=[1, 23])),
+    ("shell_force8_in_1_23_file", "explicit", "invalid", "was added in schema 1.24", m_responses("disp shellForce8", version=[1, 23])),
+    ("shell_group_in_1_23_file", "explicit", "invalid", "was added in schema 1.24",
+     lambda f: (m_shells(version=[1, 23])(f), f["sections"].__delitem__("71"))),
+    ("shell_no_section", "explicit", "invalid", "section 9 does not exist", m_shells(attrs={"section": np.int32(9)})),
+    ("shell_material_is_no_section", "explicit", "invalid", "section 1 does not exist", m_shells(attrs={"section": np.int32(1)})),
+    ("shell_body_force", "explicit", "invalid", "body_force", m_shells(attrs={"body_force": np.zeros(3)})),
+    ("shell_ndf_3", "explicit", "invalid", "needs 6 DOFs", m_shells(ndf=3)),
+    ("shell_crossed", "explicit", "invalid", "FourNodeShell element 9301 has no positive area", m_shells(order=(0, 1, 3, 2))),
+    ("shell_on_a_line", "explicit", "invalid", "ThreeNodeShell element 9301 has no positive area",
+     m_shells(3, corners=[[0, 0, 0], [1, 1, 0], [3, 3, 0]])),
+    ("shell_local_axis_zero", "explicit", "invalid", "is zero", m_shells(attrs={"local_axis": np.zeros(3)})),
+    ("shell_local_axis_across", "explicit", "invalid", "lies across the group's local_axis",
+     m_shells(corners=[[0, 0, 0], [2, 0, 0], [2, 1, 0], [0, 1, 0]], attrs={"local_axis": np.array([0.0, 0.0, 2.0])})),
+    ("shell_section_nu", "explicit", "invalid", "between -1 and 0.5", m_shells(section={"nu": np.float64(0.5)})),
+    ("shell_section_h", "explicit", "invalid", "must be finite and positive", m_shells(section={"h": np.float64(0.0)})),
+    ("shell_section_ep_mod", "explicit", "invalid", "must be finite and positive", m_shells(section={"Ep_mod": np.float64(-1.0)})),
+    ("shell_section_rho", "explicit", "invalid", "must be finite and >= 0", m_shells(section={"rho": np.float64(-1.0)})),
+    ("shell_with_beam_section", "explicit", "unsupported", "shells take an ElasticMembranePlate section",
+     lambda f: (m_beam()(f), m_shells(attrs={"section": np.int32(1)})(f))),
+    ("beam_with_shell_section", "explicit", "unsupported", "a shell section belongs to shells",
+     lambda f: (m_beam()(f), m_shells()(f), f["elements"]["beam"].attrs.__setitem__("section", np.int32(71)))),
+]
+
 
 def main() -> int:
     if len(sys.argv) != 2:
@@ -1902,7 +1971,7 @@ def main() -> int:
     rows = []
     write_drm_file(out / "drm_fixture.h5drm")
     write_drm_file(out / "drm_fixture_no_box.h5drm", box=False)
-    for name, base, expect, text, mutate in CASES + SOIL_CASES + MATERIAL_1_22_CASES + TETRAHEDRON_CASES + RECOVERY_CASES + DRM_CASES + UNIFORM_CASES:
+    for name, base, expect, text, mutate in CASES + SOIL_CASES + MATERIAL_1_22_CASES + TETRAHEDRON_CASES + SHELL_CASES + RECOVERY_CASES + DRM_CASES + UNIFORM_CASES:
         path = out / f"{name}.femorax.h5"
         if base is None:
             path.write_text("this is not an HDF5 file\n")

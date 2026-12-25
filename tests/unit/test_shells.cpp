@@ -532,7 +532,7 @@ int check_files(const std::string& element, std::map<std::string, Stat>& stats) 
       std::vector<double> zero(ND, 0.0), fe(ND), fd(ND), Ke(ND * ND);
       E::template compute<true>(p, Rayleigh{}, xe, u, zero.data(), {}, {}, fe.data(), reinterpret_cast<double(*)[ND]>(Ke.data()));
       double s[E::NGP][8];
-      E::section_forces(p, xe, u, s);
+      E::section_forces(p, xe, u, {}, s);
       if (row[0] == 0.0) {  // the rigid motion: rounding of the forces its displacements would give
         const double size = max_abs(Ke.data(), ND * ND) * max_abs(u, ND);
         for (int i = 0; i < ND; ++i) EXPECT_NEAR(fe[i], row[ref.column("f0") + i], 1e-14 * size);

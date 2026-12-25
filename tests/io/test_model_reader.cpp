@@ -60,7 +60,7 @@ class ReaderFixtures : public ::testing::Test {
 TEST_F(ReaderFixtures, ReadsExplicitSoilColumn) {
   const Model m = read_model(path("explicit.femorax.h5"));
   EXPECT_EQ(m.version.major, 1);
-  EXPECT_EQ(m.version.minor, 23);
+  EXPECT_EQ(m.version.minor, 24);
   EXPECT_EQ(m.ndm, 3);
   EXPECT_EQ(m.model_name, "layered_elastic_soil_column_explicit");
   EXPECT_TRUE(m.warnings.empty());
@@ -336,6 +336,37 @@ TEST_F(ReaderFixtures, ReadsTetrahedra) {
     ASSERT_EQ(g->tags, std::vector<Tag>{9201});
     ASSERT_EQ(g->connectivity.size(), c.nodes);
     for (std::size_t k = 0; k < c.nodes; ++k) EXPECT_EQ(g->connectivity[k], static_cast<Tag>(9201 + k));
+    EXPECT_NO_THROW(check_supported(m, Capabilities{}));
+  }
+}
+
+// Schema 1.24's shells: the section, the section's direction (zeros: the elements' default) and the nodes in the file's order.
+TEST_F(ReaderFixtures, ReadsShells) {
+  struct Shell {
+    const char* file;
+    ElementType type;
+    std::size_t nodes;
+    double axis, Ep_mod;
+  };
+  for (const Shell& c : {Shell{"shell4", ElementType::FourNodeShell, 4, 1.0, 0.35}, Shell{"shell3", ElementType::ThreeNodeShell, 3, 1.0, 0.35},
+                         Shell{"shell_defaults", ElementType::FourNodeShell, 4, 0.0, 1.0}}) {
+    SCOPED_TRACE(c.file);
+    const Model m = read_model(path(std::string(c.file) + ".femorax.h5"));
+    const auto g = std::find_if(m.elements.begin(), m.elements.end(), [](const ElementGroup& e) { return e.id == "shells"; });
+    ASSERT_NE(g, m.elements.end());
+    EXPECT_EQ(g->type, c.type);
+    EXPECT_EQ(g->shell.axis, (std::array<double, 3>{c.axis, c.axis, 0.0}));
+    ASSERT_EQ(g->tags, std::vector<Tag>{9301});
+    ASSERT_EQ(g->connectivity.size(), c.nodes);
+    for (std::size_t k = 0; k < c.nodes; ++k) EXPECT_EQ(g->connectivity[k], static_cast<Tag>(9301 + k));
+    const auto s = std::find_if(m.materials.begin(), m.materials.end(), [&](const NDMaterial& x) { return x.tag == g->material; });
+    ASSERT_NE(s, m.materials.end());
+    const auto& d = std::get<ElasticShellSectionData>(s->data);
+    EXPECT_DOUBLE_EQ(d.E, 3.0e7);
+    EXPECT_DOUBLE_EQ(d.nu, 0.2);
+    EXPECT_DOUBLE_EQ(d.h, 0.3);
+    EXPECT_DOUBLE_EQ(d.rho, 2.5);
+    EXPECT_DOUBLE_EQ(d.Ep_mod, c.Ep_mod);
     EXPECT_NO_THROW(check_supported(m, Capabilities{}));
   }
 }

@@ -623,27 +623,35 @@ struct TypedBatch final : InternalForce::Batch {
   void element_output(int which, const Kokkos::View<Index*, Space>& elems, const Kokkos::View<Index*, Space>& rows,
                       const Vec& out, std::int64_t offset, const Vec& coords, Index N, const Vec& u) override {
     // which: 0 stress3D6, 1 strain3D6 (6 values, solid elements), 2 force3D, 3 localForce3D (12
-    // values, members); a response the element type does not have is zeros, and so is an inactive element's.
+    // values, members), 4 shellForce8 (8 values, shells); a response the element type does not have is zeros, and so is an
+    // inactive element's.
     if (elems.extent(0) == 0) return;
-    const bool member = which >= 2;
+    const bool solid = which < 2, member = which == 2 || which == 3;
+    const int width = solid ? 6 : member ? 12 : 8;
     if (!active) {
-      kernels::launch_zero_output(member ? 12 : 6, rows, out, offset);
+      kernels::launch_zero_output(width, rows, out, offset);
       return;
     }
     if constexpr (PointwiseElement<Elem>) {
-      if (!member) {
+      if (solid) {
         kernels::launch_element_output<Elem>(b, which, elems, rows, out, offset, coords, N, u);
         return;
       }
     }
     if constexpr (requires { &Elem::recorded_local_force; }) {
       if (member) {
-        kernels::launch_member_output<Elem>(b, which, elems, rows, out, offset, coords, N, u);
+        kernels::launch_output<Elem, 12>(b, kernels::MemberForces<Elem>{which == 3}, elems, rows, out, offset, coords, N, u);
         return;
       }
     }
-    (void)coords, (void)N, (void)u;
-    kernels::launch_zero_output(member ? 12 : 6, rows, out, offset);
+    if constexpr (Elem::MATERIAL_KIND == MaterialKind::ShellSection) {
+      if (which == 4) {
+        kernels::launch_output<Elem, 8>(b, kernels::ShellForces<Elem>{}, elems, rows, out, offset, coords, N, u);
+        return;
+      }
+    }
+    (void)solid, (void)coords, (void)N, (void)u;
+    kernels::launch_zero_output(width, rows, out, offset);
   }
   void drm_forces(bool cached, const Vec& coords, Index N, const Kokkos::View<Index*, Space>& elems,
                   const Kokkos::View<std::uint32_t*, Space>& masks, const Kokkos::View<Index*, Space>& node_slot,

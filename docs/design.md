@@ -4611,6 +4611,18 @@ elements that keep their operators (`PrecomputedElement`, the PML's).
   69.6 -> 64.3), force beams from stored tangents 76.6 -> 74.2. What is left is memory: the force of the larger walls moves 2.8 TB/s, 78 % of
   the card's STREAM triad.
 
+**Step 5 done (2026-12-25, schema 1.24 approved by the user with the text as proposed).** The element types `FourNodeShell` and
+`ThreeNodeShell`, the section type `ElasticMembranePlate`, the VTKHDF response `shellForce8` (`schema/v0/README.md` 3.3.1, 3.4.6,
+3.10); the reader (1.0 to 1.23 still read; shells without area or lying across their `local_axis` are invalid), 21 fixtures; files
+read in blocks check each group's material or section too, which they did not. Recorders: one output kernel for members and shells
+(`launch_output`). The converter reads `section ElasticMembranePlateSection` and `element ASDShellQ4 | ASDShellT3 [-local]`.
+- `system.shells` (`tests/system/shells/`): a building of walls and slabs (80 quads, 32 triangles, skew cells, three sections) on a
+  block of soil (192 stdBricks), loaded, then shaken, against OpenSees 7c26b36 with the shells' rotary inertia given as nodal masses:
+  displacements and rotations within 3.3e-13 of their peaks, the roof's acceleration 1.6e-12, the section forces 3.5e-13 (H200: 1.6e-13,
+  2.1e-12, 2.2e-13). Without those masses OpenSees' peaks move by 5e-4 (displacements) and 1e-3 (rotations).
+- `parallel.shells_{2,3}`: the same building cut into pieces, the file read whole or in blocks: 8.5e-13 of one process, the same
+  mesh in the VTKHDF file.
+
 **Step 6, the layered section: the parts (2026-12-24).** (a) the section with elastic and bar layers; (b) the elements with
 sections that have a history: the strain matrices kept per shape in place of the stiffness, the internal modes brought to
 balance in every evaluation from the committed state (a predictor with the committed stiffness, corrected while they are out

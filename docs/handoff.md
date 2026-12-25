@@ -7,12 +7,11 @@ Built, optimized and in the model file (schema 1.23, approved 2026-12-24): FourN
 Checked on the H200 (2026-12-24: the whole suite, 639 tests; against OpenSees within 2.4e-13 elastic, 3.7e-10 yielding). Next: Femora's tetrahedra (elements, meshes, export; not asked for
 yet). Logs: /work/08189/amnp95/femorax_logs/tetrahedra_20261224/.
 The shells FourNodeShell and ThreeNodeShell (OpenSees' ASDShellQ4 and ASDShellT3; plan and names approved by the user,
-2026-12-24; docs/design.md, "Shells"; branch `elem/shells`, on `elem/tetrahedra`): the elements and the elastic section are
-verified as physics (theory and OpenSees 7c26b36) and run in the solver on CPUs and the H200 (static, implicit, explicit
-stages, 2 to 4 processes), tuned there, built in memory only. Next: the model file's text (schema 1.24, to be
-asked), reader, recorders of section forces, converter, a system test against OpenSees; meanwhile the layered
-section (elastic and bar layers) and the shells that carry it are verified as physics (design.md, "Shells", step 6 a, b);
-next the concrete (c) and the kernels (d); later Uniform damping. Not merged, not pushed. Logs: /work/08189/amnp95/femorax_logs/shells_20261224/.
+2026-12-24; docs/design.md, "Shells"; branch `elem/shells`, on `elem/tetrahedra`) are in the model file with the elastic section
+(schema 1.24, approved 2026-12-25), on CPUs and the H200, checked against theory and against OpenSees in a whole building. The
+layered section (elastic and bar layers) and the shells that carry it are verified as physics (design.md, "Shells", step 6 a, b);
+next the concrete (c), the kernels (d), its model-file text (e, to be asked), a cyclic wall (f), speed; later Uniform damping. Not
+merged, not pushed. Logs: /work/08189/amnp95/femorax_logs/shells_20261224/.
 For H200 test runs: NVIDIA's sharing service (`nvidia-cuda-mps-control -d`, its two directories set to folders of one's own)
 lets many tests share the card: groups that took minutes take seconds. Never kill a test under it while a kernel runs: every
 later test then hangs until the service is restarted.

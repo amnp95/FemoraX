@@ -276,7 +276,7 @@ void check_supported(const Model& m, const Capabilities& caps) {
             is_shell(g.type) != std::holds_alternative<ElasticShellSectionData>(mat.data))
           unsupported(std::string(to_string(g.type)) + " with section " + std::to_string(g.material) + " (" +
                       material_type_name(mat) + ", element group " + g.id + "): " +
-                      (is_shell(g.type) ? "shells take an ElasticShellSection so far"
+                      (is_shell(g.type) ? "shells take an ElasticMembranePlate section"
                                         : "a shell section belongs to shells"));
     if (g.type == ElementType::PML) {
       for (const auto& mat : m.materials)

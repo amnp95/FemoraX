@@ -223,9 +223,9 @@ VtkhdfWriter::VtkhdfWriter(const std::string& path, const std::vector<std::strin
     create(s.point_offsets, f.c_str(), index, 0, s.block ? step_chunk : 100);
     create(s.point_data, f.c_str(), response_type, 3, s.block ? point_chunk : 100);
   }
-  // stress3D6, strain3D6: [rows, 6]; force3D, localForce3D: [rows, 12]; chunks of 500 rows
+  // [rows, width], chunks of 500 rows
   for (const auto& f : cell_fields) {
-    create(s.cell_data, f.c_str(), response_type, (f == "force3D" || f == "localForce3D") ? 12 : 6,
+    create(s.cell_data, f.c_str(), response_type, cell_field_width(f),
            s.block ? cell_chunk : 500);
     create(s.cell_offsets, f.c_str(), index, 0, s.block ? step_chunk : 500);
   }

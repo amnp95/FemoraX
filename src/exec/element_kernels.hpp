@@ -975,14 +975,38 @@ void launch_element_output(const DevBatch<Elem>& b, int which, const Kokkos::Vie
       });
 }
 
-// Element output of members (VTKHDF force3D = which 2, localForce3D = which 3; docs/design.md,
-// "Beam output for recorders") of the listed elements at displacement u and the committed state:
-// 12 values per element, out(offset + rows(i) * 12 + c), from the element's own recorded_force /
-// recorded_local_force.
+// A member's end forces (VTKHDF force3D, localForce3D; docs/design.md, "Beam output for recorders"): 12 values.
 template <class Elem>
-void launch_member_output(const DevBatch<Elem>& b, int which, const Kokkos::View<Index*, Space>& elems,
-                          const Kokkos::View<Index*, Space>& rows, const Vec& out, std::int64_t offset,
-                          const Vec& coords, Index N, const Vec& u) {
+struct MemberForces {
+  bool local;
+  KOKKOS_INLINE_FUNCTION void operator()(const typename Elem::Params& p, const double (*xe)[Elem::NDM], const double* ue,
+                                         const PointArray<const double>& committed, const StepContext& step, double* out) const {
+    if (local) Elem::recorded_local_force(p, xe, ue, committed, out, step);
+    else Elem::recorded_force(p, xe, ue, committed, out, step);
+  }
+};
+
+// A shell's section forces (VTKHDF shellForce8): N11 N22 N12 M11 M22 M12 Q13 Q23, the average over its points.
+template <class Elem>
+struct ShellForces {
+  KOKKOS_INLINE_FUNCTION void operator()(const typename Elem::Params& p, const double (*xe)[Elem::NDM], const double* ue,
+                                         const PointArray<const double>& committed, const StepContext&, double* out) const {
+    double s[Elem::NGP][8];
+    Elem::section_forces(p, xe, ue, committed, s);
+    for (int i = 0; i < 8; ++i) {
+      out[i] = 0.0;
+      for (int g = 0; g < Elem::NGP; ++g) out[i] += s[g][i];
+      out[i] /= Elem::NGP;
+    }
+  }
+};
+
+// Element output of the listed elements at displacement u and the committed state: W values per element from `values`,
+// out(offset + rows(i) * W + c).
+template <class Elem, int W, class Values>
+void launch_output(const DevBatch<Elem>& b, const Values& values, const Kokkos::View<Index*, Space>& elems,
+                   const Kokkos::View<Index*, Space>& rows, const Vec& out, std::int64_t offset, const Vec& coords, Index N,
+                   const Vec& u) {
   constexpr int NNODE = Elem::NNODE, NDOF = Elem::NDOF, NDM = Elem::NDM;
   const auto node = b.node, eq = b.eq, param = b.param;
   const Vec uref = b.u_ref;  // staged construction: the displacement at activation (empty: none)
@@ -992,10 +1016,10 @@ void launch_member_output(const DevBatch<Elem>& b, int which, const Kokkos::View
   const Index P = b.padded;
   const StepContext step = b.step;  // the load factors of element loads
   Kokkos::parallel_for(
-      "member_output", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(elems.extent(0))),
+      "element_forces", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(elems.extent(0))),
       KOKKOS_LAMBDA(const Index i) {
         const Index e = elems(i);
-        double ue[NDOF], xel[NNODE][NDM], vals[12];
+        double ue[NDOF], xel[NNODE][NDM], vals[W];
         for (int a = 0; a < NDOF; ++a) {
           const Index q = eq(value_at(Elem::NDOF, a, e, P));
           ue[a] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(value_at(Elem::NDOF, a, e, P)) : 0.0);
@@ -1004,10 +1028,8 @@ void launch_member_output(const DevBatch<Elem>& b, int which, const Kokkos::View
           const Index n = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < NDM; ++d) xel[a][d] = coords(d * N + n);
         }
-        const auto& p = params(param(e)).p;
-        if (which == 2) Elem::recorded_force(p, xel, ue, state_of<Elem>(sc, e, P), vals, step);
-        else Elem::recorded_local_force(p, xel, ue, state_of<Elem>(sc, e, P), vals, step);
-        for (int c = 0; c < 12; ++c) out(offset + static_cast<std::int64_t>(rows(i)) * 12 + c) = vals[c];
+        values(params(param(e)).p, xel, ue, state_of<Elem>(sc, e, P), step, vals);
+        for (int c = 0; c < W; ++c) out(offset + static_cast<std::int64_t>(rows(i)) * W + c) = vals[c];
       });
 }
 

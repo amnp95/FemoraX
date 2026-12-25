@@ -8,6 +8,7 @@
 #include "compile/batches.hpp"
 #include "exec/force_settings.hpp"
 #include "exec/explicit_analysis.hpp"
+#include "exec/recorders.hpp"
 #include "exec/internal_force.hpp"
 #include "exec/runtime.hpp"
 #include "io/support.hpp"
@@ -585,6 +586,50 @@ TEST(ShellKernels, TheRecordersCells) {
     EXPECT_EQ(types.size(), m.elements[0].size() + m.elements[1].size());
     for (const auto t : types) EXPECT_EQ(t, type == ElementType::FourNodeShell ? 9 : 5);  // VTK_QUAD, VTK_TRIANGLE
   }
+}
+
+// The VTKHDF response shellForce8 through the output kernel: each shell's section forces averaged over its points, as the
+// element's own functions on the host give them, in the rows of the list; solid and member responses of a shell are zeros.
+TEST(ShellKernels, ShellForcesForTheRecorders) {
+  const auto check = [](auto element, ElementType type) {
+    using E = typename decltype(element)::type;
+    const Model m = panel(type);
+    const auto c = compile::compile_model(m, compile::CompileOptions{});
+    exec::InternalForce force(c, exec::GeometryCache::Auto);
+    const auto u = wave(static_cast<std::size_t>(c.dofs.num_equations), 1e-4, 0.37);
+    Kokkos::deep_copy(force.u, device(u));
+    std::vector<io::Tag> tags;
+    for (const auto& g : m.elements) tags.insert(tags.end(), g.tags.rbegin(), g.tags.rend());
+    const int sel = force.select_elements(tags);
+    const exec::Vec out("out", tags.size() * 8 + 3), other("other", tags.size() * 12);
+    force.element_output(sel, 4, out, 3);
+    for (const int which : {0, 1, 2, 3}) {
+      Kokkos::deep_copy(other, 1.0);
+      force.element_output(sel, which, other, 0);
+      const auto v = host(other);
+      for (std::size_t i = 0; i < tags.size() * static_cast<std::size_t>(exec::cell_response_width(which)); ++i) ASSERT_EQ(v[i], 0.0);
+    }
+    const auto got = host(out);
+    std::vector<double> want(got.size(), 0.0);
+    for (const auto& b : c.batches)
+      for (std::size_t e = 0; e < static_cast<std::size_t>(b.count); ++e) {
+        const auto P = static_cast<std::size_t>(b.padded), N = static_cast<std::size_t>(c.dofs.num_nodes());
+        double xe[E::NNODE][3], ue[E::NDOF], s[E::NGP][8];
+        for (std::size_t a = 0; a < E::NNODE; ++a)
+          for (std::size_t d = 0; d < 3; ++d) xe[a][d] = c.coords[d * N + static_cast<std::size_t>(b.node[a * P + e])];
+        for (std::size_t k = 0; k < E::NDOF; ++k) {
+          const auto q = b.eq[k * P + e];
+          ue[k] = q >= 0 ? u[static_cast<std::size_t>(q)] : 0.0;
+        }
+        E::section_forces(b.params[static_cast<std::size_t>(b.param[e])].template params<E>(), xe, ue, {}, s);
+        const auto row = static_cast<std::size_t>(std::find(tags.begin(), tags.end(), b.tag[e]) - tags.begin());
+        for (std::size_t i = 0; i < 8; ++i)
+          for (int g = 0; g < E::NGP; ++g) want[3 + 8 * row + i] += s[g][i] / E::NGP;
+      }
+    EXPECT_LE(difference(got, want), 1e-13);
+  };
+  check(std::type_identity<FourNodeShell<ElasticShellSection>>{}, ElementType::FourNodeShell);
+  check(std::type_identity<ThreeNodeShell<ElasticShellSection>>{}, ElementType::ThreeNodeShell);
 }
 
 std::string refusal(const std::function<void()>& f) {

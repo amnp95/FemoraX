@@ -15,8 +15,10 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "physics/elements/four_node_shell.hpp"
 #include "physics/elements/four_node_tetrahedron.hpp"
 #include "physics/elements/ten_node_tetrahedron.hpp"
+#include "physics/elements/three_node_shell.hpp"
 #include "physics/transformations/crd_transf_3d.hpp"
 
 namespace femorax::io {
@@ -291,6 +293,14 @@ void require_1_22(const Model& m, const std::string& what) {
 void require_1_23(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 23)) {
     invalid(what + " was added in schema 1.23, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
+// An item schema 1.24 added (the shells FourNodeShell and ThreeNodeShell, the section ElasticMembranePlate, shellForce8).
+void require_1_24(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 24)) {
+    invalid(what + " was added in schema 1.24, but the file declares " + std::to_string(m.version.major) + "." +
             std::to_string(m.version.minor));
   }
 }
@@ -1036,7 +1046,27 @@ void read_sections(Group& root, Model& m) {
       m.materials.push_back(std::move(sec));
       continue;
     }
-    if (type != "Elastic") unsupported("section type " + quoted(type) + " in " + g.path(), "Elastic, Fiber, Aggregator, Parallel");
+    if (type == "ElasticMembranePlate") {
+      require_1_24(m, g.path() + " (type \"ElasticMembranePlate\")");
+      ElasticShellSectionData d;
+      d.E = g.attr_double("E");
+      d.nu = g.attr_double("nu");
+      d.h = g.attr_double("h");
+      d.rho = g.attr_double("rho");
+      d.Ep_mod = g.opt_attr_double("Ep_mod").value_or(1.0);
+      const std::array<std::pair<const char*, double>, 3> positive = {{{"E", d.E}, {"h", d.h}, {"Ep_mod", d.Ep_mod}}};
+      for (const auto& [k, v] : positive)
+        if (!(std::isfinite(v) && v > 0.0)) invalid(g.attr_item(k) + " must be finite and positive");
+      if (!(d.nu > -1.0 && d.nu < 0.5)) invalid(g.attr_item("nu") + " must lie between -1 and 0.5");
+      if (!(std::isfinite(d.rho) && d.rho >= 0.0)) invalid(g.attr_item("rho") + " must be finite and >= 0");
+      sec.data = d;
+      sec.meta = read_meta(g);
+      g.finish();
+      m.materials.push_back(std::move(sec));
+      continue;
+    }
+    if (type != "Elastic")
+      unsupported("section type " + quoted(type) + " in " + g.path(), "Elastic, Fiber, Aggregator, Parallel, ElasticMembranePlate");
     ElasticSection3dData d;
     d.E = g.attr_double("E");
     d.A = g.attr_double("A");
@@ -1149,15 +1179,18 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
     else if (type == "SSPbrick") eg.type = ElementType::SSPbrick;
     else if (type == "FourNodeTetrahedron") eg.type = ElementType::FourNodeTetrahedron;
     else if (type == "TenNodeTetrahedron") eg.type = ElementType::TenNodeTetrahedron;
+    else if (type == "FourNodeShell") eg.type = ElementType::FourNodeShell;
+    else if (type == "ThreeNodeShell") eg.type = ElementType::ThreeNodeShell;
     else if (type == "dispBeamColumn") eg.type = ElementType::DispBeamColumn;
     else if (type == "forceBeamColumn") eg.type = ElementType::ForceBeamColumn;
     else if (type == "trussSection") eg.type = ElementType::TrussSection;
     else if (type == "PML") eg.type = ElementType::PML;
     else if (type == "EmbeddedNodeContact") eg.type = ElementType::EmbeddedNodeContact;
     else unsupported("element type " + quoted(type) + " in " + g.path(),
-                     "stdBrick, SSPbrick, FourNodeTetrahedron, TenNodeTetrahedron, dispBeamColumn, forceBeamColumn, "
-                     "trussSection, PML, EmbeddedNodeContact");
+                     "stdBrick, SSPbrick, FourNodeTetrahedron, TenNodeTetrahedron, FourNodeShell, ThreeNodeShell, "
+                     "dispBeamColumn, forceBeamColumn, trussSection, PML, EmbeddedNodeContact");
     if (is_tetrahedron(eg.type)) require_1_23(m, g.path() + " (type " + quoted(type) + ")");
+    if (is_shell(eg.type)) require_1_24(m, g.path() + " (type " + quoted(type) + ")");
 
     if (eg.type == ElementType::EmbeddedNodeContact) {
       // OpenSees' `element EmbeddedNodeContact tag Cnode R1 R2 R3 R4 Kn Kt mu <-orient x y z> <-intType t>`
@@ -1339,11 +1372,24 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
       continue;
     }
 
-    eg.material = g.attr_int("material");
-    const auto b = g.attr_double_array("body_force", 3);
-    require_finite(b, g.attr_item("body_force"));
-    eg.body_force = {b[0], b[1], b[2]};
-    if (eg.type != ElementType::SSPbrick) {
+    if (is_shell(eg.type)) {
+      eg.material = g.attr_int("section");
+      if (g.has_attr("local_axis")) {
+        const auto a = g.attr_double_array("local_axis", 3);
+        require_finite(a, g.attr_item("local_axis"));
+        if (a[0] == 0.0 && a[1] == 0.0 && a[2] == 0.0)
+          invalid(g.attr_item("local_axis") + " is zero; omit it for the elements' default");
+        eg.shell.axis = {a[0], a[1], a[2]};
+      }
+    } else {
+      eg.material = g.attr_int("material");
+      const auto b = g.attr_double_array("body_force", 3);
+      require_finite(b, g.attr_item("body_force"));
+      eg.body_force = {b[0], b[1], b[2]};
+    }
+    if (is_shell(eg.type)) {
+      eg.lumped = true;
+    } else if (eg.type != ElementType::SSPbrick) {
       eg.lumped = g.opt_attr_bool("lumped").value_or(false);
     } else {
       if (g.has_attr("lumped")) {
@@ -1928,10 +1974,12 @@ void read_recorders(Group& root, Model& m) {
       for (std::string w; words >> w;) {
         const bool member_response = w == "force3D" || w == "localForce3D";  // schema 1.10
         const bool element_response = w == "stress3D6" || w == "strain3D6";
-        if (w != "disp" && w != "vel" && w != "accel" && !element_response && !member_response) {
+        const bool shell_response = w == "shellForce8";  // schema 1.24
+        if (w != "disp" && w != "vel" && w != "accel" && !element_response && !member_response && !shell_response) {
           unsupported("VTKHDF response " + quoted(w) + " in " + g.path(),
-                      "disp, vel, accel, stress3D6, strain3D6, force3D, localForce3D");
+                      "disp, vel, accel, stress3D6, strain3D6, force3D, localForce3D, shellForce8");
         }
+        if (shell_response) require_1_24(m, g.attr_item("responses") + " " + quoted(w));
         if (member_response) require_1_10(m, g.attr_item("responses") + " " + quoted(w));
         if (element_response) require_minor(m, 4, g.attr_item("responses") + " " + quoted(w));
         if (std::find(r.responses.begin(), r.responses.end(), w) != r.responses.end()) {
@@ -2302,6 +2350,17 @@ std::string dup_message(const std::string& what, Key k) {
   return o.str();
 }
 
+// Each element group's material or section is in the file (sections have a tag space of their own).
+void check_group_materials(const Model& m) {
+  std::unordered_set<std::int32_t> materials, sections;
+  for (const auto& mat : m.materials) (is_section(mat) ? sections : materials).insert(mat.tag);
+  for (const auto& g : m.elements) {
+    const bool section = uses_section(g.type);
+    if (!(section ? sections : materials).count(g.material))
+      invalid("/elements/" + g.id + (section ? ": section " : ": material ") + std::to_string(g.material) + " does not exist");
+  }
+}
+
 // `whole`: the model is the whole file. A model read in blocks (the distributed setup) has only its block of the
 // nodes and of each element group: the checks of references to nodes and elements (that they exist, their DOFs, an
 // element load's element type) are then the setup's, through its directories (compile/distributed.cpp); every other
@@ -2332,19 +2391,15 @@ void validate(Model& m, bool whole = true) {
     }
   };
 
-  // Materials.
-  std::unordered_set<std::int32_t> materials, sections;
-  for (const auto& mat : m.materials) (is_section(mat) ? sections : materials).insert(mat.tag);
-
-  // Elements: material exists, nodes exist with the element's DOFs, unique tags.
+  check_group_materials(m);
+  // Elements: nodes exist with the element's DOFs, unique tags.
   std::unordered_set<Tag> element_tags;
   for (const auto& g : m.elements) {
     const std::string where = "/elements/" + g.id;
-    const bool beam = uses_section(g.type);
-    if (!(beam ? sections : materials).count(g.material)) {
-      invalid(where + (beam ? ": section " : ": material ") + std::to_string(g.material) + " does not exist");
-    }
-    const int need_ndf = g.type == ElementType::TrussSection ? g.truss.node_ndf : g.type == ElementType::PML ? 9 : beam ? 6 : 3;
+    const int need_ndf = g.type == ElementType::TrussSection ? g.truss.node_ndf
+                         : g.type == ElementType::PML        ? 9
+                         : uses_section(g.type)              ? 6
+                                                             : 3;
     const int nn = node_count(g);
     for (std::size_t e = 0; e < g.size(); ++e) {
       const auto tag = g.tags[e];
@@ -2767,11 +2822,33 @@ Tag first_inside_out(const Model& m, const ElementGroup& g, const std::unordered
   return -1;
 }
 
+// Every shell of a group: its nodes in order around it, its section's direction not across it (OpenSees stops there too).
+template <class Shape>
+void check_shells(const Model& m, const ElementGroup& g, const std::unordered_map<Tag, std::size_t>& row) {
+  for (std::size_t e = 0; e < g.size(); ++e) {
+    double xe[Shape::NNODE][3];
+    bool known = true;
+    for (std::size_t a = 0; a < Shape::NNODE && known; ++a) {
+      const auto it = row.find(g.connectivity[Shape::NNODE * e + a]);
+      known = it != row.end();
+      for (std::size_t d = 0; d < 3 && known; ++d) xe[a][d] = m.nodes.coords[3 * it->second + d];
+    }
+    const int fault = known ? shell_fault<Shape>(xe, g.shell.axis.data()) : 0;
+    const std::string where = "/elements/" + g.id + ": " + to_string(g.type) + " element " + std::to_string(g.tags[e]);
+    if (fault == 1)
+      invalid(where + " has no positive area at every integration point: its nodes must follow each other around the shell "
+                      "and not lie on a line");
+    if (fault == 2)
+      invalid(where + " lies across the group's local_axis, which must have a part in the shell: give the element a group "
+                      "with another local_axis, or omit it for the elements' default");
+  }
+}
+
 }  // namespace
 
 void check_element_geometry(const Model& m) {
   if (std::none_of(m.elements.begin(), m.elements.end(),
-                   [](const ElementGroup& g) { return is_beam(g.type) || is_tetrahedron(g.type); }))
+                   [](const ElementGroup& g) { return is_beam(g.type) || is_tetrahedron(g.type) || is_shell(g.type); }))
     return;
   std::unordered_map<Tag, std::size_t> row;
   row.reserve(m.nodes.size());
@@ -2787,6 +2864,8 @@ void check_element_geometry(const Model& m) {
                                                                  : first_inside_out<Tet10Shape>(m, g, row);
       if (bad >= 0) invalid("/elements/" + g.id + ": " + no_positive_volume(g.type, bad));
     }
+    if (g.type == ElementType::FourNodeShell) check_shells<FourNodeShellShape>(m, g, row);
+    if (g.type == ElementType::ThreeNodeShell) check_shells<ThreeNodeShellShape>(m, g, row);
     if (!is_beam(g.type)) continue;
     CrdTransf3dParams p{};
     for (std::size_t d = 0; d < 3; ++d) {
@@ -2824,6 +2903,7 @@ ModelBlock read_model_block(const std::string& filename, int part, int parts) {
     if (t <= 0) invalid("/nodes/tags: node tag " + std::to_string(t) + " is not positive");
     if (t >= kMaxTag) unsupported_tag("/nodes/tags: node", t);
   }
+  check_group_materials(b.model);
   for (const auto& g : b.model.elements)
     for (const auto t : g.tags) {
       if (t <= 0) invalid("/elements/" + g.id + "/tags: element tag " + std::to_string(t) + " is not positive");

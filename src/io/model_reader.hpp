@@ -22,9 +22,10 @@ namespace femorax::io {
 // (milestone limits, explicit-stage rules) is check_supported() in io/support.hpp.
 Model read_model(const std::string& filename);
 
-// The geometry of every beam and tetrahedron. A beam's as its transformation computes it (schema/v0/README.md 3.3.2): a
+// The geometry of every beam, tetrahedron and shell. A beam's as its transformation computes it (schema/v0/README.md 3.3.2): a
 // zero length, or a vecxz parallel to the member, is invalid (ModelError naming the element and the transformation). A
-// tetrahedron must have a positive volume at every integration point (3.4). read_model calls it; the distributed setup
+// tetrahedron must have a positive volume at every integration point (3.4), a shell a positive area there and a
+// local_axis that is not across it (3.4.6). read_model calls it; the distributed setup
 // calls it on each piece's model (its elements and their nodes).
 void check_element_geometry(const Model& m);
 

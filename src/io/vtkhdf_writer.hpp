@@ -10,8 +10,8 @@
 //     Points [n, 3] f64, Connectivity [c] i32, Offsets [m + 1] i32, Types [m] u8
 //     NumberOfPoints, NumberOfCells, NumberOfConnectivityIds [steps] i32 (one per step)
 //     PointData/  nodeTags [n] i32 (i64 when a tag passes int32), displacement / velocity / acceleration [steps * n, 3] f64
-//     CellData/   eleTags [m] i32 (i64 likewise), stress3D6 / strain3D6 [steps * m, 6] f64 and force3D /
-//                 localForce3D [steps * m, 12] f64 (when recorded)
+//     CellData/   eleTags [m] i32 (i64 likewise) and what is recorded, [steps * m, w] f64: stress3D6, strain3D6 (w = 6),
+//                 force3D, localForce3D (12), shellForce8 (8)
 //     Steps/      attr NSteps; Values [steps] f64 (the times); NumberOfParts, PartOffsets,
 //                 PointOffsets [steps] i32; CellOffsets, ConnectivityIdOffsets [steps, 1] i32;
 //                 PointDataOffsets/<field> [steps] i32 (row of each step's block; nodeTags: 0);
@@ -86,6 +86,11 @@ inline constexpr std::uint8_t kVtkQuad = 9;
 // VTK cell type of a single point (VTK_VERTEX): a station of a recorder of nodes (schema 1.18).
 inline constexpr std::uint8_t kVtkVertex = 1;
 
+// The values per cell of an element response.
+inline int cell_field_width(const std::string& name) {
+  return name == "shellForce8" ? 8 : name == "force3D" || name == "localForce3D" ? 12 : 6;
+}
+
 class VtkhdfWriter {
  public:
   // Create (truncate) `file` with the empty layout. `fields` are the PointData names, in
@@ -104,10 +109,10 @@ class VtkhdfWriter {
 
   void write_mesh(const VtkhdfMesh& mesh);
   // One recorded step: values[f] holds n * 3 doubles of field f (point-major), then one
-  // pointer per cell field with m * 6 (or m * 12: force3D, localForce3D) doubles (cell-major).
+  // pointer per cell field with m * cell_field_width doubles (cell-major).
   void write_step(double time, const std::vector<const double*>& values);
   // Block mode: this process's rows of the mesh; of each step (point fields: point_count * 3 values, then cell fields:
-  // cell_count * 6 or 12).
+  // cell_count * cell_field_width).
   void write_mesh(const VtkhdfMeshBlock& mesh);
   void write_step_block(double time, const std::vector<const double*>& values);
   void close();

@@ -217,6 +217,32 @@ struct ShellBase {
   }
 };
 
+// What makes an element unusable: 1, no positive area at every integration point (nodes not in order around it, or on a line);
+// 2, a direction `axis` for the section's x axis (zeros: the default) without a part in the shell; 0, nothing.
+template <class Shape>
+FEMORAX_HD int shell_fault(const double (*xe)[3], const double axis[3]) {
+  constexpr int N = Shape::NNODE;
+  ShellFrame<N> f;
+  Shape::frame(xe, f);
+  double longest = 0.0;
+  for (int a = 0; a < N; ++a) {
+    double l2 = 0.0;
+    for (int i = 0; i < 3; ++i) l2 += (xe[(a + 1) % N][i] - xe[a][i]) * (xe[(a + 1) % N][i] - xe[a][i]);
+    if (l2 > longest) longest = l2;
+  }
+  if (!(f.area > 1.0e-12 * longest)) return 1;
+  ShellPoint<N, Shape::NMODE> pt[Shape::NGP];
+  Shape::points(f, pt);
+  for (int g = 0; g < Shape::NGP; ++g)
+    if (!(pt[g].dA > 1.0e-12 * longest)) return 1;
+  double size = 0.0, across = 0.0;
+  for (int i = 0; i < 3; ++i) {
+    size += axis[i] * axis[i];
+    across += axis[i] * f.R[2][i];
+  }
+  return size > 0.0 && !(size - across * across > 1.0e-14 * size) ? 2 : 0;
+}
+
 template <class Shape_, class Sec>
 struct ShellElement : ShellBase<Shape_, Sec> {
   static_assert(Sec::CONSTANT_TANGENT && Sec::UNCOUPLED, "sections with a history: InelasticShellElement");
@@ -457,7 +483,8 @@ struct ShellElement : ShellBase<Shape_, Sec> {
 
   // The section's resultants at every integration point (getStressResultant), in the section's axes and with OpenSees' signs
   // (moments: minus the contract's), for recorders.
-  FEMORAX_HD static void section_forces(const Params& p, const double (*xe)[NDM], const double* ue, double (*out)[8]) {
+  FEMORAX_HD static void section_forces(const Params& p, const double (*xe)[NDM], const double* ue,
+                                        const PointArray<const double>& /*committed*/, double (*out)[8]) {
     ShellFrame<NNODE> f;
     Shape::frame(xe, f);
     ShellPoint<NNODE, Shape::NMODE> pt[NGP];

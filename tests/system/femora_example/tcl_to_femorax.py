@@ -22,6 +22,8 @@ several partitions are kept once (their coordinates must agree). Recognised:
   element stdBrick tag n1 .. n8 mat b1 b2 b3 [-lumped]
   element FourNodeTetrahedron|SSPtet tag n1 .. n4 mat [b1 b2 b3]; element TenNodeTetrahedron|TenNodeTetrahedronStd
           tag n1 .. n10 mat [b1 b2 b3]   (schema 1.23; Std has its last two nodes the other way round)
+  element ASDShellQ4 tag n1 .. n4 secTag [-local x y z]; element ASDShellT3 tag n1 .. n3 secTag [-local x y z]
+          (schema 1.24: FourNodeShell, ThreeNodeShell); section ElasticMembranePlateSection tag E nu h rho [Ep_mod]
   section Elastic tag E A Iz Iy G J                                  (schema 1.1)
   uniaxialMaterial Elastic tag E [eta [Eneg]] | Steel01 tag fy E0 b [a1 a2 a3 a4]
                    | Concrete02 tag fc epsc0 fcu epscu [rat ft Ets]   (schema 1.4)
@@ -101,6 +103,8 @@ PIMY_ORDER = ["nd", "rho", "refShearModul", "refBulkModul", "cohesi", "peakShear
 # Schema 1.23's elements: Tcl name -> node count, and the solids' type in the model file by node count.
 TETRAHEDRA = {"FourNodeTetrahedron": 4, "SSPtet": 4, "TenNodeTetrahedron": 10, "TenNodeTetrahedronStd": 10}
 SOLIDS = {8: "stdBrick", 4: "FourNodeTetrahedron", 10: "TenNodeTetrahedron"}
+# Schema 1.24's shells: Tcl name -> node count and type in the model file.
+SHELLS = {"ASDShellQ4": (4, "FourNodeShell"), "ASDShellT3": (3, "ThreeNodeShell")}
 
 # Schema 1.22's materials: (required names, optional names with OpenSees' defaults) in Tcl order. "noYieldSurf" is
 # followed by 2 |noYieldSurf| pair values when negative.
@@ -409,6 +413,8 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
     beams: list[tuple[int, list[int], tuple]] = []
     trusses: list[tuple[int, list[int], tuple]] = []
     pmls: list[tuple[int, list[int], tuple]] = []
+    shells: list[tuple[int, list[int], tuple]] = []  # tag, nodes, (type, section, -local or ())
+    shell_sections: dict[int, tuple] = {}
     contacts: list[tuple[int, list[int], tuple, tuple]] = []  # tag, nodes, (Kn, Kt, mu, intType), normal
     masses: list[tuple[int, int, float]] = []       # (node, dof 1-based, value)
     elements: list[tuple[int, list[int], int, tuple[float, float, float]]] = []
@@ -463,7 +469,7 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
             continue
         head = tok[0]
         if (head == "element" and len(tok) > 2 and any(k == "analysis" for k, _a, _d in process)
-                and tok[1] in ("stdBrick", *TETRAHEDRA, "dispBeamColumn", "nonlinearBeamColumn", "forceBeamColumn", "trussSection",
+                and tok[1] in ("stdBrick", *TETRAHEDRA, *SHELLS, "dispBeamColumn", "nonlinearBeamColumn", "forceBeamColumn", "trussSection",
                                "PML")):
             staged.append(("activate", int(tok[2]), len(process)))
         if head == "remove" and len(tok) == 3 and tok[1] == "element":
@@ -510,6 +516,10 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
             if len(tok) < 5:
                 raise Unsupported(s)
             composite_sections[int(tok[2])] = {"type": "Parallel", "sections": [int(t) for t in tok[3:]]}
+        elif head == "section" and tok[1] == "ElasticMembranePlateSection":
+            if len(tok) not in (7, 8):
+                raise Unsupported(s)
+            shell_sections[int(tok[2])] = tuple(float(x) for x in tok[3:])
         elif head == "section":
             if tok[1] != "Elastic" or len(tok) != 9:
                 raise Unsupported(s)
@@ -575,6 +585,13 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
             pmls.append((int(tok[2]), [int(x) for x in tok[3:11]],
                          (int(tok[11]), float(tok[12]), tok[13], tuple(float(x) for x in tok[14:20]),
                           tuple(sorted(opts.items())))))
+        elif head == "element" and tok[1] in SHELLS:
+            nn, kind = SHELLS[tok[1]]
+            rest = tok[4 + nn:]
+            if len(tok) < 4 + nn or (rest and (rest[0] != "-local" or len(rest) != 4)):
+                raise Unsupported(s + " (FemoraX: -local is the only option)")
+            shells.append((int(tok[2]), [int(x) for x in tok[3:3 + nn]],
+                           (kind, int(tok[3 + nn]), tuple(float(x) for x in rest[1:]))))
         elif head == "element" and tok[1] == "trussSection":
             # element trussSection tag i j secTag [-rho rho] [-cMass flag] [-doRayleigh flag] (schema 1.7)
             if len(tok) < 6:
@@ -926,7 +943,7 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
         steps.append((kind, {}, {"elements": w.i32(tags)}))
         process[pos:pos] = steps
     return dict(materials=materials, nodes=[(t, *x) for t, x in nodes.items()], node_ndf=node_ndf, sections=sections, fiber_sections=fiber_sections, composite_sections=composite_sections, uniaxial=uniaxial,
-                transfs=transfs, beams=beams, trusses=trusses, pmls=pmls, contacts=contacts, masses=masses, elements=elements, ties=ties,
+                transfs=transfs, beams=beams, trusses=trusses, pmls=pmls, shells=shells, shell_sections=shell_sections, contacts=contacts, masses=masses, elements=elements, ties=ties,
                 rigid_links=rigid_links, diaphragms=diaphragms, embedded=embedded,
                 fixes=fixes, node_fixes=node_fixes, regions=regions, node_only_regions=node_only_regions, global_rayleigh=global_rayleigh, simple_series=simple_series, plain_patterns=plain_patterns, uniform_defs=uniform_defs, uniform_regions=uniform_regions, series=series, pattern=pattern, drm=drm, recorder=recorder, vtk_recorders=vtk_recorders,
                 node_recorders=node_recorders, process=process, pile_faces=pile_faces)
@@ -1012,7 +1029,7 @@ def uniform_group(m: dict) -> dict:
     # OpenSees ignores a region's element tags that do not exist (Femora's building region names
     # one more tag than the frame has elements); FemoraX's reader refuses them.
     existing = ({e[0] for e in m["elements"]} | {b[0] for b in m["beams"]} | {t[0] for t in m["trusses"]} |
-                {p[0] for p in m.get("pmls", [])})
+                {p[0] for p in m.get("pmls", [])} | {q[0] for q in m["shells"]})
     for k, (els, tag) in enumerate(m["uniform_regions"]):
         missing = [e for e in els if e not in existing]
         if missing:
@@ -1103,6 +1120,15 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
             attrs["do_rayleigh"] = w.u8(True)
         groups[f"truss{ti:06d}"] = w.node(attrs=attrs, data={"tags": w.i32([e for e, _ in els]),
                                                             "connectivity": w.i32([c for _, c in els])})
+    # Shells (schema 1.24): one group per (type, section, -local).
+    for si, key in enumerate(sorted({k for (_e, _c, k) in m["shells"]})):
+        kind, sec, local = key
+        els = [(e, c) for (e, c, k) in m["shells"] if k == key]
+        attrs = {"type": kind, "section": w.i32(sec)}
+        if local:
+            attrs["local_axis"] = w.f64(list(local))
+        groups[f"shell{si:06d}"] = w.node(attrs=attrs, data={"tags": w.i32([e for e, _ in els]),
+                                                            "connectivity": w.i32([c for _, c in els])})
     # PML (schema 1.20): one group per (material, thickness, mesh type and parameters, options).
     pkeys = sorted({k for (_e, _c, k) in m.get("pmls", [])}, key=str)
     for pi, key in enumerate(pkeys):
@@ -1141,6 +1167,9 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
                                                            "connectivity": w.i32([c for _, c in els])})
     sections = {str(t): w.node(attrs={"type": "Elastic", **{k: w.f64(v) for k, v in p.items()}})
                 for t, p in sorted(m["sections"].items())}
+    for t, p in sorted(m["shell_sections"].items()):
+        sections[str(t)] = w.node(attrs={"type": "ElasticMembranePlate",
+                                         **{k: w.f64(v) for k, v in zip(("E", "nu", "h", "rho", "Ep_mod"), p)}})
     for t, p in sorted(m["fiber_sections"].items()):
         sections[str(t)] = w.node(
             attrs={"type": "Fiber", "GJ": w.f64(p["GJ"]), "compute_centroid": w.i32(1 if p["centroid"] else 0)},
@@ -1176,7 +1205,7 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
         return out
 
     all_elements = sorted([e[0] for e in m["elements"]] + [b[0] for b in m["beams"]] + [t[0] for t in m["trusses"]] +
-                          [p[0] for p in m.get("pmls", [])])
+                          [p[0] for p in m.get("pmls", [])] + [q[0] for q in m["shells"]])
     region_nodes = dict(m["node_only_regions"])  # region index -> its nodes (-nodeOnly; the global command: every node)
     for ray in m["global_rayleigh"]:
         region_nodes[len(m["regions"])] = sorted(n[0] for n in m["nodes"])
@@ -1256,7 +1285,7 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
     # A recorder region's element tags that do not exist are dropped, as OpenSees ignores them (Femora's building
     # region names five more than the frame has).
     existing_tags = ({e[0] for e in m["elements"]} | {b[0] for b in m["beams"]} | {t[0] for t in m["trusses"]} |
-                     {p[0] for p in m.get("pmls", [])})
+                     {p[0] for p in m.get("pmls", [])} | {q[0] for q in m["shells"]})
     for r in m.get("vtk_recorders", []):
         if r["elements"]:
             missing = [e for e in r["elements"] if e not in existing_tags]

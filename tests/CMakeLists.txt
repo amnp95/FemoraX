@@ -559,6 +559,11 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
            COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/tetrahedra/tets_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_tetrahedra
                    ${femorax_tets_tol})
+  # Shells (schema 1.24): a wall-and-slab building on soil, static then shaken, against stored runs of OpenSees 7c26b36
+  # (tests/system/shells/shells_check.sh): 1.6e-12 of the peak on CPUs.
+  add_test(NAME system.shells
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/shells/shells_check.sh
+                   $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_shells 1e-10)
   # PML (schema 1.20): OpenSees' element PML around a soil box, implicit against stored OpenSees runs
   # (and OpenSees' Box mesh type, which stretches nothing), explicit against a wide box without a layer,
   # and a long undamped explicit run (tests/system/pml/pml_check.sh). Not in Debug builds (debug, UBSan,
@@ -679,6 +684,15 @@ if(FEMORAX_ENABLE_MPI)
                        --elements FourNodeTetrahedron TenNodeTetrahedron --mpiexec ${MPIEXEC_EXECUTABLE} --processes ${np})
       set_tests_properties(parallel.distributed_tetrahedra_${np} PROPERTIES PROCESSORS ${np}
                            ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
+    endforeach()
+  endif()
+  # Shells (schema 1.24): the wall-and-slab building cut into pieces, the file read whole and in blocks, against one process.
+  if(EXISTS "${FEMORAX_VENV_PYTHON}")
+    foreach(np 2 3)
+      add_test(NAME parallel.shells_${np}
+               COMMAND ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/tests/system/shells/pieces.py $<TARGET_FILE:femorax>
+                       ${CMAKE_CURRENT_BINARY_DIR}/parallel_shells_${np} --mpiexec ${MPIEXEC_EXECUTABLE} --processes ${np})
+      set_tests_properties(parallel.shells_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_PROC_BIND=false")
     endforeach()
   endif()
   # The references the reader checks in a whole model (nodes, elements, DOFs), checked by the distributed setup.

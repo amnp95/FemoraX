@@ -565,7 +565,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
     for (std::size_t i = 0; i < row_nodes.size(); ++i) on_soil[i] = soil_nodes.count(row_nodes[i]) ? 1.0 : 0.0;
     comm.max(on_soil);
     for (std::size_t i = 0; i < row_nodes.size(); ++i)
-      if (on_soil[i] > 0.0) unsupported("a rigid link or diaphragm on node " + std::to_string(row_nodes[i]) + " of a solid element");
+      if (on_soil[i] > 0.0) unsupported("a rigid link or diaphragm on node " + std::to_string(row_nodes[i]) + " of a solid element or a shell");
   }
   for (const auto& [c, r] : row_ties) {
     const auto ic = at_node.find(c), ir = at_node.find(r);
