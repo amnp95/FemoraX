@@ -921,6 +921,24 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   `Params::shear = 1` the section is OpenSees', bit for bit.
 - Test: `LayeredShellSection.*`.
 
+### Shells with a layered section — the quad's internal modes, stiffnesses that stay behind (2026-12-25)
+- OpenSees: `SRC/element/shell/ASDShellQ4.cpp`, `ASDShellT3.cpp`, commit 7c26b36 (FemoraX: `FourNodeShell`, `ThreeNodeShell`
+  with a `LayeredShellSection`: `InelasticShellElement`)
+- Difference: (i) FemoraX balances the quad's four internal modes in every evaluation, from the committed state. OpenSees moves
+  them once per `update()` with the residual of the call before, but `getTangentStiff()` clears that residual
+  (`AGQIbeginGaussLoop`), and Newton's method calls it between `getResistingForce()` and `update()`: the correction is lost and
+  the modes stay out of balance. (ii) The triangle's transverse shear factor comes from the untouched section; OpenSees asks
+  its section for the initial tangent, and the layered one returns the current (above). (iii) Damping by the committed
+  stiffness (`betaKcomm`) uses the committed stiffness; OpenSees' shells do not call `Element::commitState()`, so theirs stays
+  the one at the time the factors were set. (iv) The angle between the element's and the section's axes: OpenSees' arc
+  cosine gives about 1e-8 where they coincide; FemoraX uses the cosine and sine themselves.
+- Why: (i) the modes' equation is part of the element's equilibrium; without it the result depends on the solver's calls.
+- Effect on results: (i) with bars that yield, up to 1.0e-5 of the largest force (the driver's second element, called in
+  Newton's order, 6 iterations a step); more when concrete cracks (to be measured). With the calls in an order that keeps the
+  residual, OpenSees converges to FemoraX's values within 1.8e-15.
+- Tolerance: quads 1e-11 (force) and 1e-10 (tangent, resultants), the modes' balance of 1e-9; triangles 1e-13 and 1e-12.
+- Test: `InelasticShells.*`.
+
 ### stdBrick — features not ported
 - OpenSees: `SRC/element/brick/Brick.cpp`, commit 955ceb0
 - Difference: no `eleLoad` body-force path (`applyLoad`, `appliedB`: schema v0 has no

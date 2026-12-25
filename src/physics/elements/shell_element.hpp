@@ -87,9 +87,10 @@ FEMORAX_HD inline void shell_axes(const double (*xe)[3], const double e3[3], con
   for (int i = 0; i < 3; ++i) f.warp += f.R[2][i] * (xe[0][i] - center[i]);
 }
 
+// What the elastic shells (ShellElement, below) and those whose section has a history (InelasticShellElement) share: the traits,
+// the parameters, the way between the nodes' values and the two groups, the masses.
 template <class Shape_, class Sec>
-struct ShellElement {
-  static_assert(Sec::CONSTANT_TANGENT && Sec::UNCOUPLED, "sections that yield or couple: docs/design.md, \"Shells\", step 6");
+struct ShellBase {
   using Shape = Shape_;
   using Material = Sec;
   static constexpr int NDM = 3, NNODE = Shape::NNODE, NEXTRA = 0, NGP = Shape::NGP, NDOF = 6 * NNODE;
@@ -98,10 +99,9 @@ struct ShellElement {
     for (int& v : n) v = 6;
     return n;
   }();
-  static constexpr int NSTATE = NGP * Sec::NSTATE;
   static constexpr MassType MASS = MassType::Lumped;
   static constexpr bool EXPLICIT = true;
-  static constexpr bool GEOMETRY_CACHEABLE = false;  // it keeps its stiffness instead (PrecomputedElement)
+  static constexpr bool GEOMETRY_CACHEABLE = false;  // it keeps an operator instead (PrecomputedElement)
   static constexpr MaterialKind MATERIAL_KIND = MaterialKind::ShellSection;
   static constexpr TangentSymmetry TANGENT = Sec::TANGENT;
   static constexpr bool OPERATOR_PER_SHAPE = true;
@@ -115,17 +115,124 @@ struct ShellElement {
   };
 
   static constexpr int NGROUP = 3 * NNODE;  // DOFs of the membrane or the bending group
-  static constexpr int NPACKED = NGROUP * (NGROUP + 1) / 2;
-  // R (9 values), warp, the nodes' areas, then the lower triangles by rows of the membrane and the bending stiffness.
-  static constexpr int PRE_WARP = 9, PRE_AREA = 10, PRE_MEMBRANE = PRE_AREA + NNODE, PRE_BENDING = PRE_MEMBRANE + NPACKED;
-  static constexpr int NPRECOMPUTED = PRE_BENDING + NPACKED;
-  FEMORAX_HD static constexpr int packed(int i, int j) { return i * (i + 1) / 2 + j; }  // j <= i
+  // What both forms keep per shape begins with R (9 values), warp and the nodes' areas.
+  static constexpr int PRE_WARP = 9, PRE_AREA = 10;
 
   // The sign of a node's height above the element's plane over warp.
   FEMORAX_HD static constexpr double side(int a) { return a % 2 == 0 ? 1.0 : -1.0; }
 
   // The factor of the drilling stiffness: 0.233 of the section's in-plane shear stiffness (setDomain).
   FEMORAX_HD static double drilling_stiffness(const double (*ks)[8]) { return 0.233 * ks[2][2]; }
+
+  // The nodal values u (global axes) as the two groups' DOFs in the element's axes: rotated, then taken from the node to the
+  // element's plane (a warped shell's nodes lie off it by +-warp along e3).
+  FEMORAX_HD static void to_groups(const double R[9], double warp, const double* u, double m[NGROUP], double b[NGROUP]) {
+    for (int a = 0; a < NNODE; ++a) {
+      const double* d = u + 6 * a;
+      double t[3], r[3];
+      for (int i = 0; i < 3; ++i) {
+        t[i] = R[3 * i] * d[0] + R[3 * i + 1] * d[1] + R[3 * i + 2] * d[2];
+        r[i] = R[3 * i] * d[3] + R[3 * i + 1] * d[4] + R[3 * i + 2] * d[5];
+      }
+      const double z = side(a) * warp;
+      m[3 * a] = t[0] - z * r[1];
+      m[3 * a + 1] = t[1] + z * r[0];
+      m[3 * a + 2] = r[2];
+      b[3 * a] = t[2];
+      b[3 * a + 1] = r[0];
+      b[3 * a + 2] = r[1];
+    }
+  }
+  // Its transpose, on forces; f is overwritten.
+  FEMORAX_HD static void from_groups(const double R[9], double warp, const double m[NGROUP], const double b[NGROUP],
+                                     double* f) {
+    for (int a = 0; a < NNODE; ++a) {
+      const double z = side(a) * warp;
+      const double t[3] = {m[3 * a], m[3 * a + 1], b[3 * a]};
+      const double r[3] = {b[3 * a + 1] + z * m[3 * a + 1], b[3 * a + 2] - z * m[3 * a], m[3 * a + 2]};
+      double* d = f + 6 * a;
+      for (int i = 0; i < 3; ++i) {
+        d[i] = R[i] * t[0] + R[3 + i] * t[1] + R[6 + i] * t[2];
+        d[3 + i] = R[i] * r[0] + R[3 + i] * r[1] + R[6 + i] * r[2];
+      }
+    }
+  }
+
+  // The lumped mass per DOF, from the nodes' areas and the normal. The rotations' is the diagonal, in global axes, of the
+  // inertia about the shell's axes and its normal (exact for a shell in a global plane, as the beams').
+  FEMORAX_HD static void lumped_mass_of(const Params& p, const double normal[3], const double area[NNODE], double m[NDOF]) {
+    const double per_area = Sec::mass_per_area(p.mat);
+    double bending = Sec::rotary_inertia(p.mat), drilling = bending;
+    if (p.explicitMass != 0) {
+      double whole = 0.0;
+      for (int a = 0; a < NNODE; ++a) whole += area[a];
+      const double b = per_area * whole * Shape::BENDING_INERTIA, d = per_area * whole * Shape::DRILLING_INERTIA;
+      if (b > bending) bending = b;
+      if (d > drilling) drilling = d;
+    }
+    for (int i = 0; i < 3; ++i) {
+      const double rotary = bending + (drilling - bending) * normal[i] * normal[i];
+      for (int a = 0; a < NNODE; ++a) {
+        m[6 * a + i] = per_area * area[a];
+        m[6 * a + 3 + i] = rotary * area[a];
+      }
+    }
+  }
+  FEMORAX_HD static void lumped_mass_dof(const Params& p, const double (*xe)[NDM], double m[NDOF]) {
+    ShellFrame<NNODE> f;
+    Shape::frame(xe, f);
+    double area[NNODE];
+    Shape::node_areas(f, area);
+    lumped_mass_of(p, f.R[2], area, m);
+  }
+  // y += c M x.
+  FEMORAX_HD static void add_mass(const Params& p, Strided<const double> pre, double c, const double* x, double* y) {
+    double normal[3], area[NNODE], m[NDOF];
+    for (int i = 0; i < 3; ++i) normal[i] = pre[6 + i];
+    for (int a = 0; a < NNODE; ++a) area[a] = pre[PRE_AREA + a];
+    lumped_mass_of(p, normal, area, m);
+    for (int i = 0; i < NDOF; ++i) y[i] += c * m[i] * x[i];
+  }
+  FEMORAX_HD static void lumped_mass(const Params& p, const double (*xe)[NDM], double m[NDOF]) { lumped_mass_dof(p, xe, m); }
+  FEMORAX_HD static void mass(const Params& p, const double (*xe)[NDM], double* Me) {
+    double m[NDOF];
+    lumped_mass_dof(p, xe, m);
+    for (int a = 0; a < NDOF * NDOF; ++a) Me[a] = 0.0;
+    for (int a = 0; a < NDOF; ++a) Me[a * NDOF + a] = m[a];
+  }
+
+  FEMORAX_HD static double stiffness_damping(const Rayleigh& damp) { return damp.betaK + damp.betaKinit + damp.betaKcomm; }
+
+  // The cosine and sine of the angle from the element's x axis to the section's (setDomain): the part in the element's plane
+  // of Params::axis or, without one, of the Shape's default direction.
+  FEMORAX_HD static void section_axis(const Params& p, const double (*xe)[NDM], const ShellFrame<NNODE>& f, double& c,
+                                      double& s) {
+    double d[3] = {p.axis[0], p.axis[1], p.axis[2]};
+    if (d[0] == 0.0 && d[1] == 0.0 && d[2] == 0.0) Shape::section_direction(xe, d);
+    c = f.R[0][0] * d[0] + f.R[0][1] * d[1] + f.R[0][2] * d[2];
+    s = f.R[1][0] * d[0] + f.R[1][1] * d[1] + f.R[1][2] * d[2];
+    const double n = std::sqrt(c * c + s * s);
+    c /= n;
+    s /= n;
+  }
+};
+
+template <class Shape_, class Sec>
+struct ShellElement : ShellBase<Shape_, Sec> {
+  static_assert(Sec::CONSTANT_TANGENT && Sec::UNCOUPLED, "sections with a history: InelasticShellElement");
+  using Base = ShellBase<Shape_, Sec>;
+  using Shape = Shape_;
+  using Params = typename Base::Params;
+  using Base::NDM, Base::NNODE, Base::NGP, Base::NDOF, Base::NGROUP, Base::PRE_WARP, Base::PRE_AREA;
+  using Base::side, Base::drilling_stiffness, Base::to_groups, Base::from_groups, Base::lumped_mass_dof, Base::add_mass,
+      Base::stiffness_damping, Base::section_axis;
+  static constexpr int NSTATE = NGP * Sec::NSTATE;
+
+  static constexpr int NPACKED = NGROUP * (NGROUP + 1) / 2;
+  // R (9 values), warp, the nodes' areas, then the lower triangles by rows of the membrane and the bending stiffness.
+  static constexpr int PRE_MEMBRANE = PRE_AREA + NNODE, PRE_BENDING = PRE_MEMBRANE + NPACKED;
+  static constexpr int NPRECOMPUTED = PRE_BENDING + NPACKED;
+  FEMORAX_HD static constexpr int packed(int i, int j) { return i * (i + 1) / 2 + j; }  // j <= i
 
   // The internal modes' strains follow the membrane DOFs, q = -G d (static condensation): G and, with K, its share of the
   // membrane stiffness -Kqu^T Kqq^-1 Kqu.
@@ -222,39 +329,6 @@ struct ShellElement {
     }
   }
 
-  // The nodal values u (global axes) as the two groups' DOFs in the element's axes: rotated, then taken from the node to the
-  // element's plane (a warped shell's nodes lie off it by +-warp along e3).
-  FEMORAX_HD static void to_groups(const double R[9], double warp, const double* u, double m[NGROUP], double b[NGROUP]) {
-    for (int a = 0; a < NNODE; ++a) {
-      const double* d = u + 6 * a;
-      double t[3], r[3];
-      for (int i = 0; i < 3; ++i) {
-        t[i] = R[3 * i] * d[0] + R[3 * i + 1] * d[1] + R[3 * i + 2] * d[2];
-        r[i] = R[3 * i] * d[3] + R[3 * i + 1] * d[4] + R[3 * i + 2] * d[5];
-      }
-      const double z = side(a) * warp;
-      m[3 * a] = t[0] - z * r[1];
-      m[3 * a + 1] = t[1] + z * r[0];
-      m[3 * a + 2] = r[2];
-      b[3 * a] = t[2];
-      b[3 * a + 1] = r[0];
-      b[3 * a + 2] = r[1];
-    }
-  }
-  // Its transpose, on forces; f is overwritten.
-  FEMORAX_HD static void from_groups(const double R[9], double warp, const double m[NGROUP], const double b[NGROUP],
-                                     double* f) {
-    for (int a = 0; a < NNODE; ++a) {
-      const double z = side(a) * warp;
-      const double t[3] = {m[3 * a], m[3 * a + 1], b[3 * a]};
-      const double r[3] = {b[3 * a + 1] + z * m[3 * a + 1], b[3 * a + 2] - z * m[3 * a], m[3 * a + 2]};
-      double* d = f + 6 * a;
-      for (int i = 0; i < 3; ++i) {
-        d[i] = R[i] * t[0] + R[3 + i] * t[1] + R[6 + i] * t[2];
-        d[3 + i] = R[i] * r[0] + R[3 + i] * r[1] + R[6 + i] * r[2];
-      }
-    }
-  }
   // y = K x for a packed symmetric K read through a strided view.
   FEMORAX_HD static void packed_product(Strided<const double> pre, int at, const double x[NGROUP], double y[NGROUP]) {
     int k = at;
@@ -278,51 +352,6 @@ struct ShellElement {
     packed_product(pre, PRE_BENDING, xb, yb);
     from_groups(R, warp, ym, yb, y);
   }
-
-  // The lumped mass per DOF, from the nodes' areas and the normal. The rotations' is the diagonal, in global axes, of the
-  // inertia about the shell's axes and its normal (exact for a shell in a global plane, as the beams').
-  FEMORAX_HD static void lumped_mass_of(const Params& p, const double normal[3], const double area[NNODE], double m[NDOF]) {
-    const double per_area = Sec::mass_per_area(p.mat);
-    double bending = Sec::rotary_inertia(p.mat), drilling = bending;
-    if (p.explicitMass != 0) {
-      double whole = 0.0;
-      for (int a = 0; a < NNODE; ++a) whole += area[a];
-      const double b = per_area * whole * Shape::BENDING_INERTIA, d = per_area * whole * Shape::DRILLING_INERTIA;
-      if (b > bending) bending = b;
-      if (d > drilling) drilling = d;
-    }
-    for (int i = 0; i < 3; ++i) {
-      const double rotary = bending + (drilling - bending) * normal[i] * normal[i];
-      for (int a = 0; a < NNODE; ++a) {
-        m[6 * a + i] = per_area * area[a];
-        m[6 * a + 3 + i] = rotary * area[a];
-      }
-    }
-  }
-  FEMORAX_HD static void lumped_mass_dof(const Params& p, const double (*xe)[NDM], double m[NDOF]) {
-    ShellFrame<NNODE> f;
-    Shape::frame(xe, f);
-    double area[NNODE];
-    Shape::node_areas(f, area);
-    lumped_mass_of(p, f.R[2], area, m);
-  }
-  // y += c M x.
-  FEMORAX_HD static void add_mass(const Params& p, Strided<const double> pre, double c, const double* x, double* y) {
-    double normal[3], area[NNODE], m[NDOF];
-    for (int i = 0; i < 3; ++i) normal[i] = pre[6 + i];
-    for (int a = 0; a < NNODE; ++a) area[a] = pre[PRE_AREA + a];
-    lumped_mass_of(p, normal, area, m);
-    for (int i = 0; i < NDOF; ++i) y[i] += c * m[i] * x[i];
-  }
-  FEMORAX_HD static void lumped_mass(const Params& p, const double (*xe)[NDM], double m[NDOF]) { lumped_mass_dof(p, xe, m); }
-  FEMORAX_HD static void mass(const Params& p, const double (*xe)[NDM], double* Me) {
-    double m[NDOF];
-    lumped_mass_dof(p, xe, m);
-    for (int a = 0; a < NDOF * NDOF; ++a) Me[a] = 0.0;
-    for (int a = 0; a < NDOF; ++a) Me[a * NDOF + a] = m[a];
-  }
-
-  FEMORAX_HD static double stiffness_damping(const Rayleigh& damp) { return damp.betaK + damp.betaKinit + damp.betaKcomm; }
 
   // getResistingForce() plus getRayleighDampingForces(), and with WantK getTangentStiff().
   template <bool WantK>
@@ -473,18 +502,6 @@ struct ShellElement {
     }
   }
 
-  // The cosine and sine of the angle from the element's x axis to the section's (setDomain): the part in the element's plane
-  // of Params::axis or, without one, of the Shape's default direction.
-  FEMORAX_HD static void section_axis(const Params& p, const double (*xe)[NDM], const ShellFrame<NNODE>& f, double& c,
-                                      double& s) {
-    double d[3] = {p.axis[0], p.axis[1], p.axis[2]};
-    if (d[0] == 0.0 && d[1] == 0.0 && d[2] == 0.0) Shape::section_direction(xe, d);
-    c = f.R[0][0] * d[0] + f.R[0][1] * d[1] + f.R[0][2] * d[2];
-    s = f.R[1][0] * d[0] + f.R[1][1] * d[1] + f.R[1][2] * d[2];
-    const double n = std::sqrt(c * c + s * s);
-    c /= n;
-    s /= n;
-  }
 };
 
 }  // namespace femorax

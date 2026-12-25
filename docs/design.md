@@ -4625,6 +4625,19 @@ load against OpenSees and a test.
   stiffness entry bit for bit. Against theory: equal elastic layers are ElasticShellSection (the bending less 1 / n^2, one
   point a layer), bars carry their yield force along their direction, the stiffness is the resultants' derivative. FemoraX's
   own: the shear correction 5/6, which OpenSees' layered section leaves out (docs/deviations.md, "Shells").
+- *(b) done, as physics (2026-12-25):* `physics/elements/inelastic_shell_element.hpp`, `InelasticShellElement<Shape, Sec>`:
+  `FourNodeShell<Sec>` and `ThreeNodeShell<Sec>` are it for a section with a history and the elastic form (`ShellElement`)
+  otherwise; the two share the Shapes, the masses and the DOF groups (`ShellBase`). Kept per shape: the strain matrices in the
+  section's axes (499 values a quad, 233 a triangle). State beside the layers': the quad's internal modes q = q0 + M d (their
+  condensation M, 4 x 24, at the committed state, and q0 with what was still out of balance there), spread over the points. An
+  evaluation predicts q from the committed state and corrects it while Bq^T s is above 1e-9 of its terms (at most 8 passes);
+  the force is (B + Bq M)^T s, so what is left enters it to second order. Checks: with an elastic section it is the elastic
+  form (force, tangent, each damping term, operator, masses, stable step; 1e-13). Against OpenSees 7c26b36 with a
+  LayeredShell section whose bars yield (reference driver `layered_shell_element`: a skew and a warped quad, a skew triangle,
+  bars along and across the shell, 60 steps of growing cycles): triangles to rounding (force 1.2e-15), quads within 2.8e-12
+  in the force and 3e-11 in the points' resultants (1.8e-15 and 1.8e-13 with the balance at 1e-13). A yielded patch of
+  distorted cells carries the closed form's force; the tangent is the force's derivative; lanes sharing the layers give the
+  same bits. Found on the way: in Newton's call order OpenSees never balances the quad's modes (docs/deviations.md, "Shells").
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 

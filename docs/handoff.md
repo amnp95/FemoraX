@@ -11,8 +11,8 @@ The shells FourNodeShell and ThreeNodeShell (OpenSees' ASDShellQ4 and ASDShellT3
 verified as physics (theory and OpenSees 7c26b36) and run in the solver on CPUs and the H200 (static, implicit, explicit
 stages, 2 to 4 processes), tuned there, built in memory only. Next: the model file's text (schema 1.24, to be
 asked), reader, recorders of section forces, converter, a system test against OpenSees; meanwhile the layered
-section (elastic and bar layers) is verified as physics (design.md, "Shells", step 6 a); next its elements (b) and the
-concrete (c); later Uniform damping. Not merged, not pushed. Logs: /work/08189/amnp95/femorax_logs/shells_20261224/.
+section (elastic and bar layers) and the shells that carry it are verified as physics (design.md, "Shells", step 6 a, b);
+next the concrete (c) and the kernels (d); later Uniform damping. Not merged, not pushed. Logs: /work/08189/amnp95/femorax_logs/shells_20261224/.
 For H200 test runs: NVIDIA's sharing service (`nvidia-cuda-mps-control -d`, its two directories set to folders of one's own)
 lets many tests share the card: groups that took minutes take seconds. Never kill a test under it while a kernel runs: every
 later test then hangs until the service is restarted.

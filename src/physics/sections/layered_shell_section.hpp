@@ -241,6 +241,22 @@ struct LayeredShellSection {
     }
     assemble(sum, ks);
   }
+  // What a recorder reads: the resultants at e and the committed state. The layers are updated into a scratch state.
+  FEMORAX_HD static void recorded_resultant(const Params& p, Strided<const double> committed, const double* e, double* s) {
+    for (int k = 0; k < NSTRAIN; ++k) s[k] = 0.0;
+    for (int i = 0; i < p.numLayers; ++i) {
+      const double z = p.z[i], w = p.t[i];
+      const double eps[5] = {e[0] - z * e[3], e[1] - z * e[4], e[2] - z * e[5], p.shear * e[6], p.shear * e[7]};
+      double sig[5], D[5][5], scratch[kLayerState];
+      layer_update(p.materials[p.material[i]], layer(committed, i), Strided<double>{scratch, 1}, eps, sig, D);
+      for (int a = 0; a < 3; ++a) {
+        s[a] += sig[a] * w;
+        s[3 + a] -= z * sig[a] * w;
+      }
+      s[6] += p.shear * sig[3] * w;
+      s[7] += p.shear * sig[4] * w;
+    }
+  }
   FEMORAX_HD static void initial_state(const Params&, Strided<double> state) {
     for (int k = 0; k < NSTATE; ++k) state[k] = 0.0;
   }

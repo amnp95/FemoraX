@@ -38,9 +38,9 @@ Elements
   src/physics/elements/four_node_tetrahedron.hpp            SRC/element/tetrahedron/FourNodeTetrahedron.cpp (commit 7c26b36)
   src/physics/elements/ten_node_tetrahedron.hpp             SRC/element/tetrahedron/TenNodeTetrahedron.cpp (commit 7c26b36)
   src/physics/elements/four_node_shell.hpp,                 SRC/element/shell/ASDShellQ4.cpp (commit 7c26b36)
-  shell_element.hpp
+  shell_element.hpp, inelastic_shell_element.hpp
   src/physics/elements/three_node_shell.hpp,                SRC/element/shell/ASDShellT3.cpp (commit 7c26b36)
-  shell_element.hpp
+  shell_element.hpp, inelastic_shell_element.hpp
   src/physics/elements/disp_beam_3d.hpp                     SRC/element/dispBeamColumn/DispBeamColumn3d.cpp
   src/physics/elements/force_beam_3d.hpp                    SRC/element/forceBeamColumn/ForceBeamColumn3d.cpp,
                                                             LobattoBeamIntegration.cpp

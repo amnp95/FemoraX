@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <vector>
 
+#include "layered_shell_reference.hpp"
 #include "physics/sections/elastic_shell_section.hpp"
 #include "reference_data.hpp"
 
@@ -21,45 +22,6 @@ using namespace femorax::test;
 
 using Sec = LayeredShellSection<32>;
 constexpr int N = Sec::NSTRAIN;
-
-LayerMaterial elastic(double E, double nu, double rho) {
-  LayerMaterial m;
-  m.type = static_cast<int>(LayerType::Elastic);
-  m.E = E, m.nu = nu, m.rho = rho;
-  return m;
-}
-
-Sec::Params from_reference(const ReferenceFile& ref) {
-  Sec::Params p;
-  const auto mv = ref.values("materials"), lv = ref.values("layers");
-  for (std::size_t m = 0; m < mv.size() / 16; ++m) {
-    const double* v = &mv[16 * m];
-    LayerMaterial& to = p.materials[m];
-    to.type = static_cast<int>(v[0]);
-    to.E = v[1], to.nu = v[2], to.rho = v[3];
-    set_bar_angle(to, v[4]);
-    to.bar.type = static_cast<int>(v[5]);
-    for (int k = 0; k < kUniaxialMaxParam; ++k) to.bar.v[k] = v[6 + k];
-  }
-  std::vector<double> t;
-  for (std::size_t i = 0; i < lv.size() / 2; ++i) {
-    p.material[i] = static_cast<int>(lv[2 * i]);
-    t.push_back(lv[2 * i + 1]);
-  }
-  Sec::set_layers(p, static_cast<int>(t.size()), t.data());
-  p.shear = 1.0;  // OpenSees' layered section has no shear correction
-  return p;
-}
-
-// The launch layer's lanes emulated on the host: the terms in reverse order, then the sums in index order.
-struct ReversedInner {};
-template <int NT, class F>
-void inner_reduce_n(const ReversedInner&, int n, F&& f, double* buf, double out[NT]) {
-  for (int i = n - 1; i >= 0; --i) f(i, buf + i * NT);
-  for (int k = 0; k < NT; ++k) out[k] = 0.0;
-  for (int i = 0; i < n; ++i)
-    for (int k = 0; k < NT; ++k) out[k] += buf[i * NT + k];
-}
 
 // The sign that turns OpenSees' resultant i into the contract's.
 double sign(int i) { return i >= 3 && i < 6 ? -1.0 : 1.0; }
@@ -73,7 +35,7 @@ TEST(LayeredShellSection, MatchesOpenSeesAlongDeformationPaths) {
     SCOPED_TRACE(path.filename().string());
     const ReferenceFile ref = read_reference(path);
     ASSERT_EQ(ref.header.at("opensees_commit"), opensees_tetrahedra_commit);
-    const Sec::Params p = from_reference(ref);
+    const Sec::Params p = layered_section<32>(ref);
     // OpenSees' bars have no density.
     EXPECT_NEAR(Sec::mass_per_area(p), ref.values("rho")[0], 1e-14 * ref.values("rho")[0]);
     const auto c_e = static_cast<std::size_t>(ref.column("e0")), c_s = static_cast<std::size_t>(ref.column("s0")),
@@ -150,7 +112,7 @@ TEST(LayeredShellSection, ElasticLayersAreTheElasticSection) {
   ElasticShellSection::initial_tangent(plate, want);
   for (const int n : {4, 10, 30}) {
     Sec::Params p;
-    p.materials[0] = elastic(plate.E, plate.nu, plate.rho);
+    p.materials[0] = elastic_layer(plate.E, plate.nu, plate.rho);
     const std::vector<double> t(static_cast<std::size_t>(n), plate.h / n);
     Sec::set_layers(p, n, t.data());
     Sec::initial_tangent(p, ks);
@@ -168,7 +130,7 @@ TEST(LayeredShellSection, ElasticLayersAreTheElasticSection) {
 // bars at an angle resist as their direction cosines say.
 TEST(LayeredShellSection, BarsYieldAtTheirForce) {
   Sec::Params p;
-  p.materials[0] = elastic(1.0e6, 0.0, 0.0);
+  p.materials[0] = elastic_layer(1.0e6, 0.0, 0.0);
   LayerMaterial& bars = p.materials[1];
   bars.type = static_cast<int>(LayerType::Rebar);
   bars.bar.type = static_cast<int>(UniaxialType::Steel01);
@@ -199,7 +161,7 @@ TEST(LayeredShellSection, TheTangentIsTheDerivative) {
   const auto files = reference_files("section", "LayeredShell_wall_random");
   ASSERT_EQ(files.size(), 1u);
   const ReferenceFile ref = read_reference(files[0]);
-  Sec::Params p = from_reference(ref);
+  Sec::Params p = layered_section<32>(ref);
   p.shear = Sec::Params{}.shear;
   std::vector<double> state(Sec::NSTATE, 0.0), trial(Sec::NSTATE);
   const double e0[N] = {2e-3, 3e-3, -1e-3, 0.02, -0.03, 0.01, 1e-3, -5e-4};

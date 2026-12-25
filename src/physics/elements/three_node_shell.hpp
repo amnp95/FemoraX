@@ -15,7 +15,7 @@
 
 #include <cmath>
 
-#include "physics/elements/shell_element.hpp"
+#include "physics/elements/inelastic_shell_element.hpp"
 #include "physics/macros.hpp"
 
 namespace femorax {
@@ -147,6 +147,6 @@ struct ThreeNodeShellShape {
 };
 
 template <class Sec>
-using ThreeNodeShell = ShellElement<ThreeNodeShellShape, Sec>;
+using ThreeNodeShell = ShellOf<ThreeNodeShellShape, Sec>;
 
 }  // namespace femorax
