@@ -24,6 +24,11 @@ several partitions are kept once (their coordinates must agree). Recognised:
           tag n1 .. n10 mat [b1 b2 b3]   (schema 1.23; Std has its last two nodes the other way round)
   element ASDShellQ4 tag n1 .. n4 secTag [-local x y z]; element ASDShellT3 tag n1 .. n3 secTag [-local x y z]
           (schema 1.24: FourNodeShell, ThreeNodeShell); section ElasticMembranePlateSection tag E nu h rho [Ep_mod]
+  section LayeredShell tag n mat1 h1 ... matn hn                     (schema 1.25)
+  nDMaterial ASDConcrete3D tag E nu -Te .. -Ts .. [-Td ..] -Ce .. -Cs .. [-Cd ..] | -fc fc [-ft ft]
+          [-rho rho] [-Kc Kc] [-cdf cdf] [-autoRegularization lch_ref]   (schema 1.25: PlasticDamageConcrete; the laws of
+          -fc and -ft as OpenSees makes them, in N and mm; -implex, -crackPlanes, -eta and -tangent are refused)
+  nDMaterial PlateRebar tag uniTag angle                             (schema 1.25: SmearedRebar)
   section Elastic tag E A Iz Iy G J                                  (schema 1.1)
   uniaxialMaterial Elastic tag E [eta [Eneg]] | Steel01 tag fy E0 b [a1 a2 a3 a4]
                    | Concrete02 tag fc epsc0 fcu epscu [rat ft Ets]   (schema 1.4)
@@ -155,6 +160,88 @@ def parse_new_material(kind: str, values: list[str], line: str) -> dict:
 
 class Unsupported(Exception):
     pass
+
+
+def concrete_laws_from_strength(E: float, fc: float, ft: float, lch_ref: float | None) -> dict:
+    """The laws of nDMaterial ASDConcrete3D's -fc and -ft (OpenSees 7c26b36, ASDConcrete3DMaterial.cpp; N and mm: the
+    fracture energy 0.073 fc^0.18 N/mm holds in those units), operation by operation."""
+    def damage(strain, stress, plastic):
+        d = [1.0 - s / ((x - min(p, x - s / E)) * E) for x, s, p in list(zip(strain, stress, plastic))[2:]]
+        return [0.0, 0.0] + [min(1.0, max(0.0, v)) for v in d]  # as OpenSees' HardeningLaw does with them
+
+    def bezier3(x, x0, x1, x2, y0, y1, y2):
+        A = x0 - 2.0 * x1 + x2
+        if abs(A) < 1.0e-12:
+            x1 = x1 + 1.0e-6 * (x2 - x0)
+            A = x0 - 2.0 * x1 + x2
+        if A == 0.0:
+            return 0.0
+        B, C = 2.0 * (x1 - x0), x0 - x
+        t = (math.sqrt(B * B - 4.0 * A * C) - B) / (2.0 * A)
+        return (y0 - 2.0 * y1 + y2) * t * t + 2.0 * (y1 - y0) * t + y0
+
+    ec, ec1 = 2 * fc / E, fc / E
+    ec_pl = (ec - ec1) * 0.4 + ec1
+    Gt = 0.073 * fc ** 0.18
+    Gc = 2 * Gt * (fc * fc) / (ft * ft)
+    if lch_ref is None:
+        lch_ref = min(0.01 * Gc / (0.5 * fc * (ec - ec_pl)), 0.01 * Gt / (0.5 * ft * (ft / E)))
+    Gt, Gc = Gt / lch_ref, Gc / lch_ref
+    e1 = 1.5 * ft / E
+    ep = e1 - ft / E
+    f2, f3, w2 = 0.2 * ft, 1.0e-3 * ft, Gt / ft
+    e2 = w2 + f2 / E + ep
+    e2 = 1.001 * e1 if e2 <= e1 else e2
+    e3 = 5.0 * w2 + f3 / E + ep
+    e3 = 1.001 * e2 if e3 <= e2 else e3
+    Te, Ts = [0.0, 0.9 * ft / E, e1, e2, e3, 10.0 * e3], [0.0, 0.9 * ft, ft, f2, f3, f3]
+    fc0, fcr = 0.5 * fc, 0.1 * fc
+    ec0, Gc1 = fc0 / E, 0.5 * fc * (ec - ec_pl)
+    ecr = ec + 2.0 * max(0.01 * Gc1, Gc - Gc1) / (fc + fcr)
+    Ce, Cs, Cp = [0.0, ec0], [0.0, fc0], [0.0, 0.0]
+    for i in range(9):
+        x = ec0 + (i + 1) * ((ec - ec0) / 9)
+        Ce.append(x)
+        Cs.append(bezier3(x, ec0, ec1, ec, fc0, fc, fc))
+        Cp.append(Cp[-1] + 0.7 * (x - Cp[-1]))
+    Ce, Cs, Cp = Ce + [ecr, ecr + ec0], Cs + [fcr, fcr], Cp + [Cp[-1] + 0.7 * (ecr - Cp[-1])] * 2
+    return {"tension": (Te, Ts, damage(Te, Ts, [0.0, 0.0, ep, 0.9 * e2, 0.8 * e3, 0.8 * e3])),
+            "compression": (Ce, Cs, damage(Ce, Cs, Cp))}
+
+
+def plastic_damage_concrete(tok: list[str], line: str) -> dict:
+    """nDMaterial ASDConcrete3D tag E nu options -> PlasticDamageConcrete (schema 1.25)."""
+    out = {"type": "PlasticDamageConcrete", "E": float(tok[3]), "nu": float(tok[4])}
+    options: dict[str, list[float]] = {}
+    name = None
+    for t in tok[5:]:
+        try:
+            value = float(t)
+        except ValueError:
+            name = t
+            if name in options or name not in ("-Te", "-Ts", "-Td", "-Ce", "-Cs", "-Cd", "-fc", "-ft", "-rho", "-Kc", "-cdf",
+                                               "-autoRegularization"):
+                raise Unsupported(f"{line} (option {t})") from None
+            options[name] = []
+            continue
+        if name is None:
+            raise Unsupported(line)
+        options[name].append(value)
+    for option, key in (("-rho", "rho"), ("-Kc", "Kc"), ("-cdf", "cdf"), ("-autoRegularization", "lch_ref")):
+        if option in options:
+            out[key], = options[option]
+    if "-fc" in options:
+        fc, = options["-fc"]
+        ft, = options.get("-ft", [0.1 * fc])
+        laws = concrete_laws_from_strength(out["E"], fc, ft, out.get("lch_ref"))
+    else:
+        laws = {"tension": [options.get(k, []) for k in ("-Te", "-Ts", "-Td")],
+                "compression": [options.get(k, []) for k in ("-Ce", "-Cs", "-Cd")]}
+    for side in ("tension", "compression"):
+        for part, values in zip(("strain", "stress", "damage"), laws[side]):
+            if values:
+                out[f"{side}_{part}"] = values
+    return out
 
 
 def logical_lines(text: str) -> list[str]:
@@ -415,6 +502,7 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
     pmls: list[tuple[int, list[int], tuple]] = []
     shells: list[tuple[int, list[int], tuple]] = []  # tag, nodes, (type, section, -local or ())
     shell_sections: dict[int, tuple] = {}
+    layered_sections: dict[int, tuple] = {}
     contacts: list[tuple[int, list[int], tuple, tuple]] = []  # tag, nodes, (Kn, Kt, mu, intType), normal
     masses: list[tuple[int, int, float]] = []       # (node, dof 1-based, value)
     elements: list[tuple[int, list[int], int, tuple[float, float, float]]] = []
@@ -486,6 +574,10 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
                                           **dict(zip(PIMY_ORDER, (float(x) for x in tok[3:])))}
             elif tok[1] in NEW_MATERIALS:
                 materials[int(tok[2])] = parse_new_material(tok[1], tok[3:], s)
+            elif tok[1] == "ASDConcrete3D" and len(tok) > 5:
+                materials[int(tok[2])] = plastic_damage_concrete(tok, s)
+            elif tok[1] == "PlateRebar" and len(tok) == 5:
+                materials[int(tok[2])] = {"type": "SmearedRebar", "uniaxial": int(tok[3]), "angle": float(tok[4])}
             elif tok[1] == "ElasticIsotropic" and len(tok) == 6:
                 materials[int(tok[2])] = {"type": "ElasticIsotropic", "E": float(tok[3]), "nu": float(tok[4]),
                                           "rho": float(tok[5])}
@@ -520,6 +612,11 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
             if len(tok) not in (7, 8):
                 raise Unsupported(s)
             shell_sections[int(tok[2])] = tuple(float(x) for x in tok[3:])
+        elif head == "section" and tok[1] == "LayeredShell":
+            # section LayeredShell tag n mat1 h1 ... (schema 1.25)
+            if len(tok) < 6 or len(tok) != 4 + 2 * int(tok[3]):
+                raise Unsupported(s)
+            layered_sections[int(tok[2])] = ([int(t) for t in tok[4::2]], [float(t) for t in tok[5::2]])
         elif head == "section":
             if tok[1] != "Elastic" or len(tok) != 9:
                 raise Unsupported(s)
@@ -943,7 +1040,7 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
         steps.append((kind, {}, {"elements": w.i32(tags)}))
         process[pos:pos] = steps
     return dict(materials=materials, nodes=[(t, *x) for t, x in nodes.items()], node_ndf=node_ndf, sections=sections, fiber_sections=fiber_sections, composite_sections=composite_sections, uniaxial=uniaxial,
-                transfs=transfs, beams=beams, trusses=trusses, pmls=pmls, shells=shells, shell_sections=shell_sections, contacts=contacts, masses=masses, elements=elements, ties=ties,
+                transfs=transfs, beams=beams, trusses=trusses, pmls=pmls, shells=shells, shell_sections=shell_sections, layered_sections=layered_sections, contacts=contacts, masses=masses, elements=elements, ties=ties,
                 rigid_links=rigid_links, diaphragms=diaphragms, embedded=embedded,
                 fixes=fixes, node_fixes=node_fixes, regions=regions, node_only_regions=node_only_regions, global_rayleigh=global_rayleigh, simple_series=simple_series, plain_patterns=plain_patterns, uniform_defs=uniform_defs, uniform_regions=uniform_regions, series=series, pattern=pattern, drm=drm, recorder=recorder, vtk_recorders=vtk_recorders,
                 node_recorders=node_recorders, process=process, pile_faces=pile_faces)
@@ -1056,6 +1153,11 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
         if p.get("type") == "ElasticIsotropic":
             mats[str(tag)] = w.node(attrs={"type": "ElasticIsotropic", "E": w.f64(p["E"]), "nu": w.f64(p["nu"]),
                                            "rho": w.f64(p["rho"])})
+            continue
+        if p.get("type") in ("PlasticDamageConcrete", "SmearedRebar"):
+            mats[str(tag)] = w.node(attrs={k: v if k == "type" else w.i32(v) if k == "uniaxial" else w.f64(v)
+                                           for k, v in p.items() if not isinstance(v, list)},
+                                    data={k: w.f64(v) for k, v in p.items() if isinstance(v, list)})
             continue
         if p.get("type") in NEW_MATERIALS:
             kind = p["type"]
@@ -1170,6 +1272,8 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
     for t, p in sorted(m["shell_sections"].items()):
         sections[str(t)] = w.node(attrs={"type": "ElasticMembranePlate",
                                          **{k: w.f64(v) for k, v in zip(("E", "nu", "h", "rho", "Ep_mod"), p)}})
+    for t, (layers, thickness) in sorted(m["layered_sections"].items()):
+        sections[str(t)] = w.node(attrs={"type": "LayeredShell"}, data={"thickness": w.f64(thickness), "materials": w.i32(layers)})
     for t, p in sorted(m["fiber_sections"].items()):
         sections[str(t)] = w.node(
             attrs={"type": "Fiber", "GJ": w.f64(p["GJ"]), "compute_centroid": w.i32(1 if p["centroid"] else 0)},
@@ -1370,13 +1474,16 @@ def main() -> int:
                          "STAGE (schema 1.16's regions and activate step; staged construction)")
     ap.add_argument("--solver-max-iterations", type=int, default=None, metavar="N",
                     help="every analysis step's Krylov iteration limit (schema 0.3's solver_max_iterations)")
+    ap.add_argument("--solver-tolerance", type=float, default=None, metavar="TOL",
+                    help="every analysis step's relative Krylov tolerance (schema 0.3's solver_tolerance)")
     o = ap.parse_args()
     try:
         model = convert(o.tcl, separate_recorders=o.separate_recorders)
-        if o.solver_max_iterations:
-            for kind, a, _d in model["process"]:
-                if kind == "analysis":
-                    a["solver_max_iterations"] = o.solver_max_iterations
+        for name in ("solver_max_iterations", "solver_tolerance"):
+            if getattr(o, name):
+                for kind, a, _d in model["process"]:
+                    if kind == "analysis":
+                        a[name] = getattr(o, name)
         if o.relaxation:
             for kind, a, _d in model["process"]:
                 if kind == "analysis" and a.get("analysis_type") == "Static":

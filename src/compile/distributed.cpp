@@ -771,6 +771,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
   pm.version = mb.version, pm.ndm = mb.ndm, pm.generator = mb.generator, pm.model_name = mb.model_name, pm.units = mb.units;
   pm.materials = mb.materials;
   pm.uniaxial = mb.uniaxial;
+  pm.layer_materials = mb.layer_materials;
   pm.time_series = mb.time_series, pm.simple_series = mb.simple_series, pm.patterns = mb.patterns;
   pm.drm_patterns = mb.drm_patterns, pm.recorders = mb.recorders, pm.warnings = mb.warnings;
   std::unordered_set<Tag> element_set;

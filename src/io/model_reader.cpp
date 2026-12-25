@@ -310,6 +310,14 @@ void require_1_24(const Model& m, const std::string& what) {
   }
 }
 
+// An item schema 1.25 added (the section LayeredShell, the materials PlasticDamageConcrete and SmearedRebar of its layers).
+void require_1_25(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 25)) {
+    invalid(what + " was added in schema 1.25, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
 // An item schema 1.19 added (a purpose static step's tolerance).
 void require_1_19(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 19)) {
@@ -748,6 +756,68 @@ ManzariDafaliasData read_manzari_dafalias(Group& g) {
 // /materials/uniaxial/<tag> (schema 1.4): Elastic, Steel01, Concrete02, their parameters packed
 // as the physics takes them (physics/materials/uniaxial/: Concrete02's signs made negative and its
 // short form's defaults filled in, as OpenSees' constructors do).
+// A law of PlasticDamageConcrete (schema 1.25): <side>_strain, <side>_stress and, optionally, <side>_damage.
+ConcreteLawData read_concrete_law(Group& g, const std::string& side) {
+  ConcreteLawData law;
+  law.strain = g.dataset_double(side + "_strain").data;
+  law.stress = g.dataset_double(side + "_stress").data;
+  const auto given_damage = g.opt_dataset_double(side + "_damage");
+  if (given_damage) law.damage = given_damage->data;
+  const std::string strain = g.item(side + "_strain"), stress = g.item(side + "_stress"), damage = g.item(side + "_damage");
+  if (law.strain.empty()) invalid(strain + " must have at least one point");
+  if (law.stress.size() != law.strain.size()) invalid(stress + " must have one value per value of '" + side + "_strain'");
+  if (given_damage && law.damage.size() != law.strain.size())
+    invalid(damage + " must have one value per value of '" + side + "_strain'");
+  if (law.strain.size() > static_cast<std::size_t>(kMaxConcreteLawPoints))
+    unsupported(strain + " (" + std::to_string(law.strain.size()) + " points)",
+                "at most " + std::to_string(kMaxConcreteLawPoints) + " points");
+  for (std::size_t i = 0; i < law.strain.size(); ++i) {
+    if (!(std::isfinite(law.strain[i]) && law.strain[i] >= 0.0) || (i > 0 && !(law.strain[i] > law.strain[i - 1])))
+      invalid(strain + " must be finite, not negative, and grow from point to point");
+    if (!(std::isfinite(law.stress[i]) && law.stress[i] >= 0.0)) invalid(stress + " must be finite and not negative");
+    if (!law.damage.empty() && !(law.damage[i] >= 0.0 && law.damage[i] <= 1.0)) invalid(damage + " must lie between 0 and 1");
+  }
+  if (law.strain.back() == 0.0 || *std::max_element(law.stress.begin(), law.stress.end()) == 0.0)
+    invalid(stress + ": the law needs a point with a strain and a stress above zero");
+  return law;
+}
+
+// nDMaterial ASDConcrete3D, for the layers of shells (schema 1.25).
+PlasticDamageConcreteData read_plastic_damage_concrete(Group& g) {
+  PlasticDamageConcreteData d;
+  d.E = finite_attr(g, "E");
+  d.nu = finite_attr(g, "nu");
+  d.rho = g.opt_attr_double("rho").value_or(0.0);
+  d.Kc = g.opt_attr_double("Kc").value_or(2.0 / 3.0);
+  d.cdf = g.opt_attr_double("cdf").value_or(0.0);
+  const auto lch_ref = g.opt_attr_double("lch_ref");
+  d.lch_ref = lch_ref.value_or(0.0);
+  require(d.E > 0.0, g, "E", "must be positive");
+  require(d.nu >= 0.0 && d.nu < 0.5, g, "nu", "must be in [0, 0.5)");
+  require(std::isfinite(d.rho) && d.rho >= 0.0, g, "rho", "must be finite and >= 0");
+  require(d.Kc >= 2.0 / 3.0 && d.Kc <= 1.0, g, "Kc", "must be in [2/3, 1]");
+  require(std::isfinite(d.cdf) && d.cdf >= 0.0, g, "cdf", "must be finite and >= 0");
+  require(!lch_ref || (std::isfinite(*lch_ref) && *lch_ref > 0.0), g, "lch_ref",
+          "must be finite and positive; omit it to use the laws as given in elements of any size");
+  d.tension = read_concrete_law(g, "tension");
+  d.compression = read_concrete_law(g, "compression");
+  return d;
+}
+
+// nDMaterial PlateRebar (schema 1.25): its steel, resolved.
+BarLayerData read_smeared_rebar(Group& g, const Model& m) {
+  BarLayerData d;
+  const auto tag = g.attr_int("uniaxial");
+  const auto it = std::find_if(m.uniaxial.begin(), m.uniaxial.end(), [&](const UniaxialMaterial& u) { return u.tag == tag; });
+  if (it == m.uniaxial.end())
+    invalid(g.attr_item("uniaxial") + " names uniaxial material " + std::to_string(tag) + ", which /materials/uniaxial does not have");
+  d.steel = it->data;
+  d.angle = finite_attr(g, "angle");
+  d.rho = g.opt_attr_double("rho").value_or(0.0);
+  require(std::isfinite(d.rho) && d.rho >= 0.0, g, "rho", "must be finite and >= 0");
+  return d;
+}
+
 void read_uniaxial_materials(Group& mats, Model& m) {
   auto uni = mats.optional_group("uniaxial");
   if (!uni) return;
@@ -940,10 +1010,21 @@ void read_materials(Group& root, Model& m) {
     } else if (type == "ManzariDafalias") {
       require_1_22(m, g.path() + " (type \"ManzariDafalias\")");
       mat.data = read_manzari_dafalias(g);
+    } else if (type == "PlasticDamageConcrete" || type == "SmearedRebar") {
+      require_1_25(m, g.path() + " (type " + quoted(type) + ")");
+      LayerMaterial layer;
+      layer.tag = mat.tag;
+      if (type == "SmearedRebar") layer.data = read_smeared_rebar(g, m);
+      else layer.data = read_plastic_damage_concrete(g);
+      layer.meta = read_meta(g);
+      g.finish();
+      m.layer_materials.push_back(std::move(layer));
+      continue;
     } else {
       unsupported("nD material type " + quoted(type) + " in " + g.path(),
                   "ElasticIsotropic, PressureDependMultiYield, PressureIndependMultiYield, DruckerPrager, "
-                  "J2CyclicBoundingSurface, PressureDependMultiYield02, PressureDependMultiYield03, ManzariDafalias");
+                  "J2CyclicBoundingSurface, PressureDependMultiYield02, PressureDependMultiYield03, ManzariDafalias, "
+                  "PlasticDamageConcrete, SmearedRebar");
     }
     mat.meta = read_meta(g);
     g.finish();
@@ -951,6 +1032,40 @@ void read_materials(Group& root, Model& m) {
   }
   nd.finish();
   mats.finish();
+}
+
+// section LayeredShell (schema 1.25): its layers' materials, resolved.
+LayeredShellSectionData read_layered_shell(Group& g, const Model& m) {
+  LayeredShellSectionData d;
+  d.thickness = g.dataset_double("thickness").data;
+  const auto tags = g.dataset_int("materials").data;
+  if (tags.empty()) invalid(g.item("materials") + " must name at least one layer's material");
+  if (d.thickness.size() != tags.size()) invalid(g.item("thickness") + " must have one value per value of 'materials'");
+  for (const double h : d.thickness)
+    if (!(std::isfinite(h) && h > 0.0)) invalid(g.item("thickness") + " must be finite and positive");
+  std::vector<std::int32_t> held;
+  for (const auto t : tags) {
+    const auto k = std::find(held.begin(), held.end(), t) - held.begin();
+    d.material.push_back(static_cast<std::int32_t>(k));
+    if (static_cast<std::size_t>(k) < held.size()) continue;
+    held.push_back(t);
+    const auto layer = std::find_if(m.layer_materials.begin(), m.layer_materials.end(),
+                                    [&](const LayerMaterial& x) { return x.tag == t; });
+    if (layer != m.layer_materials.end()) {
+      std::visit([&](const auto& x) { d.materials.emplace_back(x); }, layer->data);
+      continue;
+    }
+    const auto it = std::find_if(m.materials.begin(), m.materials.end(),
+                                 [&](const NDMaterial& x) { return !is_section(x) && x.tag == t; });
+    if (it == m.materials.end())
+      invalid(g.item("materials") + " names material " + std::to_string(t) + ", which /materials/nd does not have");
+    const auto* elastic = std::get_if<ElasticIsotropicData>(&it->data);
+    if (!elastic)
+      unsupported(g.item("materials") + " names material " + std::to_string(t) + " (" + material_type_name(*it) + ")",
+                  "ElasticIsotropic, PlasticDamageConcrete and SmearedRebar as layers");
+    d.materials.emplace_back(*elastic);
+  }
+  return d;
 }
 
 // /sections/<tag> (schema 1.1): `section Elastic tag E A Iz Iy G J` (3D).
@@ -1070,8 +1185,17 @@ void read_sections(Group& root, Model& m) {
       m.materials.push_back(std::move(sec));
       continue;
     }
+    if (type == "LayeredShell") {
+      require_1_25(m, g.path() + " (type \"LayeredShell\")");
+      sec.data = read_layered_shell(g, m);
+      sec.meta = read_meta(g);
+      g.finish();
+      m.materials.push_back(std::move(sec));
+      continue;
+    }
     if (type != "Elastic")
-      unsupported("section type " + quoted(type) + " in " + g.path(), "Elastic, Fiber, Aggregator, Parallel, ElasticMembranePlate");
+      unsupported("section type " + quoted(type) + " in " + g.path(),
+                  "Elastic, Fiber, Aggregator, Parallel, ElasticMembranePlate, LayeredShell");
     ElasticSection3dData d;
     d.E = g.attr_double("E");
     d.A = g.attr_double("A");
@@ -2361,6 +2485,12 @@ void check_group_materials(const Model& m) {
   for (const auto& mat : m.materials) (is_section(mat) ? sections : materials).insert(mat.tag);
   for (const auto& g : m.elements) {
     const bool section = uses_section(g.type);
+    if (!section)
+      for (const auto& layer : m.layer_materials)
+        if (layer.tag == g.material)
+          unsupported("/elements/" + g.id + " (" + to_string(g.type) + ") with material " + std::to_string(g.material) + " (" +
+                          (std::holds_alternative<BarLayerData>(layer.data) ? "SmearedRebar" : "PlasticDamageConcrete") + ")",
+                      "this material in the layers of a LayeredShell section");
     if (!(section ? sections : materials).count(g.material))
       invalid("/elements/" + g.id + (section ? ": section " : ": material ") + std::to_string(g.material) + " does not exist");
   }

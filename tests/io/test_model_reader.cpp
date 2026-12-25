@@ -60,7 +60,7 @@ class ReaderFixtures : public ::testing::Test {
 TEST_F(ReaderFixtures, ReadsExplicitSoilColumn) {
   const Model m = read_model(path("explicit.femorax.h5"));
   EXPECT_EQ(m.version.major, 1);
-  EXPECT_EQ(m.version.minor, 24);
+  EXPECT_EQ(m.version.minor, 25);
   EXPECT_EQ(m.ndm, 3);
   EXPECT_EQ(m.model_name, "layered_elastic_soil_column_explicit");
   EXPECT_TRUE(m.warnings.empty());
@@ -367,6 +367,37 @@ TEST_F(ReaderFixtures, ReadsShells) {
     EXPECT_DOUBLE_EQ(d.h, 0.3);
     EXPECT_DOUBLE_EQ(d.rho, 2.5);
     EXPECT_DOUBLE_EQ(d.Ep_mod, c.Ep_mod);
+    EXPECT_NO_THROW(check_supported(m, Capabilities{}));
+  }
+}
+
+// Schema 1.25's reinforced concrete: each layer's material resolved, the defaults of what the file leaves out.
+TEST_F(ReaderFixtures, ReadsLayeredShells) {
+  for (const bool given : {true, false}) {
+    SCOPED_TRACE(given ? "layered" : "layered_defaults");
+    const Model m = read_model(path(given ? "layered.femorax.h5" : "layered_defaults.femorax.h5"));
+    const auto s = std::find_if(m.materials.begin(), m.materials.end(), [](const NDMaterial& x) { return is_section(x) && x.tag == 71; });
+    ASSERT_NE(s, m.materials.end());
+    const auto& d = std::get<LayeredShellSectionData>(s->data);
+    EXPECT_EQ(d.thickness, (std::vector<double>{0.05, 0.001, 0.1, 0.001, 0.05}));
+    EXPECT_EQ(d.material, (std::vector<std::int32_t>{0, 1, 0, 1, 2}));
+    ASSERT_EQ(d.materials.size(), 3u);
+    const auto& c = std::get<PlasticDamageConcreteData>(d.materials[0]);
+    EXPECT_DOUBLE_EQ(c.E, 3.0e7);
+    EXPECT_DOUBLE_EQ(c.nu, 0.2);
+    EXPECT_DOUBLE_EQ(c.rho, given ? 2.4 : 0.0);
+    EXPECT_DOUBLE_EQ(c.Kc, given ? 0.7 : 2.0 / 3.0);
+    EXPECT_DOUBLE_EQ(c.cdf, given ? 0.1 : 0.0);
+    EXPECT_DOUBLE_EQ(c.lch_ref, given ? 0.2 : 0.0);
+    EXPECT_EQ(c.tension.strain, (std::vector<double>{1.0e-4, 5.0e-4, 3.0e-3}));
+    EXPECT_EQ(c.compression.stress, (std::vector<double>{1.5e4, 3.0e4, 6.0e3}));
+    EXPECT_EQ(c.tension.damage, given ? (std::vector<double>{0.0, 0.7, 0.99}) : std::vector<double>{});
+    const auto& b = std::get<BarLayerData>(d.materials[1]);
+    EXPECT_EQ(b.steel.type, 1);
+    EXPECT_DOUBLE_EQ(b.steel.v[0], 4.0e5);
+    EXPECT_DOUBLE_EQ(b.angle, 90.0);
+    EXPECT_DOUBLE_EQ(b.rho, given ? 7.8 : 0.0);
+    EXPECT_DOUBLE_EQ(std::get<ElasticIsotropicData>(d.materials[2]).E, 3.0e7);
     EXPECT_NO_THROW(check_supported(m, Capabilities{}));
   }
 }

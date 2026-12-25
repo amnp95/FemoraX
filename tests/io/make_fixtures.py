@@ -380,6 +380,57 @@ def m_shells(nn=4, version=None, attrs=None, section=None, order=None, corners=N
     return m
 
 
+def m_layered(version=None, concrete=None, rebar=None, section=None, more=None):
+    """The shells of m_shells with a LayeredShell section 71 (schema 1.25): concrete 81, bars 82 (of Steel01 83) at 90
+    degrees, an elastic layer 84. `concrete`, `rebar`, `section`: changes of their attributes and datasets (None removes
+    one); `more`: a further change of the file."""
+    def change(g, changes):
+        for k, v in (changes or {}).items():
+            where = g if k in g else g.attrs
+            if k in where:
+                del where[k]
+            if isinstance(v, np.ndarray):
+                g.create_dataset(k, data=v)
+            elif v is not None:
+                g.attrs[k] = v
+
+    def m(f):
+        m_shells()(f)
+        nd = f["materials"]["nd"]
+        c = nd.create_group("81")
+        for k, v in dict(E=3.0e7, nu=0.2, rho=2.4, Kc=0.7, cdf=0.1, lch_ref=0.2).items():
+            c.attrs[k] = np.float64(v)
+        c.attrs["type"] = "PlasticDamageConcrete"
+        for k, v in dict(tension_strain=[1.0e-4, 5.0e-4, 3.0e-3], tension_stress=[3.0e3, 900.0, 30.0], tension_damage=[0.0, 0.7, 0.99],
+                         compression_strain=[5.0e-4, 2.0e-3, 1.0e-2], compression_stress=[1.5e4, 3.0e4, 6.0e3],
+                         compression_damage=[0.0, 0.1, 0.8]).items():
+            c.create_dataset(k, data=np.array(v))
+        change(c, concrete)
+        steel = f["materials"].require_group("uniaxial").create_group("83")
+        steel.attrs["type"] = "Steel01"
+        for k, v in dict(fy=4.0e5, E0=2.0e8, b=0.01).items():
+            steel.attrs[k] = np.float64(v)
+        b = nd.create_group("82")
+        b.attrs["type"] = "SmearedRebar"
+        b.attrs["uniaxial"], b.attrs["angle"], b.attrs["rho"] = np.int32(83), np.float64(90.0), np.float64(7.8)
+        change(b, rebar)
+        e = nd.create_group("84")
+        e.attrs["type"] = "ElasticIsotropic"
+        e.attrs["E"], e.attrs["nu"], e.attrs["rho"] = np.float64(3.0e7), np.float64(0.2), np.float64(2.4)
+        del f["sections"]["71"]
+        s = f["sections"].create_group("71")
+        s.attrs["type"] = "LayeredShell"
+        s.create_dataset("thickness", data=np.array([0.05, 0.001, 0.1, 0.001, 0.05]))
+        s.create_dataset("materials", data=np.array([81, 82, 81, 82, 84], dtype=np.int32))
+        change(s, section)
+        if more is not None:
+            more(f)
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+
+    return m
+
+
 def m_contact(version=None, attrs=None, ndf=3, orient=None, flat=False):
     """An element group "contact" of type EmbeddedNodeContact (schema 1.21): the pull request's tetrahedron on new
     nodes 9601-9604 with the embedded node 9605 inside it, `ndf` DOFs at the embedded node, Kn = Kt = 1e4, mu 0.5.
@@ -1301,7 +1352,7 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 25)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 26)),
     # schema 1.9: the nodes of a Rayleigh region
     ("rayleigh_nodes", "explicit", "valid", "", m_rayleigh_nodes()),
     ("rayleigh_nodes_in_1_8_file", "explicit", "invalid", "was added in schema 1.9", m_rayleigh_nodes(version=[1, 8])),
@@ -1955,10 +2006,54 @@ SHELL_CASES = [
     ("shell_section_h", "explicit", "invalid", "must be finite and positive", m_shells(section={"h": np.float64(0.0)})),
     ("shell_section_ep_mod", "explicit", "invalid", "must be finite and positive", m_shells(section={"Ep_mod": np.float64(-1.0)})),
     ("shell_section_rho", "explicit", "invalid", "must be finite and >= 0", m_shells(section={"rho": np.float64(-1.0)})),
-    ("shell_with_beam_section", "explicit", "unsupported", "shells take an ElasticMembranePlate section",
+    ("shell_with_beam_section", "explicit", "unsupported", "shells take an ElasticMembranePlate or a LayeredShell section",
      lambda f: (m_beam()(f), m_shells(attrs={"section": np.int32(1)})(f))),
     ("beam_with_shell_section", "explicit", "unsupported", "a shell section belongs to shells",
      lambda f: (m_beam()(f), m_shells()(f), f["elements"]["beam"].attrs.__setitem__("section", np.int32(71)))),
+]
+
+# Schema 1.25: the section LayeredShell, the materials PlasticDamageConcrete and SmearedRebar of its layers.
+LAYERED_CASES = [
+    ("layered", "explicit", "valid", "", m_layered()),
+    ("layered_defaults", "explicit", "valid", "",
+     m_layered(concrete=dict(rho=None, Kc=None, cdf=None, lch_ref=None, tension_damage=None, compression_damage=None), rebar=dict(rho=None))),
+    ("layered_in_1_24_file", "explicit", "invalid", "was added in schema 1.25", m_layered(version=[1, 24])),
+    ("layered_section_in_1_24_file", "explicit", "invalid", "LayeredShell\") was added in schema 1.25",
+     m_layered(version=[1, 24], section=dict(materials=np.full(5, 84, dtype=np.int32)),
+               more=lambda f: (f["materials"]["nd"].__delitem__("81"), f["materials"]["nd"].__delitem__("82")))),
+    ("layered_no_layers", "explicit", "invalid", "at least one layer", m_layered(section=dict(thickness=np.zeros(0), materials=np.zeros(0, np.int32)))),
+    ("layered_lengths", "explicit", "invalid", "one value per value of 'materials'", m_layered(section=dict(thickness=np.ones(4)))),
+    ("layered_thickness_zero", "explicit", "invalid", "thickness must be finite and positive",
+     m_layered(section=dict(thickness=np.array([0.1, 0.0, 0.1, 0.1, 0.1])))),
+    ("layered_no_material", "explicit", "invalid", "names material 99, which /materials/nd does not have",
+     m_layered(section=dict(materials=np.array([81, 82, 99, 82, 81], dtype=np.int32)))),
+    ("layered_soil_layer", "explicit", "unsupported", "ElasticIsotropic, PlasticDamageConcrete and SmearedRebar as layers",
+     m_layered(section=dict(materials=np.array([81, 82, 85, 82, 81], dtype=np.int32)),
+               more=lambda f: f["materials"]["nd"].create_group("85").attrs.update({"type": "J2CyclicBoundingSurface", **J2C}))),
+    ("layered_33_layers", "explicit", "unsupported", "33 layers",
+     m_layered(section=dict(thickness=np.full(33, 0.01), materials=np.full(33, 81, dtype=np.int32)))),
+    ("layered_concrete_in_brick", "explicit", "unsupported", "PlasticDamageConcrete)",
+     m_layered(more=lambda f: next(g for g in f["elements"].values() if g.attrs["type"] == "stdBrick").attrs.__setitem__("material", np.int32(81)))),
+    ("concrete_E", "explicit", "invalid", "must be positive", m_layered(concrete=dict(E=np.float64(0.0)))),
+    ("concrete_nu", "explicit", "invalid", "must be in [0, 0.5)", m_layered(concrete=dict(nu=np.float64(-0.1)))),
+    ("concrete_rho", "explicit", "invalid", "must be finite and >= 0", m_layered(concrete=dict(rho=np.float64(-1.0)))),
+    ("concrete_Kc", "explicit", "invalid", "must be in [2/3, 1]", m_layered(concrete=dict(Kc=np.float64(0.6)))),
+    ("concrete_cdf", "explicit", "invalid", "must be finite and >= 0", m_layered(concrete=dict(cdf=np.float64(-0.1)))),
+    ("concrete_lch_ref", "explicit", "invalid", "must be finite and positive", m_layered(concrete=dict(lch_ref=np.float64(0.0)))),
+    ("concrete_implex", "explicit", "invalid", "implex", m_layered(concrete=dict(implex=np.int32(1)))),
+    ("concrete_strain_falls", "explicit", "invalid", "grow from point to point", m_layered(concrete=dict(tension_strain=np.array([1e-4, 5e-4, 5e-4])))),
+    ("concrete_stress_negative", "explicit", "invalid", "compression_stress must be finite and not negative",
+     m_layered(concrete=dict(compression_stress=np.array([1.5e4, -3.0e4, 6.0e3])))),
+    ("concrete_law_lengths", "explicit", "invalid", "one value per value of 'tension_strain'", m_layered(concrete=dict(tension_stress=np.ones(2)))),
+    ("concrete_damage", "explicit", "invalid", "must lie between 0 and 1", m_layered(concrete=dict(tension_damage=np.array([0.0, 0.7, 1.1])))),
+    ("concrete_damage_lengths", "explicit", "invalid", "one value per value of 'compression_strain'",
+     m_layered(concrete=dict(compression_damage=np.zeros(2)))),
+    ("concrete_no_strength", "explicit", "invalid", "a strain and a stress above zero", m_layered(concrete=dict(tension_stress=np.zeros(3)))),
+    ("concrete_16_points", "explicit", "unsupported", "at most 15 points",
+     m_layered(concrete=dict(tension_strain=np.linspace(1e-4, 1e-3, 16), tension_stress=np.full(16, 3.0e3), tension_damage=None))),
+    ("rebar_no_steel", "explicit", "invalid", "names uniaxial material 99", m_layered(rebar=dict(uniaxial=np.int32(99)))),
+    ("rebar_angle", "explicit", "invalid", "angle", m_layered(rebar=dict(angle=np.float64(np.nan)))),
+    ("rebar_rho", "explicit", "invalid", "must be finite and >= 0", m_layered(rebar=dict(rho=np.float64(-1.0)))),
 ]
 
 
@@ -1971,7 +2066,7 @@ def main() -> int:
     rows = []
     write_drm_file(out / "drm_fixture.h5drm")
     write_drm_file(out / "drm_fixture_no_box.h5drm", box=False)
-    for name, base, expect, text, mutate in CASES + SOIL_CASES + MATERIAL_1_22_CASES + TETRAHEDRON_CASES + SHELL_CASES + RECOVERY_CASES + DRM_CASES + UNIFORM_CASES:
+    for name, base, expect, text, mutate in CASES + SOIL_CASES + MATERIAL_1_22_CASES + TETRAHEDRON_CASES + SHELL_CASES + LAYERED_CASES + RECOVERY_CASES + DRM_CASES + UNIFORM_CASES:
         path = out / f"{name}.femorax.h5"
         if base is None:
             path.write_text("this is not an HDF5 file\n")

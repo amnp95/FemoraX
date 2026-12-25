@@ -4720,6 +4720,11 @@ load against OpenSees and a test.
   On the H200 the layout is the one a run takes: a thread per shell for the large meshes, a team per shell for the small ones.
   That choice was the beams' rule (80 elements a layer of the size class); measured for shells it is 128 for quads and 512 for
   triangles (`fiber_lanes_share`), so 2,000 triangles now take the team, 3 to 4 times faster.
+- *(e) done (2026-12-25, schema 1.25 approved by the user with the text as proposed):* the section type `LayeredShell` and the
+  layer materials `PlasticDamageConcrete` and `SmearedRebar` (`schema/v0/README.md` 3.3 to 3.3.3); the reader (1.0 to 1.24 still
+  read), 28 fixtures; files read in blocks; the converter reads `nDMaterial ASDConcrete3D` (laws by points or from `-fc` and
+  `-ft`), `PlateRebar`, `PlateFiber` around concrete and `section LayeredShell`, and refuses `-implex`, `-crackPlanes`, `-eta`
+  and `-tangent` by name.
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 

@@ -661,7 +661,7 @@ struct ElasticShellSectionEntry {
 // whose fracture energy belongs to a size of element is fitted to each element's own (fitted: one parameter set per size).
 inline constexpr int kShellLayerClasses[] = {16, 32};
 static_assert(kShellLayerClasses[1] == io::kMaxShellLayers && kLayerMaterials == io::kMaxShellLayerMaterials &&
-              kLayerConcretes == io::kMaxShellConcretes);
+              kLayerConcretes == io::kMaxShellConcretes && kHardeningPoints == io::kMaxConcreteLawPoints + 1);
 template <int NL>
 typename LayeredShellSection<NL>::Params layered_shell_params(const io::NDMaterial& m, double size) {
   const auto& d = std::get<io::LayeredShellSectionData>(m.data);

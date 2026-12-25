@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.24
+# FemoraX model file, schema version 1.25
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04; 1.18 approved 2026-12-11; 1.19 approved 2026-12-18; 1.20 and 1.21 approved 2026-12-19; 1.22 approved 2026-12-23; 1.23 and 1.24 approved 2026-12-24**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04; 1.18 approved 2026-12-11; 1.19 approved 2026-12-18; 1.20 and 1.21 approved 2026-12-19; 1.22 approved 2026-12-23; 1.23 and 1.24 approved 2026-12-24; 1.25 approved 2026-12-25**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -80,6 +80,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.22 | the nD material types `DruckerPrager`, `J2CyclicBoundingSurface`, `PressureDependMultiYield02`, `PressureDependMultiYield03` and `ManzariDafalias` (section 3.3) |
 | 1.23 | the element types `FourNodeTetrahedron` and `TenNodeTetrahedron` (section 3.4) |
 | 1.24 | shells: the element types `FourNodeShell` and `ThreeNodeShell` (section 3.4.6), the section type `ElasticMembranePlate` (section 3.3.1), the VTKHDF response `shellForce8` (section 3.10) |
+| 1.25 | reinforced concrete shells: the section type `LayeredShell` (section 3.3.1) and the nD material types `PlasticDamageConcrete` and `SmearedRebar` of its layers (section 3.3) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -174,7 +175,7 @@ element groups reference). `femora_name` metadata may hold Femora's `user_name`.
 
 | Attribute | Type | Meaning |
 |---|---|---|
-| `type` | string | `"ElasticIsotropic"`, `"PressureDependMultiYield"` *(since 0.4)*, `"PressureIndependMultiYield"` *(since 0.4)*, `"DruckerPrager"`, `"J2CyclicBoundingSurface"`, `"PressureDependMultiYield02"`, `"PressureDependMultiYield03"` or `"ManzariDafalias"` *(since 1.22)* |
+| `type` | string | `"ElasticIsotropic"`, `"PressureDependMultiYield"` *(since 0.4)*, `"PressureIndependMultiYield"` *(since 0.4)*, `"DruckerPrager"`, `"J2CyclicBoundingSurface"`, `"PressureDependMultiYield02"`, `"PressureDependMultiYield03"` or `"ManzariDafalias"` *(since 1.22)*, `"PlasticDamageConcrete"` or `"SmearedRebar"` *(since 1.25, for the layers of a `LayeredShell` section only)* |
 | `E`, `nu`, `rho` | float64 | `nDMaterial ElasticIsotropic <tag> E nu rho` |
 
 **PressureDependMultiYield** *(since 0.4)*: `nDMaterial PressureDependMultiYield <tag> nd rho
@@ -283,6 +284,33 @@ Rules: `G0`, `e_init`, `Mc`, `c`, `P_atm`, `TolF`, `TolR` positive; `-1 < nu < 0
 the `IntScheme` and `TanType` values FemoraX has not ported (the run's message names those it has). `JacoType` selects the
 Jacobian of OpenSees' implicit schemes, which the modified Euler scheme does not read: any value is accepted.
 
+**PlasticDamageConcrete** *(since 1.25)*: concrete that cracks and crushes, for the layers of a `LayeredShell` section
+(section 3.3.1): `nDMaterial ASDConcrete3D <tag> E nu -Te .. -Ts .. [-Td ..] -Ce .. -Cs .. [-Cd ..] [-rho rho] [-Kc Kc]
+[-cdf cdf] [-autoRegularization lch_ref]`.
+
+| Item | Type | Meaning |
+|---|---|---|
+| attrs `E`, `nu` | float64 | `E` positive, 0 <= `nu` < 0.5 |
+| attrs `rho`, `Kc`, `cdf` | float64 *(optional)* | mass per volume (0), the shape of the failure surface (2/3), the damage from tension that counts in compression (0); `rho` >= 0, 2/3 <= `Kc` <= 1, `cdf` >= 0 |
+| attr `lch_ref` | float64 *(optional)* | the element size that the laws' fracture energy belongs to, positive: each element's laws are fitted to its own size; absent: the laws are used as given |
+| `tension_strain`, `tension_stress` | `[K]` float64 | the law in tension: total strains, which grow from point to point, and stresses; not negative, with a point above zero |
+| `tension_damage` | `[K]` float64 *(optional)* | the damage at the points, 0 to 1; absent: 0 |
+| `compression_strain`, `compression_stress`, `compression_damage` | `[J]` float64 | the same in compression, positive |
+
+1 to 15 points a law (more: unsupported). The laws that OpenSees makes from `-fc` and `-ft` hold in N and mm only, so a writer
+turns them into points. Not in the schema: `-implex`, `-crackPlanes`, `-eta`, `-tangent`.
+
+**SmearedRebar** *(since 1.25)*: a layer of parallel bars in a `LayeredShell` section: `nDMaterial PlateRebar <tag> uniTag
+angle`. The layer's thickness is the bars' area per width.
+
+| Item | Type | Meaning |
+|---|---|---|
+| attr `uniaxial` | int32 | the bars' material, a tag of `/materials/uniaxial` |
+| attr `angle` | float64 | the bars' direction in degrees from the section's x axis |
+| attr `rho` | float64 *(optional)* | the steel's mass per volume, >= 0 (0; OpenSees has none) |
+
+A `PlasticDamageConcrete` or a `SmearedRebar` as the material of a solid element is unsupported.
+
 ### 3.3.1 `/sections/<tag>` *(optional, 1.1)*
 
 One group per section; the group name is the section tag (the OpenSees tag: sections have their
@@ -291,7 +319,7 @@ hold Femora's name.
 
 | Attribute | Type | Meaning |
 |---|---|---|
-| `type` | string | `"Elastic"`: `section Elastic <tag> E A Iz Iy G J` (3D); `"Fiber"` (1.4, below); `"Aggregator"`, `"Parallel"` (1.6, below); `"ElasticMembranePlate"` (1.24, below). Another type is unsupported |
+| `type` | string | `"Elastic"`: `section Elastic <tag> E A Iz Iy G J` (3D); `"Fiber"` (1.4, below); `"Aggregator"`, `"Parallel"` (1.6, below); `"ElasticMembranePlate"` (1.24, below); `"LayeredShell"` (1.25, below). Another type is unsupported |
 | `E`, `A`, `Iz`, `Iy`, `G`, `J` | float64 | as in the Tcl command; finite and positive |
 
 An **elastic shell section** *(1.24)*: `section ElasticMembranePlateSection <tag> E nu h rho [Ep_mod]`, for shells only.
@@ -302,6 +330,17 @@ An **elastic shell section** *(1.24)*: `section ElasticMembranePlateSection <tag
 | attr `E`, `nu`, `h` | float64 | Young's modulus, Poisson's ratio, thickness; `E` and `h` positive, -1 < `nu` < 0.5 |
 | attr `rho` | float64 | mass per volume, >= 0 |
 | attr `Ep_mod` | float64 *(optional, 1)* | the modulus in bending over `E`; positive |
+
+A **layered shell section** *(1.25)*: `section LayeredShell <tag> n mat1 h1 ... matn hn`, for shells only.
+
+| Item | Shape, type | Meaning |
+|---|---|---|
+| attr `type` | string | `"LayeredShell"` |
+| `thickness` | `[N]` float64 | the layers' thicknesses from the bottom face to the top one (along the shell's normal); each positive |
+| `materials` | `[N]` int32 | each layer's material: a tag of `/materials/nd` of type `ElasticIsotropic`, `PlasticDamageConcrete` or `SmearedRebar` |
+
+The mass comes from the layers' `rho`. Unsupported (exit 3): a layer of another material; more than 32 layers, 8 different
+materials or 2 different concretes in one section; Uniform damping on its shells.
 
 A **fiber section** *(1.4)*: `section Fiber <tag> -GJ GJ { fiber ...; patch ...; layer ... }` (3D),
 with every `patch` and `layer` already turned into fibers by the writer (as OpenSees discretizes
@@ -517,7 +556,7 @@ Shells for walls, slabs, mats and linings: OpenSees' `element ASDShellQ4 <tag> i
 | Item | Shape, type | Meaning |
 |---|---|---|
 | attr `type` | string | `"FourNodeShell"` or `"ThreeNodeShell"` |
-| attr `section` | int32 | a shell section of `/sections` (`"ElasticMembranePlate"`) |
+| attr `section` | int32 | a shell section of `/sections` (`"ElasticMembranePlate"` or, since 1.25, `"LayeredShell"`) |
 | attr `local_axis` | `[3]` float64 *(optional)* | the section's x axis is this direction's part in the shell; absent: the element's default, OpenSees' (four nodes: from the middle of side 1-4 to the middle of side 2-3; three nodes: along side 1-2) |
 | `tags` | `[M]` int32 | element tags |
 | `connectivity` | `[M, 4]` or `[M, 3]` int32 | the nodes in order around the shell, counter-clockwise about its normal |

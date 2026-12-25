@@ -24,7 +24,7 @@ struct SchemaVersion {
 // with a minor version up to this one, and the 0.x files (up to 0.7) except their H5DRM
 // patterns: 1.0 changed what an H5DRM pattern means (the DRM file is read in its own frame,
 // with no flip of z; schema/v0/README.md).
-inline constexpr SchemaVersion reader_schema_version{1, 24};
+inline constexpr SchemaVersion reader_schema_version{1, 25};
 inline constexpr int last_v0_minor = 7;
 
 // Femora's own identifiers, kept for messages only (never used to resolve references).
@@ -197,6 +197,14 @@ struct LayeredShellSectionData {
   std::vector<double> thickness;        // [n], bottom to top
   std::vector<std::int32_t> material;   // [n]: index into materials
   std::vector<std::variant<ElasticIsotropicData, PlasticDamageConcreteData, BarLayerData>> materials;
+};
+// A material for the layers of a LayeredShell section only (/materials/nd types PlasticDamageConcrete and SmearedRebar,
+// schema 1.25), as the file names it; the sections hold their own resolved copies.
+inline constexpr int kMaxConcreteLawPoints = 15;  // besides the origin (the registry asserts it against the physics)
+struct LayerMaterial {
+  std::int32_t tag = 0;
+  std::variant<PlasticDamageConcreteData, BarLayerData> data;
+  Metadata meta;
 };
 
 // Sections have a tag space of their own (OpenSees, Femora): `section Elastic 1` and
@@ -672,6 +680,7 @@ struct Model {
   Nodes nodes;
   std::vector<NDMaterial> materials;
   std::vector<UniaxialMaterial> uniaxial;  // /materials/uniaxial (schema 1.4), as read
+  std::vector<LayerMaterial> layer_materials;  // of /materials/nd (schema 1.25), as read
   std::vector<ElementGroup> elements;
   NodalMass mass;
   Fix fix;
