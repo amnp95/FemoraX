@@ -4642,7 +4642,7 @@ load against OpenSees and a test.
   otherwise; the two share the Shapes, the masses and the DOF groups (`ShellBase`). Kept per shape: the strain matrices in the
   section's axes (499 values a quad, 233 a triangle). State beside the layers': the quad's internal modes q = q0 + M d (their
   condensation M, 4 x 24, at the committed state, and q0 with what was still out of balance there), spread over the points. An
-  evaluation predicts q from the committed state and corrects it while Bq^T s is above 1e-9 of its terms (at most 8 passes);
+  evaluation predicts q from the committed state and corrects it while Bq^T s is above 1e-9 of its terms (at most 24 passes);
   the force is (B + Bq M)^T s, so what is left enters it to second order. Checks: with an elastic section it is the elastic
   form (force, tangent, each damping term, operator, masses, stable step; 1e-13). Against OpenSees 7c26b36 with a
   LayeredShell section whose bars yield (reference driver `layered_shell_element`: a skew and a warped quad, a skew triangle,
@@ -4650,6 +4650,23 @@ load against OpenSees and a test.
   in the force and 3e-11 in the points' resultants (1.8e-15 and 1.8e-13 with the balance at 1e-13). A yielded patch of
   distorted cells carries the closed form's force; the tangent is the force's derivative; lanes sharing the layers give the
   same bits. Found on the way: in Newton's call order OpenSees never balances the quad's modes (docs/deviations.md, "Shells").
+- *(c) done, as physics (2026-12-25):* `physics/materials/plastic_damage_concrete.hpp`, `PlasticDamageConcrete` (OpenSees'
+  ASDConcrete3D: cracking, crushing, permanent strains, cracks that close; the tension and compression laws given by points or
+  made from the strength, and stretched to the element's size so that the fracture energy does not depend on the mesh:
+  `compile/concrete_laws.hpp`), and its layer, whose stress through the thickness is zero (OpenSees' PlateFiberMaterial). At
+  most two concretes a section; 10 doubles a layer. Checks: the laws are OpenSees'; the 3D material along 12 strain paths
+  within 1.7e-10 of the stress (OpenSees' own 1e-8 absolute limit for the principal directions); the layered wall within
+  1.0e-9 of the resultants; whole elements over 600 steps of growing cycles (skew and warped quads 6.3e-9 in the force, a skew
+  triangle 9.6e-10). Against theory: uniaxial closed forms, the energy of a crack for four element sizes, a cracked patch of
+  distorted cells that carries its law's force, a layer that unloads along its committed stiffness.
+  *The two iterations.* (1) The strain through the thickness: from the committed one, the secant stiffness first, then the slope
+  between the last two values, and once the solution is bracketed the regula falsi, started from the end where the crack is
+  closed (that side is up to a hundred times stiffer, and the plain rule took up to 40 passes there): 5.4 to 8.3 passes a layer
+  on average, 24 at most. (2) The quad's modes: with the secant stiffness that concrete returns a pass gains little (33 to 41
+  on average); corrected by what each step did to the residual (Broyden's method) 8 to 12, and as few as before with bars.
+  A layer that softens much in one step can be without stress through its thickness at three strains: the driver therefore
+  takes ten commits between two compared steps. What the passes cost is the next thing to optimize (after (d)): a quad's
+  evaluation updates each concrete layer about 45 times.
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 

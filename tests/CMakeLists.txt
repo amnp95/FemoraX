@@ -74,6 +74,7 @@ add_executable(femorax_unit_tests
   unit/test_force_beam_3d.cpp
   unit/test_uniaxial.cpp
   unit/test_fiber_section_3d.cpp
+  unit/test_plastic_damage_concrete.cpp
   unit/test_layered_shell_section.cpp
   unit/test_inelastic_shells.cpp
   unit/test_fiber_beam_3d.cpp

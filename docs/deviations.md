@@ -934,10 +934,31 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   cosine gives about 1e-8 where they coincide; FemoraX uses the cosine and sine themselves.
 - Why: (i) the modes' equation is part of the element's equilibrium; without it the result depends on the solver's calls.
 - Effect on results: (i) with bars that yield, up to 1.0e-5 of the largest force (the driver's second element, called in
-  Newton's order, 6 iterations a step); more when concrete cracks (to be measured). With the calls in an order that keeps the
-  residual, OpenSees converges to FemoraX's values within 1.8e-15.
-- Tolerance: quads 1e-11 (force) and 1e-10 (tangent, resultants), the modes' balance of 1e-9; triangles 1e-13 and 1e-12.
+  Newton's order, 6 iterations a step); with concrete that cracks and crushes up to 7.7e-2 (600 steps of growing cycles, a warped
+  quad), and 1.5e-4 for triangles, whose only cause is the stress through the thickness ("PlasticDamageConcrete" below). With
+  the calls in an order that keeps the residual, repeated 12 times (bars) or 200 times (concrete, whose stiffness is the secant
+  one), OpenSees converges to FemoraX's values within 1.8e-15 and 6.3e-9.
+- Tolerance: with bars, quads 1e-11 (force) and 1e-10 (tangent, resultants), the modes' balance of 1e-9; triangles 1e-13 and
+  1e-12. With concrete, quads 3e-8 and triangles 3e-9.
 - Test: `InelasticShells.*`.
+
+### PlasticDamageConcrete — the stress through a shell's thickness, laws that outlive their model (2026-12-25)
+- OpenSees: `SRC/material/nD/ASDConcrete3DMaterial.cpp`, `SRC/material/nD/PlateFiberMaterial.cpp`, commit 7c26b36
+- Difference: (i) in a shell FemoraX brings the stress through the thickness to zero in every evaluation, to 1e-11 of the
+  largest effective stress. OpenSees stops after 21 passes with the secant stiffness, wherever it is then; a cracked layer can
+  need more than 1,000. (ii) OpenSees keeps the laws it fits to the elements' sizes under the material's tag for the whole
+  process, and only the first laws a tag had: after `wipe`, a new material with that tag and other laws is fitted from the old
+  ones. FemoraX fits a model's own laws.
+  (iii) A recorder reads the stress that the step computed; its stiffness for `betaKcomm` is that of a step without
+  further damage. (iv) The principal stresses down to rounding (OpenSees: 1e-8 in the model's stress units).
+  (v) Not ported: IMPL-EX, `-crackPlanes`, `-eta`, `-tangent`.
+- Why: (i) a layer with stress left through its thickness is no plate, and what is left depends on the solver's calls. (ii) a
+  model's result must not depend on the model before it in the same process.
+- Effect on results: (i) OpenSees' layered wall called once a step is off by 1.5 to 2 % of the largest resultant in bending and 4
+  to 8 % on a random walk of the deformations; called 300 times a step it converges to FemoraX's values within 1.0e-9.
+- Tolerance: stresses 1e-9 of the strength where shears turn the principal directions (OpenSees' (iv)), 1e-12 otherwise; the
+  section 5e-9 (resultants) and 2e-8 (stiffness).
+- Test: `PlasticDamageConcrete.*`, `LayeredShellSection.MatchesOpenSeesAlongDeformationPaths`, `InelasticShells.*`.
 
 ### stdBrick — features not ported
 - OpenSees: `SRC/element/brick/Brick.cpp`, commit 955ceb0

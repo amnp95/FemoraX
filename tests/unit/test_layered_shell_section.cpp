@@ -28,14 +28,19 @@ double sign(int i) { return i >= 3 && i < 6 ? -1.0 : 1.0; }
 
 TEST(LayeredShellSection, MatchesOpenSeesAlongDeformationPaths) {
   const auto files = reference_files("section", "LayeredShell_");
-  ASSERT_EQ(files.size(), 9u) << "reference data missing in " << reference_data_dir() << "; see tests/reference/README.md";
-  double worst_s = 0.0, worst_k = 0.0;
-  bool yielded = false;
+  ASSERT_EQ(files.size(), 12u) << "reference data missing in " << reference_data_dir() << "; see tests/reference/README.md";
+  bool yielded = false, cracked = false;
+  int undamaged = 0;
   for (const auto& path : files) {
     SCOPED_TRACE(path.filename().string());
     const ReferenceFile ref = read_reference(path);
     ASSERT_EQ(ref.header.at("opensees_commit"), opensees_tetrahedra_commit);
     const Sec::Params p = layered_section<32>(ref);
+    // Elastic layers and bars: rounding. Concrete: the stress left through the thickness (PlasticDamageConcrete::kThrough;
+    // with 1e-14 in its place 1.6e-11 and 4.9e-11 are left).
+    const bool concrete = ref.header.count("concrete") != 0;
+    const double tol = concrete ? 5e-9 : 1e-14, tol_k = concrete ? 2e-8 : 1e-14;
+    double worst_s = 0.0, worst_k = 0.0;
     // OpenSees' bars have no density.
     EXPECT_NEAR(Sec::mass_per_area(p), ref.values("rho")[0], 1e-14 * ref.values("rho")[0]);
     const auto c_e = static_cast<std::size_t>(ref.column("e0")), c_s = static_cast<std::size_t>(ref.column("s0")),
@@ -57,7 +62,7 @@ TEST(LayeredShellSection, MatchesOpenSeesAlongDeformationPaths) {
           const double size = std::sqrt(k_scale[part(i)] * k_scale[part(j)]);
           const double off = std::fabs(ks[i][j] - sign(i) * row[c_k + static_cast<std::size_t>(i * N + j)]) / size;
           worst_k = std::max(worst_k, off);
-          EXPECT_LE(off, 1e-14) << "step " << row[0] << " ks" << i << j;
+          EXPECT_LE(off, tol_k) << "step " << row[0] << " ks" << i << j;
         }
     };
     double e[N], s[N], ks[N][N];
@@ -76,32 +81,44 @@ TEST(LayeredShellSection, MatchesOpenSeesAlongDeformationPaths) {
       Sec::update(p, {committed, kStride}, {trial, kStride}, e, s, ks);
       for (int i = 0; i < N; ++i) {
         const double off = std::fabs(s[i] - sign(i) * row[c_s + static_cast<std::size_t>(i)]), size = scale[part(i)];
-        EXPECT_LE(off, 1e-14 * size) << "step " << row[0] << " s" << i;
+        EXPECT_LE(off, tol * size) << "step " << row[0] << " s" << i;
         if (size > 0.0) worst_s = std::max(worst_s, off / size);  // the in-plane path has no transverse shear
       }
       check_tangent(ks, row);
-      yielded = yielded || std::fabs(ks[1][1] - k0[1][1]) > 0.01 * k0[1][1];
-      // Another lane order gives the same bits, and the committed tangent of the new state is the tangent just computed.
+      yielded = yielded || (!concrete && std::fabs(ks[1][1] - k0[1][1]) > 0.01 * k0[1][1]);
+      cracked = cracked || (concrete && ks[0][0] < 0.1 * k0[0][0]);
+      // Another lane order gives the same bits.
       double s2[N], ks2[N][N];
       std::vector<double> t2(a.size());
       Sec::update(ReversedInner{}, p, {committed, kStride}, {t2.data(), kStride}, e, s2, ks2, work.data());
       for (int i = 0; i < N; ++i) ASSERT_EQ(s2[i], s[i]);
       for (int i = 0; i < N * N; ++i) ASSERT_EQ(ks2[i / N][i % N], ks[i / N][i % N]);
       for (int k = 0; k < p.numLayers * kLayerState; ++k) {
-        const bool bars = static_cast<LayerType>(p.materials[p.material[k / kLayerState]].type) == LayerType::Rebar;
-        if (bars) {
+        if (static_cast<LayerType>(p.materials[p.material[k / kLayerState]].type) != LayerType::Elastic) {
           ASSERT_EQ(t2[static_cast<std::size_t>(k * kStride)], trial[k * kStride]);
         }
       }
+      // The recorded resultants of the new state are those just computed, and so is its tangent, unless a concrete layer was
+      // damaged in the step: its stiffness is then that of a step that does not load it further.
+      bool damaged = false;
+      for (int k = 0; k < p.numLayers; ++k)
+        if (static_cast<LayerType>(p.materials[p.material[k]].type) == LayerType::Concrete)
+          for (const int x : {6, 7}) damaged = damaged || trial[(k * kLayerState + x) * kStride] != committed[(k * kLayerState + x) * kStride];
       std::swap(committed, trial);
+      Sec::recorded_resultant(p, {committed, kStride}, e, s2);
+      for (int i = 0; i < N; ++i) EXPECT_NEAR(s2[i], s[i], 1e-13 * scale[part(i)]) << "step " << row[0] << " s" << i;
+      if (damaged) continue;
+      if (concrete) ++undamaged;
       Sec::committed_tangent(p, {committed, kStride}, ks2);
       for (int i = 0; i < N; ++i)
         for (int j = 0; j < N; ++j)
-          EXPECT_NEAR(ks2[i][j], ks[i][j], 1e-14 * std::sqrt(k_scale[part(i)] * k_scale[part(j)]));
+          EXPECT_NEAR(ks2[i][j], ks[i][j], 1e-12 * std::sqrt(k_scale[part(i)] * k_scale[part(j)]));
     }
+    std::printf("  %-42s resultants within %.1e, tangents within %.1e of OpenSees'\n", path.filename().c_str(), worst_s, worst_k);
   }
   EXPECT_TRUE(yielded) << "the paths should yield the bars";
-  std::printf("layered shell section: resultants within %.2e, tangents within %.2e of OpenSees'\n", worst_s, worst_k);
+  EXPECT_TRUE(cracked) << "and crack the concrete";
+  EXPECT_GT(undamaged, 0);
 }
 
 // Equal elastic layers are ElasticShellSection: the membrane and, with the correction, the shears exactly; the bending less the

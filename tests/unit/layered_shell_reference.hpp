@@ -5,6 +5,7 @@
 
 #include <vector>
 
+#include "concrete_reference.hpp"
 #include "physics/sections/layered_shell_section.hpp"
 #include "reference_data.hpp"
 
@@ -30,6 +31,7 @@ typename LayeredShellSection<NL>::Params layered_section(const ReferenceFile& re
     to.bar.type = static_cast<int>(v[5]);
     for (int k = 0; k < kUniaxialMaxParam; ++k) to.bar.v[k] = v[6 + k];
   }
+  if (ref.header.count("concrete") != 0) p.concretes[0] = reference_concrete(ref.values("concrete"), ref.values("size").at(0));
   std::vector<double> t;
   for (std::size_t i = 0; i < lv.size() / 2; ++i) {
     p.material[i] = static_cast<int>(lv[2 * i]);

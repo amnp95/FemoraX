@@ -10,7 +10,8 @@
 // moves them once per call from where the last call left them, so its result depends on the solver's path. Here every
 // evaluation starts from the committed state: q = q0 + M d (d the element's DOFs; M the condensation -Kqq^-1 Kqd at the
 // committed state; q0 carries what was still out of balance there), then q is corrected while r is above kBalance of its
-// terms, at most kPasses evaluations. An elastic step, and most explicit ones, balance at once. The force is
+// terms, at most kPasses evaluations, with the stiffness of the first pass and what each step then did to r (Broyden's method:
+// concrete returns its secant stiffness, with which alone the passes gain little each). An elastic step balances at once. The force is
 // (B + Bq M)^T s, so what is left of r enters it to first order. OpenSees converges to the same q when it is called repeatedly.
 //
 // State: the section's at every point; for elements with internal modes also q0, M and a flag (0: fresh, M is then the
@@ -45,7 +46,7 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
   static constexpr int NQ = NMODE > 0 ? NMODE : 1;  // array sizes
   static constexpr int NLOCAL = 2 * NGROUP;         // the element's DOFs in its own axes: the membrane group, then the bending one
   static constexpr double kBalance = 1e-9;
-  static constexpr int kPasses = 8;
+  static constexpr int kPasses = 24;
 
   // Per shape: R, warp, the nodes' areas, the drilling stiffness, then for each point dA, Bm, Bb (3 rows each), Bs (2 rows),
   // Bq (3 rows) and the drilling row.
@@ -229,6 +230,7 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
     committed_modes(p, pre, committed, q0, M);
     if constexpr (NMODE > 0) modes_at(q0, M, d, q);
     double r[NQ], kqq[NQ][NQ], kqd[NQ][NLOCAL];
+    double slope[NQ][NQ], dq[NQ] = {};  // dr/dq: the stiffness of the first pass, then corrected by what each step did to r
     for (int pass = 1;; ++pass) {
       double size[NQ];
       for (int k = 0; k < NLOCAL; ++k) f[k] = 0.0;
@@ -250,8 +252,14 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
       if constexpr (NMODE > 0) {
         bool balanced = true;
         for (int a = 0; a < NMODE; ++a) balanced = balanced && std::fabs(r[a]) <= kBalance * size[a];
-        double dq[NQ];
-        mode_step(kqq, r, dq);
+        double step2 = 0.0;
+        for (int a = 0; a < NMODE; ++a) step2 += dq[a] * dq[a];
+        for (int a = 0; a < NMODE; ++a)
+          for (int b = 0; b < NMODE; ++b) {
+            if (pass == 1) slope[a][b] = kqq[a][b];
+            else if (step2 > 0.0) slope[a][b] += r[a] * dq[b] / step2;
+          }
+        mode_step(slope, r, dq);
         for (int a = 0; a < NMODE; ++a) q[a] += dq[a];
         if (!balanced && pass < kPasses) continue;
       }

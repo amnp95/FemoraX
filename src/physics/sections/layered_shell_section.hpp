@@ -1,11 +1,11 @@
 #pragma once
 
-// LayeredShellSection: a shell section made of layers through its thickness, each of a plate material or of smeared
-// reinforcement bars (a reinforced-concrete wall or slab: cover, bars, core, bars, cover).
+// LayeredShellSection: a shell section made of layers through its thickness, each of an elastic plate, of concrete that cracks
+// and crushes, or of smeared reinforcement bars (a reinforced-concrete wall or slab: cover, bars, core, bars, cover).
 //
 // Port of OpenSees SRC/material/section/LayeredShellFiberSection.cpp (`section LayeredShell tag n mat1 h1 ...`; Yuli Huang,
-// Xinzheng Lu) with SRC/material/nD/ElasticIsotropicPlateFiber.cpp and PlateRebarMaterial.cpp (`nDMaterial PlateRebar tag mat
-// angle`), OpenSees commit 7c26b36b711664930be16e585a7daa82d6a5a918. Layers from the bottom face (z = -h / 2) to the top one,
+// Xinzheng Lu) with SRC/material/nD/ElasticIsotropicPlateFiber.cpp, PlateRebarMaterial.cpp (`nDMaterial PlateRebar tag mat
+// angle`) and, for concrete, PlateFiberMaterial.cpp around ASDConcrete3D (plastic_damage_concrete.hpp), OpenSees commit 7c26b36b711664930be16e585a7daa82d6a5a918. Layers from the bottom face (z = -h / 2) to the top one,
 // one point at the middle of each: a layer's strains are the membrane strains less z times the curvatures and the section's
 // transverse shears, all layers the same. The moments have the sign of the contract (contracts.hpp, ShellSection): minus
 // OpenSees'.
@@ -15,8 +15,9 @@
 // - the rotary inertia, and a density for the bars (OpenSees' have none).
 //
 // Each layer's material is chosen at run time, as a fiber's (fiber_section_3d.hpp): the section holds up to kLayerMaterials
-// parameter sets and an index per layer. NL is the size class (the most layers), numLayers of them are used. State: layer i's
-// kLayerState doubles at i * kLayerState. The layer loop is an inner loop that adds NTERM terms a layer in the layers' order.
+// parameter sets and an index per layer, and up to kLayerConcretes concretes, whose laws are long. NL is the size class (the most
+// layers), numLayers of them are used. State: layer i's kLayerState doubles at i * kLayerState, then the section's deformations,
+// at which a concrete's committed stiffness is formed again. The layer loop is an inner loop that adds NTERM terms a layer in the layers' order.
 
 #include <cmath>
 
@@ -24,14 +25,17 @@
 #include "physics/common/strided.hpp"
 #include "physics/contracts.hpp"
 #include "physics/macros.hpp"
+#include "physics/materials/plastic_damage_concrete.hpp"
 #include "physics/materials/uniaxial/uniaxial.hpp"
 
 namespace femorax {
 
-enum class LayerType : int { Elastic = 0, Rebar = 1 };
+enum class LayerType : int { Elastic = 0, Rebar = 1, Concrete = 2 };
 
 inline constexpr int kLayerMaterials = 8;  // parameter sets per section
+inline constexpr int kLayerConcretes = 2;  // of them concretes
 inline constexpr int kLayerState = kUniaxialState;
+static_assert(kLayerState >= PlasticDamageConcrete::NLAYER);
 
 struct LayerMaterial {
   int type = 0;               // LayerType
@@ -39,6 +43,7 @@ struct LayerMaterial {
   double E = 0.0, nu = 0.0;   // Elastic
   double c = 1.0, s = 0.0;    // Rebar: the bars' direction from the section's x axis towards its y axis
   UniaxialParams bar;         // Rebar
+  int concrete = 0;           // Concrete: its place among the section's concretes
 };
 
 // The bars' direction from an angle in degrees, 0 and 90 exact as in OpenSees.
@@ -87,9 +92,12 @@ struct RebarLayer {
   }
 };
 
-FEMORAX_HD inline void layer_update(const LayerMaterial& m, Strided<const double> committed, Strided<double> trial,
-                                    const double eps[5], double sig[5], double D[5][5]) {
-  if (static_cast<LayerType>(m.type) == LayerType::Rebar) {
+FEMORAX_HD inline void layer_update(const LayerMaterial& m, const PlasticDamageConcrete::Params* concretes,
+                                    Strided<const double> committed, Strided<double> trial, const double eps[5], double sig[5],
+                                    double D[5][5]) {
+  if (static_cast<LayerType>(m.type) == LayerType::Concrete) {
+    PlasticDamageConcrete::update_layer(concretes[m.concrete], committed, trial, eps, sig, D);
+  } else if (static_cast<LayerType>(m.type) == LayerType::Rebar) {
     double stress, tangent;
     uniaxial_update(m.bar, committed, trial, RebarLayer::strain(m, eps), stress, tangent);
     RebarLayer::stress(m, stress, sig);
@@ -99,13 +107,29 @@ FEMORAX_HD inline void layer_update(const LayerMaterial& m, Strided<const double
     ElasticLayer::stress(D, eps, sig);
   }
 }
+// A concrete's E, nu and rho are the layer's too: untouched, it is an elastic plate.
 FEMORAX_HD inline void layer_initial_tangent(const LayerMaterial& m, double D[5][5]) {
   if (static_cast<LayerType>(m.type) == LayerType::Rebar) RebarLayer::tangent(m, uniaxial_initial_tangent(m.bar), D);
   else ElasticLayer::tangent(m, D);
 }
-FEMORAX_HD inline void layer_committed_tangent(const LayerMaterial& m, Strided<const double> committed, double D[5][5]) {
-  if (static_cast<LayerType>(m.type) == LayerType::Rebar) RebarLayer::tangent(m, uniaxial_committed_tangent(m.bar, committed), D);
-  else ElasticLayer::tangent(m, D);
+// The stress and the stiffness of a committed state, whose strains are eps.
+FEMORAX_HD inline void layer_committed_stress(const LayerMaterial& m, const PlasticDamageConcrete::Params* concretes,
+                                              Strided<const double> committed, const double eps[5], double sig[5]) {
+  double D[5][5], scratch[kLayerState];
+  if (static_cast<LayerType>(m.type) == LayerType::Concrete)
+    PlasticDamageConcrete::committed_layer(concretes[m.concrete], committed, eps, sig, D);
+  else layer_update(m, concretes, committed, Strided<double>{scratch, 1}, eps, sig, D);
+}
+FEMORAX_HD inline void layer_committed_tangent(const LayerMaterial& m, const PlasticDamageConcrete::Params* concretes,
+                                               Strided<const double> committed, const double eps[5], double D[5][5]) {
+  if (static_cast<LayerType>(m.type) == LayerType::Concrete) {
+    double sig[5];
+    PlasticDamageConcrete::committed_layer(concretes[m.concrete], committed, eps, sig, D);
+  } else if (static_cast<LayerType>(m.type) == LayerType::Rebar) {
+    RebarLayer::tangent(m, uniaxial_committed_tangent(m.bar, committed), D);
+  } else {
+    ElasticLayer::tangent(m, D);
+  }
 }
 
 template <int NL>
@@ -113,12 +137,12 @@ struct LayeredShellSection {
   static constexpr MaterialKind KIND = MaterialKind::ShellSection;
   static constexpr int NSTRAIN = 8;
   static constexpr int MAX_LAYERS = NL, MAX_FIBERS = NL;  // MAX_FIBERS: what the launch layer's lanes share
-  static constexpr int NSTATE = NL * kLayerState;
+  static constexpr int NSTATE = NL * kLayerState + NSTRAIN;
   // The terms a layer adds: its stiffness over the thickness (S0), z times the rows or columns of the membrane (S1), z^2 times
   // the membrane block (S2), and the eight resultants.
   static constexpr int NTERM = 25 + 21 + 9 + 8;
   static constexpr int NWORK = NTERM * NL;
-  static constexpr TangentSymmetry TANGENT = TangentSymmetry::Symmetric;  // bars can soften
+  static constexpr TangentSymmetry TANGENT = TangentSymmetry::General;  // a concrete's secant stiffness is not symmetric
   static constexpr bool CONSTANT_TANGENT = false;
   static constexpr bool UNCOUPLED = false;
 
@@ -128,6 +152,7 @@ struct LayeredShellSection {
     double z[NL] = {}, t[NL] = {};      // each layer's middle and thickness
     int material[NL] = {};
     LayerMaterial materials[kLayerMaterials] = {};
+    PlasticDamageConcrete::Params concretes[kLayerConcretes] = {};
   };
 
   // The layers from their thicknesses, bottom to top, with OpenSees' operations.
@@ -149,6 +174,13 @@ struct LayeredShellSection {
   }
   FEMORAX_HD static Strided<double> layer(Strided<double> s, int i) {
     return {s.base + static_cast<std::ptrdiff_t>(i) * kLayerState * s.stride, s.stride};
+  }
+
+  // Layer i's strains from the section's deformations.
+  FEMORAX_HD static void layer_strain(const Params& p, int i, const double e[8], double eps[5]) {
+    for (int k = 0; k < 3; ++k) eps[k] = e[k] - p.z[i] * e[3 + k];
+    eps[3] = p.shear * e[6];
+    eps[4] = p.shear * e[7];
   }
 
   // Whether entry (i, j) of a layer's stiffness has a membrane strain on a side: it then also acts through z.
@@ -195,9 +227,9 @@ struct LayeredShellSection {
         ctx, p.numLayers,
         [&](int i, double* t) {
           const double z = p.z[i], w = p.t[i];
-          const double eps[5] = {e[0] - z * e[3], e[1] - z * e[4], e[2] - z * e[5], p.shear * e[6], p.shear * e[7]};
-          double sig[5], D[5][5];
-          layer_update(p.materials[p.material[i]], layer(committed, i), layer(trial, i), eps, sig, D);
+          double eps[5], sig[5], D[5][5];
+          layer_strain(p, i, e, eps);
+          layer_update(p.materials[p.material[i]], p.concretes, layer(committed, i), layer(trial, i), eps, sig, D);
           stiffness_terms(p, i, D, t);
           for (int a = 0; a < 3; ++a) {
             t[55 + a] = sig[a] * w;
@@ -214,6 +246,7 @@ struct LayeredShellSection {
     }
     s[6] = sum[61];
     s[7] = sum[62];
+    for (int k = 0; k < NSTRAIN; ++k) trial[NL * kLayerState + k] = e[k];
   }
   FEMORAX_HD static void update(const Params& p, Strided<const double> committed, Strided<double> trial, const double* e,
                                 double* s, double (*ks)[NSTRAIN]) {
@@ -234,21 +267,23 @@ struct LayeredShellSection {
     assemble(sum, ks);
   }
   FEMORAX_HD static void committed_tangent(const Params& p, Strided<const double> committed, double (*ks)[NSTRAIN]) {
-    double sum[NTERM] = {}, D[5][5];
+    double sum[NTERM] = {}, D[5][5], e[NSTRAIN], eps[5];
+    for (int k = 0; k < NSTRAIN; ++k) e[k] = committed[NL * kLayerState + k];
     for (int i = 0; i < p.numLayers; ++i) {
-      layer_committed_tangent(p.materials[p.material[i]], layer(committed, i), D);
+      layer_strain(p, i, e, eps);
+      layer_committed_tangent(p.materials[p.material[i]], p.concretes, layer(committed, i), eps, D);
       add_stiffness(p, i, D, sum);
     }
     assemble(sum, ks);
   }
-  // What a recorder reads: the resultants at e and the committed state. The layers are updated into a scratch state.
+  // What a recorder reads: the resultants of the committed state, whose deformations are e.
   FEMORAX_HD static void recorded_resultant(const Params& p, Strided<const double> committed, const double* e, double* s) {
     for (int k = 0; k < NSTRAIN; ++k) s[k] = 0.0;
     for (int i = 0; i < p.numLayers; ++i) {
       const double z = p.z[i], w = p.t[i];
-      const double eps[5] = {e[0] - z * e[3], e[1] - z * e[4], e[2] - z * e[5], p.shear * e[6], p.shear * e[7]};
-      double sig[5], D[5][5], scratch[kLayerState];
-      layer_update(p.materials[p.material[i]], layer(committed, i), Strided<double>{scratch, 1}, eps, sig, D);
+      double eps[5], sig[5];
+      layer_strain(p, i, e, eps);
+      layer_committed_stress(p.materials[p.material[i]], p.concretes, layer(committed, i), eps, sig);
       for (int a = 0; a < 3; ++a) {
         s[a] += sig[a] * w;
         s[3 + a] -= z * sig[a] * w;

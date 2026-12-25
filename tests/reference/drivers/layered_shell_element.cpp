@@ -4,15 +4,18 @@
 //   layered_shell_element <out_dir>
 //
 // Each element (a skew quad, a warped quad with -local, a skew triangle with -local: without it OpenSees' angle between the
-// element's and the section's axes, the arc cosine of 1 less a rounding, is about 1e-8; sections "wall" and "skew" of layered_sections.hpp) is
-// taken through 60 steps of growing membrane and bending cycles plus an irregular field, one commit a step.
+// element's and the section's axes, the arc cosine of 1 less a rounding, is about 1e-8; sections "wall", "skew" and "concrete"
+// of layered_sections.hpp) is
+// taken through 60 steps of growing membrane and bending cycles plus an irregular field, one commit a step (with concrete ten,
+// the displacements u' + (u - u') j / 10 between those of two rows: in larger steps a softening layer can be without stress
+// through its thickness at several strains).
 //   <element>_<geometry>_<section>_path.txt      every step: the displacements u, the force f, and the force g of a second
 //                                                element whose functions are called in the order of Newton's method
 //   <element>_<geometry>_<section>_tangent.txt   every 10th step: a velocity v, the tangent K before the commit, the damping
 //                                                force d for betaK and betaK0, the section resultants s
 //
-// f: update, getTangentStiff, getResistingForce repeated 12 times, so ASDShellQ4's four internal modes are balanced. g: update,
-// getResistingForce, getTangentStiff, 6 times: getTangentStiff clears the modes' residual (AGQIbeginGaussLoop) before the next
+// f: update, getTangentStiff, getResistingForce repeated 12 times (200 with concrete, whose stiffness is the secant one), so
+// ASDShellQ4's four internal modes are balanced. g: update, getResistingForce, getTangentStiff, 6 times: getTangentStiff clears the modes' residual (AGQIbeginGaussLoop) before the next
 // update could use it, so they stay out of balance (docs/deviations.md, "Shells").
 //
 // The section is OpenSees' own but for getInitialTangent, which here returns the untouched section's tangent (its own returns
@@ -34,6 +37,7 @@
 #include <Response.h>
 #include <Vector.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -41,6 +45,8 @@
 #include <memory>
 #include <string>
 #include <vector>
+
+extern Element* ops_TheActiveElement;
 
 namespace {
 
@@ -60,8 +66,13 @@ struct Layered : LayeredShellFiberSection {
   Matrix K0;
   explicit Layered(const Sec& s) : Layered(s, Stack(s)) {}
   Layered(const Sec& s, Stack&& st) : LayeredShellFiberSection(1, st.size(), st.thickness.data(), st.of_layer.data()), sec(s) {
-    setTrialSectionDeformation(Vector(8));
-    K0 = getSectionTangent();
+    Stack fresh(s);  // another section: a concrete takes the size of the element that is active when it is first called
+    LayeredShellFiberSection other(1, fresh.size(), fresh.thickness.data(), fresh.of_layer.data());
+    Element* active = ops_TheActiveElement;  // the element that is being made, still without nodes
+    ops_TheActiveElement = nullptr;
+    other.setTrialSectionDeformation(Vector(8));
+    ops_TheActiveElement = active;
+    K0 = other.getSectionTangent();
   }
   SectionForceDeformation* getCopy() override { return new Layered(sec); }
   const Matrix& getInitialTangent() override { return K0; }
@@ -133,9 +144,10 @@ int write_element(const std::string& out, const std::string& element, int ngp, c
   }
   e[0]->setRayleighDampingFactors(0.0, betaK, betaK0, 0.0);
 
-  const std::vector<std::string> header = {"element " + element, "geometry " + g.name, "section " + sec.name,
-                                           line("coords", coords), line("axis", {a[0], a[1], a[2]}), materials_line(sec),
-                                           layers_line(sec), line("rayleigh", {0.0, betaK, betaK0, 0.0})};
+  std::vector<std::string> header = {"element " + element, "geometry " + g.name, "section " + sec.name,
+                                     line("coords", coords), line("axis", {a[0], a[1], a[2]})};
+  for (const auto& l : section_lines(sec, e[0]->getCharacteristicLength())) header.push_back(l);
+  header.push_back(line("rayleigh", {0.0, betaK, betaK0, 0.0}));
   const std::string base = out + "/" + element + "_" + g.name + "_" + sec.name;
   std::vector<std::string> cols = {"step"};
   for (const char* p : {"u", "f", "g"})
@@ -155,6 +167,8 @@ int write_element(const std::string& out, const std::string& element, int ngp, c
   const Field membrane = smooth(g, {3e-3, -4e-3, 8e-3}, {0, 0, 0}), bending = smooth(g, {0, 0, 0}, {0.06, -0.04, 0.05});
   Field irregular(static_cast<std::size_t>(nd));
   for (int i = 0; i < nd; ++i) irregular[static_cast<std::size_t>(i)] = (i % 6 < 3 ? 1.5e-3 : 5e-3) * rng.symmetric();
+  const int parts = has_concrete(sec) ? 10 : 1, repeats = has_concrete(sec) ? 200 : 12;
+  std::vector<double> last(static_cast<std::size_t>(nd), 0.0);
   for (int k = 1; k <= 60; ++k) {
     const double grow = k / 60.0, t = 2.0 * pi * k;
     const double m = grow * std::sin(t / 20.0), b = grow * std::sin(t / 15.0 + 0.4), r = grow * std::cos(t / 12.0);
@@ -165,26 +179,34 @@ int write_element(const std::string& out, const std::string& element, int ngp, c
     }
     std::vector<double> v;
     for (int i = 0; i < nd; ++i) v.push_back((i % 6 < 3 ? 0.1 : 0.3) * rng.symmetric());
-    for (int q = 0; q < 2; ++q)
-      for (int n = 0; n < nn; ++n) {
-        Vector du(6), dv(6);
-        for (int i = 0; i < 6; ++i) {
-          du(i) = row[static_cast<std::size_t>(1 + 6 * n + i)];
-          dv(i) = v[static_cast<std::size_t>(6 * n + i)];
+    for (int part = 1; part <= parts; ++part) {
+      if (part > 1)
+        for (Element* one : e) one->commitState();
+      for (int q = 0; q < 2; ++q)
+        for (int n = 0; n < nn; ++n) {
+          Vector du(6), dv(6);
+          for (int i = 0; i < 6; ++i) {
+            const auto j = static_cast<std::size_t>(6 * n + i);
+            du(i) = part == parts ? row[1 + j] : last[j] + (row[1 + j] - last[j]) * part / parts;
+            dv(i) = v[j];
+          }
+          domain.getNode(10 * q + n + 1)->setTrialDisp(du);
+          domain.getNode(10 * q + n + 1)->setTrialVel(dv);
         }
-        domain.getNode(10 * q + n + 1)->setTrialDisp(du);
-        domain.getNode(10 * q + n + 1)->setTrialVel(dv);
+      ops_TheActiveElement = e[0];
+      for (int it = 0; it < repeats; ++it) {
+        e[0]->update();
+        e[0]->getTangentStiff();
+        e[0]->getResistingForce();
       }
-    for (int it = 0; it < 12; ++it) {
-      e[0]->update();
-      e[0]->getTangentStiff();
-      e[0]->getResistingForce();
+      ops_TheActiveElement = e[1];
+      for (int it = 0; it < 6; ++it) {
+        e[1]->update();
+        e[1]->getResistingForce();
+        e[1]->getTangentStiff();
+      }
     }
-    for (int it = 0; it < 6; ++it) {
-      e[1]->update();
-      e[1]->getResistingForce();
-      e[1]->getTangentStiff();
-    }
+    std::copy(row.begin() + 1, row.end(), last.begin());
     append(row, e[0]->getResistingForce());
     append(row, e[1]->getResistingForce());
     path.row(row);

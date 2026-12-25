@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "compile/concrete_laws.hpp"
 #include "layered_shell_reference.hpp"
 #include "physics/sections/elastic_shell_section.hpp"
 #include "physics/sections/layered_shell_section.hpp"
@@ -131,12 +132,12 @@ struct Worst {
 };
 
 template <class E>
-int follow_opensees(const std::string& element, Worst& worst) {
+int follow_opensees(const std::string& element, Worst& worst, bool concrete = false) {
   constexpr int ND = E::NDOF;
   int files = 0;
   for (const auto& path : reference_files("element", element + "_")) {
     const std::string name = path.filename().string();
-    if (name.find("_path.txt") == std::string::npos) continue;
+    if (name.find("_path.txt") == std::string::npos || (name.find("concrete") != std::string::npos) != concrete) continue;
     ++files;
     SCOPED_TRACE(name);
     const ReferenceFile ref = read_reference(path);
@@ -152,7 +153,17 @@ int follow_opensees(const std::string& element, Worst& worst) {
     for (const auto& row : ref.rows) largest = std::max(largest, max_abs(&row[at(ref, "f0")], ND));
     State<E> state, other;
     std::size_t next = 0;
+    std::vector<double> last(ND, 0.0), between(ND);
     for (const auto& row : ref.rows) {
+      if (concrete) {  // the driver's ten commits a row
+        for (int part = 1; part < 10; ++part) {
+          for (std::size_t i = 0; i < ND; ++i) between[i] = last[i] + (row[at(ref, "u0") + i] - last[i]) * part / 10;
+          double unused[ND];
+          E::template compute<false>(p, Rayleigh{}, xe, between.data(), zero.data(), state.committed(), state.trial(), unused, nullptr);
+          state.commit();
+        }
+        std::copy_n(&row[at(ref, "u0")], ND, last.begin());
+      }
       const double *u = &row[at(ref, "u0")], *f = &row[at(ref, "f0")], *g = &row[at(ref, "g0")];
       double fe[ND], again[ND];
       // A discarded evaluation elsewhere leaves nothing behind.
@@ -211,6 +222,20 @@ TEST(InelasticShells, FollowOpenSeesThroughYieldingCycles) {
   check(t, 1e-13, 1e-12);
 }
 
+// The quad's modes: OpenSees needs hundreds of calls to balance them with the secant stiffness; its layers' stress through the
+// thickness and FemoraX's kThrough set what is left.
+TEST(InelasticShells, FollowOpenSeesThroughCrackingAndCrushing) {
+  Worst q, t;
+  EXPECT_EQ(follow_opensees<Quad>("LayeredShellQ4", q, true), 2);
+  EXPECT_EQ(follow_opensees<Tri>("LayeredShellT3", t, true), 1);
+  for (const Worst& w : {q, t})
+    std::printf("  force %.1e, tangent %.1e, damping force %.1e; membrane forces %.1e, moments %.1e, shears %.1e; OpenSees in "
+                "Newton's call order %.1e\n",
+                w.force, w.tangent, w.damping, w.membrane, w.moment, w.shear, w.newton);
+  for (const double off : {q.force, q.tangent, q.damping, q.membrane, q.moment, q.shear}) EXPECT_LE(off, 3e-8);
+  for (const double off : {t.force, t.tangent, t.damping, t.membrane, t.moment, t.shear}) EXPECT_LE(off, 3e-9);
+}
+
 // Bars that yield at one strain in both directions of a section with unequal faces.
 template <class E>
 typename E::Params wall(double hardening) {
@@ -267,12 +292,11 @@ TEST(InelasticShells, TheTangentIsTheDerivative) {
   check_derivative<Tri>(kWarped);
 }
 
-// The patch test past yielding: a mesh of distorted cells stretched uniformly carries the closed form's force, the elastic
-// layers' stress plus the bars' yield force, and its inner nodes are in balance.
+// The patch test past yielding and cracking: a mesh of distorted cells stretched uniformly has its inner nodes in balance and
+// carries the closed form's force per width.
 template <class E>
-void check_patch() {
+void check_patch(typename E::Params p, double exx, double eyy, double force, double tol) {
   constexpr int n = 4, ND = E::NDOF;
-  auto p = wall<E>(0.0);
   p.axis[0] = 1.0;
   Random random;
   double x[(n + 1) * (n + 1)][3] = {};
@@ -282,7 +306,6 @@ void check_patch() {
       x[j * (n + 1) + i][0] = 0.5 * (i + (inner ? 0.25 * random() : 0.0));
       x[j * (n + 1) + i][1] = 0.4 * (j + (inner ? 0.25 * random() : 0.0));
     }
-  const double exx = 0.006, eyy = -0.001;
   double total[(n + 1) * (n + 1) * 6] = {}, largest = 0.0;
   std::vector<double> zero(ND, 0.0);
   const auto element = [&](const int* node) {
@@ -317,13 +340,41 @@ void check_patch() {
         EXPECT_LE(max_abs(f, 6), 1e-12 * largest);
       }
     }
-  const double E0 = 3.0e7, nu = 0.2, plate = E0 / (1.0 - nu * nu) * (exx + nu * eyy) * 0.2, bars = 4.0e5 * 0.002;
-  EXPECT_NEAR(pull, (plate + bars) * 0.4 * n, 1e-11 * pull);
+  EXPECT_NEAR(pull, force * 0.4 * n, tol * pull);
 }
 
+// The elastic layers' stress plus the bars' yield force.
 TEST(InelasticShells, AYieldedPatchCarriesTheClosedFormsForce) {
-  check_patch<Quad>();
-  check_patch<Tri>();
+  const double E0 = 3.0e7, nu = 0.2, exx = 0.006, eyy = -0.001;
+  const double plate = E0 / (1.0 - nu * nu) * (exx + nu * eyy) * 0.2, bars = 4.0e5 * 0.002;
+  check_patch<Quad>(wall<Quad>(0.0), exx, eyy, plate + bars, 1e-11);
+  check_patch<Tri>(wall<Tri>(0.0), exx, eyy, plate + bars, 1e-11);
+}
+
+// Concrete without a Poisson's ratio stretched one way follows its tension law: before the peak, and on the softening part
+// (within the law's own tolerance, OpenSees' 1e-11 in strain).
+template <class E>
+typename E::Params plain_concrete() {
+  typename E::Params p;
+  const compile::ConcreteLaws laws{{{0.0, 1e-4, 1.5e-4, 6e-4, 3e-3}, {0.0, 2900.0, 3000.0, 1000.0, 30.0}, {}},
+                                   {{0.0, 5e-4, 1e-3, 2e-3, 5e-3}, {0.0, 1.5e4, 2.4e4, 3.0e4, 4.0e3}, {}}};
+  p.mat.concretes[0].E = 3.0e7;
+  p.mat.concretes[0].rho = 2.4;
+  compile::set_concrete_laws(p.mat.concretes[0], laws);
+  p.mat.materials[0] = elastic_layer(3.0e7, 0.0, 2.4);
+  p.mat.materials[0].type = static_cast<int>(LayerType::Concrete);
+  const double t[3] = {0.07, 0.06, 0.07};
+  Layered::set_layers(p.mat, 3, t);
+  return p;
+}
+
+TEST(InelasticShells, ACrackedPatchCarriesItsLawsForce) {
+  for (const double exx : {5e-5, 1.4e-4, 3e-4, 1.2e-3}) {
+    const auto p = plain_concrete<Quad>();
+    const double force = HardeningLaw::at(p.mat.concretes[0].tension, exx).y * 0.2;
+    check_patch<Quad>(p, exx, 0.0, force, 1e-6);
+    check_patch<Tri>(plain_concrete<Tri>(), exx, 0.0, force, 1e-6);
+  }
 }
 
 }  // namespace
