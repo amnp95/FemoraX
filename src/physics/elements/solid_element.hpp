@@ -87,9 +87,22 @@ struct NodalPoint {
   FEMORAX_HD double N(int j) const { return shp[3][j]; }
 };
 
+// Whether the element has a positive volume at every Gauss point. A tetrahedron turned inside out has not, nor one with
+// its edge nodes in another order (VTK's, where the 10-node element's last two are swapped).
+template <class Shape>
+FEMORAX_HD bool has_positive_volume(const double xl[3][Shape::NNODE]) {
+  for (int gp = 0; gp < Shape::NGP; ++gp) {
+    double shp[4][Shape::NNODE], dvol;
+    Shape::point_geometry(xl, gp, shp, dvol);
+    if (!(dvol > 0.0)) return false;
+  }
+  return true;
+}
+
 template <class Shape, class Mat>
 struct SolidElement {
   static_assert(Material<Mat>);
+  using ShapeType = Shape;
   using Material = Mat;
   // The same element with another material (the launch layer's compacted corrector path).
   template <class M>

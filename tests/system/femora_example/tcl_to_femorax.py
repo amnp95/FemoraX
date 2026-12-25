@@ -20,6 +20,8 @@ several partitions are kept once (their coordinates must agree). Recognised:
                                           noYieldSurf)
   node tag x y z -ndf 3 (or -ndf 6: beam nodes)
   element stdBrick tag n1 .. n8 mat b1 b2 b3 [-lumped]
+  element FourNodeTetrahedron|SSPtet tag n1 .. n4 mat [b1 b2 b3]; element TenNodeTetrahedron|TenNodeTetrahedronStd
+          tag n1 .. n10 mat [b1 b2 b3]   (schema 1.23; Std has its last two nodes the other way round)
   section Elastic tag E A Iz Iy G J                                  (schema 1.1)
   uniaxialMaterial Elastic tag E [eta [Eneg]] | Steel01 tag fy E0 b [a1 a2 a3 a4]
                    | Concrete02 tag fc epsc0 fcu epscu [rat ft Ets]   (schema 1.4)
@@ -68,7 +70,7 @@ several partitions are kept once (their coordinates must agree). Recognised:
 
 Options (FemoraX studies; each changes the model and says so):
   --explicit DT     every Transient stage runs ExplicitDifference (algorithm Linear) at step
-                    DT, and every stdBrick gets lumped mass (ExplicitDifference needs it);
+                    DT, and every stdBrick and tetrahedron gets lumped mass (ExplicitDifference needs it);
                     static stages are unchanged
   --recorder-dt DT  the VTKHDF recorder's interval
   --recorder FILE   the VTKHDF file FemoraX writes (default femorax.vtkhdf)
@@ -95,6 +97,10 @@ PDMY_ORDER = ["nd", "rho", "refShearModul", "refBulkModul", "frictionAng", "peak
               "noYieldSurf", "e", "cs1", "cs2", "cs3", "pa", "c"]
 PIMY_ORDER = ["nd", "rho", "refShearModul", "refBulkModul", "cohesi", "peakShearStra", "frictionAng", "refPress",
               "pressDependCoe", "noYieldSurf"]
+
+# Schema 1.23's elements: Tcl name -> node count, and the solids' type in the model file by node count.
+TETRAHEDRA = {"FourNodeTetrahedron": 4, "SSPtet": 4, "TenNodeTetrahedron": 10, "TenNodeTetrahedronStd": 10}
+SOLIDS = {8: "stdBrick", 4: "FourNodeTetrahedron", 10: "TenNodeTetrahedron"}
 
 # Schema 1.22's materials: (required names, optional names with OpenSees' defaults) in Tcl order. "noYieldSurf" is
 # followed by 2 |noYieldSurf| pair values when negative.
@@ -457,7 +463,7 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
             continue
         head = tok[0]
         if (head == "element" and len(tok) > 2 and any(k == "analysis" for k, _a, _d in process)
-                and tok[1] in ("stdBrick", "dispBeamColumn", "nonlinearBeamColumn", "forceBeamColumn", "trussSection",
+                and tok[1] in ("stdBrick", *TETRAHEDRA, "dispBeamColumn", "nonlinearBeamColumn", "forceBeamColumn", "trussSection",
                                "PML")):
             staged.append(("activate", int(tok[2]), len(process)))
         if head == "remove" and len(tok) == 3 and tok[1] == "element":
@@ -631,6 +637,15 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
             for d, v in enumerate(tok[2:], start=1):
                 if float(v) != 0.0:
                     masses.append((int(tok[1]), d, float(v)))
+        elif head == "element" and tok[1] in TETRAHEDRA:
+            nn = TETRAHEDRA[tok[1]]
+            if len(tok) not in (4 + nn, 7 + nn):  # -doInitDisp has no counterpart
+                raise Unsupported(s)
+            conn = [int(x) for x in tok[3:3 + nn]]
+            if tok[1] == "TenNodeTetrahedronStd":
+                conn[8], conn[9] = conn[9], conn[8]
+            bf = tuple(float(x) for x in tok[4 + nn:]) or (0.0, 0.0, 0.0)
+            elements.append((int(tok[2]), conn, int(tok[3 + nn]), bf + (0.0,)))
         elif head == "element":
             # `-lumped` (Femora's brick option `lumped=True`): the group's mass type.
             # The body force is optional (OpenSees: 0 0 0).
@@ -1041,11 +1056,11 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
             attrs[k] = w.i32(int(p[k])) if k in ("nd", "noYieldSurf") else w.f64(p[k])
         mats[str(tag)] = w.node(attrs=attrs)
     groups = {}
-    keys = sorted({(mat, b) for (_e, _c, mat, b) in m["elements"]})
-    for gi, (mat, b) in enumerate(keys):
-        els = [(e, c) for (e, c, mm, bb) in m["elements"] if (mm, bb) == (mat, b)]
+    keys = sorted({(mat, b, len(c)) for (_e, c, mat, b) in m["elements"]})
+    for gi, (mat, b, nn) in enumerate(keys):
+        els = [(e, c) for (e, c, mm, bb) in m["elements"] if (mm, bb, len(c)) == (mat, b, nn)]
         groups[f"{gi:06d}"] = w.node(
-            attrs={"type": "stdBrick", "material": w.i32(mat), "body_force": w.f64(list(b[:3])),
+            attrs={"type": SOLIDS[nn], "material": w.i32(mat), "body_force": w.f64(list(b[:3])),
                    "lumped": w.u8(explicit_dt is not None or b[3] != 0.0)},
             data={"tags": w.i32([e for e, _ in els]), "connectivity": w.i32([c for _, c in els])})
     fix_node, fix_dof = [], []

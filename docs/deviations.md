@@ -865,7 +865,9 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   and in implicit ones when the model asks for it: rho V / 4 a node (4 nodes); Hinton, Rock and Zienkiewicz' (10 nodes:
   rho V / 36 at a corner, 4 rho V / 27 at an edge node). (ii) An element without positive volume at every integration point
   stops the run with its tag; OpenSees runs it with a negative mass and stiffness. (iii) VTKHDF files have the 10-node cell
-  (VTK_QUADRATIC_TETRA, its last two nodes in VTK's order); OpenSees' recorder has no cell type for it. (iv) Not ported: the
+  (VTK_QUADRATIC_TETRA, its last two nodes in VTK's order); OpenSees' recorder has no cell type for it. They have the
+  stresses and strains of both elements; OpenSees' have zeros there (its tetrahedra do not answer `stress3D6` and `strain3D6`,
+  only `stresses` and `strains`: its element recorder's stresses are FemoraX's within 9e-16). (iv) Not ported: the
   4-node element's `-doInitDisp`, element Damping objects (Uniform damping is FemoraX's own), `eleLoad`.
   (v) GPU builds keep the 10-node element's shape functions as the gradients of the corner coordinates and work the
   derivatives at the nodes out of them: the same values within 4e-15, not bit for bit (`Tet10Corners`); CPU builds keep
@@ -875,7 +877,19 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   is approximate (docs/design.md, "Tetrahedra": the frequencies converge as with the exact mass).
 - Effect on results: implicit stages with the consistent mass: none (force, tangents and mass bit for bit, damping within
   4.3e-15). Explicit stages: the lumped mass' model.
-- Test: `TetrahedraReference.MatchOpenSees`, `Tetrahedra.*`, `Tet10Corners.*`, `TetrahedraRun.*`.
+- Whole runs (2026-12-24, `system.tetrahedra`), Newmark with Newton to 1e-12, boxes of 72 elements. Elastic: within 2.5e-15
+  (displacement) and 1.5e-13 (acceleration) of the peak. Soil that yields is held to 5e-9 and 5e-7 on hosts, ten times what
+  OpenSees' own runs differ by when only its equation solver changes (UmfPack to BandGeneral), because the multi-yield
+  materials decide a load reversal on rounding when an increment is about zero ("PressureDependMultiYield" above):
+
+  | box | FemoraX against OpenSees | OpenSees against itself |
+  |---|---|---|
+  | 4 nodes, sand switched to its own law | 5.5e-10, 5.6e-8 | 4.8e-10, 5.5e-8 |
+  | 10 nodes, clay from rest | 1.7e-10, 2.8e-8 | 4.1e-10, 3.8e-8 |
+  | 10 nodes, sand switched to its own law (not in the test) | 8.8e-7, 3.3e-4 | 8.8e-7, 3.3e-4 |
+
+  Where OpenSees' Newton iteration fails (clay coming to rest) FemoraX's fails at the same step.
+- Test: `TetrahedraReference.MatchOpenSees`, `Tetrahedra.*`, `Tet10Corners.*`, `TetrahedraRun.*`, `system.tetrahedra`.
 
 ### stdBrick — features not ported
 - OpenSees: `SRC/element/brick/Brick.cpp`, commit 955ceb0

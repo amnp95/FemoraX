@@ -15,6 +15,8 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "physics/elements/four_node_tetrahedron.hpp"
+#include "physics/elements/ten_node_tetrahedron.hpp"
 #include "physics/transformations/crd_transf_3d.hpp"
 
 namespace femorax::io {
@@ -275,6 +277,14 @@ void require_1_21(const Model& m, const std::string& what) {
 void require_1_22(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 22)) {
     invalid(what + " was added in schema 1.22, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
+// An item schema 1.23 added (the element types FourNodeTetrahedron and TenNodeTetrahedron).
+void require_1_23(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 23)) {
+    invalid(what + " was added in schema 1.23, but the file declares " + std::to_string(m.version.major) + "." +
             std::to_string(m.version.minor));
   }
 }
@@ -1131,13 +1141,17 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
     const std::string type = g.attr_string("type");
     if (type == "stdBrick") eg.type = ElementType::StdBrick;
     else if (type == "SSPbrick") eg.type = ElementType::SSPbrick;
+    else if (type == "FourNodeTetrahedron") eg.type = ElementType::FourNodeTetrahedron;
+    else if (type == "TenNodeTetrahedron") eg.type = ElementType::TenNodeTetrahedron;
     else if (type == "dispBeamColumn") eg.type = ElementType::DispBeamColumn;
     else if (type == "forceBeamColumn") eg.type = ElementType::ForceBeamColumn;
     else if (type == "trussSection") eg.type = ElementType::TrussSection;
     else if (type == "PML") eg.type = ElementType::PML;
     else if (type == "EmbeddedNodeContact") eg.type = ElementType::EmbeddedNodeContact;
     else unsupported("element type " + quoted(type) + " in " + g.path(),
-                     "stdBrick, SSPbrick, dispBeamColumn, forceBeamColumn, trussSection, PML, EmbeddedNodeContact");
+                     "stdBrick, SSPbrick, FourNodeTetrahedron, TenNodeTetrahedron, dispBeamColumn, forceBeamColumn, "
+                     "trussSection, PML, EmbeddedNodeContact");
+    if (is_tetrahedron(eg.type)) require_1_23(m, g.path() + " (type " + quoted(type) + ")");
 
     if (eg.type == ElementType::EmbeddedNodeContact) {
       // OpenSees' `element EmbeddedNodeContact tag Cnode R1 R2 R3 R4 Kn Kt mu <-orient x y z> <-intType t>`
@@ -1323,7 +1337,7 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
     const auto b = g.attr_double_array("body_force", 3);
     require_finite(b, g.attr_item("body_force"));
     eg.body_force = {b[0], b[1], b[2]};
-    if (eg.type == ElementType::StdBrick) {
+    if (eg.type != ElementType::SSPbrick) {
       eg.lumped = g.opt_attr_bool("lumped").value_or(false);
     } else {
       if (g.has_attr("lumped")) {
@@ -2715,11 +2729,44 @@ void read_file(const std::string& filename, Model& m, const Block* block) {
 Model read_model(const std::string& filename) {
   Model m;
   read_file(filename, m, nullptr);
-  check_beam_geometry(m);
+  check_element_geometry(m);
   return m;
 }
 
-void check_beam_geometry(const Model& m) {
+std::string no_positive_volume(ElementType type, Tag element) {
+  std::string s = std::string(to_string(type)) + " element " + std::to_string(element) +
+                  " has no positive volume at every integration point: its nodes n1 to n4 must be a right-handed corner "
+                  "(n2 - n1, n3 - n1, n4 - n1); swap two of them";
+  if (type == ElementType::TenNodeTetrahedron)
+    s += ", with their edge nodes, or put the edge nodes in the order 1-2, 2-3, 3-1, 1-4, 3-4, 2-4 (VTK has the last two "
+         "the other way round) and near the middle of their edges";
+  return s;
+}
+
+namespace {
+
+// The first element of a group of tetrahedra without a positive volume at every integration point; -1 without one.
+template <class Shape>
+Tag first_inside_out(const Model& m, const ElementGroup& g, const std::unordered_map<Tag, std::size_t>& row) {
+  for (std::size_t e = 0; e < g.size(); ++e) {
+    double xl[3][Shape::NNODE];
+    bool known = true;
+    for (std::size_t a = 0; a < Shape::NNODE && known; ++a) {
+      const auto it = row.find(g.connectivity[Shape::NNODE * e + a]);
+      known = it != row.end();  // a missing node is reported by the reader's own checks
+      for (std::size_t d = 0; d < 3 && known; ++d) xl[d][a] = m.nodes.coords[3 * it->second + d];
+    }
+    if (known && !has_positive_volume<Shape>(xl)) return g.tags[e];
+  }
+  return -1;
+}
+
+}  // namespace
+
+void check_element_geometry(const Model& m) {
+  if (std::none_of(m.elements.begin(), m.elements.end(),
+                   [](const ElementGroup& g) { return is_beam(g.type) || is_tetrahedron(g.type); }))
+    return;
   std::unordered_map<Tag, std::size_t> row;
   row.reserve(m.nodes.size());
   for (std::size_t i = 0; i < m.nodes.size(); ++i) row.emplace(m.nodes.tags[i], i);
@@ -2729,6 +2776,11 @@ void check_beam_geometry(const Model& m) {
     return o.str();
   };
   for (const auto& g : m.elements) {
+    if (is_tetrahedron(g.type)) {
+      const Tag bad = g.type == ElementType::FourNodeTetrahedron ? first_inside_out<Tet4Shape>(m, g, row)
+                                                                 : first_inside_out<Tet10Shape>(m, g, row);
+      if (bad >= 0) invalid("/elements/" + g.id + ": " + no_positive_volume(g.type, bad));
+    }
     if (!is_beam(g.type)) continue;
     CrdTransf3dParams p{};
     for (std::size_t d = 0; d < 3; ++d) {

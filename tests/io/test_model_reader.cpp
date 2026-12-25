@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -59,7 +60,7 @@ class ReaderFixtures : public ::testing::Test {
 TEST_F(ReaderFixtures, ReadsExplicitSoilColumn) {
   const Model m = read_model(path("explicit.femorax.h5"));
   EXPECT_EQ(m.version.major, 1);
-  EXPECT_EQ(m.version.minor, 22);
+  EXPECT_EQ(m.version.minor, 23);
   EXPECT_EQ(m.ndm, 3);
   EXPECT_EQ(m.model_name, "layered_elastic_soil_column_explicit");
   EXPECT_TRUE(m.warnings.empty());
@@ -311,6 +312,32 @@ TEST_F(ReaderFixtures, ReadsPressureDependMultiYield02) {
   const auto& b = std::get<PressureDependMultiYield02Data>(mb.materials[0].data);
   EXPECT_EQ(b.noYieldSurf, -5);
   EXPECT_EQ(b.pairs.size(), 10u);
+}
+
+// Schema 1.23's tetrahedra: the type, the node count, the mass (consistent without `lumped`, as stdBrick) and the nodes in
+// the file's order.
+TEST_F(ReaderFixtures, ReadsTetrahedra) {
+  struct Tetrahedron {
+    const char* file;
+    ElementType type;
+    std::size_t nodes;
+    bool lumped;
+  };
+  for (const Tetrahedron& c :
+       {Tetrahedron{"tet4", ElementType::FourNodeTetrahedron, 4, true}, Tetrahedron{"tet10", ElementType::TenNodeTetrahedron, 10, true},
+        Tetrahedron{"tet10_consistent", ElementType::TenNodeTetrahedron, 10, false}}) {
+    SCOPED_TRACE(c.file);
+    const Model m = read_model(path(std::string(c.file) + ".femorax.h5"));
+    const auto g = std::find_if(m.elements.begin(), m.elements.end(), [](const ElementGroup& e) { return e.id == "tets"; });
+    ASSERT_NE(g, m.elements.end());
+    EXPECT_EQ(g->type, c.type);
+    EXPECT_EQ(g->lumped, c.lumped);
+    EXPECT_DOUBLE_EQ(g->body_force[2], -18.0);
+    ASSERT_EQ(g->tags, std::vector<Tag>{9201});
+    ASSERT_EQ(g->connectivity.size(), c.nodes);
+    for (std::size_t k = 0; k < c.nodes; ++k) EXPECT_EQ(g->connectivity[k], static_cast<Tag>(9201 + k));
+    EXPECT_NO_THROW(check_supported(m, Capabilities{}));
+  }
 }
 
 TEST_F(ReaderFixtures, ReadsPressureDependMultiYield03) {

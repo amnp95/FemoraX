@@ -306,6 +306,41 @@ def m_pml(version=None, attrs=None, ndf=9, material=1):
     return m
 
 
+def m_tets(nn=4, version=None, attrs=None, order=None, corners=None, columns=None, ndf=3):
+    """An element group "tets" (schema 1.23): one FourNodeTetrahedron (`nn` 4) or TenNodeTetrahedron (10) on new nodes
+    9201.., material 1. `order`: the connectivity as positions of the right one (another order: an element inside out);
+    `corners`: other corner coordinates; `columns`: the connectivity cut to that many nodes; `ndf`: the nodes' DOFs."""
+    def m(f):
+        x = np.array(corners if corners is not None else [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=float)
+        if nn == 10:
+            x = np.vstack([x] + [0.5 * (x[a] + x[b]) for a, b in ((0, 1), (1, 2), (2, 0), (0, 3), (2, 3), (1, 3))])
+        nodes = f["nodes"]
+        new = np.arange(9201, 9201 + nn, dtype=np.int32)
+        tags = np.concatenate([nodes["tags"][...], new])
+        coords = np.concatenate([nodes["coords"][...], x + np.array([50.0, 0.0, 0.0])])
+        ndfs = np.concatenate([nodes["ndf"][...], np.full(nn, ndf, dtype=np.int32)])
+        replace(nodes, "tags", tags)
+        replace(nodes, "coords", coords)
+        replace(nodes, "ndf", ndfs)
+        g = f["elements"].create_group("tets")
+        g.attrs["type"] = "FourNodeTetrahedron" if nn == 4 else "TenNodeTetrahedron"
+        g.attrs["material"] = np.int32(1)
+        g.attrs["body_force"] = np.array([0.0, 0.0, -18.0])
+        g.attrs["lumped"] = np.uint8(1)
+        for k, v in (attrs or {}).items():
+            if v is None:
+                del g.attrs[k]
+            else:
+                g.attrs[k] = v
+        conn = new[list(order)] if order is not None else new
+        g.create_dataset("tags", data=np.array([9201], dtype=np.int32))
+        g.create_dataset("connectivity", data=conn[None, :columns])
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+
+    return m
+
+
 def m_contact(version=None, attrs=None, ndf=3, orient=None, flat=False):
     """An element group "contact" of type EmbeddedNodeContact (schema 1.21): the pull request's tetrahedron on new
     nodes 9601-9604 with the embedded node 9605 inside it, `ndf` DOFs at the embedded node, Kn = Kt = 1e4, mu 0.5.
@@ -1227,7 +1262,7 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 23)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 24)),
     # schema 1.9: the nodes of a Rayleigh region
     ("rayleigh_nodes", "explicit", "valid", "", m_rayleigh_nodes()),
     ("rayleigh_nodes_in_1_8_file", "explicit", "invalid", "was added in schema 1.9", m_rayleigh_nodes(version=[1, 8])),
@@ -1833,6 +1868,30 @@ MATERIAL_1_22_CASES = [
 ]
 MATERIAL_1_22_CASES = material_1_22_cases(MATERIAL_1_22_CASES)
 
+# Schema 1.23: FourNodeTetrahedron and TenNodeTetrahedron.
+TETRAHEDRON_CASES = [
+    ("tet4", "explicit", "valid", "", m_tets()),
+    ("tet10", "explicit", "valid", "", m_tets(10)),
+    ("tet10_consistent", "explicit", "valid", "", m_tets(10, attrs={"lumped": None})),
+    ("tet4_in_1_22_file", "explicit", "invalid", "was added in schema 1.23", m_tets(version=[1, 22])),
+    ("tet10_in_1_22_file", "explicit", "invalid", "was added in schema 1.23", m_tets(10, version=[1, 22])),
+    ("tet4_inside_out", "explicit", "invalid", "FourNodeTetrahedron element 9201 has no positive volume",
+     m_tets(order=(0, 2, 1, 3))),
+    ("tet4_flat", "explicit", "invalid", "has no positive volume",
+     m_tets(corners=[[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]])),
+    ("tet10_inside_out", "explicit", "invalid", "TenNodeTetrahedron element 9201 has no positive volume",
+     m_tets(10, order=(0, 2, 1, 3, 6, 5, 4, 7, 9, 8))),
+    ("tet10_vtk_order", "explicit", "invalid", "VTK has the last two the other way round",
+     m_tets(10, order=(0, 1, 2, 3, 4, 5, 6, 7, 9, 8))),
+    ("tet10_columns", "explicit", "invalid", "connectivity", m_tets(10, columns=8)),
+    ("tet4_ndf_6", "explicit", "invalid", "needs 3 DOFs", m_tets(ndf=6)),
+    ("tet4_missing_body_force", "explicit", "invalid", "attribute 'body_force'", m_tets(attrs={"body_force": None})),
+    ("embedded_node_tetrahedron_host", "explicit", "unsupported", "the host must be an 8-node brick",
+     lambda f: (m_tets()(f), m_constraint("embedded", host=[9201])(f))),
+    ("piles_tetrahedron_as_brick", "implicit", "invalid", "is not a stdBrick or SSPbrick element",
+     lambda f: (m_tets()(f), m_piles(bricks=(9201,))(f))),
+]
+
 
 def main() -> int:
     if len(sys.argv) != 2:
@@ -1843,7 +1902,7 @@ def main() -> int:
     rows = []
     write_drm_file(out / "drm_fixture.h5drm")
     write_drm_file(out / "drm_fixture_no_box.h5drm", box=False)
-    for name, base, expect, text, mutate in CASES + SOIL_CASES + MATERIAL_1_22_CASES + RECOVERY_CASES + DRM_CASES + UNIFORM_CASES:
+    for name, base, expect, text, mutate in CASES + SOIL_CASES + MATERIAL_1_22_CASES + TETRAHEDRON_CASES + RECOVERY_CASES + DRM_CASES + UNIFORM_CASES:
         path = out / f"{name}.femorax.h5"
         if base is None:
             path.write_text("this is not an HDF5 file\n")

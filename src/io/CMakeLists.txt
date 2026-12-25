@@ -8,5 +8,6 @@ add_library(femorax_io
   drm_file.cpp)
 add_library(femorax::io ALIAS femorax_io)
 target_include_directories(femorax_io PUBLIC "${PROJECT_SOURCE_DIR}/src")
-target_link_libraries(femorax_io PRIVATE HDF5::HDF5)
+# The physics headers' definitions too (FEMORAX_GPU_BUILD): the reader checks elements with the elements' own functions.
+target_link_libraries(femorax_io PRIVATE HDF5::HDF5 femorax::physics)
 femorax_set_warnings(femorax_io)

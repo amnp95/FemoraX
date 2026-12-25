@@ -4447,8 +4447,37 @@ mass-proportional damping in a loop of its own in the explicit force too (no gai
 default (162,000 elements with 10 nodes: 12 % faster while yielding, 9 and 15 % slower on reversal and unloading; in every
 other element slower on all three).
 
-**Not yet.** The model file (schema 1.23, asked with the exact text), embedded nodes hosted by a tetrahedron, H5DRM layers of
-tetrahedra (untested), Femora's elements and meshes.
+**In the model file** (schema 1.23, approved by the user 2026-12-24 with the text as proposed): the element types
+`FourNodeTetrahedron` and `TenNodeTetrahedron` (schema/v0/README.md 3.4), 14 fixtures, the Tcl converter
+(`FourNodeTetrahedron`, `SSPtet`, `TenNodeTetrahedron`, `TenNodeTetrahedronStd`). `femorax check` finds an element turned
+inside out, and with it a 10-node one with its edge nodes in VTK's order (of 224 random elements written that way none kept
+a positive volume at its four points). `system.tetrahedra` (tests/system/tetrahedra/):
+- *Against theory, for whole runs* (the user: do not always trust OpenSees). An elastic layer on a base that moves by a
+  smooth pulse; the surface's exact motion is the sum of the wave's reflections. Explicit, 1.2 s, the largest error of the
+  surface's motion, in cells of the height (a brick, or six tetrahedra):
+
+  | cells | stdBrick, SSPbrick | 4 nodes | 10 nodes |
+  |---|---|---|---|
+  | 2 m | 36 % | 38 % | 7.4 % |
+  | 1 m | 12.5 % | 13.4 % | 1.8 % |
+  | 0.5 m | 3.1 % | 3.3 % | 0.44 % |
+
+- *Against OpenSees 7c26b36.* Boxes of distorted elements, the 10-node ones curved, gravity then shaking: elastic, within
+  2.5e-15 of the peak displacement and 1.5e-13 of the peak acceleration, the stresses of the VTKHDF file within 9e-16 (from
+  OpenSees' element recorder). With yielding sand or clay within 5.5e-10 and 5.6e-8: as far as OpenSees' own runs lie apart
+  when only its equation solver changes (docs/deviations.md).
+- *Read in blocks and cut into pieces* (`femorax run --distributed`, `parallel.distributed_tetrahedra_{2,3}`): the layer on
+  2 and 3 processes moves as on one within 2.1e-15.
+
+**Which element for which ground.** On an H200 a 4-node mesh costs what stdBrick costs a step (87 against 79 us for the same
+nodes, elastic) at 0.67 of its stable step, and is no more accurate: 1.7 times the cost of a second of shaking for the same
+answer, and it locks in undrained soil. A 10-node mesh in cells twice as large has about the nodes of the brick mesh and 0.63 of
+its stable step, and is more accurate (2 m cells 7.4 %, 1 m bricks 12.5 %); scaled from the measured 261 us for 384,000
+elements it costs about 0.65 of stdBrick's second of shaking (not measured at that size). So: bricks where the ground takes
+them, SSPbrick first; 10-node tetrahedra where it does not; 4-node ones only to fill.
+
+**Not yet.** Embedded nodes hosted by a tetrahedron, piles in tetrahedra, H5DRM layers of tetrahedra (untested), Femora's
+elements and meshes.
 
 ## Shells: ASDShellQ4 and ASDShellT3 (plan, 2026-12-24; for the user's approval, nothing built)
 
@@ -4456,8 +4485,15 @@ tetrahedra (untested), Femora's elements and meshes.
 has about ten shell elements; the ones by ASDEA (M. Petracca, G. Camata) are the current state of the art there:
 ASDShellQ4 (4 nodes: MITC4 against shear locking, the AGQ6-I membrane with 4 internal modes, a drilling rotation, warped
 shapes) and ASDShellT3 (3 nodes: MITC3 and the ANDeS membrane). Both have 6 DOFs a node, so walls and slabs meet beams
-and columns without special ties, and both take the same sections. The older ones (ShellMITC4, ShellDKGQ, ShellNLDKGQ and
-their triangles) are weaker in the membrane or have an artificial drilling stiffness. Read at OpenSees 7c26b36.
+and columns without special ties, and both take the same sections. Read at OpenSees 7c26b36. The others there:
+
+| Element | Nodes | What it is | Against it here |
+|---|---|---|---|
+| ShellMITC4 | 4 | the classic one, thick and thin plates | plain bilinear membrane (stiff in in-plane bending: walls); the drilling rotation held by a penalty stiffness |
+| ShellMITC9 | 9 | the same with 9 nodes | the same penalty; a node inside each element, a mesh few tools make |
+| ShellDKGQ, ShellDKGT | 4, 3 | discrete Kirchhoff bending, a good membrane with a true drilling rotation (GQ12, GT9) | thin plates only: no shear deformation (its shear B matrix is zero), so not for thick mats and linings |
+| ShellNLDKGQ, ShellNLDKGT | 4, 3 | the same two with large displacements | the same; much used for collapse of shear-wall buildings with layered sections |
+| ShellMITC4Thermal, ShellNLDKGQThermal, ShellNLDKGTThermal | 4, 4, 3 | fire | not needed |
 
 **What Femora would write.** `element ASDShellQ4 tag i j k l secTag [-corotational] [-noeas] [-drillingStab s]
 [-drillingNL] [-local x y z] [-damp tag]`, `element ASDShellT3 tag i j k secTag [...]`; `section

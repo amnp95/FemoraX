@@ -542,6 +542,18 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
            COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/braced_frame/braced_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_braced_frame
                    ${femorax_pile_tol})
+  # Tetrahedra (schema 1.23): a shaken layer against its exact solution, with bricks and both tetrahedra, and boxes of
+  # tetrahedra against stored runs of OpenSees 7c26b36 (tests/system/tetrahedra/tets_check.sh). GPUs: nvcc's merged
+  # multiply-adds move the elastic boxes by rounding, and boxes that yield as another equation solver moves OpenSees'.
+  if(femorax_device_build)
+    set(femorax_tets_tol 1e-10 5e-6)
+  else()
+    set(femorax_tets_tol 1e-12 5e-9)
+  endif()
+  add_test(NAME system.tetrahedra
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/tetrahedra/tets_check.sh
+                   $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_tetrahedra
+                   ${femorax_tets_tol})
   # PML (schema 1.20): OpenSees' element PML around a soil box, implicit against stored OpenSees runs
   # (and OpenSees' Box mesh type, which stretches nothing), explicit against a wide box without a layer,
   # and a long undamped explicit run (tests/system/pml/pml_check.sh). Not in Debug builds (debug, UBSan,
@@ -651,6 +663,17 @@ if(FEMORAX_ENABLE_MPI)
                          ${MPIEXEC_EXECUTABLE} ${np} ${CMAKE_CURRENT_BINARY_DIR}/parallel_distributed_${soil}_${np} ${soil} ${_tol})
         set_tests_properties(parallel.distributed_box_${soil}_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_PROC_BIND=false")
       endforeach()
+    endforeach()
+  endif()
+  # Tetrahedra (schema 1.23) read in blocks and cut into pieces: a shaken layer (tests/system/tetrahedra/wave.py).
+  if(EXISTS "${FEMORAX_VENV_PYTHON}")
+    foreach(np 2 3)
+      add_test(NAME parallel.distributed_tetrahedra_${np}
+               COMMAND ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/tests/system/tetrahedra/wave.py $<TARGET_FILE:femorax>
+                       ${CMAKE_CURRENT_BINARY_DIR}/parallel_distributed_tetrahedra_${np} --cells 20
+                       --elements FourNodeTetrahedron TenNodeTetrahedron --mpiexec ${MPIEXEC_EXECUTABLE} --processes ${np})
+      set_tests_properties(parallel.distributed_tetrahedra_${np} PROPERTIES PROCESSORS ${np}
+                           ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
     endforeach()
   endif()
   # The references the reader checks in a whole model (nodes, elements, DOFs), checked by the distributed setup.

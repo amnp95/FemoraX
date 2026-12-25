@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.22
+# FemoraX model file, schema version 1.23
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04; 1.18 approved 2026-12-11; 1.19 approved 2026-12-18; 1.20 and 1.21 approved 2026-12-19; 1.22 approved 2026-12-23**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04; 1.18 approved 2026-12-11; 1.19 approved 2026-12-18; 1.20 and 1.21 approved 2026-12-19; 1.22 approved 2026-12-23; 1.23 approved 2026-12-24**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -78,6 +78,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.20 | the element type `PML` (OpenSees' `element PML`, PML3DVISCOUS; section 3.4.4) |
 | 1.21 | the element type `EmbeddedNodeContact` (OpenSees pull request #1828; section 3.4.5) |
 | 1.22 | the nD material types `DruckerPrager`, `J2CyclicBoundingSurface`, `PressureDependMultiYield02`, `PressureDependMultiYield03` and `ManzariDafalias` (section 3.3) |
+| 1.23 | the element types `FourNodeTetrahedron` and `TenNodeTetrahedron` (section 3.4) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -366,12 +367,19 @@ metadata. FemoraX forms its own batches from these groups.
 
 | Item | Shape, type | Meaning |
 |---|---|---|
-| attr `type` | string | `"stdBrick"` or `"SSPbrick"` |
+| attr `type` | string | `"stdBrick"`, `"SSPbrick"` or *(1.23)* `"FourNodeTetrahedron"`, `"TenNodeTetrahedron"` |
 | attr `material` | int32 | tag of a `/materials/nd/` group |
 | attr `body_force` | `[3]` float64 | `b1 b2 b3` |
-| attr `lumped` | uint8 | stdBrick only: `1` if `-lumped`; absent or `0` means consistent mass. SSPbrick always lumps (the attribute must be absent) |
+| attr `lumped` | uint8 | stdBrick (OpenSees' `-lumped`) and the tetrahedra: `1` for a lumped mass; absent or `0` means consistent mass. SSPbrick always lumps (the attribute must be absent) |
 | `tags` | `[M]` int32 | element tags |
-| `connectivity` | `[M, 8]` int32 | node tags in OpenSees order for the type |
+| `connectivity` | `[M, 8]` int32; tetrahedra `[M, 4]`, `[M, 10]` | node tags in OpenSees order for the type |
+
+**Tetrahedra** *(since 1.23)*: `element FourNodeTetrahedron <tag> n1 .. n4 <matTag> <b1 b2 b3>` (alias `SSPtet`) and
+`element TenNodeTetrahedron <tag> n1 .. n10 <matTag> <b1 b2 b3>`. Nodes 1 to 4 are the corners, with
+(n2 - n1, n3 - n1, n4 - n1) right-handed; the 10-node element then adds the edge nodes 1-2, 2-3, 3-1, 1-4, 3-4, 2-4
+(OpenSees' `TenNodeTetrahedron` and gmsh; VTK's order and OpenSees' `TenNodeTetrahedronStd` have the last two the other
+way round). Every node has 3 DOFs. An element turned inside out (no positive volume at an integration point) is invalid
+(exit 4); edge nodes in VTK's order give one too. An explicit stage lumps a consistent mass, as for every element.
 
 ### 3.4.1 `dispBeamColumn` groups *(1.1)*
 
@@ -1004,7 +1012,7 @@ stages, `remove element`) and warns.
 
 The reader stops on these, naming the component and suggesting the OpenSees backend:
 
-- any element type other than `stdBrick` and `SSPbrick`, any material other than
+- any element type other than those of section 3.4, any material other than
   `ElasticIsotropic`, `PressureDependMultiYield` and `PressureIndependMultiYield` (and those
   two with `nd = 2`), any section or transformation;
 - `ndm != 3`;
