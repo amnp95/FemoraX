@@ -71,8 +71,7 @@ jobs:
           run-id: ${{ steps.key.outputs.run }}
           github-token: ${{ github.token }}
 
-      # The runners have 16 GB, and the assembler takes 7 GB and more for one kernel unit (the concrete shells):
-      # three Blackwell builds of 0.4.0 were stopped for want of memory (exit code 137).
+      # The runners have 16 GB; the first Blackwell builds of 0.4.0 were stopped for want of memory (exit code 137).
       - name: Swap space (Linux)
         if: steps.key.outputs.run == '' && runner.os == 'Linux'
         continue-on-error: true

@@ -6608,6 +6608,17 @@ minutes of compiler time, the longest single file); the declarations are now gen
 (`src/exec/CMakeLists.txt`), which completes the split. A Hopper program then builds in 5
 minutes on 48 Grace cores (30 before) and its `internal_force.cpp.o` is 1 MB (102 MB).
 
+**The builds of 0.4.0 (2026-12-25).** The concrete shells are the largest kernels so far, and two things broke:
+- *Blackwell.* From PTX of 10.0 or newer nvcc 13.1 did not finish: one kernel of 200,000 lines took its assembler 18
+  minutes and 10 GB, a file has ten such kernels, and there are four files (GitHub's machines ran out of memory, then of
+  time). From PTX of 9.0 a file takes 104 s. So Blackwell's machine code is made from PTX of 9.0 (`-arch=compute_90
+  -code=sm_100`, CMakeLists.txt), the PTX that the H200's own machine code is made from, and the program that carries PTX
+  carries that one. The 10.0 program with PTX then builds in 10 minutes on 20 Grace cores and is 387 MB. It has not run
+  on a Blackwell card (none here).
+- *Windows.* `femorax_exec.lib` passed 4 GB, the limit of Microsoft's library files (LNK1248). There the kernels' units
+  are in four libraries of their own (`FEMORAX_SPLIT_KERNEL_LIBS`). Checked on Linux with the same CMake settings (the
+  CUDA language, 12.0 with PTX): it links and holds machine code of 12.0 only.
+
 **Released with 0.3.0 (2026-12-22).** Three wheels on the v0.3.0 release (Linux x86-64 470 MB, Linux aarch64 330 MB,
 Windows 300 MB), each installed and its programs started on GitHub's machines (no GPU there). On a card: the Linux
 aarch64 wheel on a Vista GH200 (driver 615), the release's own Hopper program, in an environment without modules or
