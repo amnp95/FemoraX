@@ -1,5 +1,17 @@
 # Handoff: where FemoraX stands (updated 2026-12-24)
 
+## Release 0.4.0: prepared 2026-12-25, not tagged
+
+Branches `release/0.4.0` in both repositories (versions, Femora's changelog). Femora's tests on GitHub have been red since its main
+writes model file 1.22 (2026-12-24): they install femorax 0.3.0, which reads up to 1.21; the nine failing tests pass with 0.4.0. A
+change of the model file therefore needs a femorax release before Femora's main is green again.
+Built on Vista with the release's scripts: the aarch64 CPU wheel and the Hopper program; Femora's whole suite with both 0.4.0 packages
+installed 1,599 passed; `pip install femora[cuda]` with the local wheels and `model.run()` on the H200. Against the 0.3.0 programs: a
+million plastic SSPbricks 123.7 -> 9.1 s (H200), 216,000 41.1 -> 10.4 s (72 Grace cores), the results within what another node order
+changes. clang 22 with libc++ and Kokkos Threads builds the solver without an error. Not seen yet: MSVC, Apple's clang, x86-64 and
+the other GPU programs, which a push to the branch `gpu-wheels` builds (docs/release.md). Then the steps of docs/release.md.
+Logs and scripts: /work/08189/amnp95/femorax_logs/release_040/.
+
 ## Tetrahedra, then shells (asked by the user, 2026-12-24)
 
 Built, optimized and in the model file (schema 1.23, approved 2026-12-24): FourNodeTetrahedron and TenNodeTetrahedron
@@ -14,7 +26,7 @@ model file (schema 1.25, approved 2026-12-25; e) and compared with OpenSees on t
 pushed with the user's yes (d233992, 2026-12-25). Then, both asked for by the user that day: Uniform damping on shells (design.md,
 "Shells", step 7; branch `elem/shell-damping`) and Femora's side, tetrahedra, shells, layered concrete sections, surface mesh parts,
 export and Tcl (Femora's branch `feat/shells-and-tetrahedra`, from its main 81b081ee), checked end to end by
-`system.femora_shells_and_tetrahedra`, which is skipped until the femora package has them. Neither is merged or pushed: ask.
+`system.femora_shells_and_tetrahedra`. Both merged and pushed with the user's yes (FemoraX fb1d294, Femora 0adf7a268, 2026-12-25).
 Later: `-crackPlanes` and `-eta` if the user wants them, PlasticDamageConcrete in bricks. The full check on b8f38ff (2026-12-25): vista-cpu-debug 667,
 release 672, ubsan 667; the H200's suite 670 on the same sources. The full check of the damping (52c2b67, 2026-12-25): debug 676,
 release 681, ubsan 676, the H200 679. Both ran in a git worktree without the Femora clone beside it, so CMake had left out, without
