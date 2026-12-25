@@ -10,8 +10,10 @@ The shells FourNodeShell and ThreeNodeShell (OpenSees' ASDShellQ4 and ASDShellT3
 2026-12-24; docs/design.md, "Shells"; branch `elem/shells`, on `elem/tetrahedra`) are in the model file with the elastic section
 (schema 1.24, approved 2026-12-25), on CPUs and the H200, checked against theory and against OpenSees in a whole building. The
 layered section (elastic, bar and concrete layers) and the shells that carry it are verified as physics (design.md, "Shells",
-step 6 a to c) and run through the kernels on CPUs and the H200 (d); next their speed (cracked quads take 30 ms for 8,000), the
-section's model-file text (e, to be asked), a cyclic wall (f); later Uniform damping. Not merged, not pushed. Logs: /work/08189/amnp95/femorax_logs/shells_20261224/.
+step 6 a to c), run through the kernels on CPUs and the H200, 4 to 5 times faster than as first built for cracked quads (d), in the
+model file (schema 1.25, approved 2026-12-25; e) and compared with OpenSees on two cyclic walls (f). Later: Uniform damping on
+shells, `-crackPlanes` and `-eta` if the user wants them, PlasticDamageConcrete in bricks; Femora's shells (elements, sections,
+meshes, export; not asked for yet). Not merged, not pushed. Logs: /work/08189/amnp95/femorax_logs/shells_20261224/.
 For H200 test runs: NVIDIA's sharing service (`nvidia-cuda-mps-control -d`, its two directories set to folders of one's own)
 lets many tests share the card: groups that took minutes take seconds. Never kill a test under it while a kernel runs: every
 later test then hangs until the service is restarted.

@@ -566,6 +566,22 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
   add_test(NAME system.shells
            COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/shells/shells_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_shells 1e-10)
+  # Their layered section of concrete and bars (schema 1.25): two walls under a cyclic push, implicit and explicit, against a
+  # stored run of OpenSees 7c26b36 (tests/system/shells/wall_check.sh): 4.7e-7 of the peak on CPUs. The implicit run has 75,000
+  # small linear solves: on GPUs only the first push, 0.1 s of 0.4. Not in Debug builds, where it would take half an hour; the
+  # unit tests cover the element there.
+  if(femorax_device_build OR NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+    if(femorax_device_build)
+      set(femorax_wall_args 1e-6 0.1)
+    else()
+      set(femorax_wall_args 1e-6)
+    endif()
+    add_test(NAME system.shell_walls
+             COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/shells/wall_check.sh
+                     $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_shell_walls
+                     ${femorax_wall_args})
+    set_tests_properties(system.shell_walls PROPERTIES TIMEOUT 900 PROCESSORS 8)
+  endif()
   # PML (schema 1.20): OpenSees' element PML around a soil box, implicit against stored OpenSees runs
   # (and OpenSees' Box mesh type, which stretches nothing), explicit against a wide box without a layer,
   # and a long undamped explicit run (tests/system/pml/pml_check.sh). Not in Debug builds (debug, UBSan,
@@ -695,6 +711,11 @@ if(FEMORAX_ENABLE_MPI)
                COMMAND ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/tests/system/shells/pieces.py $<TARGET_FILE:femorax>
                        ${CMAKE_CURRENT_BINARY_DIR}/parallel_shells_${np} --mpiexec ${MPIEXEC_EXECUTABLE} --processes ${np})
       set_tests_properties(parallel.shells_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_PROC_BIND=false")
+      add_test(NAME parallel.shell_walls_${np}
+               COMMAND ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/tests/system/shells/pieces.py $<TARGET_FILE:femorax>
+                       ${CMAKE_CURRENT_BINARY_DIR}/parallel_shell_walls_${np} --mpiexec ${MPIEXEC_EXECUTABLE}
+                       --processes ${np} --explicit 2.0e-5 --walls)
+      set_tests_properties(parallel.shell_walls_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_PROC_BIND=false")
     endforeach()
   endif()
   # The references the reader checks in a whole model (nodes, elements, DOFs), checked by the distributed setup.

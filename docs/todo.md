@@ -317,3 +317,8 @@ Recorded 2026-11-09 from the review of milestone 2 so far. Not being worked on n
     (stdBrick, team layout; 4 ms otherwise): every other thread waits for the slowest point. The test's steps are far larger
     than an explicit stage's, so a real run may never meet it. To do when a model does: count the sub-steps of a launch in a
     run with liquefying sand, then a limit on them with a message, or the points that need many in a launch of their own.
+27. **Open (found 2026-12-25): implicit stages of cracked concrete shells are slow or stop.** The walls of
+    `system.shell_walls` take 53 Newton iterations a step of 1 ms (the shells report OpenSees' secant stiffness, not the
+    stress's derivative, which is not positive where concrete softens), and pushed statically past cracking GMRES(30) with
+    Jacobi stalls. To try: the derivative made positive (as the search for the quads' modes does) as the operator's stiffness; a
+    longer GMRES restart for small models. Explicit stages, FemoraX's way for such models, are not concerned.

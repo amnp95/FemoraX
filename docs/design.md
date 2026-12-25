@@ -4725,6 +4725,24 @@ load against OpenSees and a test.
   read), 28 fixtures; files read in blocks; the converter reads `nDMaterial ASDConcrete3D` (laws by points or from `-fc` and
   `-ft`), `PlateRebar`, `PlateFiber` around concrete and `section LayeredShell`, and refuses `-implex`, `-crackPlanes`, `-eta`
   and `-tangent` by name.
+- *(f) done (2026-12-25):* `system.shell_walls` (`tests/system/shells/`): two reinforced concrete walls, 1.2 x 2.4 m, of quads and
+  of triangles, under their load and one cycle of a sideways push as a dynamic stage: cracks on both sides, cracks that close,
+  bars at 1.2 to 1.5 of their yield strain. Against a stored run of OpenSees 7c26b36, both with Newmark at 1 ms and
+  ModifiedNewton with the initial stiffness: the triangles' displacements within 2.5e-7 of the peak over the whole run, the
+  quads' within 4.4e-7 to 0.31 s. There one quad's modes have several stable balances, the two programs take different ones, and
+  the walls end 2.4 % apart. Past cracking a step of 1 ms has several answers for the wall as well: Newton's method with the
+  current stiffness finds another one for the triangles, 1 % away. Explicit runs with steps from 2e-5 down to 5e-6 s, which
+  follow the cracks as they open, stay within 1 % (quads) and 5 % (triangles) of each other; both programs' implicit runs are
+  3 to 6 % from them, OpenSees' quads a little nearer (3.1 % against 4.6 %). The explicit stage (20,000 steps) takes 2.9 s on 8 Grace cores,
+  OpenSees' whole run 173 s on one.
+  `parallel.shell_walls_{2,3}`: the first push, explicit, on two and three processes, the file read whole or in blocks: within
+  2.5e-13 of one process.
+  *What it asks of an implicit run.* A static push of these walls past cracking does not converge with GMRES(30) and Jacobi
+  (dynamic relaxation does), and Newton's method with the secant stiffness takes 53 iterations a step in the dynamic one, 189
+  with the initial stiffness; loose linear solves (1e-3) are enough for both.
+  *`-crackPlanes`, OpenSees' memory of each crack's direction, left out of FemoraX.* OpenSees with 4 planes per 90 degrees on
+  such walls: no difference until they crack, 0.2 % of the peak by 0.48 s of two cycles; there, and at 0.09 s of the walls above,
+  its solver stops converging, so no whole cycle could be compared.
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
