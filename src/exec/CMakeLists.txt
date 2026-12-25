@@ -23,6 +23,26 @@ string(APPEND _femorax_pair_externs "}  // namespace femorax::exec::batch_impl\n
 file(CONFIGURE OUTPUT "${PROJECT_BINARY_DIR}/generated/internal_force_pairs_extern.hpp"
      CONTENT "${_femorax_pair_externs}")
 
+# A Windows CUDA build keeps the units in libraries of their own: Microsoft's library files end at 4 GB, and
+# the units of 0.4.0 together are larger (LNK1248). Elsewhere they are part of femorax_exec.
+set(_femorax_split_default OFF)
+if(MSVC AND Kokkos_ENABLE_CUDA)
+  set(_femorax_split_default ON)
+endif()
+option(FEMORAX_SPLIT_KERNEL_LIBS "Put the force kernels' units into four libraries of their own" ${_femorax_split_default})
+set(_femorax_unit_libs)
+if(FEMORAX_SPLIT_KERNEL_LIBS)
+  foreach(part RANGE 0 3)
+    set(_part_units)
+    foreach(k RANGE ${part} ${_femorax_last_pair} 4)
+      list(APPEND _part_units "${CMAKE_CURRENT_BINARY_DIR}/internal_force_pairs_${k}.cpp")
+    endforeach()
+    add_library(femorax_exec_units_${part} STATIC ${_part_units})
+    list(APPEND _femorax_unit_libs femorax_exec_units_${part})
+  endforeach()
+  set(_femorax_pair_units)
+endif()
+
 add_library(femorax_exec
   ${_femorax_pair_units}
   assembly.cpp
@@ -47,3 +67,9 @@ target_include_directories(femorax_exec PUBLIC
 target_link_libraries(femorax_exec PUBLIC femorax::physics femorax::compile femorax::io femorax::solvers femorax::parallel Kokkos::kokkos
                       PRIVATE femorax::native)
 femorax_set_warnings(femorax_exec)
+# The units call into femorax_exec and it registers them: each names the other, which CMake allows for static libraries.
+foreach(lib IN LISTS _femorax_unit_libs)
+  target_link_libraries(${lib} PUBLIC femorax_exec)
+  target_link_libraries(femorax_exec PRIVATE ${lib})
+  femorax_set_warnings(${lib})
+endforeach()

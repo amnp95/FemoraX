@@ -10,6 +10,9 @@ installed 1,599 passed; `pip install femora[cuda]` with the local wheels and `mo
 million plastic SSPbricks 123.7 -> 9.1 s (H200), 216,000 41.1 -> 10.4 s (72 Grace cores), the results within what another node order
 changes. clang 22 with libc++ and Kokkos Threads builds the solver without an error. Not seen yet: MSVC, Apple's clang, x86-64 and
 the other GPU programs, which a push to the branch `gpu-wheels` builds (docs/release.md). Then the steps of docs/release.md.
+GitHub's first runs of all eleven GPU programs (run 51801602972): the Linux programs for 7.5, 8.0 and 9.0 passed; Windows 7.5 and 8.0
+failed at a 4 GB library, Blackwell did not finish. Both fixed on `release/0.4.0` (docs/design.md, "GPU wheels", "The builds of 0.4.0");
+the fixes change the sources, so all eleven are built again at the next push to `gpu-wheels`.
 Logs and scripts: /work/08189/amnp95/femorax_logs/release_040/.
 
 ## Tetrahedra, then shells (asked by the user, 2026-12-24)
