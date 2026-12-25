@@ -160,9 +160,10 @@ class InternalForce {
   // load is -ag M r_d (Brick::addInertiaLoadToUnbalance). With a consistent mass the free
   // DOFs next to the base are loaded through their coupling to it.
   void mass_times_ground(int direction, const OperatorSettings& s, const Vec& u, const Vec& y);
-  // Allocates the per-point tangent storage (setup; packed for declared-symmetric tangents).
+  // Allocates the per-point tangent storage (setup; packed for declared-symmetric tangents). Elements that work their tangent
+  // out from what they keep per shape (elastic shells, damped or not) need none.
   void enable_stored_tangents();
-  bool has_stored_tangents() const { return stored_bytes_ > 0; }
+  bool has_stored_tangents() const { return stored_; }
   std::int64_t stored_tangent_bytes() const { return stored_bytes_; }
   // State determination for TangentSource::Stored: D at every point at u.
   void store_tangents(const Vec& u, const OperatorSettings& s);
@@ -323,6 +324,7 @@ class InternalForce {
   void require_no_constraints(const char* what) const;
   bool has_cache_ = false, has_coloring_ = true;
   std::int64_t cache_bytes_ = 0, stored_bytes_ = 0, last_plastic_points_ = 0;
+  bool stored_ = false;  // enable_stored_tangents() was called
   Vec coords_;
   Vec nodal_mass_;
   Vec nodal_alpha_mass_;           // alphaM M of the nodal masses (docs/design.md, "Structures")

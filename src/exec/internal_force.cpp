@@ -806,6 +806,7 @@ OperatorSettings InternalForce::resolve(const OperatorSettings& s) const {
 
 void InternalForce::enable_stored_tangents() {
   for (auto& b : batches_) stored_bytes_ += b->enable_stored_tangents();
+  stored_ = true;
 }
 
 void InternalForce::store_tangents(const Vec& u_at, const OperatorSettings& settings) {

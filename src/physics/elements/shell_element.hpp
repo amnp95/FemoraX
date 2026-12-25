@@ -27,6 +27,9 @@
 // none). In explicit stages (explicitMass 1) a node's rotary inertia is at least its mass times a part of the element's area,
 // the Shape's BENDING_INERTIA about the shell's own axes and DRILLING_INERTIA about its normal: the least that keeps the
 // rotations from setting the stable step (Hughes, Cohen and Haroun 1978 for bending; docs/deviations.md, "Shells").
+//
+// Uniform damping: of a section that asks for it (uniform_damped_shell.hpp) the element filters its internal nodal forces, the
+// last node's by equilibrium (add_damping), and its stiffness is multiplied by the filters' multiplier.
 
 #include <array>
 #include <cmath>
@@ -34,6 +37,7 @@
 #include "physics/common/strided.hpp"
 #include "physics/common/sym_eigen.hpp"
 #include "physics/contracts.hpp"
+#include "physics/damping/uniform_damped_shell.hpp"
 #include "physics/explicit_stability.hpp"
 #include "physics/macros.hpp"
 #include "physics/operators/element_operator.hpp"
@@ -214,7 +218,41 @@ struct ShellBase {
     for (int a = 0; a < NDOF; ++a) Me[a * NDOF + a] = m[a];
   }
 
-  FEMORAX_HD static double stiffness_damping(const Rayleigh& damp) { return damp.betaK + damp.betaKinit + damp.betaKcomm; }
+  // Uniform damping: the nodal forces that are filtered, the filters' state, spread over the points, and what the element keeps
+  // per shape for them, the other nodes' places from the last one.
+  static constexpr bool DAMPED = kShellFilters<Sec> > 0;
+  static constexpr int NDAMPED = DAMPED ? 6 * (NNODE - 1) : 0, NARM = NDAMPED / 2;
+  static constexpr int DAMPING_STATE = (NDAMPED * (kShellFilters<Sec> + 2) + NGP - 1) / NGP;  // per point
+  FEMORAX_HD static void store_arms(const double (*xe)[NDM], Strided<double> pre, int at) {
+    for (int k = 0; k < NARM; ++k) pre[at + k] = xe[k / 3][k % 3] - xe[NNODE - 1][k % 3];
+  }
+  // fe, the element's internal forces in global axes, plus their damping; the filters' trial state, which starts at value
+  // `first` of a point's.
+  FEMORAX_HD static void add_damping(const Params& p, const StepContext& step, Strided<const double> pre, int arms,
+                                     const PointArray<const double>& committed, const PointArray<double>& trial, int first,
+                                     double* fe) {
+    if constexpr (DAMPED) {
+      const auto c = [&](int k) { return committed.point(k % NGP)[first + k / NGP]; };  // neighbours in memory (exec/layout.hpp)
+      const auto t = [&](int k) -> double& { return trial.point(k % NGP)[first + k / NGP]; };
+      double qd[NDAMPED], sum[3] = {0.0, 0.0, 0.0}, moment[3] = {0.0, 0.0, 0.0};
+      damp_quantities<NDAMPED>(p.mat.fl, p.mat.eta, p.mat.ta, p.mat.td, step, c, t, fe, qd);
+      for (int a = 0; a < NNODE - 1; ++a) {
+        const double *f = qd + 6 * a, r[3] = {pre[arms + 3 * a], pre[arms + 3 * a + 1], pre[arms + 3 * a + 2]};
+        for (int i = 0; i < 3; ++i) {
+          const int j = (i + 1) % 3, k = (i + 2) % 3;
+          sum[i] += f[i];
+          moment[i] += f[3 + i] + r[j] * f[k] - r[k] * f[j];
+        }
+      }
+      for (int k = 0; k < NDAMPED; ++k) fe[k] += qd[k];
+      for (int i = 0; i < 3; ++i) {
+        fe[NDAMPED + i] -= sum[i];
+        fe[NDAMPED + 3 + i] -= moment[i];
+      }
+    } else {
+      (void)p, (void)step, (void)pre, (void)arms, (void)committed, (void)trial, (void)first, (void)fe;
+    }
+  }
 
   // The cosine and sine of the angle from the element's x axis to the section's (setDomain): the part in the element's plane
   // of Params::axis or, without one, of the Shape's default direction.
@@ -258,19 +296,20 @@ FEMORAX_HD int shell_fault(const double (*xe)[3], const double axis[3]) {
 
 template <class Shape_, class Sec>
 struct ShellElement : ShellBase<Shape_, Sec> {
-  static_assert(Sec::CONSTANT_TANGENT && Sec::UNCOUPLED, "sections with a history: InelasticShellElement");
+  static_assert(Sec::NSTATE == 0 && Sec::UNCOUPLED, "sections with a history: InelasticShellElement");
   using Base = ShellBase<Shape_, Sec>;
   using Shape = Shape_;
   using Params = typename Base::Params;
   using Base::NDM, Base::NNODE, Base::NGP, Base::NDOF, Base::NGROUP, Base::PRE_WARP, Base::PRE_AREA;
   using Base::side, Base::drilling_stiffness, Base::to_groups, Base::from_groups, Base::lumped_mass_dof, Base::add_mass,
-      Base::stiffness_damping, Base::section_axis;
-  static constexpr int NSTATE = NGP * Sec::NSTATE;
+      Base::section_axis, Base::DAMPED, Base::NARM, Base::store_arms, Base::add_damping;
+  static constexpr int POINT_STATE = Base::DAMPING_STATE, NSTATE = NGP * POINT_STATE;  // the damping's filters
 
   static constexpr int NPACKED = NGROUP * (NGROUP + 1) / 2;
-  // R (9 values), warp, the nodes' areas, then the lower triangles by rows of the membrane and the bending stiffness.
+  // R (9 values), warp, the nodes' areas, then the lower triangles by rows of the membrane and the bending stiffness, then
+  // the damping's arms.
   static constexpr int PRE_MEMBRANE = PRE_AREA + NNODE, PRE_BENDING = PRE_MEMBRANE + NPACKED;
-  static constexpr int NPRECOMPUTED = PRE_BENDING + NPACKED;
+  static constexpr int PRE_ARMS = PRE_BENDING + NPACKED, NPRECOMPUTED = PRE_ARMS + NARM;
   FEMORAX_HD static constexpr int packed(int i, int j) { return i * (i + 1) / 2 + j; }  // j <= i
 
   // The internal modes' strains follow the membrane DOFs, q = -G d (static condensation): G and, with K, its share of the
@@ -366,6 +405,7 @@ struct ShellElement : ShellBase<Shape_, Sec> {
       pre[PRE_MEMBRANE + k] = Km[k];
       pre[PRE_BENDING + k] = Kb[k];
     }
+    store_arms(xe, pre, PRE_ARMS);
   }
 
   // y = K x for a packed symmetric K read through a strided view.
@@ -392,22 +432,37 @@ struct ShellElement : ShellBase<Shape_, Sec> {
     from_groups(R, warp, ym, yb, y);
   }
 
+  // Rayleigh's stiffness-proportional damping over the initial stiffness; km: what Uniform damping multiplies the current one by.
+  FEMORAX_HD static double stiffness_damping(const Rayleigh& damp, double km) {
+    return damp.betaK * km + damp.betaKinit + damp.betaKcomm;
+  }
+
   // getResistingForce() plus getRayleighDampingForces(), and with WantK getTangentStiff().
   template <bool WantK>
   FEMORAX_HD static void compute_pre(const Params& p, const Rayleigh& damp, Strided<const double> pre, const double (*)[NDM],
-                                     const double* ue, const double* ve, PointArray<const double>, PointArray<double>,
-                                     double* fe, double (*Ke)[NDOF]) {
-    const double beta = stiffness_damping(damp);
+                                     const double* ue, const double* ve, PointArray<const double> committed,
+                                     PointArray<double> trial, double* fe, double (*Ke)[NDOF]) {
+    const double km = shell_tangent_multiplier<Sec>(p.mat, damp.step), beta = stiffness_damping(damp, km);
     double x[NDOF];
-    for (int i = 0; i < NDOF; ++i) x[i] = ue[i] + beta * ve[i];
-    stiffness_product(pre, x, fe);
+    if constexpr (DAMPED) {
+      stiffness_product(pre, ue, fe);
+      add_damping(p, damp.step, pre, PRE_ARMS, committed, trial, 0, fe);
+      if (beta != 0.0) {
+        stiffness_product(pre, ve, x);
+        for (int i = 0; i < NDOF; ++i) fe[i] += beta * x[i];
+      }
+    } else {
+      for (int i = 0; i < NDOF; ++i) x[i] = ue[i] + beta * ve[i];
+      stiffness_product(pre, x, fe);
+      (void)committed, (void)trial;
+    }
     if (damp.alphaM != 0.0) add_mass(p, pre, damp.alphaM, ve, fe);
     if constexpr (WantK)
       for (int j = 0; j < NDOF; ++j) {
         double column[NDOF];
         for (int i = 0; i < NDOF; ++i) x[i] = i == j ? 1.0 : 0.0;
         stiffness_product(pre, x, column);
-        for (int i = 0; i < NDOF; ++i) Ke[i][j] = column[i];
+        for (int i = 0; i < NDOF; ++i) Ke[i][j] = km * column[i];
       }
     (void)Ke;
   }
@@ -423,7 +478,8 @@ struct ShellElement : ShellBase<Shape_, Sec> {
   // y = (cK K + cC C + cM M) x, C = alphaM M + (betaK + betaK0 + betaKc) K; with diagonal, y is its diagonal.
   FEMORAX_HD static void operator_apply_pre(const Params& p, const Rayleigh& damp, const OperatorCoefficients& k,
                                             Strided<const double> pre, const double* x, bool diagonal, double* y) {
-    const double kk = k.stiffness + k.damping * stiffness_damping(damp), mm = k.mass + k.damping * damp.alphaM;
+    const double km = shell_tangent_multiplier<Sec>(p.mat, damp.step), mm = k.mass + k.damping * damp.alphaM;
+    const double kk = k.stiffness * (k.initial ? 1.0 : km) + k.damping * stiffness_damping(damp, km);
     if (!diagonal) {
       stiffness_product(pre, x, y);
     } else {
@@ -487,7 +543,7 @@ struct ShellElement : ShellBase<Shape_, Sec> {
       stiffness_product(Strided<const double>{pre, 1}, x, column);
       for (int i = 0; i < NDOF; ++i) A[i][j] = m[i] > 0.0 && m[j] > 0.0 ? column[i] / std::sqrt(m[i] * m[j]) : 0.0;
     }
-    return max_eigenvalue_symmetric(A);
+    return section_stability_multiplier<Sec>(p.mat) * max_eigenvalue_symmetric(A);
   }
   FEMORAX_HD static double critical_dt(const Params& p, const Rayleigh& damp, ExplicitScheme scheme, const double (*xe)[NDM],
                                        PointArray<const double> committed, const double* extra_mass = nullptr) {

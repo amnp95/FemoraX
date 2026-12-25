@@ -897,8 +897,7 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
 - Difference: (i) OpenSees' shells have translational mass only. FemoraX's rotations have the section's rotary inertia,
   rho h^3 / 12 per area; in explicit stages at least the node's mass times a part of the element's area A: quads A / 8 about
   the shell's axes and A / 40 about its normal, triangles A / 12 and A / 2, as the diagonal in global axes. (ii) Not
-  ported: `-corotational`, `-drillingStab`, `-drillingNL`, T3's `-reducedIntegration`, element Damping objects (Uniform
-  damping is FemoraX's own) and Q4's `-noeas`.
+  ported: `-corotational`, `-drillingStab`, `-drillingNL`, T3's `-reducedIntegration` and Q4's `-noeas`.
 - Why: (i) an explicit stage needs mass on every DOF, and with the section's own inertia the thickness would set the step
   (0.20 L / c for a square with h = 0.2 L, against 0.91). (ii) `-noeas` is wrong in OpenSees: the drilling matrix at the
   element's centre takes the Jacobian of the last point of whichever element was computed before (ASDShellQ4.cpp, line
@@ -945,6 +944,23 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
 - Tolerance: with bars, quads 1e-11 (force) and 1e-10 (tangent, resultants), the modes' balance of 1e-9; triangles 1e-13 and
   1e-12. With concrete, quads 3e-8 and triangles 3e-9.
 - Test: `InelasticShells.*`.
+
+### Uniform damping on shells — the quads' drilling stiffness is damped, the initial stiffness stays the initial one (2026-12-25)
+- OpenSees: `SRC/element/shell/ASDShellQ4.cpp`, `ASDShellT3.cpp`, commit 7c26b36 (`-damp`; FemoraX: `ShellBase::add_damping`,
+  `physics/damping/uniform_damped_shell.hpp`)
+- Difference: (i) FemoraX filters a shell's internal nodal forces, OpenSees the eight resultants at its integration points. The
+  filters are linear with the same coefficients at every point, so the two are the same element (triangles: within 1e-13), but
+  for the drilling stiffness of the quads: its forces are nodal forces too, and FemoraX damps them; OpenSees adds them beside
+  the resultants, undamped. (ii) The stiffness correction of FemoraX's fit ("Uniform damping — FemoraX's fit" above).
+  (iii) Damping by the initial stiffness (`betaK0`) uses the section's own; OpenSees multiplies it by the filters' multiplier,
+  as in its beams. (iv) Per-group ratios are refused.
+- Why: (i) 18 values an element are filtered instead of 32 (triangles 12 instead of 24): less state to read and write in every
+  step, and every deformation of the element is damped alike. (iii) the initial stiffness of the undamped element is what
+  Rayleigh's coefficient names.
+- Effect on results: (i) a wall-and-slab building, 5 % over 0.5-20 Hz in all its shells: 1.3e-5 (displacements), 1.6e-4
+  (rotations) and 6.7e-5 (accelerations) of the peaks; with the triangles alone damped 4.3e-12.
+- Tolerance: `system.damped_shells` allows 3e-4 for the case with the quads and 1e-10 for the triangles.
+- Test: `DampedShells.*`, `DampedShellKernels.*`, `system.damped_shells`.
 
 ### PlasticDamageConcrete — the stress through a shell's thickness, laws that outlive their model (2026-12-25)
 - OpenSees: `SRC/material/nD/ASDConcrete3DMaterial.cpp`, `SRC/material/nD/PlateFiberMaterial.cpp`, commit 7c26b36

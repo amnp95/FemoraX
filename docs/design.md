@@ -4531,7 +4531,7 @@ part yet: its side is a plan of its own.
 5. Schema (element types, the section type), reader, converter, recorders (VTK_QUAD, VTK_TRIANGLE, section forces), a wall
    and slab building on soil against OpenSees.
 6. The layered section with elastic layers and rebar, then ASDConcrete3D (a cyclic wall test).
-7. Uniform damping on the resultants; `-corotational` when a model needs it.
+7. Uniform damping; `-corotational` when a model needs it.
 Steps 1 to 5 give elastic walls, slabs and linings; step 6 gives reinforced concrete that cracks and crushes.
 
 Corotational kinematics are left for later, Femora's shell elements and its wall and slab mesh parts planned after step 3.
@@ -4743,6 +4743,47 @@ load against OpenSees and a test.
   *`-crackPlanes`, OpenSees' memory of each crack's direction, left out of FemoraX.* OpenSees with 4 planes per 90 degrees on
   such walls: no difference until they crack, 0.2 % of the peak by 0.48 s of two cycles; there, and at 0.09 s of the walls above,
   its solver stops converging, so no whole cycle could be compared.
+
+**Step 7, Uniform damping, done (2026-12-25).** `UniformDampedShellSection<Sec, NF>` (`physics/damping/uniform_damped_shell.hpp`)
+marks a section as damped, the elastic and the layered one; the element keeps the filters and applies them to its internal nodal
+forces.
+- *Why the nodal forces.* OpenSees filters the eight resultants at every point. The filters are linear, with the same
+  coefficients at every point, and the nodal forces are sums of the resultants with constant weights, so filtering these is the
+  same element. The last node's follow from the others by equilibrium: 18 values for a quad and 12 for a triangle in place of 32
+  and 24. The quad's internal modes stay in balance without a term of their own (where Bq^T s is zero at all times, so is what the
+  filters make of it).
+- *State:* each value now, the value when the damping started to act, and one per filter: (NF + 2) 18 doubles a quad, 180 with the
+  8 filters of the only size class. OpenSees' recursion for the damping force follows from the filters' own states and need not be
+  kept.
+- *The rest of the element:* the stiffness, the operator and damping by the current stiffness times the filters' multiplier; the
+  stable step with its limit for a small step; section forces recorded without the damping, as OpenSees does.
+- *Checks.* Single elements against OpenSees 7c26b36 (elastic, bars that yield, concrete that cracks; static steps, damped ones,
+  the damping switched off again). Through the kernels: within 2.1e-16 of the elements' own forces, the same bits in every layout
+  on CPUs; explicit and Newmark runs within 1.1e-12 and 2.1e-14 of host recurrences. A plate's free vibration dies out at 5.15 %
+  where 5 % is asked (what the filters give at its frequency) and keeps its frequency within 0.13 %. The wall-and-slab building of
+  `system.shells` with damped shells against OpenSees (`system.damped_shells`): with the triangles damped within 4.3e-12 of the
+  peaks, with the quads too within 1.6e-4, because FemoraX damps their drilling stiffness and OpenSees does not (docs/deviations.md).
+  On two and three processes (`parallel.damped_shells_{2,3}`, explicit) the displacements are those of one within 4e-14 and the
+  accelerations within 1.5e-10 (the forces' rounding over the masses).
+- *Cost* (`explicit_force_shells/40^3/{quad,tri}[_uniform]`, `explicit_force_layered_shells/...[_uniform]_{flat,team}`), us for one
+  force evaluation, without -> with damping (5 % over 0.5-20 Hz: 5 filters). As first built the 64,000 elastic quads took 163 us on
+  the H200 with it: every value was read just before its use, so a thread waited for its memory 126 times. Now a filter's values
+  are read together, in unrolled loops, and lie side by side in memory:
+
+  | shells | H200 | with damping, first version | now | 72 Grace cores | first version | now |
+  |---|---|---|---|---|---|---|
+  | 64,000 elastic quads | 30 | 163 | 83 | 164 | 888 | 441 |
+  | 128,000 elastic triangles | 47 | 216 | 100 | 214 | 1,258 | 744 |
+  | 8,000 quads of concrete and bars, before cracking | 579 | 680 | 680 | 2,439 | 2,480 | 2,471 |
+  | the same, cracked | 6,094 | 6,386 | 6,418 | 17,438 | 17,485 | 17,470 |
+  | 16,000 triangles, before cracking | 797 | 828 | 820 | 3,223 | 3,273 | 3,272 |
+  | the same, cracked | 2,207 | 2,226 | 2,224 | 10,410 | 10,511 | 10,453 |
+
+  What is left for the elastic ones is the filters' memory (126 doubles read and written a quad): 53 us at 2.3 TB/s on the H200, and
+  490 GB/s on the CPU.
+  Concrete shells pay 1 to 17 % there and at most 2 % on CPUs.
+- *Found by the new tests:* a model of damped elastic shells alone stopped in implicit stages, asked for stored tangents it does
+  not need (`InternalForce::has_stored_tangents` looked at their size, which is zero for elements that keep their stiffness).
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 

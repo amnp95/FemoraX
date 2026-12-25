@@ -545,11 +545,11 @@ KOKKOS_INLINE_FUNCTION void store_own_tangent(const DevParams<Elem>& pr, const S
                                               Index e, const double (*xel)[Elem::NDM], const double* ue,
                                               PointArray<const double> sc, PointArray<double> st, Strided<double> T) {
   if constexpr (PrecomputedElement<Elem> && Kept) {
-    Elem::store_tangent_pre(pr.p, constants_of<Elem>(geo, e), ue, sc, st, T);
+    Elem::store_tangent_pre(pr.p, step, constants_of<Elem>(geo, e), ue, sc, st, T);
   } else if constexpr (PrecomputedElement<Elem>) {
     double pre[Elem::NPRECOMPUTED];
     Elem::precompute(pr.p, xel, Strided<double>{pre, 1});
-    Elem::store_tangent_pre(pr.p, Strided<const double>{pre, 1}, ue, sc, st, T);
+    Elem::store_tangent_pre(pr.p, step, Strided<const double>{pre, 1}, ue, sc, st, T);
   } else {
     Elem::store_tangent(pr.p, with_step(pr.damp, step), xel, ue, sc, st, T);
   }

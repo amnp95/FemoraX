@@ -47,6 +47,7 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
   using Params = typename Base::Params;
   using Base::NDM, Base::NNODE, Base::NGP, Base::NDOF, Base::NGROUP, Base::PRE_WARP, Base::PRE_AREA;
   using Base::drilling_stiffness, Base::to_groups, Base::from_groups, Base::lumped_mass_dof, Base::add_mass, Base::section_axis;
+  using Base::DAMPED, Base::NARM, Base::store_arms, Base::add_damping;
 
   static constexpr int NMODE = Shape::NMODE;
   static constexpr int NQ = NMODE > 0 ? NMODE : 1;  // array sizes
@@ -65,11 +66,12 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
   static constexpr int PRE_DRILL = PRE_AREA + NNODE, PRE_HALF = PRE_DRILL + 1, PRE_POINT = PRE_HALF + 1;
   static constexpr int AT_BM = 1, AT_BB = AT_BM + 3 * NGROUP, AT_BS = AT_BB + 3 * NGROUP, AT_BQ = AT_BS + 2 * NGROUP,
                        AT_BD = AT_BQ + 3 * NMODE, NPOINT = AT_BD + (Shape::DRILLING ? NGROUP : 0);
-  static constexpr int PRE_MODES = PRE_POINT + NGP * NPOINT, NPRECOMPUTED = PRE_MODES + NMODE * NLOCAL;  // M, NMODE rows
+  // M, NMODE rows; the damping's arms.
+  static constexpr int PRE_MODES = PRE_POINT + NGP * NPOINT, PRE_ARMS = PRE_MODES + NMODE * NLOCAL, NPRECOMPUTED = PRE_ARMS + NARM;
 
-  // The element's own state: q0, spread over the points.
+  // The element's own state: q0, spread over the points, then the filters of Uniform damping.
   static constexpr int EXTRA = (NMODE + NGP - 1) / NGP;
-  static constexpr int POINT_STATE = Sec::NSTATE + EXTRA;
+  static constexpr int AT_DAMPING = Sec::NSTATE + EXTRA, POINT_STATE = AT_DAMPING + Base::DAMPING_STATE;
   static constexpr int NSTATE = NGP * POINT_STATE;
   template <class T>
   FEMORAX_HD static T& own(const PointArray<T>& state, int k) {
@@ -116,6 +118,7 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
       for (int a = 0; a < NMODE; ++a)
         for (int k = 0; k < NLOCAL; ++k) pre[PRE_MODES + a * NLOCAL + k] = M[a][k];
     }
+    store_arms(xe, pre, PRE_ARMS);
   }
 
   // The section's deformations at point g: B d + Bq q.
@@ -424,7 +427,15 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
     for (int k = 0; k < NMODE * NLOCAL; ++k) M[k / NLOCAL][k % NLOCAL] = T[at + 64 * NGP + k];
     add_stiffness(pre, [&](int g, int i, int j) { return T[at + 64 * g + 8 * i + j]; }, M, factor, x, f);
   }
-  FEMORAX_HD static void store_tangent_pre(const Params& p, Strided<const double> pre, const double* ue,
+  // The force of evaluate's f with the drilling part and Uniform damping, in global axes.
+  FEMORAX_HD static void damped_force(const Params& p, const StepContext& step, Strided<const double> pre, const double R[9],
+                                      double warp, const double d[NLOCAL], const PointArray<const double>& committed,
+                                      const PointArray<double>& trial, double f[NLOCAL], double* fe) {
+    add_drilling(pre, 1.0, d, f);
+    from_groups(R, warp, f, f + NGROUP, fe);
+    add_damping(p, step, pre, PRE_ARMS, committed, trial, AT_DAMPING, fe);
+  }
+  FEMORAX_HD static void store_tangent_pre(const Params& p, const StepContext& step, Strided<const double> pre, const double* ue,
                                            const PointArray<const double>& committed, const PointArray<double>& trial,
                                            Strided<double> T) {
     double R[9], warp, d[NLOCAL], f[NLOCAL], D[NGP][8][8], M[NQ][NLOCAL];
@@ -432,6 +443,11 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
     to_groups(R, warp, ue, d, d + NGROUP);
     evaluate<true>(SerialInner{}, nullptr, p, pre, d, committed, trial, f, D, M);
     keep(D, M, T, 0);
+    if constexpr (DAMPED) {  // the filters' trial state
+      double fe[NDOF];
+      damped_force(p, step, pre, R, warp, d, committed, trial, f, fe);
+    }
+    (void)step;
     for (int g = 0; g < NGP; ++g) Sec::committed_tangent(p.mat, committed.point(g), D[g]);
     modes_of(pre, [&](int g) { return D[g]; }, M);
     keep(D, M, T, NKEPT);
@@ -441,7 +457,8 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
   FEMORAX_HD static void operator_apply_stored_pre(const Params& p, const Rayleigh& damp, const OperatorCoefficients& k,
                                                    Strided<const double> pre, Strided<const double> T, const double* x,
                                                    bool diagonal, double* y) {
-    const double kt = (k.initial ? 0.0 : k.stiffness) + k.damping * damp.betaK;
+    const double km = shell_tangent_multiplier<Sec>(p.mat, damp.step);
+    const double kt = km * ((k.initial ? 0.0 : k.stiffness) + k.damping * damp.betaK);
     const double k0 = (k.initial ? k.stiffness : 0.0) + k.damping * damp.betaKinit, kc = k.damping * damp.betaKcomm;
     const double mm = k.mass + k.damping * damp.alphaM;
     double R[9], warp;
@@ -481,14 +498,23 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
     double R[9], warp, d[NLOCAL], f[NLOCAL];
     axes(pre, R, warp);
     to_groups(R, warp, ue, d, d + NGROUP);
+    const double km = shell_tangent_multiplier<Sec>(p.mat, damp.step), betaK = damp.betaK * km;
+    // Uniform damping acts on the internal forces, which then are fe's first part; what follows is Rayleigh's.
+    const auto internal = [&] {
+      if constexpr (DAMPED) {
+        damped_force(p, damp.step, pre, R, warp, d, committed, trial, f, fe);
+        for (int k = 0; k < NLOCAL; ++k) f[k] = 0.0;
+      }
+    };
     if (WantK || damp.betaK != 0.0) {
       double D[NGP][8][8], M[NQ][NLOCAL];
       evaluate<true>(ctx, work, p, pre, d, committed, trial, f, D, M);
+      internal();
       const auto stiffness = [&](int g, int i, int j) { return D[g][i][j]; };
       if (damp.betaK != 0.0) {
         double v[NLOCAL];
         to_groups(R, warp, ve, v, v + NGROUP);
-        add_stiffness(pre, stiffness, M, damp.betaK, v, f);
+        add_stiffness(pre, stiffness, M, betaK, v, f);
       }
       if constexpr (WantK)
         for (int j = 0; j < NDOF; ++j) {
@@ -498,10 +524,11 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
           add_stiffness(pre, stiffness, M, 1.0, x, y);
           add_drilling(pre, 1.0, x, y);
           from_groups(R, warp, y, y + NGROUP, column);
-          for (int i = 0; i < NDOF; ++i) Ke[i][j] = column[i];
+          for (int i = 0; i < NDOF; ++i) Ke[i][j] = km * column[i];
         }
     } else {
       evaluate<false>(ctx, work, p, pre, d, committed, trial, f, nullptr, nullptr);
+      internal();
     }
     if (damp.betaKinit != 0.0 || damp.betaKcomm != 0.0) {
       double v[NLOCAL];
@@ -515,13 +542,19 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
       }
       add_drilling(pre, damp.betaKcomm, v, f);
     }
-    add_drilling(pre, 1.0, d, f);
+    if constexpr (!DAMPED) add_drilling(pre, 1.0, d, f);
     if (damp.betaK != 0.0) {
       double v[NLOCAL];
       to_groups(R, warp, ve, v, v + NGROUP);
-      add_drilling(pre, damp.betaK, v, f);
+      add_drilling(pre, betaK, v, f);
     }
-    from_groups(R, warp, f, f + NGROUP, fe);
+    if constexpr (!DAMPED) {
+      from_groups(R, warp, f, f + NGROUP, fe);
+    } else if (damp.betaK != 0.0 || damp.betaKinit != 0.0 || damp.betaKcomm != 0.0) {
+      double rayleigh[NDOF];
+      from_groups(R, warp, f, f + NGROUP, rayleigh);
+      for (int i = 0; i < NDOF; ++i) fe[i] += rayleigh[i];
+    }
     if (damp.alphaM != 0.0) add_mass(p, pre, damp.alphaM, ve, fe);
     (void)Ke;
   }
@@ -562,7 +595,7 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
       from_groups(R, warp, y, y + NGROUP, column);
       for (int i = 0; i < NDOF; ++i) A[i][j] = m[i] > 0.0 && m[j] > 0.0 ? column[i] / std::sqrt(m[i] * m[j]) : 0.0;
     }
-    return max_eigenvalue_symmetric(A);
+    return section_stability_multiplier<Sec>(p.mat) * max_eigenvalue_symmetric(A);
   }
   FEMORAX_HD static double critical_dt(const Params& p, const Rayleigh& damp, ExplicitScheme scheme, const double (*xe)[NDM],
                                        PointArray<const double> committed, const double* extra_mass = nullptr) {
@@ -590,6 +623,6 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
 
 // The element of a Shape for a section: the elastic form, which keeps its stiffness, where the section allows it.
 template <class Shape, class Sec>
-using ShellOf = std::conditional_t<Sec::CONSTANT_TANGENT && Sec::UNCOUPLED, ShellElement<Shape, Sec>, InelasticShellElement<Shape, Sec>>;
+using ShellOf = std::conditional_t<Sec::NSTATE == 0 && Sec::UNCOUPLED, ShellElement<Shape, Sec>, InelasticShellElement<Shape, Sec>>;
 
 }  // namespace femorax

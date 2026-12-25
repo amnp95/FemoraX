@@ -13,7 +13,7 @@
 #include "physics/elements/four_node_shell.hpp"
 #include "physics/elements/three_node_shell.hpp"
 #include "physics/sections/layered_shell_section.hpp"
-#include "shell_kernel_common.hpp"
+#include "shell_host.hpp"
 
 #include <Eigen/Dense>
 #include <Kokkos_Core.hpp>
@@ -34,156 +34,6 @@ namespace {
 
 using namespace femorax;
 using namespace femorax::testing;
-using Vector = std::vector<double>;
-
-// Twenty layers: elastic plates between bars that yield early.
-io::LayeredShellSectionData bars_and_plates() {
-  const io::UniaxialData steel{1, {2.0e4, 2.0e8, 0.05, 0.0, 55.0, 0.0, 55.0}};
-  io::LayeredShellSectionData s;
-  s.materials = {io::ElasticIsotropicData{2.0e7, 0.25, 2.2}, io::BarLayerData{steel, 30.0, 7.8}};
-  for (int i = 0; i < 20; ++i) {
-    s.thickness.push_back(i % 5 == 2 ? 1e-3 : 8e-3);
-    s.material.push_back(i % 5 == 2 ? 1 : 0);
-  }
-  return s;
-}
-Model layered_panel(ElementType type, int n = 3, int m = 4, double distort = 0.15) {
-  Model out = panel(type, n, m, distort);
-  out.materials[0].data = reinforced_concrete();
-  out.materials[1].data = bars_and_plates();
-  return out;
-}
-
-// The model's elements on the host by their own functions, with their states.
-struct Host {
-  const compile::Compiled& c;
-  std::vector<Vector> committed, trial;  // per batch, element after element
-
-  explicit Host(const compile::Compiled& compiled) : c(compiled) {
-    for (const auto& b : c.batches) committed.emplace_back(static_cast<std::size_t>(b.count) * static_cast<std::size_t>(b.nstate), 0.0);
-    trial = committed;
-  }
-  void commit() { std::swap(committed, trial); }
-  std::size_t equations() const { return static_cast<std::size_t>(c.dofs.num_equations); }
-
-  // One element with what its functions take.
-  template <class E>
-  struct Element {
-    using Type = E;
-    const compile::Batch& b;
-    std::size_t e;
-    typename E::Params p;
-    Rayleigh damping;
-    double xe[E::NNODE][3];
-    PointArray<const double> committed;
-    PointArray<double> trial;
-
-    std::int32_t equation(int i) const { return b.eq[static_cast<std::size_t>(i) * static_cast<std::size_t>(b.padded) + e]; }
-    void gather(const Vector& from, double* to) const {
-      for (int i = 0; i < E::NDOF; ++i) to[i] = equation(i) >= 0 ? from[static_cast<std::size_t>(equation(i))] : 0.0;
-    }
-    void scatter(const double* from, Vector& to) const {
-      for (int i = 0; i < E::NDOF; ++i)
-        if (equation(i) >= 0) to[static_cast<std::size_t>(equation(i))] += from[i];
-    }
-  };
-  template <class F>
-  void each(F&& f) {
-    for (std::size_t i = 0; i < c.batches.size(); ++i) {
-      const bool quad = c.batches[i].element == ElementType::FourNodeShell, lower = c.batches[i].params[0].material == 0;
-      if (quad && lower) visit<FourNodeShell<LayeredShellSection<16>>>(i, f);
-      else if (quad) visit<FourNodeShell<LayeredShellSection<32>>>(i, f);
-      else if (lower) visit<ThreeNodeShell<LayeredShellSection<16>>>(i, f);
-      else visit<ThreeNodeShell<LayeredShellSection<32>>>(i, f);
-    }
-  }
-
-  // The force with every element's own damping (or none), from the committed state into the trial one.
-  Vector force(const Vector& u, const Vector& v, bool damped = true) {
-    Vector out(equations(), 0.0);
-    each([&](const auto& el) {
-      using E = typename std::decay_t<decltype(el)>::Type;
-      double ue[E::NDOF], ve[E::NDOF], fe[E::NDOF];
-      el.gather(u, ue), el.gather(v, ve);
-      E::template compute<false>(el.p, damped ? el.damping : Rayleigh{}, el.xe, ue, ve, el.committed, el.trial, fe, nullptr);
-      el.scatter(fe, out);
-    });
-    return out;
-  }
-  // The current stiffness.
-  Eigen::MatrixXd tangent(const Vector& u) {
-    const auto n = static_cast<Eigen::Index>(equations());
-    Eigen::MatrixXd out = Eigen::MatrixXd::Zero(n, n);
-    each([&](const auto& el) {
-      using E = typename std::decay_t<decltype(el)>::Type;
-      double ue[E::NDOF], zero[E::NDOF] = {}, fe[E::NDOF];
-      Vector ke(E::NDOF * E::NDOF);
-      el.gather(u, ue);
-      E::template compute<true>(el.p, Rayleigh{}, el.xe, ue, zero, el.committed, el.trial, fe, reinterpret_cast<double(*)[E::NDOF]>(ke.data()));
-      for (int i = 0; i < E::NDOF; ++i)
-        for (int j = 0; j < E::NDOF; ++j)
-          if (el.equation(i) >= 0 && el.equation(j) >= 0) out(el.equation(i), el.equation(j)) += ke[static_cast<std::size_t>(i * E::NDOF + j)];
-    });
-    return out;
-  }
-  // The initial stiffness and the damping matrix, from the elements' own damping forces, and M's diagonal.
-  struct Matrices {
-    Eigen::MatrixXd initial, damping;
-    Vector mass;
-  };
-  Matrices matrices(const Vector& u) {
-    const auto n = static_cast<Eigen::Index>(equations());
-    Matrices out{Eigen::MatrixXd::Zero(n, n), Eigen::MatrixXd::Zero(n, n), Vector(equations(), 0.0)};
-    each([&](const auto& el) {
-      using E = typename std::decay_t<decltype(el)>::Type;
-      double ue[E::NDOF], unit[E::NDOF] = {}, still[E::NDOF], fe[E::NDOF], me[E::NDOF];
-      el.gather(u, ue);
-      E::template compute<false>(el.p, Rayleigh{}, el.xe, ue, unit, el.committed, el.trial, still, nullptr);
-      E::lumped_mass_dof(el.p, el.xe, me);
-      el.scatter(me, out.mass);
-      Rayleigh first;
-      first.betaKinit = 1.0;
-      for (int j = 0; j < E::NDOF; ++j) {
-        if (el.equation(j) < 0) continue;
-        unit[j] = 1.0;
-        for (const auto& [A, r] : {std::pair{&out.initial, first}, std::pair{&out.damping, el.damping}}) {
-          E::template compute<false>(el.p, r, el.xe, ue, unit, el.committed, el.trial, fe, nullptr);
-          for (int i = 0; i < E::NDOF; ++i)
-            if (el.equation(i) >= 0) (*A)(el.equation(i), el.equation(j)) += fe[i] - still[i];
-        }
-        unit[j] = 0.0;
-      }
-    });
-    return out;
-  }
-
- private:
-  template <class E, class F>
-  void visit(std::size_t i, F& f) {
-    const auto& b = c.batches[i];
-    ASSERT_EQ(b.nstate, E::NSTATE);
-    const auto P = static_cast<std::size_t>(b.padded), N = static_cast<std::size_t>(c.dofs.num_nodes());
-    for (std::size_t e = 0; e < static_cast<std::size_t>(b.count); ++e) {
-      const auto& set = b.params[static_cast<std::size_t>(b.param[e])];
-      Element<E> el{b, e, set.template params<E>(), set.damping, {}, {&committed[i][e * E::NSTATE], 1, E::POINT_STATE},
-                    {&trial[i][e * E::NSTATE], 1, E::POINT_STATE}};
-      for (std::size_t a = 0; a < E::NNODE; ++a)
-        for (std::size_t d = 0; d < 3; ++d) el.xe[a][d] = c.coords[d * N + static_cast<std::size_t>(b.node[a * P + e])];
-      f(el);
-    }
-  }
-};
-
-// Displacements that crack the panel, take the bars beyond yielding and come back.
-constexpr double kPath[] = {2e-5, 1.2e-4, 4e-4, -1e-4, 2.5e-4};
-Vector displacement(std::size_t n, double amplitude) { return wave(n, amplitude, 0.37); }
-
-compile::Compiled compiled(const Model& m, bool coloring = false) {
-  compile::CompileOptions co;
-  co.simd_width = simd_width();
-  co.build_coloring = coloring;
-  return compile::compile_model(m, co);
-}
 
 TEST(LayeredShellKernels, ForceAndSectionForcesFollowTheElements) {
   const bool gpu = simd_width() > 1;
@@ -293,98 +143,18 @@ TEST(LayeredShellKernels, OperatorAppliesTheStoredStiffnesses) {
 }
 
 // The panel shaken through its base until its concrete cracks: the runs against recurrences with the elements' own forces and
-// tangents, explicit with the host's lumped mass.
+// tangents.
 TEST(LayeredShellKernels, RunsFollowTheHostRecurrences) {
   for (const auto type : kShells)
     for (const auto kind : {Kind::Explicit, Kind::Newmark}) {
       const bool ex = kind == Kind::Explicit;
-      SCOPED_TRACE(std::string(io::to_string(type)) + (ex ? ", CentralDifference" : ", Newmark"));
-      Model m = layered_panel(type, 2, 2);
-      const double alpha = 3.0;
-      damp(m, alpha, 0.0, 0.0, 0.0);
-      compile::CompileOptions co;
-      co.renumbering = compile::Renumbering::Off;
-      const auto c = compile::compile_model(m, co);
-      Host host_model(c);
-      const auto n = host_model.equations();
-      double dt = 2e-3;
-      if (ex) {
-        exec::InternalForce k(c, exec::GeometryCache::On);
-        k.set_explicit_mass(true);
-        dt = 0.5 * k.min_critical_dt(ExplicitScheme::CentralDifference);
-      }
-      const int steps = ex ? 400 : 20;
-      io::PathSeries ps;
-      ps.tag = 1;
-      ps.dt = dt;
-      for (int k = 0; k <= steps + 2; ++k) ps.values.push_back((ex ? 150.0 : 80.0) * std::sin(2.0 * kPi * k / (0.8 * steps)));
-      m.time_series.push_back(ps);
-      m.patterns.push_back({2, 2, 1, 0.0, 1.0, {}});  // along y
-      m.process.push_back({"1", "", io::PatternStep{2}});
-      auto a = stage(kind, dt, steps);
-      a.test_max_iter = 200;
-      a.test_tol = 1e-13;
-      m.process.push_back({"2", "", a});
-      const auto rows = run(m, m.nodes.tags);
-      ASSERT_EQ(rows.size(), static_cast<std::size_t>(steps));
-
-      const Vector zero(n, 0.0);
-      Vector u(n, 0.0), before(n, 0.0), v(n, 0.0), acc(n, 0.0);
-      Host fresh(c);
-      const Vector mass = fresh.matrices(zero).mass;
-      const double a0 = 4.0 / (dt * dt), a1 = 2.0 / dt;  // gamma 1/2, beta 1/4
-      double peak = 0.0, err = 0.0, softened = 0.0;
-      for (int k = 0; k < steps; ++k) {
-        const double ag = ps.values[static_cast<std::size_t>(ex ? k : k + 1)];
-        if (ex) {
-          const auto f = host_model.force(u, zero, false);
-          softened = std::max(softened, largest(u) > 0.0 ? difference(f, fresh.force(u, zero, false)) : 0.0);
-          host_model.commit();
-          for (std::size_t q = 0; q < n; ++q) {
-            const double mq = c.lumped_mass[q], half = 0.5 * alpha * dt;
-            const double load = -f[q] - (c.eq_dof[q] == 1 ? mq * ag : 0.0);
-            const double next = (2.0 * u[q] - (1.0 - half) * before[q] + dt * dt * load / mq) / (1.0 + half);
-            before[q] = u[q], u[q] = next;
-          }
-        } else {
-          Vector un = u, an(n), vn(n);
-          for (int it = 0; it < 200; ++it) {
-            const Vector f = host_model.force(un, zero, false);
-            Eigen::MatrixXd J = host_model.tangent(un);
-            Eigen::VectorXd r(static_cast<Eigen::Index>(n));
-            for (std::size_t q = 0; q < n; ++q) {
-              an[q] = a0 * (un[q] - u[q]) - 2.0 * a1 * v[q] - acc[q];
-              vn[q] = v[q] + 0.5 * dt * (acc[q] + an[q]);
-              const auto i = static_cast<Eigen::Index>(q);
-              r[i] = -f[q] - mass[q] * (an[q] + alpha * vn[q] + (c.eq_dof[q] == 1 ? ag : 0.0));
-              J(i, i) += mass[q] * (a0 + alpha * a1);
-            }
-            const Eigen::VectorXd du = J.partialPivLu().solve(r);
-            for (std::size_t q = 0; q < n; ++q) un[q] += du[static_cast<Eigen::Index>(q)];
-            if (du.norm() < 1e-13) break;
-          }
-          for (std::size_t q = 0; q < n; ++q) {
-            an[q] = a0 * (un[q] - u[q]) - 2.0 * a1 * v[q] - acc[q];
-            v[q] += 0.5 * dt * (acc[q] + an[q]);
-          }
-          acc = an, u = un;
-          const auto f = host_model.force(u, zero, false);
-          softened = std::max(softened, difference(f, fresh.force(u, zero, false)));
-          host_model.commit();
-        }
-        for (std::int32_t node = 0; node < c.dofs.num_nodes(); ++node)
-          for (int d = 0; d < 6; ++d) {
-            const std::int32_t q = c.dofs.equation(node, d);
-            if (q < 0) continue;
-            const double want = u[static_cast<std::size_t>(q)];
-            peak = std::max(peak, std::abs(want));
-            err = std::max(err, std::abs(rows[static_cast<std::size_t>(k)][static_cast<std::size_t>(1 + 6 * node + d)] - want));
-          }
-      }
-      std::printf("[ %s, %s: within %.1e of the host recurrence's peak %.2e; the history changes the force by %.2f ]\n",
-                  io::to_string(type), ex ? "CentralDifference" : "Newmark", err / peak, peak, softened);
-      EXPECT_GT(softened, 0.05);
-      EXPECT_LE(err, 1e-7 * peak);
+      const auto name = std::string(io::to_string(type)) + (ex ? ", CentralDifference" : ", Newmark");
+      SCOPED_TRACE(name);
+      const auto r = run_against_host(layered_panel(type, 2, 2), kind, 3.0, ex ? 150.0 : 80.0, ex ? 400 : 20);
+      std::printf("[ %s: within %.1e of the host recurrence's peak %.2e; the history changes the force by %.2f ]\n", name.c_str(),
+                  r.error / r.peak, r.peak, r.history);
+      EXPECT_GT(r.history, 0.05);
+      EXPECT_LE(r.error, 1e-7 * r.peak);
     }
 }
 
@@ -406,13 +176,16 @@ TEST(LayeredShellKernels, ConcreteIsFittedToEveryElementsSize) {
     const auto& concrete = std::get<io::PlasticDamageConcreteData>(section.materials[0]);
     sized.each([&](const auto& el) {
       using E = typename std::decay_t<decltype(el)>::Type;
-      if (el.b.params[0].material != 0) return;
-      const double size = E::crack_band(el.xe);
-      sizes.insert(std::round(size * 1e6));
-      const auto want = compile::concrete_law(concrete.E, {concrete.tension.strain, concrete.tension.stress, concrete.tension.damage}, size, 0.2);
-      const auto& got = el.p.mat.concretes[0].tension;
-      ASSERT_EQ(got.n, want.n);
-      for (int i = 0; i < got.n; ++i) EXPECT_NEAR(got.x[i], want.x[i], 1e-8 * want.x[got.n - 1]);
+      if constexpr (requires { el.p.mat.concretes; }) {
+        if (el.b.params[0].material != 0) return;
+        const double size = E::crack_band(el.xe);
+        sizes.insert(std::round(size * 1e6));
+        const auto want =
+            compile::concrete_law(concrete.E, {concrete.tension.strain, concrete.tension.stress, concrete.tension.damage}, size, 0.2);
+        const auto& got = el.p.mat.concretes[0].tension;
+        ASSERT_EQ(got.n, want.n);
+        for (int i = 0; i < got.n; ++i) EXPECT_NEAR(got.x[i], want.x[i], 1e-8 * want.x[got.n - 1]);
+      }
     });
     EXPECT_EQ(sizes.size(), 2u);
     for (const auto& b : c.batches) EXPECT_EQ(b.params.size(), b.params[0].material == 0 ? 2u : 1u);
@@ -448,10 +221,10 @@ TEST(LayeredShellKernels, Refusals) {
   EXPECT_NE(refusal([&](Model& m) { section(m).material[3] = 7; }).find("names a material it does not hold"), std::string::npos);
   EXPECT_NE(refusal([](Model& m) {
               io::UniformDampingRegion r;
-              r.id = "0", r.ratio = 0.05, r.freq1 = 0.1, r.freq2 = 10.0;
+              r.id = "0", r.ratio = 0.05, r.freq1 = 0.1, r.freq2 = 10.0, r.ratio_shear = 0.02;
               r.elements = {m.elements[0].tags[0]};
               m.uniform.push_back(r);
-            }).find("on a shell (element 1) is not available yet"), std::string::npos);
+            }).find("on a beam, brace or shell (element 1)"), std::string::npos);
 }
 
 }  // namespace

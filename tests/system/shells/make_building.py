@@ -19,6 +19,9 @@ this writes it as nodal masses, so both programs run the same model.
 --forces: for OpenSees only; every 5th shell's `stresses` (8 values at each Gauss point) every 0.1 s, in forces4.txt (quads) and
 forces3.txt (triangles), in place of the VTKHDF recorder: the reference of FemoraX's shellForce8.
 
+--uniform all | triangles: `damping Uniform` (5 % over 0.5-20 Hz) on every shell, or on the triangles only, beside the Rayleigh
+damping, whose stiffness part then stays with the soil.
+
 Recorders: Node, 17 digits, the displacements of six building nodes (all six DOFs) and the accelerations of the roof's corner;
 VTKHDF, the displacements of the whole model every 0.1 s.
 """
@@ -29,6 +32,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("out")
 ap.add_argument("--rotary", action="store_true")
 ap.add_argument("--forces", action="store_true")
+ap.add_argument("--uniform", choices=("all", "triangles"))
 ap.add_argument("--t-end", type=float, default=0.5)
 ap.add_argument("--dt", type=float, default=5.0e-3)
 ap.add_argument("--amp", type=float, default=0.3)
@@ -135,7 +139,14 @@ if o.rotary:
         for t, a in zip(v, node_areas(v)):
             rotary[t] += rho * h ** 3 / 12.0 * a
     L += [f"mass {t} 0.0 0.0 0.0 {m!r} {m!r} {m!r}" for t, m in sorted(rotary.items())]
-L.append(f'eval "region 1 -ele {" ".join(str(e + 1) for e in range(elements))} -rayleigh 0.6 5.0e-4 0.0 0.0"')
+bricks = N * N * D
+if o.uniform:
+    listed = [" ".join(map(str, range(1, bricks + 1))), " ".join(map(str, range(bricks + 1, elements + 1)))]
+    damped = listed[1] if o.uniform == "all" else " ".join(map(str, range(bricks + len(quads) + 1, elements + 1)))
+    L += [f'eval "region 1 -ele {listed[0]} -rayleigh 0.6 5.0e-4 0.0 0.0"', f'eval "region 2 -ele {listed[1]} -rayleigh 0.6 0.0 0.0 0.0"',
+          "damping Uniform 1 0.05 0.5 20.0", f'eval "region 3 -ele {damped} -damp 1"']
+else:
+    L.append(f'eval "region 1 -ele {" ".join(str(e + 1) for e in range(elements))} -rayleigh 0.6 5.0e-4 0.0 0.0"')
 n = round(o.t_end * 80)
 wave = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 0.8, 0.6, 0.4, 0.2]
 wave += [-v for v in wave]

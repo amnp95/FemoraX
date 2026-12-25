@@ -613,18 +613,29 @@ struct UniformDampingFits {
 };
 template <class BaseEntry, int NF>
 struct UniformDampedEntry {
-  // A soil material is wrapped as a material (its stresses are filtered), a section as a section
-  // (its resultants: beams, force beams and trusses; "Uniform damping on beams and braces").
-  using Material = std::conditional_t<BaseEntry::Material::KIND == MaterialKind::Section3d,
-                                      UniformDampedSection<typename BaseEntry::Material, NF>,
-                                      UniformDamped<typename BaseEntry::Material, NF>>;
+  // A soil material is wrapped as a material (its stresses are filtered), a section as a section (its resultants: beams,
+  // force beams and trusses; "Uniform damping on beams and braces"); a shell filters its nodal forces ("Shells", step 7).
+  static constexpr auto wrapped = [] {
+    using Mat = typename BaseEntry::Material;
+    if constexpr (Mat::KIND == MaterialKind::Section3d) return std::type_identity<UniformDampedSection<Mat, NF>>{};
+    else if constexpr (Mat::KIND == MaterialKind::ShellSection) return std::type_identity<UniformDampedShellSection<Mat, NF>>{};
+    else return std::type_identity<UniformDamped<Mat, NF>>{};
+  }();
+  using Material = typename decltype(wrapped)::type;
   static constexpr int filters = NF;
   static constexpr const char* name = BaseEntry::name;
   static bool matches(const io::NDMaterial& m) { return BaseEntry::matches(m); }
+  static bool fitted(const io::NDMaterial& m)
+    requires requires { BaseEntry::fitted(m); }
+  {
+    return BaseEntry::fitted(m);
+  }
+  // size: the element's, for an entry that is fitted to it.
   static typename Material::Params params(const io::NDMaterial& m, const io::UniformDampingRegion& r,
-                                          const UniformDampingFits& fits) {
+                                          const UniformDampingFits& fits, double size = 0.0) {
     typename Material::Params p{};
-    p.mat = BaseEntry::params(m);
+    if constexpr (requires { BaseEntry::params(m, size); }) p.mat = BaseEntry::params(m, size);
+    else p.mat = BaseEntry::params(m);
     p.fl = fits.shear;
     p.eta = uniform_damping_eta(fits.ratio_shear);
     p.ta = r.activate_time;
@@ -638,7 +649,7 @@ struct UniformDampedEntry {
     } else if (fits.split) {
       throw io::UnsupportedComponent("unsupported component: Uniform damping region \"" + r.id +
                                      "\" gives per-group ratios (ratio_volume / ratio_shear) to an element with a section "
-                                     "(beams, braces): their groups (axial, bending, torsion) are not built yet");
+                                     "(beams, braces, shells): their groups (axial, bending, ...) are not built yet");
     }
     return p;
   }
@@ -750,7 +761,8 @@ using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSe
                            UniformDampedEntry<ElasticSection3dEntry, 8>, UniformDampedEntry<FiberSection3dEntry<32>, 8>,
                            UniformDampedEntry<FiberSection3dEntry<128>, 8>,
                            UniformDampedEntry<FiberSection3dEntry<256>, 8>, NoMaterialEntry, ElasticShellSectionEntry,
-                           LayeredShellSectionEntry<16>, LayeredShellSectionEntry<32>>;
+                           LayeredShellSectionEntry<16>, LayeredShellSectionEntry<32>, UniformDampedEntry<ElasticShellSectionEntry, 8>,
+                           UniformDampedEntry<LayeredShellSectionEntry<16>, 8>, UniformDampedEntry<LayeredShellSectionEntry<32>, 8>>;
 
 // The smallest bucket that holds the material's surfaces.
 template <int NS>

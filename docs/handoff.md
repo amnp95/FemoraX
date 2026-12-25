@@ -4,16 +4,18 @@
 
 Built, optimized and in the model file (schema 1.23, approved 2026-12-24): FourNodeTetrahedron and TenNodeTetrahedron
 (OpenSees 7c26b36, after its own fixes) on the code stdBrick has, with every nD material (docs/design.md, "Tetrahedra").
-Checked on the H200 (2026-12-24: the whole suite, 639 tests; against OpenSees within 2.4e-13 elastic, 3.7e-10 yielding). Next: Femora's tetrahedra (elements, meshes, export; not asked for
-yet). Logs: /work/08189/amnp95/femorax_logs/tetrahedra_20261224/.
+Checked on the H200 (2026-12-24: the whole suite, 639 tests; against OpenSees within 2.4e-13 elastic, 3.7e-10 yielding). Logs: /work/08189/amnp95/femorax_logs/tetrahedra_20261224/.
 The shells FourNodeShell and ThreeNodeShell (OpenSees' ASDShellQ4 and ASDShellT3; plan and names approved by the user,
 2026-12-24; docs/design.md, "Shells"; branch `elem/shells`, on `elem/tetrahedra`) are in the model file with the elastic section
 (schema 1.24, approved 2026-12-25), on CPUs and the H200, checked against theory and against OpenSees in a whole building. The
 layered section (elastic, bar and concrete layers) and the shells that carry it are verified as physics (design.md, "Shells",
 step 6 a to c), run through the kernels on CPUs and the H200, 4 to 5 times faster than as first built for cracked quads (d), in the
-model file (schema 1.25, approved 2026-12-25; e) and compared with OpenSees on two cyclic walls (f). Later: Uniform damping on
-shells, `-crackPlanes` and `-eta` if the user wants them, PlasticDamageConcrete in bricks; Femora's shells (elements, sections,
-meshes, export; not asked for yet). Not merged, not pushed. The full check on b8f38ff (2026-12-25): vista-cpu-debug 667,
+model file (schema 1.25, approved 2026-12-25; e) and compared with OpenSees on two cyclic walls (f). Merged into master and
+pushed with the user's yes (d233992, 2026-12-25). Then, both asked for by the user that day: Uniform damping on shells (design.md,
+"Shells", step 7; branch `elem/shell-damping`) and Femora's side, tetrahedra, shells, layered concrete sections, surface mesh parts,
+export and Tcl (Femora's branch `feat/shells-and-tetrahedra`, from its main 81b081ee), checked end to end by
+`system.femora_shells_and_tetrahedra`, which is skipped until the femora package has them. Neither is merged or pushed: ask.
+Later: `-crackPlanes` and `-eta` if the user wants them, PlasticDamageConcrete in bricks. The full check on b8f38ff (2026-12-25): vista-cpu-debug 667,
 release 672, ubsan 667; the H200's suite 670 on the same sources. Logs: /work/08189/amnp95/femorax_logs/shells_20261224/.
 For H200 test runs: NVIDIA's sharing service (`nvidia-cuda-mps-control -d`, its two directories set to folders of one's own)
 lets many tests share the card: groups that took minutes take seconds. Never kill a test under it while a kernel runs: every

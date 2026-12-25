@@ -23,6 +23,7 @@ add_executable(femorax_unit_tests
   unit/test_std_brick_reference.cpp
   unit/test_shells.cpp
   unit/test_layered_shell_kernels.cpp
+  unit/test_damped_shell_kernels.cpp
   unit/test_shell_kernels.cpp
   unit/test_tetrahedra.cpp
   unit/test_tetrahedra_run.cpp
@@ -78,6 +79,7 @@ add_executable(femorax_unit_tests
   unit/test_plastic_damage_concrete.cpp
   unit/test_layered_shell_section.cpp
   unit/test_inelastic_shells.cpp
+  unit/test_damped_shells.cpp
   unit/test_fiber_beam_3d.cpp
   unit/test_section_aggregator.cpp
   unit/test_parallel_section.cpp
@@ -566,6 +568,11 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
   add_test(NAME system.shells
            COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/shells/shells_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_shells 1e-10)
+  # The same building with Uniform damping on its triangles and on every shell (tests/system/shells/uniform_check.sh): 4.3e-12 of
+  # the peak on CPUs with the triangles; the quads' drilling part differs by design (docs/deviations.md, "Shells").
+  add_test(NAME system.damped_shells
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/shells/uniform_check.sh
+                   $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_damped_shells 1e-10)
   # Their layered section of concrete and bars (schema 1.25): two walls under a cyclic push, implicit and explicit, against a
   # stored run of OpenSees 7c26b36 (tests/system/shells/wall_check.sh): 4.7e-7 of the peak on CPUs. The implicit run has 75,000
   # small linear solves: on GPUs only the first push, 0.1 s of 0.4. Not in Debug builds, where it would take half an hour; the
@@ -704,13 +711,19 @@ if(FEMORAX_ENABLE_MPI)
                            ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
     endforeach()
   endif()
-  # Shells (schema 1.24): the wall-and-slab building cut into pieces, the file read whole and in blocks, against one process.
+  # Shells (schema 1.24): the wall-and-slab building cut into pieces, the file read whole and in blocks, against one process;
+  # with Uniform damping too, explicit.
   if(EXISTS "${FEMORAX_VENV_PYTHON}")
     foreach(np 2 3)
       add_test(NAME parallel.shells_${np}
                COMMAND ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/tests/system/shells/pieces.py $<TARGET_FILE:femorax>
                        ${CMAKE_CURRENT_BINARY_DIR}/parallel_shells_${np} --mpiexec ${MPIEXEC_EXECUTABLE} --processes ${np})
       set_tests_properties(parallel.shells_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_PROC_BIND=false")
+      add_test(NAME parallel.damped_shells_${np}
+               COMMAND ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/tests/system/shells/pieces.py $<TARGET_FILE:femorax>
+                       ${CMAKE_CURRENT_BINARY_DIR}/parallel_damped_shells_${np} --mpiexec ${MPIEXEC_EXECUTABLE}
+                       --processes ${np} --explicit 2.0e-5 --uniform)
+      set_tests_properties(parallel.damped_shells_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_PROC_BIND=false")
       add_test(NAME parallel.shell_walls_${np}
                COMMAND ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/tests/system/shells/pieces.py $<TARGET_FILE:femorax>
                        ${CMAKE_CURRENT_BINARY_DIR}/parallel_shell_walls_${np} --mpiexec ${MPIEXEC_EXECUTABLE}

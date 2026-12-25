@@ -74,13 +74,10 @@ void check_supported(const Model& m, const Capabilities& caps) {
     for (const auto& r : m.uniform)
       for (const auto e : r.elements) {
         const NDMaterial& mat = *material_of_element.at(e);
-        if (is_shell_section(mat))
-          unsupported("Uniform damping (/damping/uniform/" + r.id + ") on a shell (element " + std::to_string(e) +
-                      ") is not available yet; leave the shells out of the region, or use mass-proportional damping there");
         if ((r.ratio_volume || r.ratio_shear) && is_section(mat)) {
           unsupported("Uniform damping (/damping/uniform/" + r.id + ") with per-group ratios (ratio_volume / "
-                      "ratio_shear) on a beam or brace (element " + std::to_string(e) + "): the groups of beams "
-                      "(axial, bending, torsion) are not built yet");
+                      "ratio_shear) on a beam, brace or shell (element " + std::to_string(e) + "): the groups of beams "
+                      "(axial, bending, torsion) and shells (membrane, bending, transverse shear) are not built yet");
         }
         // Beams and braces: the damped sections are the Elastic and the Fiber section
         // (compile/registry.hpp; docs/design.md, "Uniform damping on beams and braces").

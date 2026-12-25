@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """The wall-and-slab building of make_building.py on several processes against one (schema 1.24's shells), or with --walls the
-reinforced concrete walls of make_wall.py (schema 1.25) through their first push, until they have cracked.
+reinforced concrete walls of make_wall.py (schema 1.25) through their first push, until they have cracked. --uniform: every shell of
+the building with Uniform damping, whose filters are state that a cut must not touch.
 
-    pieces.py <femorax with MPI> <work dir> --mpiexec <path> --processes N [--explicit DT] [--walls]
+    pieces.py <femorax with MPI> <work dir> --mpiexec <path> --processes N [--explicit DT] [--walls | --uniform]
 
 Two ways to cut it: every process reads the whole file, and each reads its block (`--distributed`). The displacements,
 rotations and accelerations of the recorded nodes and the VTKHDF file (mesh, displacements, shellForce8) must be those of one
@@ -26,6 +27,7 @@ ap.add_argument("--mpiexec", required=True)
 ap.add_argument("--processes", type=int, required=True)
 ap.add_argument("--explicit")
 ap.add_argument("--walls", action="store_true")
+ap.add_argument("--uniform", action="store_true")
 o = ap.parse_args()
 work = Path(o.work)
 shutil.rmtree(work, ignore_errors=True)
@@ -37,7 +39,7 @@ if o.walls:
     assert tcl.count("[getTime] < 0.399500") == 1
     (work / "wall.tcl").write_text(tcl.replace("[getTime] < 0.399500", "[getTime] < 0.119500"))
 else:
-    subprocess.run(py + [str(HERE / "make_building.py"), str(work), "--t-end", "0.2"], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(py + [str(HERE / "make_building.py"), str(work), "--t-end", "0.2"] + (["--uniform", "all"] if o.uniform else []), check=True, stdout=subprocess.DEVNULL)
 options = ["--explicit", o.explicit] if o.explicit else []
 if o.walls:  # their explicit stage has 6,000 steps
     options += ["--recorder-dt", "1e-3", "--solver-max-iterations", "20000"]

@@ -548,10 +548,10 @@ TEST(ShellKernels, Refusals) {
   {
     Model m = panel(ElementType::ThreeNodeShell);
     io::UniformDampingRegion r;
-    r.id = "0", r.ratio = 0.05, r.freq1 = 0.1, r.freq2 = 10.0;
+    r.id = "0", r.ratio = 0.05, r.freq1 = 0.1, r.freq2 = 10.0, r.ratio_volume = 0.02;
     r.elements = {m.elements[0].tags[0]};
     m.uniform.push_back(r);
-    EXPECT_NE(refusal([&] { io::check_supported(m, {}); }).find("on a shell (element 1) is not available yet"), std::string::npos);
+    EXPECT_NE(refusal([&] { io::check_supported(m, {}); }).find("on a beam, brace or shell (element 1)"), std::string::npos);
   }
   {
     Model m = panel(ElementType::FourNodeShell);

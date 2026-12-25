@@ -340,7 +340,7 @@ A **layered shell section** *(1.25)*: `section LayeredShell <tag> n mat1 h1 ... 
 | `materials` | `[N]` int32 | each layer's material: a tag of `/materials/nd` of type `ElasticIsotropic`, `PlasticDamageConcrete` or `SmearedRebar` |
 
 The mass comes from the layers' `rho`. Unsupported (exit 3): a layer of another material; more than 32 layers, 8 different
-materials or 2 different concretes in one section; Uniform damping on its shells.
+materials or 2 different concretes in one section.
 
 A **fiber section** *(1.4)*: `section Fiber <tag> -GJ GJ { fiber ...; patch ...; layer ... }` (3D),
 with every `patch` and `layer` already turned into fibers by the writer (as OpenSees discretizes
@@ -714,8 +714,8 @@ mean stress at `ratio_volume` and its deviatoric stress at `ratio_shear`, each w
 `ratio` keeps the band's other uses and any group not given. A ratio of 0 leaves that group
 undamped. For a medium given as S- and P-wave damping (`xi_s`, `xi_p`, as SW4's),
 `ratio_shear = xi_s` and `ratio_volume = (M xi_p - 4/3 G xi_s) / K` with G = rho Vs^2,
-M = rho Vp^2, K = M - 4G/3. A region that gives group ratios to beams or braces is unsupported
-(exit 3) until their groups (`-axial`, `-bending`, `-torsion`) are built.
+M = rho Vp^2, K = M - 4G/3. A region that gives group ratios to beams, braces or shells is unsupported
+(exit 3) until their groups (`-axial`, `-bending`, `-torsion`; `-membrane`, `-bending`, `-transverse_shear`) are built.
 
 ### 3.8 `/time_series/<tag>` *(optional)*
 

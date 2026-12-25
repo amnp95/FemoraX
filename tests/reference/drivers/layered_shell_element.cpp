@@ -24,14 +24,13 @@
 // Built at a later OpenSees commit than most drivers (docs/dependencies.md): the file headers name it.
 
 #include "driver_common.hpp"
-#include "layered_sections.hpp"
+#include "layered_shells.hpp"
 
 #include <ASDShellQ4.h>
 #include <ASDShellT3.h>
 #include <Domain.h>
 #include <DummyStream.h>
 #include <Information.h>
-#include <LayeredShellFiberSection.h>
 #include <Matrix.h>
 #include <Node.h>
 #include <Response.h>
@@ -46,8 +45,6 @@
 #include <string>
 #include <vector>
 
-extern Element* ops_TheActiveElement;
-
 namespace {
 
 const double pi = 3.14159265358979323846;
@@ -60,56 +57,6 @@ struct T3Probe : ASDShellT3 {
   using ASDShellT3::ASDShellT3;
   using Element::getRayleighDampingForces;
 };
-
-struct Layered : LayeredShellFiberSection {
-  const Sec& sec;
-  Matrix K0;
-  explicit Layered(const Sec& s) : Layered(s, Stack(s)) {}
-  Layered(const Sec& s, Stack&& st) : LayeredShellFiberSection(1, st.size(), st.thickness.data(), st.of_layer.data()), sec(s) {
-    Stack fresh(s);  // another section: a concrete takes the size of the element that is active when it is first called
-    LayeredShellFiberSection other(1, fresh.size(), fresh.thickness.data(), fresh.of_layer.data());
-    Element* active = ops_TheActiveElement;  // the element that is being made, still without nodes
-    ops_TheActiveElement = nullptr;
-    other.setTrialSectionDeformation(Vector(8));
-    ops_TheActiveElement = active;
-    K0 = other.getSectionTangent();
-  }
-  SectionForceDeformation* getCopy() override { return new Layered(sec); }
-  const Matrix& getInitialTangent() override { return K0; }
-};
-
-using Vec3 = std::array<double, 3>;
-using Field = std::vector<double>;
-
-// v turned about the axis (1, 2, 3) by 40 degrees.
-Vec3 turned(const Vec3& p) {
-  const double n = std::sqrt(14.0), a[3] = {1 / n, 2 / n, 3 / n}, c = std::cos(0.7), s = std::sin(0.7);
-  const double d = a[0] * p[0] + a[1] * p[1] + a[2] * p[2];
-  const Vec3 cross = {a[1] * p[2] - a[2] * p[1], a[2] * p[0] - a[0] * p[2], a[0] * p[1] - a[1] * p[0]};
-  Vec3 q;
-  for (int i = 0; i < 3; ++i) q[i] = c * p[i] + s * cross[i] + (1 - c) * d * a[i];
-  return q;
-}
-
-struct Geometry {
-  std::string name;
-  std::vector<Vec3> x;  // before turning
-  Vec3 axis;            // -local, zero: none
-};
-
-// The nodal values in space of membrane strains e (xx, yy, xy) and curvatures k (w = -(k0 x^2 + k1 y^2)/2 - k2 x y) in the
-// element's plane, without transverse shears.
-Field smooth(const Geometry& g, const Vec3& e, const Vec3& k) {
-  Field u;
-  for (const Vec3& x : g.x) {
-    const double wx = -k[0] * x[0] - k[2] * x[1], wy = -k[1] * x[1] - k[2] * x[0];
-    const Vec3 t = {e[0] * x[0] + 0.5 * e[2] * x[1], e[1] * x[1] + 0.5 * e[2] * x[0],
-                    -0.5 * (k[0] * x[0] * x[0] + k[1] * x[1] * x[1]) - k[2] * x[0] * x[1]};
-    const Vec3 r = {wy, -wx, 0.0};
-    for (const Vec3& v : {turned(t), turned(r)}) u.insert(u.end(), v.begin(), v.end());
-  }
-  return u;
-}
 
 std::vector<std::string> names(const std::string& prefix, int n) {
   std::vector<std::string> v;
@@ -235,18 +182,15 @@ int main(int argc, char** argv) {
     return 1;
   }
   const std::string out = argv[1];
-  const std::vector<Geometry> quads = {{"skew", {{0, 0, 0}, {1.3, 0.2, 0}, {1.1, 1.4, 0}, {-0.2, 0.9, 0}}, {0, 0, 0}},
-                                       {"warped", {{0, 0, 0}, {1.3, 0.2, 0.1}, {1.1, 1.4, -0.05}, {-0.2, 0.9, 0.15}}, {0.3, 1, 0.2}}};
-  const Geometry triangle = {"skew", {{0, 0, 0}, {1.3, 0.2, 0}, {0.4, 1.4, 0}}, {0.3, 1, 0.2}};
   int files = 0;
   const std::vector<Sec> all = sections();
   for (const Sec& s : all) {
     if (s.name == "elastic") continue;
-    for (const Geometry& g : quads)
+    for (const Geometry& g : kQuads)
       files += write_element<Q4Probe>(out, "LayeredShellQ4", 4, g, s, [](int tag, int n, SectionForceDeformation& sec, const Vector& a) {
         return new Q4Probe(tag, n + 1, n + 2, n + 3, n + 4, &sec, a);
       });
-    files += write_element<T3Probe>(out, "LayeredShellT3", 3, triangle, s, [](int tag, int n, SectionForceDeformation& sec, const Vector& a) {
+    files += write_element<T3Probe>(out, "LayeredShellT3", 3, kTriangle, s, [](int tag, int n, SectionForceDeformation& sec, const Vector& a) {
       return new T3Probe(tag, n + 1, n + 2, n + 3, &sec, a);
     });
   }

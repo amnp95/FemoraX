@@ -438,7 +438,7 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
           if constexpr (registry::is_damped_entry<M>) {
             const auto ur = static_cast<std::size_t>(uregion);
             ps.element = with_load(E::template params<typename M::Material>(
-                g, M::params(m.materials[ps.material], m.uniform[ur], uniform_filters[ur])));
+                g, M::params(m.materials[ps.material], m.uniform[ur], uniform_filters[ur], size)));
           } else if constexpr (requires { M::params(m.materials[0], size); }) {
             ps.element = with_load(E::template params<typename M::Material>(g, M::params(m.materials[ps.material], size)));
           } else {

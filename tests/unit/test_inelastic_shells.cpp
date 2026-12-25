@@ -14,10 +14,9 @@
 #include <vector>
 
 #include "compile/concrete_laws.hpp"
-#include "layered_shell_reference.hpp"
 #include "physics/sections/elastic_shell_section.hpp"
 #include "physics/sections/layered_shell_section.hpp"
-#include "reference_data.hpp"
+#include "shell_element_common.hpp"
 
 namespace {
 
@@ -29,37 +28,6 @@ using Quad = FourNodeShell<Layered>;
 using Tri = ThreeNodeShell<Layered>;
 static_assert(ExplicitElement<Quad> && PrecomputedElement<Quad> && CompatiblePair<Quad, Layered>);
 static_assert(ExplicitElement<Tri> && PrecomputedElement<Tri> && CompatiblePair<Tri, Layered>);
-
-double max_abs(const double* v, int n) {
-  double m = 0.0;
-  for (int i = 0; i < n; ++i) m = std::max(m, std::fabs(v[i]));
-  return m;
-}
-double worst_off(const double* got, const double* want, int n) {
-  double m = 0.0;
-  for (int i = 0; i < n; ++i) m = std::max(m, std::fabs(got[i] - want[i]));
-  return m / max_abs(want, n);
-}
-
-// Repeatable numbers in [-1, 1].
-struct Random {
-  std::uint64_t seed = 11;
-  double operator()() {
-    seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
-    return static_cast<double>(seed >> 11) * (2.0 / 9007199254740992.0) - 1.0;
-  }
-};
-
-// The state of one element, committed and trial, with a stride between its values.
-template <class E>
-struct State {
-  static constexpr int kStride = 3;
-  std::vector<double> a, b;
-  State() : a(static_cast<std::size_t>(E::NSTATE * kStride), 0.0), b(a) {}
-  PointArray<const double> committed() const { return {a.data(), kStride, E::POINT_STATE * kStride}; }
-  PointArray<double> trial() { return {b.data(), kStride, E::POINT_STATE * kStride}; }
-  void commit() { std::swap(a, b); }
-};
 
 // With an elastic section the general form is the elastic one: force, tangent, every damping term, masses, operator, stable step.
 template <class Shape>
@@ -92,7 +60,7 @@ void check_elastic_form(const double (*xe)[3]) {
   state.commit();  // the committed modes, then the operator from its stored form
   std::vector<double> pre(Slow::NPRECOMPUTED), T(Slow::NTANGENT);
   Slow::precompute(q, xe, {pre.data(), 1});
-  Slow::store_tangent_pre(q, {pre.data(), 1}, u.data(), state.committed(), state.trial(), {T.data(), 1});
+  Slow::store_tangent_pre(q, StepContext{}, {pre.data(), 1}, u.data(), state.committed(), state.trial(), {T.data(), 1});
   const Rayleigh damp{0.7, 2e-3, 5e-4, 1e-4};
   for (const bool initial : {false, true})
     for (const bool diagonal : {false, true}) {
@@ -109,8 +77,6 @@ void check_elastic_form(const double (*xe)[3]) {
   EXPECT_NEAR(Slow::max_omega_sq(q, xe, state.committed()), w, 1e-12 * w);
 }
 
-const double kWarped[4][3] = {{0, 0, 0}, {1.3, 0.2, 0.1}, {1.1, 1.4, -0.05}, {-0.2, 0.9, 0.15}};
-
 TEST(InelasticShells, WithAnElasticSectionTheyAreTheElasticShells) {
   check_elastic_form<FourNodeShellShape>(kWarped);
   check_elastic_form<ThreeNodeShellShape>(kWarped);
@@ -120,10 +86,7 @@ template <class E>
 typename E::Params element_from(const ReferenceFile& ref, double (*xe)[3]) {
   typename E::Params p;
   p.mat = layered_section<32>(ref);
-  const auto x = ref.values("coords"), a = ref.values("axis");
-  for (std::size_t i = 0; i < 3; ++i) p.axis[i] = a[i];
-  for (std::size_t n = 0; n < E::NNODE; ++n)
-    for (std::size_t i = 0; i < 3; ++i) xe[n][i] = x[3 * n + i];
+  element_shape<E>(ref, p, xe);
   return p;
 }
 
@@ -236,23 +199,10 @@ TEST(InelasticShells, FollowOpenSeesThroughCrackingAndCrushing) {
   for (const double off : {t.force, t.tangent, t.damping, t.membrane, t.moment, t.shear}) EXPECT_LE(off, 3e-9);
 }
 
-// Bars that yield at one strain in both directions of a section with unequal faces.
 template <class E>
 typename E::Params wall(double hardening) {
   typename E::Params p;
-  p.mat.materials[0] = elastic_layer(3.0e7, 0.2, 2.5);
-  for (int k : {1, 2}) {
-    LayerMaterial& bars = p.mat.materials[k];
-    bars.type = static_cast<int>(LayerType::Rebar);
-    bars.bar.type = static_cast<int>(UniaxialType::Steel01);
-    const double v[7] = {4.0e5, 2.0e8, hardening, 0.0, 55.0, 0.0, 55.0};
-    std::copy(v, v + 7, bars.bar.v);
-    set_bar_angle(bars, k == 1 ? 0.0 : 90.0);
-  }
-  const double t[6] = {0.03, 0.002, 0.07, 0.07, 0.001, 0.03};
-  const int material[6] = {0, 1, 0, 0, 2, 0};
-  Layered::set_layers(p.mat, 6, t);
-  std::copy(material, material + 6, p.mat.material);
+  p.mat = wall_with_bars<32>(hardening);
   return p;
 }
 

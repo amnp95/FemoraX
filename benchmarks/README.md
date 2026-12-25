@@ -175,11 +175,13 @@ Current:
   base fixed), each cell a FourNodeShell (n^3) or two ThreeNodeShells (2 n^3). Equal shapes keep one stiffness; with
   `--distorted` every shell keeps its own. `operator_quad/<n>^3/<variant>`, `operator_tri/...`: the implicit operator on the
   same walls. Traffic: u, v, f, the maps, the kept stiffnesses (170 or 103 doubles each) and the gather's slots.
+  `{quad,tri}_uniform`: with Uniform damping, whose filters are read and written in every evaluation: (filters + 2) times 18
+  doubles a quad, 12 a triangle.
 - `explicit_force_layered_shells/<m>^3/{quad,tri}_{uncracked,cracked,unloading}_{flat,team}` (m = n / 2 and n / 4): the same
   wall of reinforced concrete (eight layers of concrete, four of bars), a step of 1 % from a committed state: before cracking,
   further along it after cracking, and back; one thread per shell (`flat`) or a team per shell whose vector lanes share the
   layers (`team`). Traffic adds the state, committed read and trial written: 10 doubles per layer and point (16 layers, the size
-  class), 8 per point, and the quads' 4 internal modes.
+  class), 8 per point, and the quads' 4 internal modes. `..._uniform_{flat,team}`: with Uniform damping.
 - `operator_disp_beam/<n>^3/<variant>`, `operator_force_beam/...`: the implicit operator on n^3 beams alone (elastic section;
   the beams of `explicit_force_beams`), their stiffness recomputed at every application or stored.
 - `explicit_force_beams/<n>^3/{disp,force}`: beams alone, n x n vertical cantilevers of n
