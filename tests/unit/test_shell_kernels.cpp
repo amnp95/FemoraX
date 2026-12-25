@@ -29,6 +29,7 @@
 #include <fstream>
 #include <functional>
 #include <random>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -236,7 +237,9 @@ TEST(ShellKernels, EqualShapesKeepOneStiffness) {
     for (std::int32_t e = 0; e < b.count; ++e)
       EXPECT_EQ(b.param[static_cast<std::size_t>(e)],
                 b.param[static_cast<std::size_t>(b.shape_element[static_cast<std::size_t>(b.shape[static_cast<std::size_t>(e)])])]);
-    EXPECT_LT(b.geometry_rows(), type == ElementType::FourNodeShell ? 17 : 33);
+    const std::size_t shapes = std::set<std::int32_t>(b.shape.begin(), b.shape.begin() + b.count).size();
+    EXPECT_LT(shapes, type == ElementType::FourNodeShell ? 17u : 33u);
+    EXPECT_EQ(b.geometry_rows(), static_cast<int>((shapes + co.simd_width - 1) / co.simd_width * co.simd_width));
     exec::InternalForce ks(shared, exec::GeometryCache::On), ko(own, exec::GeometryCache::On);
     EXPECT_LT(ks.geometry_cache_bytes(), ko.geometry_cache_bytes() / 4);
     const auto n = static_cast<std::size_t>(ks.num_equations());
@@ -252,8 +255,8 @@ TEST(ShellKernels, EqualShapesKeepOneStiffness) {
     const auto s = ks.resolve(exec::OperatorSettings{});
     ks.apply_operator(coef, s, ks.u, x, ys), ko.apply_operator(coef, s, ko.u, x, yo);
     worst = std::max(worst, difference(host(ys), host(yo)));
-    std::printf("[ %s: %d rows for %d shells; within %.1e of each shell's own stiffness ]\n", io::to_string(type),
-                b.geometry_rows(), b.count, worst);
+    std::printf("[ %s: %zu shapes for %d shells; within %.1e of each shell's own stiffness ]\n", io::to_string(type),
+                shapes, b.count, worst);
     EXPECT_LE(worst, 1e-12);
   }
 }

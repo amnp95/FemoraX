@@ -313,7 +313,7 @@ struct ManzariDafalias {
 
   // 1 kPa in the unit of stress P_atm is given in: P_atm / 101.325, or the power of ten within 1.5 %
   // of it, for models that round P_atm (100 or 101 kPa: exactly 1, OpenSees' numbers; 1e5 Pa: 1000).
-  static double stress_unit(double P_atm) {
+  FEMORAX_HD static double stress_unit(double P_atm) {
     const double r = P_atm / 101.325;
     const double ten = std::pow(10.0, std::round(std::log10(r)));
     return std::fabs(r / ten - 1.0) < 0.015 ? ten : r;

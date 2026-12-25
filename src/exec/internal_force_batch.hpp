@@ -217,8 +217,12 @@ struct TypedBatch final : InternalForce::Batch {
       b.geometry.rows = b.padded;
       if (!hb.shape.empty()) {
         b.geometry.shape = upload("batch_shape", hb.shape);
-        elements = upload("batch_shape_element", hb.shape_element);
-        b.geometry.rows = kernels::batch_rows(static_cast<Index>(hb.shape_element.size()));
+        // Whole blocks of rows, whatever width the model was compiled for: the rows added are element 0's,
+        // as the compile step's own.
+        std::vector<std::int32_t> first = hb.shape_element;
+        b.geometry.rows = kernels::batch_rows(static_cast<Index>(first.size()));
+        first.resize(static_cast<std::size_t>(b.geometry.rows), 0);
+        elements = upload("batch_shape_element", first);
       }
       const auto rows = static_cast<std::size_t>(b.geometry.rows);
       if constexpr (kernels::kGeometry<Elem> > 0)

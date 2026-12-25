@@ -4572,7 +4572,7 @@ makes resultant times deformation the work; OpenSees' sections have the other on
   cut its step to 0.40 L / c. What it costs: a simply supported thin plate's first frequency 3.4 % lower at 6 x 6 quads and
   0.8 % at 12 x 12 (triangles less); a clamped wall's first in-plane one 0.0 % at 16 x 16 (triangles 0.1 %).
 
-**Step 3 (and 4) in the solver, done on CPUs (2026-12-24; the H200 owed).** In memory (the schema is step 5):
+**Step 3 (and 4) in the solver, done (2026-12-24, CPUs and the H200).** In memory (the schema is step 5):
 `io::ElementType::FourNodeShell` and `ThreeNodeShell`, `io::ElasticShellSectionData`, the group's `shell.axis` (`-local`);
 the registry's `ElasticShellSectionEntry` and `ShellEntry`. No kernel is new: the shells run through the kernels of the
 elements that keep their operators (`PrecomputedElement`, the PML's).

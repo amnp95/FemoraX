@@ -546,9 +546,10 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
                    ${femorax_pile_tol})
   # Tetrahedra (schema 1.23): a shaken layer against its exact solution, with bricks and both tetrahedra, and boxes of
   # tetrahedra against stored runs of OpenSees 7c26b36 (tests/system/tetrahedra/tets_check.sh). GPUs: nvcc's merged
-  # multiply-adds move the elastic boxes by rounding, and boxes that yield as another equation solver moves OpenSees'.
+  # multiply-adds move the elastic boxes by rounding (2.4e-13 on the H200), and boxes that yield as another equation solver
+  # moves OpenSees' (3.7e-10).
   if(femorax_device_build)
-    set(femorax_tets_tol 1e-10 5e-6)
+    set(femorax_tets_tol 1e-11 5e-9)
   else()
     set(femorax_tets_tol 1e-12 5e-9)
   endif()

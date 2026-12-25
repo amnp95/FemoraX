@@ -4,13 +4,12 @@
 
 Built, optimized and in the model file (schema 1.23, approved 2026-12-24): FourNodeTetrahedron and TenNodeTetrahedron
 (OpenSees 7c26b36, after its own fixes) on the code stdBrick has, with every nD material (docs/design.md, "Tetrahedra").
-**Owed:** the H200 run of schema 1.23's step (`system.tetrahedra`, whose GPU tolerances are a first guess, the reader's
-fixtures, the unit tests): it was built on a CPU node. Next: Femora's tetrahedra (elements, meshes, export; not asked for
+Checked on the H200 (2026-12-24: the whole suite, 639 tests; against OpenSees within 2.4e-13 elastic, 3.7e-10 yielding). Next: Femora's tetrahedra (elements, meshes, export; not asked for
 yet). Logs: /work/08189/amnp95/femorax_logs/tetrahedra_20261224/.
 The shells FourNodeShell and ThreeNodeShell (OpenSees' ASDShellQ4 and ASDShellT3; plan and names approved by the user,
 2026-12-24; docs/design.md, "Shells"; branch `elem/shells`, on `elem/tetrahedra`): the elements and the elastic section are
-verified as physics (theory and OpenSees 7c26b36) and run in the solver on CPUs (static, implicit, explicit stages, 2 to 4
-processes), built in memory only. **Owed:** their H200 build, tests and timing. Next: the model file's text (schema 1.24, to be
+verified as physics (theory and OpenSees 7c26b36) and run in the solver on CPUs and the H200 (static, implicit, explicit
+stages, 2 to 4 processes), built in memory only. Next: their tuning on the H200; the model file's text (schema 1.24, to be
 asked), reader, recorders of section forces, converter, a system test against OpenSees; later the layered concrete section and
 Uniform damping. Not merged, not pushed. Logs: /work/08189/amnp95/femorax_logs/shells_20261224/.
 For H200 test runs: NVIDIA's sharing service (`nvidia-cuda-mps-control -d`, its two directories set to folders of one's own)
