@@ -101,6 +101,7 @@ struct RunReport {
   // Elements whose model mass is consistent and which explicit stages ran with their lumped mass (0 without an
   // explicit stage or without such elements; docs/design.md, "Structures: mass and damping standard").
   std::int64_t explicit_lumped_elements = 0;
+  std::int64_t explicit_shells = 0;  // shells in an explicit stage (their rotary inertia: docs/deviations.md, "Shells")
   std::int64_t device_bytes_estimate = 0, device_bytes_free = -1;
   std::vector<StageReport> stages;
 };

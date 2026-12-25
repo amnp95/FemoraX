@@ -9,9 +9,10 @@ fixtures, the unit tests): it was built on a CPU node. Next: Femora's tetrahedra
 yet). Logs: /work/08189/amnp95/femorax_logs/tetrahedra_20261224/.
 The shells FourNodeShell and ThreeNodeShell (OpenSees' ASDShellQ4 and ASDShellT3; plan and names approved by the user,
 2026-12-24; docs/design.md, "Shells"; branch `elem/shells`, on `elem/tetrahedra`): the elements and the elastic section are
-written and verified as physics (theory and OpenSees 7c26b36). Next: the registry and the kernels, a benchmark and the
-optimization, the H200; then the model file's text (schema 1.24, to be asked), reader, recorders, converter; later the
-layered concrete section and Uniform damping. Not merged, not pushed. Logs: /work/08189/amnp95/femorax_logs/shells_20261224/.
+verified as physics (theory and OpenSees 7c26b36) and run in the solver on CPUs (static, implicit, explicit stages, 2 to 4
+processes), built in memory only. **Owed:** their H200 build, tests and timing. Next: the model file's text (schema 1.24, to be
+asked), reader, recorders of section forces, converter, a system test against OpenSees; later the layered concrete section and
+Uniform damping. Not merged, not pushed. Logs: /work/08189/amnp95/femorax_logs/shells_20261224/.
 For H200 test runs: NVIDIA's sharing service (`nvidia-cuda-mps-control -d`, its two directories set to folders of one's own)
 lets many tests share the card: groups that took minutes take seconds. Never kill a test under it while a kernel runs: every
 later test then hangs until the service is restarted.

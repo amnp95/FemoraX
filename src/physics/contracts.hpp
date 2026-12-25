@@ -448,6 +448,14 @@ concept PrecomputedElement =
       { E::precompute(p, xe, out) } -> std::same_as<void>;
     };
 
+// Whether those numbers depend only on where the element's nodes lie relative to each other and on its parameter set
+// (OPERATOR_PER_SHAPE, a trait): elements of one shape and set then share them. Not PML's, which depend on its place.
+template <class E>
+FEMORAX_HD constexpr bool operator_per_shape() {
+  if constexpr (requires { E::OPERATOR_PER_SHAPE; }) return E::OPERATOR_PER_SHAPE;
+  else return false;
+}
+
 // Whether the element's "initial stiffness" (betaKinit damping) is its current tangent, as
 // SSPbrick::getInitialStiff returns getTangentStiff. Optional trait; false when absent.
 template <class E>

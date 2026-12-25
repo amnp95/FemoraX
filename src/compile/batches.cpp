@@ -364,7 +364,8 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
       b.nnode = Elem::NNODE;
       b.ndof = Elem::NDOF;
       b.nstate = Elem::NSTATE;
-      if constexpr (Elem::GEOMETRY_CACHEABLE) b.geometry_doubles = Elem::NGEOM * Elem::NGP + element_constant_count<Elem>();
+      if constexpr (PrecomputedElement<Elem>) b.geometry_doubles = Elem::NPRECOMPUTED;
+      else if constexpr (Elem::GEOMETRY_CACHEABLE) b.geometry_doubles = Elem::NGEOM * Elem::NGP + element_constant_count<Elem>();
       {
         using Mat = typename Elem::Material;
         constexpr int NS = Mat::NSTRAIN;
@@ -443,10 +444,11 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
         }
       }
       b.share_shapes = opt.share_shapes;
-      if constexpr (Elem::GEOMETRY_CACHEABLE) {
-        if (opt.share_shapes && opt.simd_width > 1) {
-          // The element constants depend on the parameters too.
-          constexpr bool kParams = element_constant_count<Elem>() > 0;
+      if constexpr (Elem::GEOMETRY_CACHEABLE || operator_per_shape<Elem>()) {
+        // Hosts keep OpenSees' bits for solids, so there the launch layer shares equal rows only.
+        if (opt.share_shapes && (opt.simd_width > 1 || operator_per_shape<Elem>())) {
+          // The element constants and the precomputed operators depend on the parameters too.
+          constexpr bool kParams = element_constant_count<Elem>() > 0 || operator_per_shape<Elem>();
           Shapes s = distinct_shapes(b.nnode, b.count, b.padded, b.node, c.coords, n.num_nodes(), kParams ? b.param : std::vector<std::int32_t>{});
           if (!s.of.empty()) {
             b.shape = std::move(s.of);
@@ -615,6 +617,8 @@ void assemble_masses(const io::Model& m, Compiled& c, const std::vector<std::int
           for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = c.coords[static_cast<std::size_t>(d) * static_cast<std::size_t>(N) + static_cast<std::size_t>(node)];
         }
         const ParamSet& ps = b.params[static_cast<std::size_t>(b.param[static_cast<std::size_t>(e)])];
+        auto p = ps.template params<Elem>();
+        if constexpr (requires { p.explicitMass; }) p.explicitMass = 1;  // these are the explicit stages' masses
         if constexpr (io::is_tetrahedron(E::type)) {
           // Mesh generators write tetrahedra either way round; one turned inside out would get a negative mass.
           double xl[3][Elem::NNODE];
@@ -624,10 +628,10 @@ void assemble_masses(const io::Model& m, Compiled& c, const std::vector<std::int
         }
         double mk[Elem::NDOF];
         if constexpr (requires(double* x) { Elem::lumped_mass_dof(ps.template params<Elem>(), xe, x); }) {
-          Elem::lumped_mass_dof(ps.template params<Elem>(), xe, mk);
+          Elem::lumped_mass_dof(p, xe, mk);
         } else {
           double mj[Elem::NNODE];
-          Elem::lumped_mass(ps.template params<Elem>(), xe, mj);
+          Elem::lumped_mass(p, xe, mj);
           int k = 0;
           for (int a = 0; a < Elem::NNODE; ++a)
             for (int d = 0; d < Elem::NODE_NDF[a]; ++d, ++k) mk[k] = mj[a];

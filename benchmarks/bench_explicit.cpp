@@ -79,6 +79,13 @@
 //                                          element, its vector lanes over the fibers). Traffic adds the
 //                                          fiber state: 10 doubles per fiber and point, committed
 //                                          read and trial written.
+//   explicit_force_shells/<n>^3/{quad,tri}
+//                                          a wall of shells alone (elastic section, no damping, its base
+//                                          fixed): n x n^2 cells of 0.3 m, each a FourNodeShell or two
+//                                          ThreeNodeShells (n^3 or 2 n^3 elements), equal shapes or, with
+//                                          --distorted, each its own. The default force settings. Traffic:
+//                                          u, v, f, the maps (nodes, equations, 1 parameter index), the
+//                                          coordinates, the kept stiffnesses and the gather's slots
 //   explicit_force_pml/<m>^3/{phase1,phase2}
 //                                          OpenSees' PML element (PML3DVISCOUS, docs/design.md, "PML")
 //                                          alone: an m^3 block (m = n / 2) of 1 m elements beside a
@@ -108,6 +115,7 @@
 #include "physics/elements/std_brick.hpp"
 #include "physics/materials/elastic_isotropic.hpp"
 #include "physics/materials/pressure_depend_multi_yield.hpp"
+#include "../tests/common/shell_models.hpp"
 #include "../tests/common/synthetic_models.hpp"
 
 #include <algorithm>
@@ -752,6 +760,36 @@ void register_pile_springs(Registry& registry, const Options& options) {
   }
 }
 
+void register_shells(Registry& registry, const Options& options) {
+  if (!may_match("explicit_force_shells/", options.filter)) return;
+  const int n = options.side();
+  for (const auto type : {io::ElementType::FourNodeShell, io::ElementType::ThreeNodeShell}) {
+    const io::ElasticShellSectionData section{3.0e7, 0.2, 0.25, 2.5, 1.0};
+    io::Model m = testing::shell_surface(
+        type, n, n * n, [&](double s, double t) { return std::array<double, 3>{0.3 * n * s, 0.0, 0.3 * n * n * t}; }, options.distortion(),
+        section, section);
+    testing::fix_nodes(m, 1, n + 1);
+    compile::CompileOptions co;
+    co.renumbering = compile::Renumbering::RCM;
+    co.simd_width = simd_width();
+    const auto compiled = std::make_shared<compile::Compiled>(compile::compile_model(m, co));
+    auto k = std::make_shared<exec::InternalForce>(*compiled, exec::GeometryCache::On);
+    k->fill(1e-4, 1e-3);
+    const std::int64_t neq = compiled->dofs.num_equations, nel = k->num_elements(), N = compiled->dofs.num_nodes();
+    const std::int64_t nn = io::node_count(type), ndof = 6 * nn;
+    const auto v = k->resolve(exec::default_force_settings());
+    std::int64_t bytes = 2 * neq * 8 + 3 * neq * 8 + nel * (nn + ndof + 1) * 4 + 3 * N * 8 + k->geometry_cache_bytes();
+    if (v.scatter == exec::Scatter::Gather) bytes += 2 * nel * ndof * 8 + nel * ndof * 8 + neq * 8;
+    registry.add({.name = "explicit_force_shells/" + options.column() + (nn == 4 ? "/quad" : "/tri"),
+                  .unit = "call",
+                  .bytes = bytes,
+                  .items = nel,
+                  .run = [k, v] { k->compute(v); },
+                  .gated = true,
+                  .bound = "memory"});
+  }
+}
+
 void register_pml(Registry& registry, const Options& options) {
   if (!may_match("explicit_force_pml/", options.filter)) return;
   const int n = std::max(2, options.side() / 2);
@@ -825,6 +863,7 @@ void register_pml(Registry& registry, const Options& options) {
 
 void register_explicit(Registry& registry, const Options&) {
   registry.add_group(register_pml);
+  registry.add_group(register_shells);
   registry.add_group(register_constraints);
   registry.add_group(register_pile_springs);
   registry.add_group(register_beams);

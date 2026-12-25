@@ -18,7 +18,8 @@ double element_cost(const io::Model& m, const io::ElementGroup& g) {
       const bool is_section = std::holds_alternative<io::ElasticSection3dData>(x.data) ||
                               std::holds_alternative<io::FiberSection3dData>(x.data) ||
                               std::holds_alternative<io::AggregatorSectionData>(x.data) ||
-                              std::holds_alternative<io::ParallelSectionData>(x.data);
+                              std::holds_alternative<io::ParallelSectionData>(x.data) ||
+                              std::holds_alternative<io::ElasticShellSectionData>(x.data);
       if (is_section == section) {
         mat = &x;
         break;
@@ -46,6 +47,8 @@ double element_cost(const io::Model& m, const io::ElementGroup& g) {
       return 1.0 + 0.1 * g.beam.points * std::max(1.0, fibers() / 4.0);
     case io::ElementType::ForceBeamColumn:
       return 4.0 + 0.4 * g.beam.points * std::max(1.0, fibers() / 4.0);
+    case io::ElementType::FourNodeShell: return 0.6;
+    case io::ElementType::ThreeNodeShell: return 0.4;
     case io::ElementType::TrussSection:
       return 0.3 * std::max(1.0, fibers() / 4.0);
     default:
@@ -80,7 +83,7 @@ Partition cut_into_pieces(const io::Model& m, const DofNumbering& n, int pieces)
   for (const auto& g : m.elements) {
     const int nn = io::node_count(g);
     const double c = element_cost(m, g);
-    const bool member = io::uses_section(g.type);
+    const bool member = io::is_member(g.type);  // a frame stays whole; a shell is cut as the soil is
     for (std::size_t e = 0; e < g.size(); ++e) {
       double x = 0.0, y = 0.0, z = 0.0;
       for (int a = 0; a < nn; ++a) {

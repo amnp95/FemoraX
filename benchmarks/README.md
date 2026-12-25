@@ -171,6 +171,10 @@ Current:
   and compaction adds a scan, a count copied to the host, the per-point results and a
   second predictor pass in the corrector. CPU (8 threads): no gain either, as expected
   without warp divergence. The question for TACC is the H100/H200 balance. Not baselines.
+- `explicit_force_shells/<n>^3/{quad,tri}`: shells alone, a wall of n x n^2 cells (0.3 m, elastic section, no damping, its
+  base fixed), each cell a FourNodeShell (n^3) or two ThreeNodeShells (2 n^3). Equal shapes keep one stiffness; with
+  `--distorted` every shell keeps its own. `operator_quad/<n>^3/<variant>`, `operator_tri/...`: the implicit operator on the
+  same walls. Traffic: u, v, f, the maps, the kept stiffnesses (170 or 103 doubles each) and the gather's slots.
 - `explicit_force_beams/<n>^3/{disp,force}`: beams alone, n x n vertical cantilevers of n
   elements each (elastic section, PDelta, their own lumped mass, no damping): `disp` is
   dispBeamColumn with 3 Gauss-Legendre points, `force` forceBeamColumn with 5 Lobatto points

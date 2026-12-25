@@ -74,6 +74,9 @@ void check_supported(const Model& m, const Capabilities& caps) {
     for (const auto& r : m.uniform)
       for (const auto e : r.elements) {
         const NDMaterial& mat = *material_of_element.at(e);
+        if (std::holds_alternative<ElasticShellSectionData>(mat.data))
+          unsupported("Uniform damping (/damping/uniform/" + r.id + ") on a shell (element " + std::to_string(e) +
+                      ") is not available yet; leave the shells out of the region, or use mass-proportional damping there");
         if ((r.ratio_volume || r.ratio_shear) && is_section(mat)) {
           unsupported("Uniform damping (/damping/uniform/" + r.id + ") with per-group ratios (ratio_volume / "
                       "ratio_shear) on a beam or brace (element " + std::to_string(e) + "): the groups of beams "
@@ -267,6 +270,14 @@ void check_supported(const Model& m, const Capabilities& caps) {
           unsupported("trussSection with section " + std::to_string(g.material) + " (element group " + g.id +
                       "): an Elastic or a Fiber section is supported (a truss uses the axial response only)");
     }
+    if (uses_section(g.type))
+      for (const auto& mat : m.materials)
+        if (is_section(mat) && mat.tag == g.material &&
+            is_shell(g.type) != std::holds_alternative<ElasticShellSectionData>(mat.data))
+          unsupported(std::string(to_string(g.type)) + " with section " + std::to_string(g.material) + " (" +
+                      material_type_name(mat) + ", element group " + g.id + "): " +
+                      (is_shell(g.type) ? "shells take an ElasticShellSection so far"
+                                        : "a shell section belongs to shells"));
     if (g.type == ElementType::PML) {
       for (const auto& mat : m.materials)
         if (!is_section(mat) && mat.tag == g.material && !std::holds_alternative<ElasticIsotropicData>(mat.data))

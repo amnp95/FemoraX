@@ -906,7 +906,7 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   (`tests/reference/opensees_issues/13_asdshellq4_noeas_other_element.tcl`). The default (internal modes on) is right.
 - Effect on results: none in statics (within 2.0e-15 on single elements). In dynamics the rotary inertia: a thin plate's
   first frequency 0.8 % lower at 12 x 12 quads with explicit stages' values (docs/design.md, "Shells").
-- Test: `ShellsReference.MatchOpenSees`, `Shells.*`.
+- Test: `ShellsReference.MatchOpenSees`, `Shells.*`, `ShellKernels.*`.
 
 ### stdBrick — features not ported
 - OpenSees: `SRC/element/brick/Brick.cpp`, commit 955ceb0

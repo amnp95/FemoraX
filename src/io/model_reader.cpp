@@ -36,6 +36,8 @@ const char* to_string(ElementType t) {
     case ElementType::EmbeddedNodeContact: return "EmbeddedNodeContact";
     case ElementType::FourNodeTetrahedron: return "FourNodeTetrahedron";
     case ElementType::TenNodeTetrahedron: return "TenNodeTetrahedron";
+    case ElementType::FourNodeShell: return "FourNodeShell";
+    case ElementType::ThreeNodeShell: return "ThreeNodeShell";
   }
   return "?";
 }
@@ -53,12 +55,14 @@ const char* material_type_name(const NDMaterial& m) {
   if (std::holds_alternative<PressureDependMultiYield02Data>(m.data)) return "PressureDependMultiYield02";
   if (std::holds_alternative<PressureDependMultiYield03Data>(m.data)) return "PressureDependMultiYield03";
   if (std::holds_alternative<ManzariDafaliasData>(m.data)) return "ManzariDafalias";
+  if (std::holds_alternative<ElasticShellSectionData>(m.data)) return "ElasticShellSection";
   return "PressureIndependMultiYield";
 }
 
 bool is_section(const NDMaterial& m) {
   return std::holds_alternative<ElasticSection3dData>(m.data) || std::holds_alternative<FiberSection3dData>(m.data) ||
-         std::holds_alternative<AggregatorSectionData>(m.data) || std::holds_alternative<ParallelSectionData>(m.data);
+         std::holds_alternative<AggregatorSectionData>(m.data) || std::holds_alternative<ParallelSectionData>(m.data) ||
+         std::holds_alternative<ElasticShellSectionData>(m.data);
 }
 
 int initial_material_stage(const NDMaterial& m) {
@@ -86,7 +90,9 @@ int node_count(ElementType t) {
     case ElementType::TrussSection: return 2;
     case ElementType::PileSpring: return 2 * kPileSpringNodes;
     case ElementType::EmbeddedNodeContact: return 5;
-    case ElementType::FourNodeTetrahedron: return 4;
+    case ElementType::FourNodeTetrahedron:
+    case ElementType::FourNodeShell: return 4;
+    case ElementType::ThreeNodeShell: return 3;
     case ElementType::TenNodeTetrahedron: return 10;
   }
   return 0;

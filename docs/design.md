@@ -4572,6 +4572,31 @@ makes resultant times deformation the work; OpenSees' sections have the other on
   cut its step to 0.40 L / c. What it costs: a simply supported thin plate's first frequency 3.4 % lower at 6 x 6 quads and
   0.8 % at 12 x 12 (triangles less); a clamped wall's first in-plane one 0.0 % at 16 x 16 (triangles 0.1 %).
 
+**Step 3 (and 4) in the solver, done on CPUs (2026-12-24; the H200 owed).** In memory (the schema is step 5):
+`io::ElementType::FourNodeShell` and `ThreeNodeShell`, `io::ElasticShellSectionData`, the group's `shell.axis` (`-local`);
+the registry's `ElasticShellSectionEntry` and `ShellEntry`. No kernel is new: the shells run through the kernels of the
+elements that keep their operators (`PrecomputedElement`, the PML's).
+- *One stiffness per shape.* The kept values depend on where the nodes lie relative to each other and on the section
+  (`OPERATOR_PER_SHAPE`), so the bricks' shape table serves them: a wall of equal elements keeps one, a lining one for each
+  position around its ring. Hosts share by shape too (solids share equal bits only there, to keep OpenSees'; the shells agree
+  with OpenSees to rounding, not to the bit).
+- *Two masses.* Implicit and static stages use the section's rotary inertia, explicit ones the larger one:
+  `InternalForce::set_explicit_mass` switches the parameter sets on the device, and the masses that the compile step
+  assembles, which only explicit stages read, take the larger one always. The run says so once.
+- *Several processes.* A shell is cut as the soil is (a lining can be long); beams and braces stay in one piece with what
+  they connect to (`io::is_member`).
+- *Refused with a message:* Rayleigh stiffness damping on shells in explicit stages (as on beams), Uniform damping on
+  shells, a beam's section in a shell and the other way round. Element output for shells: step 5.
+- *Verified* (`test_shell_kernels`; a curved, distorted panel of two thicknesses unless said): the force in every kernel
+  variant, the implicit operator, its diagonal and the ground motion's mass equal the host assembly (1e-12);
+  CentralDifference within 1.4e-12 and Newmark within 5.1e-13 of the host recurrences' peaks under base shaking with
+  damping; a simply supported plate (16 x 16) under a load put on at once: its deflection within 0.5 % and its period within
+  0.8 % of Mindlin's plate, static, explicit and implicit, thin (h / a 0.02) and thick (0.1); a run at 0.999 of the
+  element bound follows the one at half of it, one at twice the bound grows without limit.
+- *Cost* (`explicit_force_shells/40^3`, `operator_{quad,tri}/40^3`; 72 Grace cores): 64,000 quads 169 us a force
+  evaluation (225 when every shell keeps its own stiffness) and 190 us an operator application; 128,000 triangles 221
+  (309) and 252 us. For scale, 64,000 displacement beams 104 us.
+
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
 **The problem.** An explicit stage steps every element at the smallest stable step of the

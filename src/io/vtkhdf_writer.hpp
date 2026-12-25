@@ -81,6 +81,8 @@ inline constexpr std::uint8_t kVtkTetra = 10;
 inline constexpr std::uint8_t kVtkQuadraticTetra = 24;
 // VTK cell type of a 2-node line (VTK_LINE): beams and trusses.
 inline constexpr std::uint8_t kVtkLine = 3;
+inline constexpr std::uint8_t kVtkTriangle = 5;
+inline constexpr std::uint8_t kVtkQuad = 9;
 // VTK cell type of a single point (VTK_VERTEX): a station of a recorder of nodes (schema 1.18).
 inline constexpr std::uint8_t kVtkVertex = 1;
 

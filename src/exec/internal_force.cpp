@@ -134,10 +134,7 @@ InternalForce::InternalForce(const compile::Compiled& c, GeometryCache cache)
   // Geometry cache size, and whether to build it.
   registry::for_each_pair([&]<class E, class M>(int index) {
     using Elem = typename E::template Element<typename M::Material>;
-    if constexpr (PrecomputedElement<Elem>) {
-      for (const auto& hb : c.batches)
-        if (hb.pair == index) cache_bytes_ += static_cast<std::int64_t>(Elem::NPRECOMPUTED) * hb.padded * 8;
-    } else if constexpr (Elem::GEOMETRY_CACHEABLE) {
+    if constexpr (PrecomputedElement<Elem> || Elem::GEOMETRY_CACHEABLE) {
       for (const auto& hb : c.batches)
         if (hb.pair == index)
           cache_bytes_ += hb.geometry_bytes();

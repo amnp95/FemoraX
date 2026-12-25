@@ -129,6 +129,12 @@ struct ElasticSection3dData {
   double E = 0.0, A = 0.0, Iz = 0.0, Iy = 0.0, G = 0.0, J = 0.0;
 };
 
+// `section ElasticMembranePlateSection tag E nu h rho [Ep_mod]`: an elastic shell section; Ep_mod times E is the modulus in
+// bending.
+struct ElasticShellSectionData {
+  double E = 0.0, nu = 0.0, h = 0.0, rho = 0.0, Ep_mod = 1.0;
+};
+
 inline constexpr int kUniaxialTypes = 8;    // the physics' kUniaxialTypes (asserted in the registry)
 inline constexpr int kUniaxialParams = 10;  // the physics' kUniaxialMaxParam (asserted in the registry)
 // A uniaxial material of a fiber: its type (femorax::UniaxialType: 0 Elastic, 1 Steel01, 2 Concrete02, 3 Steel02,
@@ -194,7 +200,7 @@ struct NDMaterial {
   std::variant<ElasticIsotropicData, PressureDependMultiYieldData, PressureIndependMultiYieldData,
                ElasticSection3dData, FiberSection3dData, AggregatorSectionData, ParallelSectionData, NoMaterialData,
                DruckerPragerData, J2CyclicBoundingSurfaceData, PressureDependMultiYield02Data,
-               PressureDependMultiYield03Data, ManzariDafaliasData>
+               PressureDependMultiYield03Data, ManzariDafaliasData, ElasticShellSectionData>
       data;
   Metadata meta;
 };
@@ -208,14 +214,17 @@ int initial_material_stage(const NDMaterial& m);
 
 // ---------------------------------------------------------------------------
 enum class ElementType { StdBrick, SSPbrick, DispBeamColumn, ForceBeamColumn, TrussSection, PileSpring, PML, EmbeddedNodeContact,
-                         FourNodeTetrahedron, TenNodeTetrahedron };
+                         FourNodeTetrahedron, TenNodeTetrahedron, FourNodeShell, ThreeNodeShell };
 // The pile-soil spring (docs/design.md, "Embedded piles"): made by the compile step's setup, in memory only.
 inline constexpr int kPileSpringNodes = 16;     // pile nodes of the spring element's smallest size class
 inline constexpr int kPileSpringMaxNodes = 64;  // and of its largest (classes 16, 32, 64)
 // The beam-column elements (two 6-DOF nodes, a section and a transformation).
 inline bool is_beam(ElementType t) { return t == ElementType::DispBeamColumn || t == ElementType::ForceBeamColumn; }
 // The elements whose "material" is a section (the sections' tag space).
-inline bool uses_section(ElementType t) { return is_beam(t) || t == ElementType::TrussSection; }
+constexpr bool is_shell(ElementType t) { return t == ElementType::FourNodeShell || t == ElementType::ThreeNodeShell; }
+// Beams and trusses: lines, whose connected structures several processes keep in one piece.
+inline bool is_member(ElementType t) { return is_beam(t) || t == ElementType::TrussSection; }
+inline bool uses_section(ElementType t) { return is_member(t) || is_shell(t); }
 
 // The solid elements with an nD material and 3-DOF nodes (docs/design.md, "Tetrahedra").
 constexpr bool is_brick(ElementType t) { return t == ElementType::StdBrick || t == ElementType::SSPbrick; }
@@ -264,6 +273,11 @@ struct ElementGroup {
     bool do_rayleigh = false;
     int node_ndf = 6;
   } truss;
+  // FourNodeShell, ThreeNodeShell (docs/design.md, "Shells"): OpenSees' -local, the direction whose part in the shell is the
+  // section's x axis; zeros: the element's default.
+  struct Shell {
+    std::array<double, 3> axis{};
+  } shell;
   // A pile spring's size class (pile nodes; the element has twice as many nodes: the pile's, then
   // their shadows). Set by the compile step's setup.
   int pile_class = kPileSpringNodes;

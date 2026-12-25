@@ -75,7 +75,9 @@ Selection selection_of(const io::Model& m, const io::VtkhdfRecorder& v) {
 
 // The VTK cell of an element type (OpenSees' vtktypes; its recorder has none for the TenNodeTetrahedron).
 std::uint8_t vtk_type(io::ElementType t) {
-  if (io::uses_section(t)) return io::kVtkLine;
+  if (t == io::ElementType::FourNodeShell) return io::kVtkQuad;
+  if (t == io::ElementType::ThreeNodeShell) return io::kVtkTriangle;
+  if (io::is_member(t)) return io::kVtkLine;
   if (t == io::ElementType::FourNodeTetrahedron) return io::kVtkTetra;
   if (t == io::ElementType::TenNodeTetrahedron) return io::kVtkQuadraticTetra;
   return io::kVtkHexahedron;

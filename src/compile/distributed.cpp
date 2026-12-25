@@ -387,7 +387,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
   const int ndm = mb.ndm;
   const std::size_t G = mb.elements.size();
   std::vector<char> member(G);
-  for (std::size_t g = 0; g < G; ++g) member[g] = io::uses_section(mb.elements[g].type) ? 1 : 0;
+  for (std::size_t g = 0; g < G; ++g) member[g] = io::is_member(mb.elements[g].type) ? 1 : 0;
   // Element model indices: the groups' offsets in the file.
   std::vector<I64> group_offset(G + 1, 0);
   for (std::size_t g = 0; g < G; ++g) group_offset[g + 1] = group_offset[g] + block.elements[g];
@@ -485,7 +485,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
     const int nn = io::node_count(eg);
     if (eg.type == io::ElementType::TrussSection && !eg.connectivity.empty())
       eg.truss.node_ndf = known.at(eg.connectivity[0]).ndf;
-    const int need_ndf = eg.type == io::ElementType::TrussSection ? eg.truss.node_ndf : member[g] ? 6 : 3;
+    const int need_ndf = eg.type == io::ElementType::TrussSection ? eg.truss.node_ndf : io::uses_section(eg.type) ? 6 : 3;
     for (std::size_t e = 0; e < eg.size(); ++e)
       for (int a = 0; a < nn; ++a) {
         const auto n = eg.connectivity[e * static_cast<std::size_t>(nn) + static_cast<std::size_t>(a)];

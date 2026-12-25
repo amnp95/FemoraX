@@ -209,14 +209,8 @@ struct TypedBatch final : InternalForce::Batch {
       }
       t.constant = upload("batch_constant_tangent", d);
     }
-    if constexpr (PrecomputedElement<Elem>) {
-      // Precomputed operators, kept when the geometry cache would be (the same memory check).
-      if (cache) {
-        b.geometry.rows = b.padded;
-        b.geometry.constants = Vec("batch_precomputed", static_cast<std::size_t>(Elem::NPRECOMPUTED) * b.padded);
-        kernels::fill_geometry<Elem>(b, coords, N, {});
-      }
-    } else if constexpr (!Elem::GEOMETRY_CACHEABLE) {
+    // The geometry cache, or the precomputed operators (PrecomputedElement), after the same memory check.
+    if constexpr (!Elem::GEOMETRY_CACHEABLE && !PrecomputedElement<Elem>) {
       (void)cache;
     } else if (cache) {
       Kokkos::View<Index*, Space> elements;  // each shape's first element
@@ -227,11 +221,12 @@ struct TypedBatch final : InternalForce::Batch {
         b.geometry.rows = kernels::batch_rows(static_cast<Index>(hb.shape_element.size()));
       }
       const auto rows = static_cast<std::size_t>(b.geometry.rows);
-      b.geometry.points = Vec("batch_geometry", static_cast<std::size_t>(Elem::NGEOM) * Elem::NGP * rows);
-      if constexpr (ElementTermElement<Elem>)
-        b.geometry.constants = Vec("batch_element_constants", static_cast<std::size_t>(Elem::NCONST) * rows);
+      if constexpr (kernels::kGeometry<Elem> > 0)
+        b.geometry.points = Vec("batch_geometry", static_cast<std::size_t>(kernels::kGeometry<Elem>) * Elem::NGP * rows);
+      if constexpr (kernels::kConstants<Elem> > 0)
+        b.geometry.constants = Vec("batch_element_constants", static_cast<std::size_t>(kernels::kConstants<Elem>) * rows);
       kernels::fill_geometry<Elem>(b, coords, N, elements);
-      if constexpr (!kernels::kDeviceSpace)
+      if constexpr (!kernels::kDeviceSpace && (!PrecomputedElement<Elem> || operator_per_shape<Elem>()))
         if (hb.share_shapes) kernels::share_equal_rows<Elem>(b);
     }
   }
@@ -713,6 +708,14 @@ struct TypedBatch final : InternalForce::Batch {
     }
   }
   std::int64_t set_explicit_mass(bool lumped) override {
+    if constexpr (requires(typename Elem::Params q) { q.explicitMass = 0; }) {  // shells: the rotary inertia
+      if (lumped != mass_lumped) {
+        for (auto& hp : host_params) hp.p.explicitMass = lumped ? 1 : 0;
+        upload_params();
+        mass_lumped = lumped;
+      }
+      return 0;
+    }
     if (consistent_elements == 0 || lumped == mass_lumped) return consistent_elements;
     using P = typename Elem::Params;
     for (std::size_t i = 0; i < host_params.size(); ++i) {
@@ -766,7 +769,7 @@ void register_batches(BatchFactory* table) {
 }
 
 // The generated translation units: material entries 0..kSplitUnits-1.
-inline constexpr int kSplitUnits = 42;
+inline constexpr int kSplitUnits = 44;
 static_assert(registry::num_materials <= kSplitUnits,
               "more material entries than generated translation units: raise kSplitUnits and the count in "
               "src/exec/CMakeLists.txt");

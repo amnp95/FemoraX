@@ -28,6 +28,8 @@
 #include "physics/elements/std_brick.hpp"
 #include "physics/elements/four_node_tetrahedron.hpp"
 #include "physics/elements/ten_node_tetrahedron.hpp"
+#include "physics/elements/four_node_shell.hpp"
+#include "physics/elements/three_node_shell.hpp"
 #include "physics/materials/elastic_isotropic.hpp"
 #include "physics/elements/pile_spring_element.hpp"
 #include "physics/elements/pml_3d.hpp"
@@ -41,6 +43,7 @@
 #include "physics/materials/manzari_dafalias.hpp"
 #include "physics/materials/pressure_independ_multi_yield.hpp"
 #include "physics/sections/elastic_section_3d.hpp"
+#include "physics/sections/elastic_shell_section.hpp"
 #include "physics/sections/fiber_section_3d.hpp"
 #include "physics/sections/parallel_section.hpp"
 #include "physics/sections/section_aggregator.hpp"
@@ -641,6 +644,17 @@ struct UniformDampedEntry {
 template <class M>
 inline constexpr bool is_damped_entry = requires { M::filters; };
 
+// `section ElasticMembranePlateSection` (docs/design.md, "Shells").
+struct ElasticShellSectionEntry {
+  using Material = ElasticShellSection;
+  static constexpr const char* name = "ElasticShellSection";
+  static bool matches(const io::NDMaterial& m) { return std::holds_alternative<io::ElasticShellSectionData>(m.data); }
+  static Material::Params params(const io::NDMaterial& m) {
+    const auto& d = std::get<io::ElasticShellSectionData>(m.data);
+    return {d.E, d.nu, d.h, d.rho, d.Ep_mod};
+  }
+};
+
 // No material: the pile-soil spring's partner (one entry; the spring's parameters are its group's).
 struct NoMaterialEntry {
   using Material = NoMaterial;
@@ -675,7 +689,7 @@ using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSe
                            UniformDampedEntry<ManzariDafaliasEntry, 8>, UniformDampedEntry<ManzariDafaliasEntry, 32>,
                            UniformDampedEntry<ElasticSection3dEntry, 8>, UniformDampedEntry<FiberSection3dEntry<32>, 8>,
                            UniformDampedEntry<FiberSection3dEntry<128>, 8>,
-                           UniformDampedEntry<FiberSection3dEntry<256>, 8>, NoMaterialEntry>;
+                           UniformDampedEntry<FiberSection3dEntry<256>, 8>, NoMaterialEntry, ElasticShellSectionEntry>;
 
 // The smallest bucket that holds the material's surfaces.
 template <int NS>
@@ -790,11 +804,30 @@ struct EmbeddedNodeContactEntry {
   }
 };
 
+// The shells (OpenSees' ASDShellQ4 and ASDShellT3; docs/design.md, "Shells").
+template <template <class> class Shell, io::ElementType Type>
+struct ShellEntry {
+  template <class Sec>
+  using Element = Shell<Sec>;
+  static constexpr io::ElementType type = Type;
+  static constexpr MaterialKind kind = MaterialKind::ShellSection;
+  static constexpr const char* name = Type == io::ElementType::FourNodeShell ? "FourNodeShell" : "ThreeNodeShell";
+  template <class Sec>
+  static typename Element<Sec>::Params params(const io::ElementGroup& g, const typename Sec::Params& sp) {
+    typename Element<Sec>::Params p{};
+    p.mat = sp;
+    for (int i = 0; i < 3; ++i) p.axis[i] = g.shell.axis[static_cast<std::size_t>(i)];
+    return p;
+  }
+};
+
 using Elements = TypeList<StdBrickEntry, SSPbrickEntry, DispBeam3dEntry<2>, DispBeam3dEntry<3>, DispBeam3dEntry<4>,
                           DispBeam3dEntry<5>, ForceBeam3dEntry<3>, ForceBeam3dEntry<4>, ForceBeam3dEntry<5>,
                           ForceBeam3dEntry<6>, ForceBeam3dEntry<7>, TrussSection3dEntry<3>, TrussSection3dEntry<6>, PileSpringEntry<16>,
                           PileSpringEntry<32>, PileSpringEntry<64>, Pml3dEntry,
-                          EmbeddedNodeContactEntry, FourNodeTetrahedronEntry, TenNodeTetrahedronEntry>;
+                          EmbeddedNodeContactEntry, FourNodeTetrahedronEntry, TenNodeTetrahedronEntry,
+                          ShellEntry<FourNodeShell, io::ElementType::FourNodeShell>,
+                          ShellEntry<ThreeNodeShell, io::ElementType::ThreeNodeShell>>;
 
 // Whether an element entry is paired with a material entry at all (an entry may narrow its
 // materials with `takes`; every other pair of matching kinds is formed).

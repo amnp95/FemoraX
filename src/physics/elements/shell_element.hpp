@@ -21,7 +21,7 @@
 //
 // With an elastic section the element is linear: its force is K u + (betaK + betaK0 + betaKc) K v + alphaM M v. K is kept as
 // the two groups' matrices in the element's axes, packed, with R, warp and the nodes' areas (NPRECOMPUTED values: 170 for four
-// nodes, against 300 for the packed 24 x 24 matrix in global axes, and fewer operations).
+// nodes, against 300 for the packed 24 x 24 matrix in global axes, and fewer operations), one set per shape.
 //
 // Mass: lumped. The translations as OpenSees; the rotations get the section's rotary inertia over the node's area (OpenSees:
 // none). In explicit stages (explicitMass 1) a node's rotary inertia is at least its mass times a part of the element's area,
@@ -104,6 +104,7 @@ struct ShellElement {
   static constexpr bool GEOMETRY_CACHEABLE = false;  // it keeps its stiffness instead (PrecomputedElement)
   static constexpr MaterialKind MATERIAL_KIND = MaterialKind::ShellSection;
   static constexpr TangentSymmetry TANGENT = Sec::TANGENT;
+  static constexpr bool OPERATOR_PER_SHAPE = true;
   // The stable step uses the element's share of its nodes' masses (docs/design.md, "Structures").
   static constexpr bool NODAL_MASS_IN_STEP = true;
 

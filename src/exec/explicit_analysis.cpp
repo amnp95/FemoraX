@@ -584,8 +584,9 @@ void ed_lts_finish(const Vec& z, const Vec& un, const Vec& u, const Vec& vh, con
       });
 }
 
-// Rayleigh stiffness damping in explicit stages. Beams refuse it in every explicit stage (docs/design.md, "Beams",
-// step 4, and "Structures": it cuts the stable step and gives spurious damping forces in yielding frames). Every
+// Rayleigh stiffness damping in explicit stages. Beams, braces and shells refuse it in every explicit stage
+// (docs/design.md, "Beams", step 4, and "Structures": it cuts the stable step and gives spurious damping forces in
+// yielding frames). Every
 // element refuses it with CentralDifference (docs/todo.md item 24): its update solves the diagonal c3 M + c2 C with the
 // lumped alphaM part of C only, so stiffness damping would act on a lagged velocity and grow without bound at steps the
 // stable-step check accepts (OpenSees solves the full c3 M + c2 C there); check_supported refuses it for model files
@@ -604,8 +605,9 @@ void check_stiffness_damping(const io::Model& model, const compile::Compiled& c,
       const std::string what = "stage \"" + an.name + "\": element group \"" + g.id + "\" (" + io::to_string(g.type) +
                                ") has Rayleigh stiffness damping, ";
       if (beam)
-        throw io::ModelError(what + "which FemoraX refuses on beams in explicit stages (it cuts the stable step and "
-                                    "gives spurious damping forces in yielding frames); use mass-proportional damping "
+        throw io::ModelError(what + "which FemoraX refuses on beams, braces and shells in explicit stages (it cuts the "
+                                    "stable step and gives spurious damping forces in yielding structures); use "
+                                    "mass-proportional damping "
                                     "(docs/design.md, \"Structures\")");
       throw io::ModelError(what + "which CentralDifference cannot apply: its update solves the mass-proportional "
                                   "damping only (OpenSees solves the full c3 M + c2 C), and the stiffness terms would "
@@ -1084,6 +1086,16 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
                       static_cast<long long>(total));
       }
       rep.explicit_lumped_elements = total;
+    }
+    if (rep.explicit_shells == 0) {  // said once a run
+      std::int64_t shells = 0;
+      for (const auto& b : c.batches)
+        if (io::is_shell(b.element)) shells += b.count;
+      rep.explicit_shells = pieces ? static_cast<std::int64_t>(comm.sum(static_cast<double>(shells))) : shells;
+      if (rep.explicit_shells > 0 && opt.verbose)
+        progress.line("femorax: stage %s: explicit stages give the %lld shells at least the rotary inertia that keeps "
+                      "their rotations from setting the time step (their mass is unchanged)\n",
+                      an->name.c_str(), static_cast<long long>(rep.explicit_shells));
     }
     const bool ed = an->integrator == io::Integrator::ExplicitDifference;
     const ExplicitScheme scheme = ed ? ExplicitScheme::ExplicitDifference : ExplicitScheme::CentralDifference;
