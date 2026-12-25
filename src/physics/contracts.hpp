@@ -22,6 +22,7 @@ enum class MaterialKind : int {
   Uniaxial = 2,               // 1 strain
   Section3d = 3,              // beam section of a 3D frame: resultants named by CODE
   None = 4,                   // the element has no material of the model's (the pile-soil spring)
+  ShellSection = 5,           // section of a shell: 8 resultants per length (see ShellSection)
 };
 
 // What each value of a section's deformation and resultant vector is (OpenSees'
@@ -185,6 +186,37 @@ concept Section = requires {
   { S::initial_tangent(p, ks) } -> std::same_as<void>;
   { S::committed_tangent(p, committed, ks) } -> std::same_as<void>;
   { S::properties(p) } -> std::same_as<SectionProperties>;
+};
+
+// ---------------------------------------------------------------------------
+// Shell section contract (docs/design.md, "Shells")
+// ---------------------------------------------------------------------------
+// Deformations e of the shell's reference surface in the section's axes x, y, in OpenSees' order (FXX FYY FXY MXX MYY MXY
+// VXZ VYZ): the membrane strains, the curvatures and the transverse shears, engineering shears:
+//   e = (u,x  v,y  u,y + v,x  |  -ry,x  rx,y  rx,x - ry,y  |  w,x + ry  w,y - rx)
+// (with thin-plate kinematics the curvatures are w,xx  w,yy  2 w,xy). The resultants s are per length and work on e: s . e is
+// the work per area. So a moment here is minus OpenSees' (whose sections return M = -D w,xx, the usual sign of a plate's
+// moment, while its elements turn the sign back): recorders write -s[3..5].
+//   mass_per_area(p), rotary_inertia(p): the integrals of rho and rho z^2 through the thickness.
+//   UNCOUPLED: membrane strains give no moments or shears, and curvatures give no membrane forces.
+template <class S>
+concept ShellSection = requires {
+  typename S::Params;
+  requires std::is_trivially_copyable_v<typename S::Params>;
+  requires S::KIND == MaterialKind::ShellSection;
+  requires detail::is_constexpr_int<decltype(S::NSTRAIN)>;
+  requires detail::is_constexpr_int<decltype(S::NSTATE)>;
+  requires S::NSTRAIN == 8 && S::NSTATE >= 0;
+  requires std::is_same_v<decltype(S::TANGENT), const TangentSymmetry>;
+  requires std::is_same_v<decltype(S::CONSTANT_TANGENT), const bool>;
+  requires std::is_same_v<decltype(S::UNCOUPLED), const bool>;
+} && requires(const typename S::Params& p, Strided<const double> committed, Strided<double> trial,
+              const double* e, double* s, double (*ks)[S::NSTRAIN]) {
+  { S::update(p, committed, trial, e, s, ks) } -> std::same_as<void>;
+  { S::initial_tangent(p, ks) } -> std::same_as<void>;
+  { S::committed_tangent(p, committed, ks) } -> std::same_as<void>;
+  { S::mass_per_area(p) } -> std::same_as<double>;
+  { S::rotary_inertia(p) } -> std::same_as<double>;
 };
 
 // A section's update with the inner-loop context of the launch layer (docs/design.md, "Memory and
@@ -530,6 +562,6 @@ concept ScaledStability = requires(const typename M::Params& p, Strided<const do
 
 // An (element, material) pair that can be instantiated as a batch.
 template <class E, class M>
-concept CompatiblePair = Element<E> && (Material<M> || Section<M> || M::KIND == MaterialKind::None) && (E::MATERIAL_KIND == M::KIND);
+concept CompatiblePair = Element<E> && (Material<M> || Section<M> || ShellSection<M> || M::KIND == MaterialKind::None) && (E::MATERIAL_KIND == M::KIND);
 
 }  // namespace femorax

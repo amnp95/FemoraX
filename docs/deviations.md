@@ -891,6 +891,23 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   Where OpenSees' Newton iteration fails (clay coming to rest) FemoraX's fails at the same step.
 - Test: `TetrahedraReference.MatchOpenSees`, `Tetrahedra.*`, `Tet10Corners.*`, `TetrahedraRun.*`, `system.tetrahedra`.
 
+### Shells — rotary inertia, one option left out for a bug (2026-12-24)
+- OpenSees: `SRC/element/shell/ASDShellQ4.cpp`, `ASDShellT3.cpp`, `SRC/material/section/ElasticMembranePlateSection.cpp`,
+  commit 7c26b36 (FemoraX: FourNodeShell, ThreeNodeShell, ElasticShellSection)
+- Difference: (i) OpenSees' shells have translational mass only. FemoraX's rotations have the section's rotary inertia,
+  rho h^3 / 12 per area; in explicit stages at least the node's mass times a part of the element's area A: quads A / 8 about
+  the shell's axes and A / 40 about its normal, triangles A / 12 and A / 2, as the diagonal in global axes. (ii) Not
+  ported: `-corotational`, `-drillingStab`, `-drillingNL`, T3's `-reducedIntegration`, element Damping objects (Uniform
+  damping is FemoraX's own) and Q4's `-noeas`.
+- Why: (i) an explicit stage needs mass on every DOF, and with the section's own inertia the thickness would set the step
+  (0.20 L / c for a square with h = 0.2 L, against 0.91). (ii) `-noeas` is wrong in OpenSees: the drilling matrix at the
+  element's centre takes the Jacobian of the last point of whichever element was computed before (ASDShellQ4.cpp, line
+  1957, before the loop that calculates it): an element that shares no node with another changes its displacements by 19 %
+  (`tests/reference/opensees_issues/13_asdshellq4_noeas_other_element.tcl`). The default (internal modes on) is right.
+- Effect on results: none in statics (within 2.0e-15 on single elements). In dynamics the rotary inertia: a thin plate's
+  first frequency 0.8 % lower at 12 x 12 quads with explicit stages' values (docs/design.md, "Shells").
+- Test: `ShellsReference.MatchOpenSees`, `Shells.*`.
+
 ### stdBrick — features not ported
 - OpenSees: `SRC/element/brick/Brick.cpp`, commit 955ceb0
 - Difference: no `eleLoad` body-force path (`applyLoad`, `appliedB`: schema v0 has no

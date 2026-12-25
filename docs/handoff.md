@@ -6,8 +6,12 @@ Built, optimized and in the model file (schema 1.23, approved 2026-12-24): FourN
 (OpenSees 7c26b36, after its own fixes) on the code stdBrick has, with every nD material (docs/design.md, "Tetrahedra").
 **Owed:** the H200 run of schema 1.23's step (`system.tetrahedra`, whose GPU tolerances are a first guess, the reader's
 fixtures, the unit tests): it was built on a CPU node. Next: Femora's tetrahedra (elements, meshes, export; not asked for
-yet). The shells (ASDShellQ4 and ASDShellT3) have a plan in docs/design.md, "Shells", for the user's approval; nothing is
-built. Logs: /work/08189/amnp95/femorax_logs/tetrahedra_20261224/.
+yet). Logs: /work/08189/amnp95/femorax_logs/tetrahedra_20261224/.
+The shells FourNodeShell and ThreeNodeShell (OpenSees' ASDShellQ4 and ASDShellT3; plan and names approved by the user,
+2026-12-24; docs/design.md, "Shells"; branch `elem/shells`, on `elem/tetrahedra`): the elements and the elastic section are
+written and verified as physics (theory and OpenSees 7c26b36). Next: the registry and the kernels, a benchmark and the
+optimization, the H200; then the model file's text (schema 1.24, to be asked), reader, recorders, converter; later the
+layered concrete section and Uniform damping. Not merged, not pushed. Logs: /work/08189/amnp95/femorax_logs/shells_20261224/.
 For H200 test runs: NVIDIA's sharing service (`nvidia-cuda-mps-control -d`, its two directories set to folders of one's own)
 lets many tests share the card: groups that took minutes take seconds. Never kill a test under it while a kernel runs: every
 later test then hangs until the service is restarted.

@@ -4479,7 +4479,11 @@ them, SSPbrick first; 10-node tetrahedra where it does not; 4-node ones only to 
 **Not yet.** Embedded nodes hosted by a tetrahedron, piles in tetrahedra, H5DRM layers of tetrahedra (untested), Femora's
 elements and meshes.
 
-## Shells: ASDShellQ4 and ASDShellT3 (plan, 2026-12-24; for the user's approval, nothing built)
+## Shells: FourNodeShell and ThreeNodeShell (plan approved by the user, 2026-12-24)
+
+**Decided with the user (2026-12-24).** The order below, elastic sections first; FemoraX's names say what the elements are,
+as its tetrahedra's do: **FourNodeShell** (OpenSees' ASDShellQ4) and **ThreeNodeShell** (ASDShellT3). The sources name
+OpenSees' elements and their authors; Femora keeps writing OpenSees' names in its Tcl.
 
 **Why these two.** The user asked for shells for walls, slabs, tanks and tunnel linings in buildings on soil. OpenSees
 has about ten shell elements; the ones by ASDEA (M. Petracca, G. Camata) are the current state of the art there:
@@ -4530,9 +4534,43 @@ part yet: its side is a plan of its own.
 7. Uniform damping on the resultants; `-corotational` when a model needs it.
 Steps 1 to 5 give elastic walls, slabs and linings; step 6 gives reinforced concrete that cracks and crushes.
 
-**Decisions for the user:** (a) this order, elastic shells first; (b) the scaled rotary inertia in explicit stages as the
-default; (c) corotational kinematics left for later; (d) Femora's shell elements and wall and slab mesh parts, planned
-after step 3.
+Corotational kinematics are left for later, Femora's shell elements and its wall and slab mesh parts planned after step 3.
+
+**Steps 1 and 2, and step 4's physics, done (2026-12-24).** `ShellSection` in `contracts.hpp` (the moments with the sign that
+makes resultant times deformation the work; OpenSees' sections have the other one, and recorders write OpenSees'),
+`physics/sections/elastic_shell_section.hpp`, `physics/elements/shell_element.hpp` (what the two share) with the shapes in
+`four_node_shell.hpp` and `three_node_shell.hpp`.
+- *The element keeps its stiffness* (`PrecomputedElement`), not its B matrices: with an elastic section it is linear. In the
+  element's own axes the DOFs fall into two groups of 12 (9) that do not couple, (u, v, rz) and (w, rx, ry), so it keeps
+  two packed matrices, the axes, the warpage and the nodes' areas: 170 doubles (103), against 300 (171) for the packed
+  matrix in global axes; the force is about 330 multiply-adds and two rotations a node.
+- *Against OpenSees 7c26b36* (reference driver `shell_element`: square, skew and warped quads, right and skew triangles,
+  turned in space, a 0.2 m slab and a thin section with `Ep_mod` 0.35): force, stiffness, translational mass, Rayleigh
+  damping forces and section resultants within 2.0e-15 of the largest value.
+- *Against theory* (`test_shells`): rigid motion gives no force and the stiffness has exactly six rigid modes; constant
+  strains and curvatures are exact on distorted meshes (1e-14 and 1e-12); a square plate's first four frequencies at
+  16 x 16 within 1.1 % of Mindlin's, thin (h / a 0.01) and thick (0.1). The classic problems, displacement over the
+  reference's, quads / triangles:
+
+  | cells | Scordelis-Lo roof | pinched cylinder | hemisphere |
+  |---|---|---|---|
+  | 4 x 4 | 1.045 / 1.035 | 0.387 / 0.501 | 0.975 / 0.063 |
+  | 8 x 8 | 1.005 / 1.006 | 0.754 / 0.794 | 0.987 / 0.397 |
+  | 16 x 16 | 0.998 / 1.000 | 0.932 / 0.932 | 0.990 / 0.897 |
+  | 32 x 32 | 0.997 / 0.998 | 0.989 / 0.986 | 0.994 / 0.990 |
+
+  The beam twisted by 90 degrees (warped quads), 12 x 2 cells: 0.998 in plane and 1.002 out of plane (triangles 0.992,
+  1.000). So quads are the element to use; triangles lock on coarse, thin, doubly curved shells (the hemisphere).
+- *The rotary inertia of explicit stages* is the least that keeps the rotations from setting the step, found by a scan over
+  shapes (eight quads, five triangles) and thicknesses: quads, the element's area A over 8 about the shell's own axes
+  (Hughes, Cohen and Haroun) and A / 40 about its normal; triangles A / 12 and A / 2. The step is then the membrane's
+  whatever the thickness: 0.91 L / c for a square of side L, 0.57 for its half (0.20 and 0.10 with the section's own
+  inertia at h = 0.2 L), c the plane-stress wave speed. The normal's value matters: OpenSees' quad holds rotations about
+  the normal that alternate from node to node with 1 % of its drilling stiffness, so with A / 8 there they swing at 0.046
+  cs / L (17 Hz in a 1 m concrete mesh; with A / 40, 37 Hz), slow motions beside the real ones, which they do not touch
+  (their share of translation is 0.00); the triangle's rotations are part of its membrane and stiff, and with A / 8 they
+  cut its step to 0.40 L / c. What it costs: a simply supported thin plate's first frequency 3.4 % lower at 6 x 6 quads and
+  0.8 % at 12 x 12 (triangles less); a clamped wall's first in-plane one 0.0 % at 16 x 16 (triangles 0.1 %).
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
