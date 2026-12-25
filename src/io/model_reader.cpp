@@ -58,13 +58,18 @@ const char* material_type_name(const NDMaterial& m) {
   if (std::holds_alternative<PressureDependMultiYield03Data>(m.data)) return "PressureDependMultiYield03";
   if (std::holds_alternative<ManzariDafaliasData>(m.data)) return "ManzariDafalias";
   if (std::holds_alternative<ElasticShellSectionData>(m.data)) return "ElasticShellSection";
+  if (std::holds_alternative<LayeredShellSectionData>(m.data)) return "LayeredShellSection";
   return "PressureIndependMultiYield";
+}
+
+bool is_shell_section(const NDMaterial& m) {
+  return std::holds_alternative<ElasticShellSectionData>(m.data) || std::holds_alternative<LayeredShellSectionData>(m.data);
 }
 
 bool is_section(const NDMaterial& m) {
   return std::holds_alternative<ElasticSection3dData>(m.data) || std::holds_alternative<FiberSection3dData>(m.data) ||
          std::holds_alternative<AggregatorSectionData>(m.data) || std::holds_alternative<ParallelSectionData>(m.data) ||
-         std::holds_alternative<ElasticShellSectionData>(m.data);
+         is_shell_section(m);
 }
 
 int initial_material_stage(const NDMaterial& m) {

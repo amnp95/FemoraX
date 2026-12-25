@@ -86,6 +86,13 @@
 //                                          --distorted, each its own. The default force settings. Traffic:
 //                                          u, v, f, the maps (nodes, equations, 1 parameter index), the
 //                                          coordinates, the kept stiffnesses and the gather's slots
+//   explicit_force_layered_shells/<m>^3/{quad,tri}_{uncracked,cracked,unloading}_{flat,team}
+//                                          the same wall of reinforced concrete (eight layers of concrete, four
+//                                          of bars), m = n / 2 and n / 4: a small step from a committed state
+//                                          before cracking, on along it after cracking, and back; flat: one
+//                                          thread per shell, team: a team per shell, its vector lanes over the
+//                                          layers. Traffic adds the state: 10 doubles per layer and point, the
+//                                          quads' internal modes, committed read and trial written
 //   explicit_force_pml/<m>^3/{phase1,phase2}
 //                                          OpenSees' PML element (PML3DVISCOUS, docs/design.md, "PML")
 //                                          alone: an m^3 block (m = n / 2) of 1 m elements beside a
@@ -765,6 +772,59 @@ void register_shells(Registry& registry, const Options& options) {
   }
 }
 
+void register_layered_shells(Registry& registry, const Options& options) {
+  if (!may_match("explicit_force_layered_shells/", options.filter)) return;
+  for (const int n : {options.side() / 2, options.side() / 4})
+    for (const auto type : {io::ElementType::FourNodeShell, io::ElementType::ThreeNodeShell}) {
+      io::Model m = testing::shell_surface(
+          type, n, n * n, [&](double s, double t) { return std::array<double, 3>{0.3 * n * s, 0.0, 0.3 * n * n * t}; },
+          options.distortion(), {}, {});
+      for (auto& section : m.materials) section.data = testing::reinforced_concrete();
+      testing::fix_nodes(m, 1, n + 1);
+      compile::CompileOptions co;
+      co.renumbering = compile::Renumbering::RCM;
+      co.simd_width = simd_width();
+      const auto compiled = std::make_shared<compile::Compiled>(compile::compile_model(m, co));
+      const std::int64_t neq = compiled->dofs.num_equations, nn = io::node_count(type), ndof = 6 * nn;
+      std::int64_t nstate = 0;
+      for (const auto& b : compiled->batches) nstate += static_cast<std::int64_t>(b.nstate) * b.count;
+      const auto displace = [](exec::InternalForce& k, double amplitude) {
+        const auto h = Kokkos::create_mirror_view(k.u);
+        for (std::size_t q = 0; q < h.extent(0); ++q) h(q) = amplitude * std::sin(0.37 * static_cast<double>(q));
+        Kokkos::deep_copy(k.u, h);
+      };
+      struct Case {
+        const char* name;
+        double committed, step;
+      };
+      for (const Case& state : {Case{"uncracked", 1e-5, 1.01e-5}, Case{"cracked", 1e-4, 1.01e-4}, Case{"unloading", 1e-4, 0.99e-4}}) {
+        auto k = std::make_shared<exec::InternalForce>(*compiled, exec::GeometryCache::On);
+        const auto v = k->resolve(exec::default_force_settings());
+        for (int i = 1; i <= 10; ++i) {
+          displace(*k, 0.1 * i * state.committed);
+          k->compute(v);
+          k->commit_state();
+        }
+        displace(*k, state.step);
+        const std::int64_t nel = k->num_elements(), N = compiled->dofs.num_nodes();
+        std::int64_t bytes = 2 * neq * 8 + 3 * neq * 8 + nel * (nn + ndof + 1) * 4 + 3 * N * 8 + k->geometry_cache_bytes() + 2 * nstate * 8;
+        if (v.scatter == exec::Scatter::Gather) bytes += 2 * nel * ndof * 8 + nel * ndof * 8 + neq * 8;
+        for (const auto fibers : {exec::FiberLayout::Flat, exec::FiberLayout::Lanes}) {
+          exec::ForceSettings s = v;
+          s.fibers = fibers;
+          registry.add({.name = "explicit_force_layered_shells/" + std::to_string(n) + "^3/" + (nn == 4 ? "quad_" : "tri_") + state.name +
+                                (fibers == exec::FiberLayout::Flat ? "_flat" : "_team"),
+                        .unit = "call",
+                        .bytes = bytes,
+                        .items = nel,
+                        .run = [k, s] { k->compute(s); },
+                        .gated = true,
+                        .bound = "compute"});
+        }
+      }
+    }
+}
+
 void register_pml(Registry& registry, const Options& options) {
   if (!may_match("explicit_force_pml/", options.filter)) return;
   const int n = std::max(2, options.side() / 2);
@@ -839,6 +899,7 @@ void register_pml(Registry& registry, const Options& options) {
 void register_explicit(Registry& registry, const Options&) {
   registry.add_group(register_pml);
   registry.add_group(register_shells);
+  registry.add_group(register_layered_shells);
   registry.add_group(register_constraints);
   registry.add_group(register_pile_springs);
   registry.add_group(register_beams);

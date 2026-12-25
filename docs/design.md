@@ -4667,6 +4667,20 @@ load against OpenSees and a test.
   A layer that softens much in one step can be without stress through its thickness at three strains: the driver therefore
   takes ten commits between two compared steps. What the passes cost is the next thing to optimize (after (d)): a quad's
   evaluation updates each concrete layer about 45 times.
+- *(d) done (2026-12-25):* the kernels, in memory (`io::LayeredShellSectionData`; no file can name the section before (e)). The
+  registry's `LayeredShellSectionEntry<NL>` for at most 16 and at most 32 layers; `check_supported` refuses more, more than eight
+  materials or two concretes, and Uniform damping. A concrete whose fracture energy belongs to a size of element is fitted in the
+  compile step to each element's own (`crack_band`: the least distance between two nodes, half of it for quads, as OpenSees):
+  one parameter set per size, sizes within 1e-9 of each other as one. The force: one thread per shell, or a team per shell
+  whose vector lanes share the layers (`ForceSettings::fibers`, as fiber beams); implicit stages store the section stiffnesses
+  at the points and the modes' condensation, of the current and the committed state (704 doubles a quad, 384 a triangle), with
+  GMRES (concrete's stiffness is not symmetric). The stable step is the untouched section's, formed once. Checks
+  (`test_layered_shell_kernels`: a curved, distorted panel, reinforced concrete below, plates with yielding bars above, taken
+  into cracking and back): the force in every kernel variant is the elements' own on the host, on CPUs within 2e-16 and with the
+  same bits in every layout, on the H200 within 2.2e-9 (quads, whose modes are balanced to 1e-9) and 2.3e-14; the section forces; the
+  operator and its diagonal within 3e-15; explicit and Newmark runs within 4e-12 and 5e-15 of host recurrences (H200 the same).
+  *Before any optimization* (`explicit_force_layered_shells`, H200, 8,000 quads or 16,000 triangles of eight concrete and four bar
+  layers, a step of 1 % beyond the committed state, one thread per shell): uncracked 0.83 and 0.84 ms, cracked 30.4 and 3.3 ms.
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 

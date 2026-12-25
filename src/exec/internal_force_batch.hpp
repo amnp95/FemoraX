@@ -327,7 +327,7 @@ struct TypedBatch final : InternalForce::Batch {
       }
     }
     if constexpr (requires { requires Elem::LANE_PARALLEL; }) {
-      if (fiber_lanes<Elem>(s, b.count)) {
+      if (fiber_lanes<Elem>(b, s)) {
         kernels::launch_lanes<Elem>(lb, coords, N, u, v, none, slots, Out::Slots, 0, n, true, simd_width());
         return;
       }
@@ -351,12 +351,13 @@ struct TypedBatch final : InternalForce::Batch {
     }
   }
 
-  // Whether a batch of beams with fiber sections runs the lane layout (ForceSettings::fibers).
+  // Whether a batch of beams with fiber sections, or of shells with layers, runs the lane layout (ForceSettings::fibers; a
+  // precomputed element's lanes read the operators its batch keeps).
   template <class E>
-  static bool fiber_lanes(const ForceSettings& s, Index count) {
+  static bool fiber_lanes(const kernels::DevBatch<E>& b, const ForceSettings& s) {
+    if (s.fibers == FiberLayout::Flat || (PrecomputedElement<E> && b.geometry.constants.extent(0) == 0)) return false;
     if (s.fibers == FiberLayout::Lanes) return true;
-    if (s.fibers == FiberLayout::Flat) return false;
-    return simd_width() > 1 && count <= static_cast<Index>(kFiberLanesPerFiber) * E::LANE_ITEMS;
+    return simd_width() > 1 && b.count <= static_cast<Index>(kFiberLanesPerFiber) * E::LANE_ITEMS;
   }
 
   // Whether the force kernels are the ones for what the batch keeps: its operators, whenever it has them (kKeptKernels),
@@ -373,13 +374,11 @@ struct TypedBatch final : InternalForce::Batch {
     const bool cached = keeps(b, s);
     auto launch = [&](Index begin, Index end, bool by_color) {
       if constexpr (requires { requires E::LANE_PARALLEL; }) {
-        // beams with fiber sections: their own layout choice (ForceSettings::fibers)
-        if (fiber_lanes<E>(s, b.count)) {
+        // Their own layout choice (ForceSettings::fibers); else one thread per element.
+        if (fiber_lanes<E>(b, s)) {
           kernels::launch_lanes<E>(b, coords, N, u, v, f, slots, out, begin, end, by_color, simd_width());
           return;
         }
-        kernels::launch_flat<E, false>(b, coords, N, u, v, f, slots, out, begin, end, by_color);
-        return;
       }
       if (s.layout != Layout::Team) {
         if (cached) kernels::launch_flat<E, true>(b, coords, N, u, v, f, slots, out, begin, end, by_color);
@@ -465,11 +464,13 @@ struct TypedBatch final : InternalForce::Batch {
       } else {
         launch(0, b.count, false);
       }
-    } else if constexpr (requires { &Elem::operator_apply; }) {
+    } else if constexpr (kernels::kStoredOperator<Elem> || requires { &Elem::operator_apply; }) {
       // Elements that apply their operator themselves (beams): the tangent from u, any source.
       auto launch = [&](Index begin, Index end, bool by_color) {
         // Stored: the operator data of the last store_tangents (elements with NTANGENT).
         const bool use_stored = s.tangent == TangentSource::Stored && t.stored.extent(0) > 0;
+        if (kernels::kStoredOperator<Elem> && !use_stored)
+          Kokkos::abort("InternalForce: shells whose section has a history need stored tangents");
         auto apply = [&]<bool Kept>() {
           if (diagonal)
             kernels::launch_element_operator<Elem, true, Kept>(b, coords, N, k, u, x, y, slots, out, begin, end, by_color,
@@ -529,7 +530,13 @@ struct TypedBatch final : InternalForce::Batch {
       else kernels::launch_store_tangents<Elem, false>(b, t, coords, N, u);
     } else if constexpr (requires { Elem::NTANGENT; }) {
       (void)s;
-      kernels::launch_element_store_tangent<Elem>(b, coords, N, u, t.stored);
+      if constexpr (kernels::kKeptKernels<Elem>) {
+        if (b.geometry.constants.extent(0) > 0) {
+          kernels::launch_element_store_tangent<Elem, true>(b, coords, N, u, t.stored);
+          return;
+        }
+      }
+      kernels::launch_element_store_tangent<Elem, false>(b, coords, N, u, t.stored);
     }
   }
   std::int64_t enable_stored_tangents() override {
@@ -795,7 +802,7 @@ void register_batches(BatchFactory* table) {
 }
 
 // The generated translation units: material entries 0..kSplitUnits-1.
-inline constexpr int kSplitUnits = 44;
+inline constexpr int kSplitUnits = 46;
 static_assert(registry::num_materials <= kSplitUnits,
               "more material entries than generated translation units: raise kSplitUnits and the count in "
               "src/exec/CMakeLists.txt");

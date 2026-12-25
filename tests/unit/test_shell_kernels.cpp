@@ -4,7 +4,6 @@
 // inertia of explicit stages; a simply supported plate under a load put on at once against Mindlin's plate, static, explicit
 // and implicit; the stable step; the recorder's cells; what is refused.
 
-#include "../common/shell_models.hpp"
 #include "compile/batches.hpp"
 #include "exec/force_settings.hpp"
 #include "exec/explicit_analysis.hpp"
@@ -15,81 +14,28 @@
 #include "physics/elements/four_node_shell.hpp"
 #include "physics/elements/three_node_shell.hpp"
 #include "physics/sections/elastic_shell_section.hpp"
+#include "shell_kernel_common.hpp"
 
 #include <Eigen/Sparse>
 #include <Eigen/SparseCholesky>
 #include <Kokkos_Core.hpp>
 #include <gtest/gtest.h>
 #include <hdf5.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <random>
 #include <set>
-#include <sstream>
 #include <string>
 #include <vector>
 
 namespace {
 
 using namespace femorax;
-using io::ElementType;
-using io::Model;
-
-const ElementType kShells[] = {ElementType::FourNodeShell, ElementType::ThreeNodeShell};
-constexpr double kPi = 3.14159265358979323846;
-
-// A curved panel, its lower edge fixed: warped and distorted elements, two thicknesses.
-Model panel(ElementType type, int n = 5, int m = 6, double distort = 0.15) {
-  Model out = femorax::testing::shell_surface(
-      type, n, m,
-      [](double s, double t) {
-        return std::array<double, 3>{3.0 * s, 0.6 * std::sin(1.7 * s) + 0.2 * t * t, 4.0 * t + 0.1 * s * t};
-      },
-      distort, {3.0e7, 0.2, 0.25, 2.5, 1.0}, {2.0e7, 0.25, 0.12, 2.4, 0.7});
-  femorax::testing::fix_nodes(out, 1, n + 1);
-  return out;
-}
-
-void damp(Model& m, double alphaM, double betaK, double betaKinit, double betaKcomm) {
-  io::RayleighRegion r;
-  r.alphaM = alphaM, r.betaK = betaK, r.betaKinit = betaKinit, r.betaKcomm = betaKcomm;
-  for (const auto& g : m.elements) r.elements.insert(r.elements.end(), g.tags.begin(), g.tags.end());
-  m.rayleigh.push_back(r);
-}
-
-exec::Vec device(const std::vector<double>& v) {
-  exec::Vec d("v", v.size());
-  auto h = Kokkos::create_mirror_view(d);
-  for (std::size_t i = 0; i < v.size(); ++i) h(i) = v[i];
-  Kokkos::deep_copy(d, h);
-  return d;
-}
-std::vector<double> host(const exec::Vec& v) {
-  auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), v);
-  return std::vector<double>(h.data(), h.data() + h.extent(0));
-}
-double largest(const std::vector<double>& v) {
-  double m = 0.0;
-  for (const double x : v) m = std::max(m, std::abs(x));
-  return m;
-}
-double difference(const std::vector<double>& a, const std::vector<double>& b) {  // over the largest value of b
-  EXPECT_EQ(a.size(), b.size());
-  double d = 0.0;
-  for (std::size_t i = 0; i < a.size(); ++i) d = std::max(d, std::abs(a[i] - b[i]));
-  return d / largest(b);
-}
-std::vector<double> wave(std::size_t n, double amplitude, double k) {
-  std::vector<double> v(n);
-  for (std::size_t i = 0; i < n; ++i) v[i] = amplitude * std::sin(k * static_cast<double>(i) + 0.3);
-  return v;
-}
+using namespace femorax::testing;
 
 // K, M and the Rayleigh C from the elements' own functions on the host, M r of a ground motion along each axis. (The common
 // reference assembly compiles every element and material: minutes.)
@@ -221,9 +167,9 @@ TEST(ShellKernels, OperatorEqualsTheReferenceAssembly) {
 TEST(ShellKernels, EqualShapesKeepOneStiffness) {
   for (const auto type : kShells) {
     SCOPED_TRACE(io::to_string(type));
-    Model m = femorax::testing::shell_surface(type, 12, 16, [](double s, double t) { return std::array<double, 3>{6.0 * s, 8.0 * t, 0.0}; }, 0.0,
+    Model m = shell_surface(type, 12, 16, [](double s, double t) { return std::array<double, 3>{6.0 * s, 8.0 * t, 0.0}; }, 0.0,
                       {3.0e7, 0.2, 0.25, 2.5, 1.0}, {3.0e7, 0.2, 0.12, 2.5, 1.0});
-    femorax::testing::fix_nodes(m, 1, 13);
+    fix_nodes(m, 1, 13);
     const std::size_t apart = 7 * 13 + 5;  // one inner node moved: the elements around it have shapes of their own
     m.nodes.coords[3 * apart] += 0.11, m.nodes.coords[3 * apart + 2] += 0.07;
     compile::CompileOptions co;
@@ -301,59 +247,6 @@ TEST(ShellKernels, ExplicitStagesRaiseTheRotaryInertiaOnly) {
 }
 
 // ---- Whole runs ----
-
-std::string temp_file(const std::string& name) {
-  const auto d = std::filesystem::temp_directory_path() / ("femorax_test_shells_" + std::to_string(::getpid()));
-  std::filesystem::create_directories(d);
-  return (d / name).string();
-}
-
-// The six displacements of the listed nodes in every recorded row, after the time.
-std::vector<std::vector<double>> run(Model m, const std::vector<io::Tag>& nodes) {
-  io::NodeRecorder nr;
-  nr.file = temp_file("disp.txt");
-  nr.response = io::NodeResponse::Disp;
-  nr.time = true;
-  nr.precision = 17;
-  nr.nodes = nodes;
-  nr.dofs = {1, 2, 3, 4, 5, 6};
-  m.recorders.push_back({"disp", nr, {}});
-  m.process.insert(m.process.begin(), {"recorder", "", io::RecorderStep{"disp"}});
-  exec::RunOptions o;
-  o.verbose = false;
-  o.renumbering = compile::Renumbering::Off;
-  exec::run_model(m, o);
-  std::vector<std::vector<double>> rows;
-  std::ifstream in(nr.file);
-  for (std::string line; std::getline(in, line);) {
-    std::istringstream s(line);
-    std::vector<double> r;
-    for (double x; s >> x;) r.push_back(x);
-    if (!r.empty()) rows.push_back(r);
-  }
-  return rows;
-}
-
-enum class Kind { Static, Explicit, Newmark };
-io::AnalysisStep stage(Kind kind, double dt, int steps) {
-  io::AnalysisStep a;
-  a.name = "stage";
-  a.type = kind == Kind::Static ? io::AnalysisType::Static : io::AnalysisType::Transient;
-  a.dt = dt;
-  a.num_steps = steps;
-  a.integrator = kind == Kind::Static ? io::Integrator::LoadControl
-                                      : kind == Kind::Newmark ? io::Integrator::Newmark : io::Integrator::CentralDifference;
-  a.load_increment = 1.0;
-  a.gamma = 0.5;
-  a.beta = 0.25;
-  a.algorithm = kind == Kind::Explicit ? io::Algorithm::Linear : io::Algorithm::Newton;
-  a.numberer = "Plain";
-  a.system = "BandGeneral";
-  a.test_type = io::TestType::NormDispIncr;
-  a.test_tol = 1e-14;
-  a.test_max_iter = 10;
-  return a;
-}
 
 // The panel's base shaken along y (out of its plane, mostly), mass-proportional damping: the run against the recurrence with
 // the reference assembly's matrices, explicit with the host's lumped mass.
@@ -457,7 +350,7 @@ TEST(ShellKernels, ALoadPutOnASimplySupportedPlateAtOnce) {
     for (const double h : {0.02, 0.1}) {
       const io::ElasticShellSectionData section{3.0e7, 0.3, h, 2.4, 1.0};
       const Mindlin exact(section);
-      Model m = femorax::testing::shell_surface(type, n, n, [](double s, double t) { return std::array<double, 3>{s, t, 0.0}; }, 0.0, section, section);
+      Model m = shell_surface(type, n, n, [](double s, double t) { return std::array<double, 3>{s, t, 0.0}; }, 0.0, section, section);
       io::PlainPattern load;
       load.tag = 9, load.series = 5;
       for (int j = 0; j <= n; ++j)

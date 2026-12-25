@@ -74,7 +74,7 @@ void check_supported(const Model& m, const Capabilities& caps) {
     for (const auto& r : m.uniform)
       for (const auto e : r.elements) {
         const NDMaterial& mat = *material_of_element.at(e);
-        if (std::holds_alternative<ElasticShellSectionData>(mat.data))
+        if (is_shell_section(mat))
           unsupported("Uniform damping (/damping/uniform/" + r.id + ") on a shell (element " + std::to_string(e) +
                       ") is not available yet; leave the shells out of the region, or use mass-proportional damping there");
         if ((r.ratio_volume || r.ratio_shear) && is_section(mat)) {
@@ -151,6 +151,27 @@ void check_supported(const Model& m, const Capabilities& caps) {
       for (const auto& u : fs->materials)
         if (u.type < 0 || u.type >= kUniaxialTypes)
           unsupported(where + " has a uniaxial material of an unknown type");
+    }
+    if (const auto* ls = std::get_if<LayeredShellSectionData>(&mat.data)) {
+      const std::string where = "layered shell section " + std::to_string(mat.tag);
+      const auto at_most = [&](std::size_t n, int most, const char* what) {
+        if (n > static_cast<std::size_t>(most))
+          unsupported(where + " has " + std::to_string(n) + " " + what + ": at most " + std::to_string(most) + " are supported");
+      };
+      if (ls->material.empty() || ls->material.size() != ls->thickness.size())
+        unsupported(where + " has no layers, or its thicknesses and material indices differ in length");
+      at_most(ls->material.size(), kMaxShellLayers, "layers");
+      at_most(ls->materials.size(), kMaxShellLayerMaterials, "materials");
+      std::size_t concretes = 0;
+      for (const auto& x : ls->materials) {
+        concretes += std::holds_alternative<PlasticDamageConcreteData>(x) ? 1 : 0;
+        if (const auto* bar = std::get_if<BarLayerData>(&x); bar && (bar->steel.type < 0 || bar->steel.type >= kUniaxialTypes))
+          unsupported(where + " has a uniaxial material of an unknown type");
+      }
+      at_most(concretes, kMaxShellConcretes, "concretes");
+      for (const auto k : ls->material)
+        if (k < 0 || static_cast<std::size_t>(k) >= ls->materials.size())
+          unsupported(where + " names a material it does not hold");
     }
     // Aggregator and Parallel sections (schema 1.6): what the build has kernels for
     // (docs/design.md, "Aggregator and Parallel sections").
@@ -273,7 +294,7 @@ void check_supported(const Model& m, const Capabilities& caps) {
     if (uses_section(g.type))
       for (const auto& mat : m.materials)
         if (is_section(mat) && mat.tag == g.material &&
-            is_shell(g.type) != std::holds_alternative<ElasticShellSectionData>(mat.data))
+            is_shell(g.type) != is_shell_section(mat))
           unsupported(std::string(to_string(g.type)) + " with section " + std::to_string(g.material) + " (" +
                       material_type_name(mat) + ", element group " + g.id + "): " +
                       (is_shell(g.type) ? "shells take an ElasticMembranePlate section"

@@ -295,6 +295,10 @@ KOKKOS_INLINE_FUNCTION void flat_force(const DevParams<Elem>& pr, const StepCont
   Elem::template compute<false>(pr.p, with_step(pr.damp, step), xe, ue, ve, sc, st, fe, nullptr);
 }
 
+// An element whose operator applies only the stiffnesses store_tangent_pre kept (shells whose section has a history).
+template <class Elem>
+inline constexpr bool kStoredOperator = requires { requires Elem::OPERATOR_IS_STORED; };
+
 // The element's own operator (or its diagonal); Kept: with the operators the batch keeps (kKeptKernels; ue, xel unused).
 template <class Elem, bool Kept>
 KOKKOS_INLINE_FUNCTION void own_operator(const DevParams<Elem>& pr, const StepContext& step,
@@ -302,14 +306,17 @@ KOKKOS_INLINE_FUNCTION void own_operator(const DevParams<Elem>& pr, const StepCo
                                          const double (*xel)[Elem::NDM], const double* ue, const double* xv,
                                          PointArray<const double> sc, PointArray<double> st, bool diagonal,
                                          double* ye) {
-  if constexpr (PrecomputedElement<Elem>) {
+  if constexpr (kStoredOperator<Elem>) {  // never reached: its batch applies the stored form (run_operator)
+    (void)pr, (void)step, (void)k, (void)geo, (void)e, (void)xel, (void)ue, (void)xv, (void)sc, (void)st, (void)diagonal, (void)ye;
+    return;
+  } else if constexpr (PrecomputedElement<Elem>) {
     if (Kept || (!kKeptKernels<Elem> && geo.constants.extent(0) > 0)) {
       Elem::operator_apply_pre(pr.p, with_step(pr.damp, step), k, constants_of<Elem>(geo, e), xv, diagonal, ye);
       return;
     }
   }
   (void)geo, (void)e;
-  if constexpr (!Kept) Elem::operator_apply(pr.p, with_step(pr.damp, step), k, xel, ue, xv, sc, st, diagonal, ye);
+  if constexpr (!Kept && !kStoredOperator<Elem>) Elem::operator_apply(pr.p, with_step(pr.damp, step), k, xel, ue, xv, sc, st, diagonal, ye);
 }
 
 // The force of one element from what its batch keeps: compute_with on the cached geometry, or compute_pre with its
@@ -373,6 +380,21 @@ void launch_flat(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
       });
 }
 
+// The force of one element with the lanes of launch_lanes; a precomputed element's from the operators its batch keeps.
+template <class Elem, class Inner>
+KOKKOS_INLINE_FUNCTION void lanes_force(const Inner& ctx, double* work, const DevParams<Elem>& pr, const StepContext& step,
+                                        const StoredGeometry& geo, Index e, const double (*xe)[Elem::NDM], const double* ue,
+                                        const double* ve, PointArray<const double> sc, PointArray<double> st, double* fe) {
+  if constexpr (PrecomputedElement<Elem>) {
+    Elem::template compute_lanes<false>(ctx, work, pr.p, with_step(pr.damp, step), constants_of<Elem>(geo, e), ue, ve, sc, st, fe,
+                                        nullptr);
+    (void)xe;
+  } else {
+    Elem::template compute_lanes<false>(ctx, work, pr.p, with_step(pr.damp, step), xe, ue, ve, sc, st, fe, nullptr);
+    (void)geo, (void)e;
+  }
+}
+
 // One team per element, its vector lanes sharing the work inside the element's sections (the
 // fibers of a fiber section; docs/design.md, "Fiber sections": the layout for GPUs when a model has
 // few beams, which one thread per element would leave most of the device idle). The element's
@@ -397,6 +419,7 @@ void launch_lanes(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec
   const Index P = b.padded;
   const std::int64_t base = b.slot_offset;
   const StepContext step = b.step;
+  const auto geo = b.geometry;
   const int vl = std::max(1, std::min(lanes, Policy::vector_length_max()));
   Policy policy(n, 1, vl);
   policy.set_scratch_size(0, Kokkos::PerTeam(static_cast<std::size_t>(NWORK + NRED) * sizeof(double)));
@@ -412,13 +435,13 @@ void launch_lanes(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec
           ue[k] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(value_at(Elem::NDOF, k, e, P)) : 0.0);
           ve[k] = q >= 0 ? v(q) : 0.0;
         }
-        for (int a = 0; a < NNODE; ++a) {
-          const Index nd = node(value_at(Elem::NNODE, a, e, P));
-          for (int d = 0; d < NDM; ++d) xe[a][d] = coords(d * N + nd);
-        }
-        const DevParams<Elem>& pr = params(param(e));
-        Elem::template compute_lanes<false>(ctx, buf.data(), pr.p, with_step(pr.damp, step), xe, ue, ve,
-                                            state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P), fe, nullptr);
+        if (!PrecomputedElement<Elem>)
+          for (int a = 0; a < NNODE; ++a) {
+            const Index nd = node(value_at(Elem::NNODE, a, e, P));
+            for (int d = 0; d < NDM; ++d) xe[a][d] = coords(d * N + nd);
+          }
+        lanes_force<Elem>(ctx, buf.data(), params(param(e)), step, geo, e, xe, ue, ve, state_of<Elem>(sc, e, P),
+                          state_of<Elem>(st, e, P), fe);
         Kokkos::single(Kokkos::PerThread(m), [&]() {
           for (int k = 0; k < NDOF; ++k)
             emit(out, f, slots, base + value_at<std::int64_t>(Elem::NDOF, k, e, P), eq(value_at(Elem::NDOF, k, e, P)), fe[k]);
@@ -427,18 +450,32 @@ void launch_lanes(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec
 }
 
 // The stored form of an element's own operator (Elem::NTANGENT, operator_apply_stored); false
-// for elements without one.
-template <class Elem>
+// for elements without one. Kept: with the operators the batch keeps (a precomputed element forms them otherwise).
+template <class Elem, bool Kept>
 KOKKOS_INLINE_FUNCTION bool element_operator_stored(const DevParams<Elem>& pr, const StepContext& step,
-                                                    const OperatorCoefficients& k,
+                                                    const OperatorCoefficients& k, const StoredGeometry& geo,
                                                     const double (*xel)[Elem::NDM], const Vec& stored, Index e,
                                                     Index P, const double* xv, bool diagonal, double* ye) {
-  if constexpr (requires { Elem::NTANGENT; }) {
+  if constexpr (requires { Elem::NTANGENT; } && PrecomputedElement<Elem>) {
+    const auto apply = [&](Strided<const double> pre) {
+      Elem::operator_apply_stored_pre(pr.p, with_step(pr.damp, step), k, pre, element_values<Elem::NTANGENT>(stored.data(), e, P),
+                                      xv, diagonal, ye);
+    };
+    if constexpr (Kept) {
+      apply(constants_of<Elem>(geo, e));
+    } else {
+      double pre[Elem::NPRECOMPUTED];
+      Elem::precompute(pr.p, xel, Strided<double>{pre, 1});
+      apply(Strided<const double>{pre, 1});
+    }
+    return true;
+  } else if constexpr (requires { Elem::NTANGENT; }) {
+    (void)geo;
     Elem::operator_apply_stored(pr.p, with_step(pr.damp, step), k, xel,
                                 element_values<Elem::NTANGENT>(stored.data(), e, P), xv, diagonal, ye);
     return true;
   } else {
-    (void)pr, (void)step, (void)k, (void)xel, (void)stored, (void)e, (void)P, (void)xv, (void)diagonal, (void)ye;
+    (void)pr, (void)step, (void)k, (void)geo, (void)xel, (void)stored, (void)e, (void)P, (void)xv, (void)diagonal, (void)ye;
     return false;
   }
 }
@@ -492,7 +529,8 @@ void launch_element_operator(const DevBatch<Elem>& b, const Vec& coords, Index N
           }
         // nvcc: a device lambda cannot first-capture inside if constexpr, so the stored form is a
         // helper (found on the H200, 2026-11-22: the host compilers accept the direct form).
-        const bool done = use_stored && element_operator_stored<Elem>(pr, step, k, xel, stored, e, P, xv, Diagonal, ye);
+        const bool done =
+            use_stored && element_operator_stored<Elem, Kept>(pr, step, k, geo, xel, stored, e, P, xv, Diagonal, ye);
         if (!done)
           own_operator<Elem, Kept>(pr, step, k, geo, e, xel, ue, xv, state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P),
                                    Diagonal, ye);
@@ -501,9 +539,26 @@ void launch_element_operator(const DevBatch<Elem>& b, const Vec& coords, Index N
       });
 }
 
-// The state determination of elements that store their operator data (beams; Elem::NTANGENT): one
-// thread per element, the element's state updated from committed into trial at u.
-template <class Elem>
+// A function, not code inside the kernel lambda: nvcc cannot capture inside if constexpr.
+template <class Elem, bool Kept>
+KOKKOS_INLINE_FUNCTION void store_own_tangent(const DevParams<Elem>& pr, const StepContext& step, const StoredGeometry& geo,
+                                              Index e, const double (*xel)[Elem::NDM], const double* ue,
+                                              PointArray<const double> sc, PointArray<double> st, Strided<double> T) {
+  if constexpr (PrecomputedElement<Elem> && Kept) {
+    Elem::store_tangent_pre(pr.p, constants_of<Elem>(geo, e), ue, sc, st, T);
+  } else if constexpr (PrecomputedElement<Elem>) {
+    double pre[Elem::NPRECOMPUTED];
+    Elem::precompute(pr.p, xel, Strided<double>{pre, 1});
+    Elem::store_tangent_pre(pr.p, Strided<const double>{pre, 1}, ue, sc, st, T);
+  } else {
+    Elem::store_tangent(pr.p, with_step(pr.damp, step), xel, ue, sc, st, T);
+  }
+  (void)step, (void)geo, (void)e, (void)xel;
+}
+
+// The state determination of elements that store their operator data (beams, shells with a history; Elem::NTANGENT): one
+// thread per element, the element's state updated from committed into trial at u. Kept: with the operators the batch keeps.
+template <class Elem, bool Kept>
 void launch_element_store_tangent(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec& u,
                                   const Vec& stored) {
   constexpr int NNODE = Elem::NNODE, NDOF = Elem::NDOF, NDM = Elem::NDM;
@@ -514,6 +569,7 @@ void launch_element_store_tangent(const DevBatch<Elem>& b, const Vec& coords, In
   const auto sc = b.state[b.current], st = b.state[1 - b.current];
   const Index P = b.padded;
   const StepContext step = b.step;
+  const auto geo = b.geometry;
   Kokkos::parallel_for(
       "element_store_tangent_own", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
       KOKKOS_LAMBDA(const Index e) {
@@ -527,8 +583,8 @@ void launch_element_store_tangent(const DevBatch<Elem>& b, const Vec& coords, In
           const Index n = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < NDM; ++d) xel[a][d] = coords(d * N + n);
         }
-        Elem::store_tangent(pr.p, with_step(pr.damp, step), xel, ue, state_of<Elem>(sc, e, P),
-                            state_of<Elem>(st, e, P), element_values<Elem::NTANGENT>(stored.data(), e, P));
+        store_own_tangent<Elem, Kept>(pr, step, geo, e, xel, ue, state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P),
+                                      element_values<Elem::NTANGENT>(stored.data(), e, P));
       });
 }
 

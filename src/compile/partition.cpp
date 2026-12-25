@@ -15,12 +15,7 @@ double element_cost(const io::Model& m, const io::ElementGroup& g) {
   const io::NDMaterial* mat = nullptr;
   for (const auto& x : m.materials)
     if (x.tag == g.material) {
-      const bool is_section = std::holds_alternative<io::ElasticSection3dData>(x.data) ||
-                              std::holds_alternative<io::FiberSection3dData>(x.data) ||
-                              std::holds_alternative<io::AggregatorSectionData>(x.data) ||
-                              std::holds_alternative<io::ParallelSectionData>(x.data) ||
-                              std::holds_alternative<io::ElasticShellSectionData>(x.data);
-      if (is_section == section) {
+      if (io::is_section(x) == section) {
         mat = &x;
         break;
       }
@@ -29,6 +24,12 @@ double element_cost(const io::Model& m, const io::ElementGroup& g) {
     if (mat)
       if (const auto* f = std::get_if<io::FiberSection3dData>(&mat->data)) return static_cast<double>(f->material.size());
     return 0.0;
+  };
+  // A layered shell over an elastic one.
+  auto layers = [&]() -> double {
+    if (mat)
+      if (const auto* s = std::get_if<io::LayeredShellSectionData>(&mat->data)) return 5.0 * static_cast<double>(s->material.size());
+    return 1.0;
   };
   switch (g.type) {
     case io::ElementType::StdBrick:
@@ -47,8 +48,8 @@ double element_cost(const io::Model& m, const io::ElementGroup& g) {
       return 1.0 + 0.1 * g.beam.points * std::max(1.0, fibers() / 4.0);
     case io::ElementType::ForceBeamColumn:
       return 4.0 + 0.4 * g.beam.points * std::max(1.0, fibers() / 4.0);
-    case io::ElementType::FourNodeShell: return 0.6;
-    case io::ElementType::ThreeNodeShell: return 0.4;
+    case io::ElementType::FourNodeShell: return 0.6 * layers();
+    case io::ElementType::ThreeNodeShell: return 0.4 * layers();
     case io::ElementType::TrussSection:
       return 0.3 * std::max(1.0, fibers() / 4.0);
     default:

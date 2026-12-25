@@ -144,6 +144,7 @@ struct LayeredShellSection {
   static constexpr int NWORK = NTERM * NL;
   static constexpr TangentSymmetry TANGENT = TangentSymmetry::General;  // a concrete's secant stiffness is not symmetric
   static constexpr bool CONSTANT_TANGENT = false;
+  static constexpr bool STABILITY_CONSTANT = true;  // no layer gets stiffer than untouched: the stable step is the first one
   static constexpr bool UNCOUPLED = false;
 
   struct Params {

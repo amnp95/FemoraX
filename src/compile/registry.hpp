@@ -17,6 +17,7 @@
 
 #include "io/h5.hpp"
 #include "io/model.hpp"
+#include "compile/concrete_laws.hpp"
 #include "compile/uniform_damping_fit.hpp"
 #include "physics/contracts.hpp"
 #include "physics/damping/uniform_damped.hpp"
@@ -45,6 +46,7 @@
 #include "physics/sections/elastic_section_3d.hpp"
 #include "physics/sections/elastic_shell_section.hpp"
 #include "physics/sections/fiber_section_3d.hpp"
+#include "physics/sections/layered_shell_section.hpp"
 #include "physics/sections/parallel_section.hpp"
 #include "physics/sections/section_aggregator.hpp"
 
@@ -655,6 +657,64 @@ struct ElasticShellSectionEntry {
   }
 };
 
+// `section LayeredShell` (docs/design.md, "Shells", step 6): NL the size class, the smallest that holds the layers. A concrete
+// whose fracture energy belongs to a size of element is fitted to each element's own (fitted: one parameter set per size).
+inline constexpr int kShellLayerClasses[] = {16, 32};
+static_assert(kShellLayerClasses[1] == io::kMaxShellLayers && kLayerMaterials == io::kMaxShellLayerMaterials &&
+              kLayerConcretes == io::kMaxShellConcretes);
+template <int NL>
+typename LayeredShellSection<NL>::Params layered_shell_params(const io::NDMaterial& m, double size) {
+  const auto& d = std::get<io::LayeredShellSectionData>(m.data);
+  typename LayeredShellSection<NL>::Params p{};
+  int concretes = 0;
+  for (std::size_t k = 0; k < d.materials.size(); ++k) {
+    LayerMaterial& to = p.materials[k];
+    if (const auto* e = std::get_if<io::ElasticIsotropicData>(&d.materials[k])) {
+      to.type = static_cast<int>(LayerType::Elastic);
+      to.E = e->E, to.nu = e->nu, to.rho = e->rho;
+    } else if (const auto* b = std::get_if<io::BarLayerData>(&d.materials[k])) {
+      to.type = static_cast<int>(LayerType::Rebar);
+      to.rho = b->rho;
+      set_bar_angle(to, b->angle);
+      to.bar.type = b->steel.type;
+      for (int j = 0; j < kUniaxialMaxParam; ++j) to.bar.v[j] = b->steel.v[static_cast<std::size_t>(j)];
+    } else {
+      const auto& c = std::get<io::PlasticDamageConcreteData>(d.materials[k]);
+      to.type = static_cast<int>(LayerType::Concrete);
+      to.E = c.E, to.nu = c.nu, to.rho = c.rho;
+      to.concrete = concretes;
+      PlasticDamageConcrete::Params& q = p.concretes[concretes++];
+      q.E = c.E, q.nu = c.nu, q.rho = c.rho, q.Kc = c.Kc, q.cdf = c.cdf;
+      const auto law = [](const io::ConcreteLawData& l) { return compile::ConcreteLaw{l.strain, l.stress, l.damage}; };
+      compile::set_concrete_laws(q, {law(c.tension), law(c.compression), c.lch_ref}, c.lch_ref > 0.0 ? size : 0.0);
+    }
+  }
+  LayeredShellSection<NL>::set_layers(p, static_cast<int>(d.thickness.size()), d.thickness.data());
+  for (std::size_t i = 0; i < d.material.size(); ++i) p.material[i] = d.material[i];
+  return p;
+}
+template <int NL>
+struct LayeredShellSectionEntry {
+  using Material = LayeredShellSection<NL>;
+  static constexpr const char* name = NL == 16 ? "LayeredShellSection16" : "LayeredShellSection32";
+  static bool matches(const io::NDMaterial& m) {
+    const auto* d = std::get_if<io::LayeredShellSectionData>(&m.data);
+    if (!d) return false;
+    for (const int c : kShellLayerClasses)
+      if (static_cast<int>(d->material.size()) <= c) return c == NL;
+    return false;
+  }
+  static bool fitted(const io::NDMaterial& m) {
+    for (const auto& x : std::get<io::LayeredShellSectionData>(m.data).materials)
+      if (const auto* c = std::get_if<io::PlasticDamageConcreteData>(&x); c != nullptr && c->lch_ref > 0.0) return true;
+    return false;
+  }
+  // size: the element's crack band (0: not fitted).
+  static typename Material::Params params(const io::NDMaterial& m, double size = 0.0) {
+    return layered_shell_params<NL>(m, size);
+  }
+};
+
 // No material: the pile-soil spring's partner (one entry; the spring's parameters are its group's).
 struct NoMaterialEntry {
   using Material = NoMaterial;
@@ -689,7 +749,8 @@ using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSe
                            UniformDampedEntry<ManzariDafaliasEntry, 8>, UniformDampedEntry<ManzariDafaliasEntry, 32>,
                            UniformDampedEntry<ElasticSection3dEntry, 8>, UniformDampedEntry<FiberSection3dEntry<32>, 8>,
                            UniformDampedEntry<FiberSection3dEntry<128>, 8>,
-                           UniformDampedEntry<FiberSection3dEntry<256>, 8>, NoMaterialEntry, ElasticShellSectionEntry>;
+                           UniformDampedEntry<FiberSection3dEntry<256>, 8>, NoMaterialEntry, ElasticShellSectionEntry,
+                           LayeredShellSectionEntry<16>, LayeredShellSectionEntry<32>>;
 
 // The smallest bucket that holds the material's surfaces.
 template <int NS>

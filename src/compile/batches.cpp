@@ -387,8 +387,8 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
       b.eq.assign(static_cast<std::size_t>(b.ndof) * P, -1);
       b.param.assign(P, 0);
 
-      // (group, region, uniform, element load, contact normal)
-      std::map<std::tuple<std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t>, std::int32_t> param_of;
+      // (group, region, uniform, element load, contact normal, size)
+      std::map<std::tuple<std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int64_t>, std::int32_t> param_of;
       for (std::int32_t e = 0; e < b.count; ++e) {
         const auto [gi, ei] = where[list[e]];
         const auto& g = m.elements[gi];
@@ -398,7 +398,21 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
         const std::int32_t uregion = uniform_region(g.tags[ei]);
         const std::int32_t eload = load_index(g.tags[ei]);
         const std::int32_t orient = g.contact.orient_of.empty() ? -1 : g.contact.orient_of[ei];
-        const auto [pit, fresh] = param_of.emplace(std::make_tuple(gi, region, uregion, eload, orient),
+        // A material fitted to the element's size: one parameter set per size, sizes within 1e-9 of each other as one.
+        double size = 0.0;
+        std::int64_t size_class = 0;
+        if constexpr (requires(const double(*xe)[3]) { M::fitted(m.materials[0]); Elem::crack_band(xe); }) {
+          if (M::fitted(m.materials[material_of(g)])) {
+            double xe[Elem::NNODE][3];
+            for (int a = 0; a < Elem::NNODE; ++a) {
+              const std::int32_t node = internal_of_tag.at(g.connectivity[static_cast<std::size_t>(ei) * b.nnode + a]);
+              for (int k = 0; k < 3; ++k) xe[a][k] = c.coords[static_cast<std::size_t>(k) * N + node];
+            }
+            size_class = std::llround(std::log(Elem::crack_band(xe)) / 1e-9);
+            size = std::exp(static_cast<double>(size_class) * 1e-9);
+          }
+        }
+        const auto [pit, fresh] = param_of.emplace(std::make_tuple(gi, region, uregion, eload, orient, size_class),
                                                    static_cast<std::int32_t>(b.params.size()));
         if (fresh) {
           ParamSet ps;
@@ -425,6 +439,8 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
             const auto ur = static_cast<std::size_t>(uregion);
             ps.element = with_load(E::template params<typename M::Material>(
                 g, M::params(m.materials[ps.material], m.uniform[ur], uniform_filters[ur])));
+          } else if constexpr (requires { M::params(m.materials[0], size); }) {
+            ps.element = with_load(E::template params<typename M::Material>(g, M::params(m.materials[ps.material], size)));
           } else {
             ps.element = with_load(E::template params<typename M::Material>(g, M::params(m.materials[ps.material])));
           }

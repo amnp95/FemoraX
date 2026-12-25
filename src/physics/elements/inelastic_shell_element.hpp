@@ -48,6 +48,10 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
   static constexpr double kBalance = 1e-9;
   static constexpr int kPasses = 24;
 
+  // The launch layer's lanes share the section's layers (contracts.hpp, section_update).
+  static constexpr bool LANE_PARALLEL = section_work_size<Sec>() > 0;
+  static constexpr int NWORK = section_work_size<Sec>(), LANE_ITEMS = section_lane_items<Sec>();
+
   // Per shape: R, warp, the nodes' areas, the drilling stiffness, then for each point dA, Bm, Bb (3 rows each), Bs (2 rows),
   // Bq (3 rows) and the drilling row.
   static constexpr int PRE_DRILL = PRE_AREA + NNODE, PRE_POINT = PRE_DRILL + 1;
@@ -357,6 +361,7 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
     for (int g = 0; g < NGP; ++g) Sec::committed_tangent(p.mat, committed.point(g), D[g]);
     keep(D, M, T, NKEPT);
   }
+  static constexpr bool OPERATOR_IS_STORED = true;  // the launch layer has no other operator for it
   // y = (cK Kt + cC C + cM M) x, C = alphaM M + betaK Kt + betaK0 K0 + betaKc Kc; with diagonal, y is its diagonal.
   FEMORAX_HD static void operator_apply_stored_pre(const Params& p, const Rayleigh& damp, const OperatorCoefficients& k,
                                                    Strided<const double> pre, Strided<const double> T, const double* x,
@@ -369,7 +374,7 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
     const auto product = [&](const double* v, double* out) {
       double d[NLOCAL], f[NLOCAL] = {};
       to_groups(R, warp, v, d, d + NGROUP);
-      add_kept(pre, T, 0, kt, d, f);
+      if (kt != 0.0) add_kept(pre, T, 0, kt, d, f);
       if (kc != 0.0) add_kept(pre, T, NKEPT, kc, d, f);
       if (k0 != 0.0) add_initial(p, pre, k0, d, f);
       add_drilling(pre, kt + kc, d, f);

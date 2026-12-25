@@ -53,6 +53,21 @@ inline io::Model shell_surface(io::ElementType type, int n, int m,
   return out;
 }
 
+// 0.2 m of concrete (30 MPa; kN, m, t) in eight layers with a mesh of bars near each face.
+inline io::LayeredShellSectionData reinforced_concrete() {
+  io::PlasticDamageConcreteData c;
+  c.E = 3.0e7, c.nu = 0.2, c.rho = 2.4;
+  c.tension = {{1.0e-4, 5.0e-4, 3.0e-3}, {3000.0, 900.0, 30.0}, {0.0, 0.7, 0.99}};
+  c.compression = {{5.0e-4, 2.0e-3, 1.0e-2}, {15000.0, 30000.0, 6000.0}, {0.0, 0.1, 0.8}};
+  c.lch_ref = 0.2;
+  const io::UniaxialData steel{1, {4.0e5, 2.0e8, 0.01, 0.0, 55.0, 0.0, 55.0}};  // Steel01
+  io::LayeredShellSectionData s;
+  s.materials = {c, io::BarLayerData{steel, 0.0, 7.8}, io::BarLayerData{steel, 90.0, 7.8}};
+  s.thickness = {0.025, 5e-4, 5e-4, 0.025, 0.025, 0.025, 0.025, 0.025, 0.025, 5e-4, 5e-4, 0.025};
+  s.material = {0, 1, 2, 0, 0, 0, 0, 0, 0, 2, 1, 0};
+  return s;
+}
+
 // The nodes first .. first + count - 1 held in all six DOFs.
 inline void fix_nodes(io::Model& m, io::Tag first, int count) {
   for (io::Tag n = first; n < first + count; ++n)

@@ -118,6 +118,19 @@ struct ShellBase {
   // What both forms keep per shape begins with R (9 values), warp and the nodes' areas.
   static constexpr int PRE_WARP = 9, PRE_AREA = 10;
 
+  // The width a crack takes in the element, which a concrete's fracture energy is spread over: the least distance between two
+  // nodes, half of it with internal modes (the strain then concentrates in one row of points; ASDShellQ4::getCharacteristicLength).
+  FEMORAX_HD static double crack_band(const double (*xe)[NDM]) {
+    double least = 0.0;
+    for (int a = 0; a < NNODE; ++a)
+      for (int b = a + 1; b < NNODE; ++b) {
+        double d2 = 0.0;
+        for (int i = 0; i < 3; ++i) d2 += (xe[b][i] - xe[a][i]) * (xe[b][i] - xe[a][i]);
+        if (least == 0.0 || d2 < least) least = d2;
+      }
+    return std::sqrt(least) * (Shape::NMODE > 0 ? 0.5 : 1.0);
+  }
+
   // The sign of a node's height above the element's plane over warp.
   FEMORAX_HD static constexpr double side(int a) { return a % 2 == 0 ? 1.0 : -1.0; }
 

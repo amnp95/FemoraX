@@ -135,6 +135,18 @@ struct ElasticShellSectionData {
   double E = 0.0, nu = 0.0, h = 0.0, rho = 0.0, Ep_mod = 1.0;
 };
 
+// Concrete that cracks and crushes (docs/design.md, "Shells", step 6; OpenSees' `nDMaterial ASDConcrete3D`): a law in tension and
+// one in compression, given by points (total strain, stress, damage; damage may be empty: 0), and the size of element whose
+// fracture energy they are (0: used as they are in elements of any size).
+struct ConcreteLawData {
+  std::vector<double> strain, stress, damage;
+};
+struct PlasticDamageConcreteData {
+  double E = 0.0, nu = 0.0, rho = 0.0, Kc = 2.0 / 3.0, cdf = 0.0;
+  ConcreteLawData tension, compression;
+  double lch_ref = 0.0;
+};
+
 inline constexpr int kUniaxialTypes = 8;    // the physics' kUniaxialTypes (asserted in the registry)
 inline constexpr int kUniaxialParams = 10;  // the physics' kUniaxialMaxParam (asserted in the registry)
 // A uniaxial material of a fiber: its type (femorax::UniaxialType: 0 Elastic, 1 Steel01, 2 Concrete02, 3 Steel02,
@@ -171,10 +183,27 @@ struct FiberSection3dData {
   std::vector<UniaxialData> materials;
 };
 
+// `section LayeredShell tag n mat1 h1 ...`: the layers of a shell from its bottom face to its top one, each of an elastic plate, of
+// concrete, or of smeared bars at an angle (degrees from the section's first axis; OpenSees' PlateRebar). In memory the section
+// holds its materials, resolved. The registry asserts the limits against the physics.
+inline constexpr int kMaxShellLayers = 32;
+inline constexpr int kMaxShellLayerMaterials = 8;
+inline constexpr int kMaxShellConcretes = 2;
+struct BarLayerData {
+  UniaxialData steel;
+  double angle = 0.0, rho = 0.0;
+};
+struct LayeredShellSectionData {
+  std::vector<double> thickness;        // [n], bottom to top
+  std::vector<std::int32_t> material;   // [n]: index into materials
+  std::vector<std::variant<ElasticIsotropicData, PlasticDamageConcreteData, BarLayerData>> materials;
+};
+
 // Sections have a tag space of their own (OpenSees, Femora): `section Elastic 1` and
 // `nDMaterial ElasticIsotropic 1` may both exist; look materials up by (kind, tag).
 struct NDMaterial;
 bool is_section(const NDMaterial& m);
+bool is_shell_section(const NDMaterial& m);
 
 // `section Aggregator tag mat1 code1 ... -section base` (docs/design.md, "Aggregator and Parallel
 // sections"): the base section (a copy: Elastic or Fiber) and the added uniaxial materials with
@@ -200,7 +229,7 @@ struct NDMaterial {
   std::variant<ElasticIsotropicData, PressureDependMultiYieldData, PressureIndependMultiYieldData,
                ElasticSection3dData, FiberSection3dData, AggregatorSectionData, ParallelSectionData, NoMaterialData,
                DruckerPragerData, J2CyclicBoundingSurfaceData, PressureDependMultiYield02Data,
-               PressureDependMultiYield03Data, ManzariDafaliasData, ElasticShellSectionData>
+               PressureDependMultiYield03Data, ManzariDafaliasData, ElasticShellSectionData, LayeredShellSectionData>
       data;
   Metadata meta;
 };
