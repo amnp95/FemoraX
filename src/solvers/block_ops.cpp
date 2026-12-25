@@ -14,10 +14,10 @@ using Scratch = Kokkos::View<double*, Space::scratch_memory_space, Kokkos::Memor
 
 std::int64_t chunks_of(std::int64_t n) { return (n + VectorOps::kChunk - 1) / VectorOps::kChunk; }
 
-// One level for k columns: out(c, col) = sum over chunk c of src(i, col) * w(i) (or of
-// src(i, col)), one team per (chunk, column), lanes in the fixed order of VectorOps.
-void reduce_block(const Block& src, const ConstVector& w, bool with_w, std::int64_t n, int k, int lanes,
-                  const Block& out) {
+// One level for k columns: out[col * nchunks + c] = sum over chunk c of column col of src (its columns stride apart),
+// times w, one team per (chunk, column), lanes in the fixed order of VectorOps.
+void reduce_block(const double* src, std::int64_t stride, const ConstVector& w, bool with_w, std::int64_t n, int k, int lanes,
+                  double* out) {
   const std::int64_t nchunks = chunks_of(n);
   const std::int64_t C = VectorOps::kChunk;
   Kokkos::TeamPolicy<Space> policy(static_cast<int>(nchunks * k), lanes);
@@ -33,13 +33,13 @@ void reduce_block(const Block& src, const ConstVector& w, bool with_w, std::int6
         const int l = t.team_rank();
         double s = 0.0;
         for (std::int64_t j = l; j < len; j += T)
-          s += with_w ? src(begin + j, col) * w(begin + j) : src(begin + j, col);
+          s += with_w ? src[col * stride + begin + j] * w(begin + j) : src[col * stride + begin + j];
         lane_sum(l) = s;
         t.team_barrier();
         if (l == 0) {
           double total = 0.0;
           for (int j = 0; j < T; ++j) total += lane_sum(j);
-          out(c, col) = total;
+          out[col * nchunks + c] = total;
         }
       });
 }
@@ -51,10 +51,9 @@ BlockOps::BlockOps(std::int64_t n, int max_columns, int lanes, const Pieces* pie
   if (pieces_) weighted_ = Vector("block_weighted", static_cast<std::size_t>(std::max<std::int64_t>(n, 1)));
   const std::int64_t level1 = std::max<std::int64_t>(1, chunks_of(n));
   const auto mc = static_cast<std::size_t>(max_columns);
-  partial_[0] = Block("block_partial0", static_cast<std::size_t>(level1), mc);
-  partial_[1] = Block("block_partial1", static_cast<std::size_t>(std::max<std::int64_t>(1, chunks_of(level1))), mc);
-  coef_ = Kokkos::View<double*, Space>("block_coef", mc);
-  coef_host_ = Kokkos::View<double*, Kokkos::HostSpace>("block_coef_host", mc);
+  partial_[0] = Vector("block_partial0", static_cast<std::size_t>(level1) * mc);
+  partial_[1] = Vector("block_partial1", static_cast<std::size_t>(std::max<std::int64_t>(1, chunks_of(level1))) * mc);
+  result_ = HostResult("block_result", mc);
 }
 
 void BlockOps::dots(const Block& V, int k, const ConstVector& w, std::vector<double>& h) const {
@@ -75,32 +74,35 @@ void BlockOps::dots(const Block& V, int k, const ConstVector& w, std::vector<dou
   }
   // The owned equations' terms only (each shared equation counted once), as VectorOps::dot.
   if (pieces_) VectorOps::multiply(pieces_->owned, w, weighted_);
-  reduce_block(V, pieces_ ? ConstVector(weighted_) : w, true, n, k, lanes_, partial_[0]);
   std::int64_t len = chunks_of(n);
   int cur = 0;
-  while (len > 1) {
-    reduce_block(partial_[cur], w, false, len, k, lanes_, partial_[cur ^ 1]);
-    len = chunks_of(len);
+  reduce_block(V.data(), static_cast<std::int64_t>(V.stride(1)), pieces_ ? ConstVector(weighted_) : w, true, n, k, lanes_,
+               len > 1 ? partial_[cur].data() : result_.data());
+  while (len > 1) {  // the last level writes where the host reads
+    const std::int64_t next = chunks_of(len);
+    reduce_block(partial_[cur].data(), len, w, false, len, k, lanes_, next > 1 ? partial_[cur ^ 1].data() : result_.data());
+    len = next;
     cur ^= 1;
   }
-  auto row = Kokkos::subview(partial_[cur], 0, std::make_pair(0, k));
-  auto hr = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), row);
-  for (int c = 0; c < k; ++c) h[static_cast<std::size_t>(c)] = hr(c);
+  Space().fence("solvers_block_dots");
+  for (int c = 0; c < k; ++c) h[static_cast<std::size_t>(c)] = result_(c);
   finish();
 }
 
 void BlockOps::combine(const Block& V, int k, const std::vector<double>& y, double a, const Vector& w) const {
-  if (k == 0) return;
-  for (int c = 0; c < k; ++c) coef_host_(c) = a * y[static_cast<std::size_t>(c)];
-  Kokkos::deep_copy(Kokkos::subview(coef_, std::make_pair(0, k)), Kokkos::subview(coef_host_, std::make_pair(0, k)));
-  const auto coef = coef_;
-  Kokkos::parallel_for(
-      "solvers_block_combine", Kokkos::RangePolicy<Space, Kokkos::IndexType<std::int64_t>>(0, w.extent(0)),
-      KOKKOS_LAMBDA(const std::int64_t i) {
-        double s = 0.0;
-        for (int c = 0; c < k; ++c) s += coef(c) * V(i, c);
-        w(i) += s;
-      });
+  // The coefficients travel with the launch, up to kCombine columns a launch.
+  for (int first = 0; first < k; first += kCombine) {
+    const int columns = std::min(kCombine, k - first);
+    Kokkos::Array<double, kCombine> coef{};
+    for (int c = 0; c < columns; ++c) coef[static_cast<std::size_t>(c)] = a * y[static_cast<std::size_t>(first + c)];
+    Kokkos::parallel_for(
+        "solvers_block_combine", Kokkos::RangePolicy<Space, Kokkos::IndexType<std::int64_t>>(0, w.extent(0)),
+        KOKKOS_LAMBDA(const std::int64_t i) {
+          double s = 0.0;
+          for (int c = 0; c < columns; ++c) s += coef[static_cast<std::size_t>(c)] * V(i, first + c);
+          w(i) += s;
+        });
+  }
 }
 
 double BlockOps::host_dot(const std::vector<double>& v, const std::vector<double>& w, int lanes) {

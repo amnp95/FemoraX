@@ -19,17 +19,19 @@
 
 namespace femorax::exec {
 
-const char* to_string(Layout l) { return l == Layout::Flat ? "flat" : "team"; }
+const char* to_string(Layout l) { return l == Layout::Flat ? "flat" : l == Layout::Team ? "team" : "auto"; }
 const char* to_string(Scatter s) {
   return s == Scatter::Atomic ? "atomic" : s == Scatter::Colored ? "colored" : "gather";
 }
-const char* to_string(Geometry g) { return g == Geometry::Recompute ? "recompute" : "cached"; }
+const char* to_string(Geometry g) {
+  return g == Geometry::Recompute ? "recompute" : g == Geometry::Cached ? "cached" : "auto";
+}
 const char* to_string(MaterialPath m) { return m == MaterialPath::Fused ? "fused" : "compacted"; }
 
 std::string to_string(const ForceSettings& s) {
   std::string r = std::string(to_string(s.layout)) + "_" + to_string(s.scatter);
-  if (s.layout == Layout::Team) r += "_ept" + std::to_string(s.elements_per_team);
-  if (s.geometry == Geometry::Cached) r += "_cached";
+  if (s.layout != Layout::Flat) r += "_ept" + std::to_string(s.elements_per_team);
+  if (s.geometry != Geometry::Recompute) r += std::string("_") + to_string(s.geometry);
   if (s.material == MaterialPath::Compacted) r += "_compacted";
   if (s.fibers == FiberLayout::Flat) r += "_fibersflat";
   if (s.fibers == FiberLayout::Lanes) r += "_fiberslanes";
@@ -45,6 +47,7 @@ bool parse_settings(const std::string& text, ForceSettings& out) {
     if (field == 0) {
       if (part == "flat") s.layout = Layout::Flat;
       else if (part == "team") s.layout = Layout::Team;
+      else if (part == "auto") s.layout = Layout::Auto;
       else return false;
     } else if (field == 1) {
       if (part == "gather") s.scatter = Scatter::Gather;
@@ -55,6 +58,8 @@ bool parse_settings(const std::string& text, ForceSettings& out) {
       s.elements_per_team = std::atoi(part.c_str() + 3);
     } else if (part == "cached") {
       s.geometry = Geometry::Cached;
+    } else if (part == "auto") {
+      s.geometry = Geometry::Auto;
     } else if (part == "compacted") {
       s.material = MaterialPath::Compacted;
     } else if (part == "fibersflat") {
@@ -116,31 +121,28 @@ InternalForce::InternalForce(const compile::Compiled& c, GeometryCache cache)
   std::int64_t nslots = 0;
   for (const auto& hb : c.batches) {
     offsets.push_back(nslots);
+    const Index rows = kernels::batch_rows(hb.padded);
     for (Index e = 0; e < hb.count; ++e)
       for (int k = 0; k < hb.ndof; ++k) {
         const Index q = hb.eq[static_cast<std::size_t>(k) * hb.padded + e];
-        if (q >= 0) pairs.emplace_back(q, nslots + static_cast<std::int64_t>(k) * hb.padded + e);
+        if (q >= 0) pairs.emplace_back(q, nslots + kernels::value_at<std::int64_t>(hb.ndof, k, e, rows));
       }
-    nslots += static_cast<std::int64_t>(hb.ndof) * hb.padded;
+    nslots += static_cast<std::int64_t>(hb.ndof) * rows;
     if (!hb.has_coloring()) has_coloring_ = false;
   }
 
   // Geometry cache size, and whether to build it.
   registry::for_each_pair([&]<class E, class M>(int index) {
     using Elem = typename E::template Element<typename M::Material>;
-    if constexpr (PrecomputedElement<Elem>) {
-      for (const auto& hb : c.batches)
-        if (hb.pair == index) cache_bytes_ += static_cast<std::int64_t>(Elem::NPRECOMPUTED) * hb.padded * 8;
-    } else if constexpr (Elem::GEOMETRY_CACHEABLE) {
+    if constexpr (PrecomputedElement<Elem> || Elem::GEOMETRY_CACHEABLE) {
       for (const auto& hb : c.batches)
         if (hb.pair == index)
-          cache_bytes_ += (static_cast<std::int64_t>(Elem::NGEOM) * Elem::NGP + element_constant_count<Elem>()) *
-                          hb.padded * 8;
+          cache_bytes_ += hb.geometry_bytes();
     }
   });
   if (cache == GeometryCache::Auto) {
     const std::int64_t need = compile::memory_estimate_bytes(c) + cache_bytes_ +
-                              (nslots + 2 * static_cast<std::int64_t>(pairs.size()) + neq_) * 8;
+                              SlotGather::bytes_for(nslots, static_cast<std::int64_t>(pairs.size()), neq_);
     const std::int64_t free_b = device_free_memory_bytes();
     has_cache_ = free_b > 0 && need <= free_b / 10 * 8;  // unknown free memory: no cache
   } else {
@@ -303,8 +305,18 @@ int InternalForce::max_elements_per_team() const {
 
 ForceSettings InternalForce::resolve(const ForceSettings& s) const {
   ForceSettings r = s;
-  if (r.geometry == Geometry::Cached && !has_cache_) r.geometry = Geometry::Recompute;
-  if (r.layout == Layout::Team) {
+  if (!has_cache_) r.geometry = Geometry::Recompute;
+  // Auto: the batches' common choice when they agree, so that the settings name what runs; else each batch its own.
+  bool layouts[2] = {}, geometries[2] = {};
+  for (const auto& b : batches_) {
+    const ForceSettings c = b->choose(r);
+    if (c.layout != Layout::Auto) layouts[c.layout == Layout::Team] = true;
+    if (c.geometry != Geometry::Auto) geometries[c.geometry == Geometry::Cached] = true;
+  }
+  if (r.layout == Layout::Auto && !(layouts[0] && layouts[1])) r.layout = layouts[1] ? Layout::Team : Layout::Flat;
+  if (r.geometry == Geometry::Auto && !(geometries[0] && geometries[1]))
+    r.geometry = geometries[1] ? Geometry::Cached : Geometry::Recompute;
+  if (r.layout != Layout::Flat) {
     const int ept = r.elements_per_team > 0 ? r.elements_per_team : default_elements_per_team();
     r.elements_per_team = std::min(ept, max_elements_per_team());
   } else {
@@ -653,8 +665,8 @@ bool InternalForce::drm_needs_state(int batch) const {
   return batches_[static_cast<std::size_t>(batch)]->drm_needs_state();
 }
 
-std::int64_t InternalForce::drm_state_doubles(int batch) const {
-  return batches_[static_cast<std::size_t>(batch)]->drm_state_doubles();
+std::int64_t InternalForce::drm_state_doubles(int batch, Index n) const {
+  return batches_[static_cast<std::size_t>(batch)]->drm_state_doubles(n);
 }
 
 bool InternalForce::has_split_material() const {
@@ -729,6 +741,18 @@ io::Tag InternalForce::failed_element(bool committed) const {
   return -1;
 }
 
+StrengthExcess InternalForce::strength_excess(std::int32_t material) const {
+  StrengthExcess r;
+  for (const auto& b : batches_) {
+    if (!b->active) continue;
+    const auto x = b->strength_excess(material);
+    r.points += x.points;
+    r.outside += x.outside;
+    r.largest = std::max(r.largest, x.largest);
+  }
+  return r;
+}
+
 bool InternalForce::has_state() const {
   if (wide_.state) return true;
   for (const auto& b : batches_)
@@ -766,7 +790,15 @@ OperatorSettings InternalForce::resolve(const OperatorSettings& s) const {
   OperatorSettings r = s;
   // The recomputed tangent would call the material without its history.
   if (r.tangent == TangentSource::Recomputed && has_state()) r.tangent = TangentSource::Stored;
-  if (r.geometry == Geometry::Cached && !has_cache_) r.geometry = Geometry::Recompute;
+  if (!has_cache_) r.geometry = Geometry::Recompute;
+  if (r.geometry == Geometry::Auto) {  // the batches' choice, where they agree
+    bool choices[2] = {false, false};
+    for (const auto& b : batches_) {
+      const Geometry g = b->operator_geometry(r.geometry);
+      if (g != Geometry::Auto) choices[g == Geometry::Cached] = true;
+    }
+    if (choices[0] != choices[1]) r.geometry = choices[1] ? Geometry::Cached : Geometry::Recompute;
+  }
   if (r.tangent == TangentSource::Auto) r.tangent = constant_tangents() ? TangentSource::Constant : TangentSource::Stored;
   if (r.tangent == TangentSource::Constant && !constant_tangents()) r.tangent = TangentSource::Stored;
   return r;
@@ -774,6 +806,7 @@ OperatorSettings InternalForce::resolve(const OperatorSettings& s) const {
 
 void InternalForce::enable_stored_tangents() {
   for (auto& b : batches_) stored_bytes_ += b->enable_stored_tangents();
+  stored_ = true;
 }
 
 void InternalForce::store_tangents(const Vec& u_at, const OperatorSettings& settings) {

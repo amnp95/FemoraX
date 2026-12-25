@@ -19,8 +19,8 @@ using P40 = femorax::PressureDependMultiYield<40>;
 
 static_assert(femorax::Material<P20>);
 static_assert(femorax::Material<P40>);
-static_assert(P20::NSTATE == 89 + 6 * 20);
-static_assert(P40::NSTATE == 89 + 6 * 40);
+static_assert(P20::NSTATE == 67 + 6 * 20 + 2);
+static_assert(P40::NSTATE == 67 + 6 * 40 + 2);
 static_assert(P20::TANGENT == femorax::TangentSymmetry::SymmetricPositiveSemidefinite);
 static_assert(std::is_trivially_copyable_v<P20::Params>);
 
@@ -50,14 +50,14 @@ P20::Input dense_ottawa() {
 }
 
 TEST(PressureDependMultiYield, StateSizePerPoint) {
-  // Committed and trial buffers: 2 x (89 + 6 NS) doubles per Gauss point.
+  // Committed and trial buffers: 2 x (71 + 6 NS + 2) doubles per Gauss point.
   const double kb20 = 2.0 * P20::NSTATE * 8 / 1024.0, kb40 = 2.0 * P40::NSTATE * 8 / 1024.0;
   std::printf("[ PDMY state per Gauss point: NS 20: %d doubles x 2 = %.2f KiB; NS 40: %d x 2 = %.2f KiB ]\n",
               P20::NSTATE, kb20, P40::NSTATE, kb40);
   std::printf("[ Params: NS 20 %zu bytes, NS 40 %zu bytes (one per material and damping region) ]\n",
               sizeof(P20::Params), sizeof(P40::Params));
-  EXPECT_EQ(P20::NSTATE, 209);
-  EXPECT_EQ(P40::NSTATE, 329);
+  EXPECT_EQ(P20::NSTATE, 189);
+  EXPECT_EQ(P40::NSTATE, 309);
 }
 
 TEST(PressureDependMultiYield, SetupChecksTheBucketAndTheBackbone) {
@@ -137,6 +137,66 @@ TEST(PressureDependMultiYield, UpdateIsAPureFunctionOfTheCommittedState) {
   }
   EXPECT_EQ(C[P20::STATE::E2P], 1.0);  // the switch to the plastic stage happened
   EXPECT_GT(C[P20::STATE::ACTIVE], 0.0);
+}
+
+TEST(PressureDependMultiYield, TheTrialBuffersHistoryDoesNotMatter) {
+  // The trial buffer is read for one value, the generation of its centers (STATE::GEN): an update
+  // whose trial holds the committed centers already skips their copy. Along a path that yields,
+  // reverses and unloads, with a discarded trial far away before every other step, the run whose
+  // trial is a fresh copy of the committed buffer before every update (OpenSees' revertToLastCommit),
+  // the run whose trial is poisoned (garbage centers and generation) and the run that keeps its
+  // trial buffer give the same bits; the last one skips the copy at most elastic steps.
+  P20::Params p{};
+  ASSERT_EQ(P20::setup(dense_ottawa(), p), P20::Ok);
+  std::vector<double> Ck(P20::NSTATE), Tk(P20::NSTATE), Cr(P20::NSTATE), Tr(P20::NSTATE), Cp(P20::NSTATE),
+      Tp(P20::NSTATE);
+  P20::initial_state(p, {Ck.data(), 1});
+  P20::initial_state(p, {Tk.data(), 1});
+  Cr = Cp = Ck;
+  int skipped = 0;
+  for (int k = 1; k <= 120; ++k) {
+    p.loadStage = k <= 10 ? 0 : 1;
+    const double ev = -3.4e-4 * std::min(k, 10) / 10.0;
+    // Shear cycles that yield, then small cycles about the last strain (elastic after the first unloading).
+    const double g = k <= 10   ? 0.0
+                     : k <= 80 ? 3e-3 * std::sin(0.15 * (k - 10))
+                               : 3e-3 * std::sin(0.15 * 70) + 2e-6 * std::sin(0.7 * (k - 80));
+    const double eps[6] = {0, 0, ev, g, 0.3 * g, 0};
+    double s[6], D[6][6];
+    if (k % 4 == 0) {  // a discarded trial (a Newton iterate), not committed
+      const double far[6] = {0, 0, 3 * ev, 3 * g + 1e-3, 0, 0};
+      P20::update(p, {Ck.data(), 1}, {Tk.data(), 1}, far, s, D);
+    }
+    const bool synced = Tk[P20::STATE::GEN] == Ck[P20::STATE::GEN];
+    double sk[6], Dk[6][6], sr[6], Dr[6][6], sp[6], Dp[6][6];
+    P20::update(p, {Ck.data(), 1}, {Tk.data(), 1}, eps, sk, Dk);
+    Tr = Cr;  // revertToLastCommit
+    P20::update(p, {Cr.data(), 1}, {Tr.data(), 1}, eps, sr, Dr);
+    for (auto& v : Tp) v = 1e300;  // garbage, the generation included
+    P20::update(p, {Cp.data(), 1}, {Tp.data(), 1}, eps, sp, Dp);
+    ASSERT_EQ(Tk, Tr) << "step " << k;
+    ASSERT_EQ(Tk, Tp) << "step " << k;
+    ASSERT_EQ(std::memcmp(sk, sr, sizeof sk), 0);
+    ASSERT_EQ(std::memcmp(sk, sp, sizeof sk), 0);
+    ASSERT_EQ(std::memcmp(Dk, Dr, sizeof Dk), 0);
+    ASSERT_EQ(std::memcmp(Dk, Dp, sizeof Dk), 0);
+    if (synced) ++skipped;
+    std::swap(Ck, Tk);  // commit
+    std::swap(Cr, Tr);
+    std::swap(Cp, Tp);
+  }
+  EXPECT_GT(Ck[P20::STATE::GEN], 1.0);  // the surfaces moved more than once
+  EXPECT_GT(skipped, 20);
+  // What a recorder reads updates into a scratch buffer whose contents are anything: garbage
+  // surfaces under the committed generation give the stress of a clean scratch.
+  std::vector<double> clean(P20::NSTATE, 0.0), dirty(P20::NSTATE, 1e300);
+  dirty[P20::STATE::GEN] = Ck[P20::STATE::GEN];
+  const double none[6] = {};
+  double rc[6], rd[6];
+  P20::recorded_stress(p, {Ck.data(), 1}, {clean.data(), 1}, none, rc);
+  P20::recorded_stress(p, {Ck.data(), 1}, {dirty.data(), 1}, none, rd);
+  ASSERT_EQ(std::memcmp(rc, rd, sizeof rc), 0);
+  std::printf("[ PDMY: the centers' copy skipped at %d of 120 updates ]\n", skipped);
 }
 
 TEST(PressureDependMultiYield, StabilityTangentIsTheElasticTangentAtTheConfinement) {

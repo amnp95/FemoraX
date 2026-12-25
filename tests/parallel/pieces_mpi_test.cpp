@@ -18,6 +18,7 @@
 #include <hdf5.h>
 
 #include "common/drm_writer.hpp"
+#include "common/shell_models.hpp"
 #include "common/synthetic_models.hpp"
 #include "compile/batches.hpp"
 #include "exec/explicit_analysis.hpp"
@@ -265,6 +266,63 @@ io::Model pile_block(const std::string& dir, double dt, int steps, bool implicit
   a.dt = dt;
   a.num_steps = steps;
   a.integrator = io::Integrator::CentralDifference;
+  if (implicit) {
+    a.integrator = io::Integrator::Newmark;
+    a.gamma = 0.5, a.beta = 0.25;
+    a.algorithm = io::Algorithm::Newton;
+    a.test_type = io::TestType::NormDispIncr;
+    a.test_tol = 1e-12;
+    a.test_max_iter = 20;
+    a.solver_tolerance = 1e-13;
+  }
+  m.process.push_back({a.name, "", a});
+  return m;
+}
+
+// A curved wall of shells, quadrilaterals below and triangles above, its base fixed and shaken along y; mass-proportional
+// damping; ExplicitDifference, or Newmark with Newton. The cutter cuts it as it cuts soil.
+io::Model shell_wall(const std::string& dir, double dt, int steps, bool implicit) {
+  constexpr int n = 5, rows = 12;
+  const auto part = [&](io::ElementType type) {
+    return femorax::testing::shell_surface(
+        type, n, 2 * rows,
+        [](double s, double t) { return std::array<double, 3>{3.0 * s, 0.6 * std::sin(1.7 * s) + 0.4 * t * t, 12.0 * t}; }, 0.1,
+        {3.0e7, 0.2, 0.25, 2.5, 1.0}, {2.0e7, 0.25, 0.12, 2.4, 0.7});
+  };
+  io::Model m = part(io::ElementType::FourNodeShell);
+  auto upper = part(io::ElementType::ThreeNodeShell).elements.at(1);  // on the same nodes
+  for (auto& t : upper.tags) t += 10000;
+  m.elements.at(1) = upper;
+  femorax::testing::fix_nodes(m, 1, n + 1);
+  io::RayleighRegion r;
+  r.id = "all";
+  r.alphaM = 3.0;
+  for (const auto& g : m.elements) r.elements.insert(r.elements.end(), g.tags.begin(), g.tags.end());
+  m.rayleigh.push_back(r);
+  io::PathSeries ps;
+  ps.tag = 1, ps.dt = 10.0 * dt;
+  for (int k = 0; k <= steps / 10 + 2; ++k) ps.values.push_back(10.0 * k < 0.5 * steps ? std::sin(M_PI * 10.0 * k / (0.5 * steps)) : 0.0);
+  m.time_series.push_back(ps);
+  m.patterns.push_back({2, 2, 1, 0.0, 1.0, {}});
+  const std::array<std::pair<const char*, io::NodeResponse>, 2> node_responses{
+      {{"d", io::NodeResponse::Disp}, {"a", io::NodeResponse::Accel}}};
+  for (const auto& [name, response] : node_responses) {
+    io::NodeRecorder nr;
+    nr.file = dir + "/" + name + ".txt";
+    nr.response = response;
+    nr.time = true;
+    nr.precision = 17;
+    nr.nodes = m.nodes.tags;
+    nr.dofs = {1, 2, 3};
+    m.recorders.push_back({name, nr, {}});
+    m.process.push_back({std::string("r") + name, "", io::RecorderStep{name}});
+  }
+  m.process.push_back({"p2", "", io::PatternStep{2}});
+  io::AnalysisStep a;
+  a.name = "shake";
+  a.dt = dt;
+  a.num_steps = steps;
+  a.integrator = io::Integrator::ExplicitDifference;
   if (implicit) {
     a.integrator = io::Integrator::Newmark;
     a.gamma = 0.5, a.beta = 0.25;
@@ -536,6 +594,10 @@ int main(int argc, char** argv) {
   // products' order differs on pieces, so their accelerations agree to the solve's tolerance, not to rounding.
   failures += compare(
       comm, base, "pile_newmark", 60, [&](const std::string& dir) { return pile_block(dir, 2e-4, 60, true); }, 1e-8);
+  // Shells, cut across the wall.
+  failures += compare(comm, base, "shells_ed", 400, [&](const std::string& dir) { return shell_wall(dir, 4e-5, 400, false); });
+  failures += compare(
+      comm, base, "shells_newmark", 40, [&](const std::string& dir) { return shell_wall(dir, 4e-4, 40, true); }, 1e-8);
   // H5DRM: the file written once by the first process.
   const std::string drm = base + "/input.h5drm";
   if (comm.rank() == 0) {

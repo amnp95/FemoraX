@@ -15,11 +15,7 @@ double element_cost(const io::Model& m, const io::ElementGroup& g) {
   const io::NDMaterial* mat = nullptr;
   for (const auto& x : m.materials)
     if (x.tag == g.material) {
-      const bool is_section = std::holds_alternative<io::ElasticSection3dData>(x.data) ||
-                              std::holds_alternative<io::FiberSection3dData>(x.data) ||
-                              std::holds_alternative<io::AggregatorSectionData>(x.data) ||
-                              std::holds_alternative<io::ParallelSectionData>(x.data);
-      if (is_section == section) {
+      if (io::is_section(x) == section) {
         mat = &x;
         break;
       }
@@ -29,10 +25,21 @@ double element_cost(const io::Model& m, const io::ElementGroup& g) {
       if (const auto* f = std::get_if<io::FiberSection3dData>(&mat->data)) return static_cast<double>(f->material.size());
     return 0.0;
   };
+  // A layered shell over an elastic one.
+  auto layers = [&]() -> double {
+    if (mat)
+      if (const auto* s = std::get_if<io::LayeredShellSectionData>(&mat->data)) return 5.0 * static_cast<double>(s->material.size());
+    return 1.0;
+  };
   switch (g.type) {
     case io::ElementType::StdBrick:
-    case io::ElementType::SSPbrick: {
-      const double base = g.type == io::ElementType::SSPbrick ? 0.7 : 1.0;
+    case io::ElementType::SSPbrick:
+    case io::ElementType::FourNodeTetrahedron:
+    case io::ElementType::TenNodeTetrahedron: {
+      const double base = g.type == io::ElementType::SSPbrick              ? 0.7
+                          : g.type == io::ElementType::FourNodeTetrahedron ? 0.4
+                          : g.type == io::ElementType::TenNodeTetrahedron  ? 0.8
+                                                                           : 1.0;
       const bool yielding = mat && (std::holds_alternative<io::PressureDependMultiYieldData>(mat->data) ||
                                     std::holds_alternative<io::PressureIndependMultiYieldData>(mat->data));
       return yielding ? 30.0 * base : base;
@@ -41,6 +48,8 @@ double element_cost(const io::Model& m, const io::ElementGroup& g) {
       return 1.0 + 0.1 * g.beam.points * std::max(1.0, fibers() / 4.0);
     case io::ElementType::ForceBeamColumn:
       return 4.0 + 0.4 * g.beam.points * std::max(1.0, fibers() / 4.0);
+    case io::ElementType::FourNodeShell: return 0.6 * layers();
+    case io::ElementType::ThreeNodeShell: return 0.4 * layers();
     case io::ElementType::TrussSection:
       return 0.3 * std::max(1.0, fibers() / 4.0);
     default:
@@ -75,7 +84,7 @@ Partition cut_into_pieces(const io::Model& m, const DofNumbering& n, int pieces)
   for (const auto& g : m.elements) {
     const int nn = io::node_count(g);
     const double c = element_cost(m, g);
-    const bool member = io::uses_section(g.type);
+    const bool member = io::is_member(g.type);  // a frame stays whole; a shell is cut as the soil is
     for (std::size_t e = 0; e < g.size(); ++e) {
       double x = 0.0, y = 0.0, z = 0.0;
       for (int a = 0; a < nn; ++a) {

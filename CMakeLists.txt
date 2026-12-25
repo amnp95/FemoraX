@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(FemoraX
-  VERSION 0.3.0
+  VERSION 0.4.0
   DESCRIPTION "GPU-native finite element solver for dynamic soil-structure interaction analysis"
   LANGUAGES CXX)
 

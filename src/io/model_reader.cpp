@@ -15,6 +15,10 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "physics/elements/four_node_shell.hpp"
+#include "physics/elements/four_node_tetrahedron.hpp"
+#include "physics/elements/ten_node_tetrahedron.hpp"
+#include "physics/elements/three_node_shell.hpp"
 #include "physics/transformations/crd_transf_3d.hpp"
 
 namespace femorax::io {
@@ -32,6 +36,10 @@ const char* to_string(ElementType t) {
     case ElementType::PileSpring: return "pileSpring";
     case ElementType::PML: return "PML";
     case ElementType::EmbeddedNodeContact: return "EmbeddedNodeContact";
+    case ElementType::FourNodeTetrahedron: return "FourNodeTetrahedron";
+    case ElementType::TenNodeTetrahedron: return "TenNodeTetrahedron";
+    case ElementType::FourNodeShell: return "FourNodeShell";
+    case ElementType::ThreeNodeShell: return "ThreeNodeShell";
   }
   return "?";
 }
@@ -44,17 +52,39 @@ const char* material_type_name(const NDMaterial& m) {
   if (std::holds_alternative<AggregatorSectionData>(m.data)) return "SectionAggregator";
   if (std::holds_alternative<ParallelSectionData>(m.data)) return "ParallelSection";
   if (std::holds_alternative<NoMaterialData>(m.data)) return "None";
+  if (std::holds_alternative<DruckerPragerData>(m.data)) return "DruckerPrager";
+  if (std::holds_alternative<J2CyclicBoundingSurfaceData>(m.data)) return "J2CyclicBoundingSurface";
+  if (std::holds_alternative<PressureDependMultiYield02Data>(m.data)) return "PressureDependMultiYield02";
+  if (std::holds_alternative<PressureDependMultiYield03Data>(m.data)) return "PressureDependMultiYield03";
+  if (std::holds_alternative<ManzariDafaliasData>(m.data)) return "ManzariDafalias";
+  if (std::holds_alternative<ElasticShellSectionData>(m.data)) return "ElasticShellSection";
+  if (std::holds_alternative<LayeredShellSectionData>(m.data)) return "LayeredShellSection";
   return "PressureIndependMultiYield";
+}
+
+bool is_shell_section(const NDMaterial& m) {
+  return std::holds_alternative<ElasticShellSectionData>(m.data) || std::holds_alternative<LayeredShellSectionData>(m.data);
 }
 
 bool is_section(const NDMaterial& m) {
   return std::holds_alternative<ElasticSection3dData>(m.data) || std::holds_alternative<FiberSection3dData>(m.data) ||
-         std::holds_alternative<AggregatorSectionData>(m.data) || std::holds_alternative<ParallelSectionData>(m.data);
+         std::holds_alternative<AggregatorSectionData>(m.data) || std::holds_alternative<ParallelSectionData>(m.data) ||
+         is_shell_section(m);
+}
+
+int initial_material_stage(const NDMaterial& m) {
+  return std::holds_alternative<DruckerPragerData>(m.data) || std::holds_alternative<J2CyclicBoundingSurfaceData>(m.data) ||
+                 std::holds_alternative<ManzariDafaliasData>(m.data)
+             ? 1
+             : 0;
 }
 
 bool has_material_stage(const NDMaterial& m) {
   return std::holds_alternative<PressureDependMultiYieldData>(m.data) ||
-         std::holds_alternative<PressureIndependMultiYieldData>(m.data);
+         std::holds_alternative<PressureIndependMultiYieldData>(m.data) ||
+         std::holds_alternative<DruckerPragerData>(m.data) || std::holds_alternative<J2CyclicBoundingSurfaceData>(m.data) ||
+         std::holds_alternative<PressureDependMultiYield02Data>(m.data) ||
+         std::holds_alternative<PressureDependMultiYield03Data>(m.data) || std::holds_alternative<ManzariDafaliasData>(m.data);
 }
 
 int node_count(ElementType t) {
@@ -67,6 +97,10 @@ int node_count(ElementType t) {
     case ElementType::TrussSection: return 2;
     case ElementType::PileSpring: return 2 * kPileSpringNodes;
     case ElementType::EmbeddedNodeContact: return 5;
+    case ElementType::FourNodeTetrahedron:
+    case ElementType::FourNodeShell: return 4;
+    case ElementType::ThreeNodeShell: return 3;
+    case ElementType::TenNodeTetrahedron: return 10;
   }
   return 0;
 }
@@ -247,6 +281,39 @@ void require_1_20(const Model& m, const std::string& what) {
 void require_1_21(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 21)) {
     invalid(what + " was added in schema 1.21, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
+// An item schema 1.22 added (the nD materials DruckerPrager, J2CyclicBoundingSurface, PressureDependMultiYield02,
+// PressureDependMultiYield03, ManzariDafalias).
+void require_1_22(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 22)) {
+    invalid(what + " was added in schema 1.22, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
+// An item schema 1.23 added (the element types FourNodeTetrahedron and TenNodeTetrahedron).
+void require_1_23(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 23)) {
+    invalid(what + " was added in schema 1.23, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
+// An item schema 1.24 added (the shells FourNodeShell and ThreeNodeShell, the section ElasticMembranePlate, shellForce8).
+void require_1_24(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 24)) {
+    invalid(what + " was added in schema 1.24, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
+// An item schema 1.25 added (the section LayeredShell, the materials PlasticDamageConcrete and SmearedRebar of its layers).
+void require_1_25(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 25)) {
+    invalid(what + " was added in schema 1.25, but the file declares " + std::to_string(m.version.major) + "." +
             std::to_string(m.version.minor));
   }
 }
@@ -512,9 +579,245 @@ PressureIndependMultiYieldData read_pimy(Group& g) {
   return d;
 }
 
+// nDMaterial DruckerPrager (schema 1.22). OpenSees' constructor checks nothing; the moduli must be positive here (the
+// return mapping divides by them) and the strength and the hardening parameters must not be negative.
+DruckerPragerData read_drucker_prager(Group& g) {
+  DruckerPragerData d;
+  d.k = finite_attr(g, "k");
+  d.G = finite_attr(g, "G");
+  d.sigmaY = finite_attr(g, "sigmaY");
+  d.rho = finite_attr(g, "rho");
+  d.rhoBar = finite_attr(g, "rhoBar");
+  d.Kinf = finite_attr(g, "Kinf");
+  d.Ko = finite_attr(g, "Ko");
+  d.delta1 = finite_attr(g, "delta1");
+  d.delta2 = finite_attr(g, "delta2");
+  d.H = finite_attr(g, "H");
+  d.theta = finite_attr(g, "theta");
+  d.density = finite_attr_or(g, "density", 0.0);
+  d.atmPressure = finite_attr_or(g, "atmPressure", 101.0);
+  require(d.k > 0.0, g, "k", "must be positive");
+  require(d.G > 0.0, g, "G", "must be positive");
+  require(d.sigmaY >= 0.0, g, "sigmaY", "must not be negative");
+  require(d.rho >= 0.0, g, "rho", "must not be negative");
+  require(d.rhoBar >= 0.0, g, "rhoBar", "must not be negative");
+  require(d.Kinf >= 0.0, g, "Kinf", "must not be negative");
+  require(d.Ko >= 0.0, g, "Ko", "must not be negative");
+  require(d.delta1 >= 0.0, g, "delta1", "must not be negative");
+  require(d.delta2 >= 0.0, g, "delta2", "must not be negative");
+  require(d.H >= 0.0, g, "H", "must not be negative");
+  require(d.theta >= 0.0 && d.theta <= 1.0, g, "theta", "must be in [0, 1]");
+  require(d.density >= 0.0, g, "density", "must not be negative");
+  require(d.atmPressure > 0.0, g, "atmPressure", "must be positive");
+  return d;
+}
+
+// nDMaterial J2CyclicBoundingSurface (schema 1.22). OpenSees' constructor refuses a Poisson ratio above 0.5, which
+// positive moduli never give.
+J2CyclicBoundingSurfaceData read_j2_cyclic(Group& g) {
+  J2CyclicBoundingSurfaceData d;
+  d.G = finite_attr(g, "G");
+  d.K = finite_attr(g, "K");
+  d.Su = finite_attr(g, "Su");
+  d.Den = finite_attr(g, "Den");
+  d.h = finite_attr(g, "h");
+  d.m = finite_attr(g, "m");
+  d.h0 = finite_attr(g, "h0");
+  d.chi = finite_attr(g, "chi");
+  d.beta = finite_attr(g, "beta");
+  require(d.G > 0.0, g, "G", "must be positive");
+  require(d.K > 0.0, g, "K", "must be positive");
+  require(d.Su > 0.0, g, "Su", "must be positive");
+  require(d.Den >= 0.0, g, "Den", "must not be negative");
+  require(d.h > 0.0, g, "h", "must be positive");
+  require(d.m >= 0.0, g, "m", "must not be negative");
+  require(d.h0 >= 0.0, g, "h0", "must not be negative");
+  require(d.chi >= 0.0, g, "chi", "must not be negative");
+  require(d.beta >= 0.0 && d.beta <= 1.0, g, "beta", "must be in [0, 1]");
+  return d;
+}
+
+// The checks PressureDependMultiYield02 and 03 share (their constructors'; a value OpenSees resets with a warning is
+// refused).
+template <class D>
+void require_pdmy_common(Group& g, const D& d) {
+  require(d.rho >= 0.0, g, "rho", "must not be negative");
+  require(d.refShearModul > 0.0, g, "refShearModul", "must be positive");
+  require(d.refBulkModul > 0.0, g, "refBulkModul", "must be positive");
+  require(d.frictionAng > 0.0 && d.frictionAng < 90.0, g, "frictionAng", "must be in (0, 90) degrees");
+  require(d.PTAng > 0.0 && d.PTAng <= 90.0, g, "PTAng", "must be in (0, 90] degrees");
+  require(d.peakShearStra > 0.0, g, "peakShearStra", "must be positive");
+  require(d.refPress > 0.0, g, "refPress", "must be positive");
+  require(d.pressDependCoe >= 0.0, g, "pressDependCoe", "must not be negative");
+  require(d.pa > 0.0, g, "pa", "must be positive");
+  require(d.c >= 0.0, g, "c", "must not be negative");
+}
+
+PressureDependMultiYield02Data read_pdmy02(Group& g) {
+  PressureDependMultiYield02Data d;
+  d.nd = read_nd(g);
+  d.rho = finite_attr(g, "rho");
+  d.refShearModul = finite_attr(g, "refShearModul");
+  d.refBulkModul = finite_attr(g, "refBulkModul");
+  d.frictionAng = finite_attr(g, "frictionAng");
+  d.peakShearStra = finite_attr(g, "peakShearStra");
+  d.refPress = finite_attr(g, "refPress");
+  d.pressDependCoe = finite_attr(g, "pressDependCoe");
+  d.PTAng = finite_attr(g, "PTAng");
+  d.contrac1 = finite_attr(g, "contrac1");
+  d.contrac3 = finite_attr(g, "contrac3");
+  d.dilat1 = finite_attr(g, "dilat1");
+  d.dilat3 = finite_attr(g, "dilat3");
+  read_surfaces(g, d.noYieldSurf, d.pairs, 20);
+  d.contrac2 = finite_attr_or(g, "contrac2", 5.0);
+  d.dilat2 = finite_attr_or(g, "dilat2", 3.0);
+  d.liquefac1 = finite_attr_or(g, "liquefac1", 1.0);
+  d.liquefac2 = finite_attr_or(g, "liquefac2", 0.0);
+  d.e = finite_attr_or(g, "e", 0.6);
+  d.cs1 = finite_attr_or(g, "cs1", 0.9);
+  d.cs2 = finite_attr_or(g, "cs2", 0.02);
+  d.cs3 = finite_attr_or(g, "cs3", 0.7);
+  d.pa = finite_attr_or(g, "pa", 101.0);
+  d.c = finite_attr_or(g, "c", 0.1);
+  require_pdmy_common(g, d);
+  require(d.e >= 0.0, g, "e", "must not be negative");
+  require(d.cs1 >= 0.0, g, "cs1", "must not be negative");
+  require(d.cs2 >= 0.0, g, "cs2", "must not be negative");
+  require(d.cs3 >= 0.0, g, "cs3", "must not be negative");
+  return d;
+}
+
+PressureDependMultiYield03Data read_pdmy03(Group& g) {
+  PressureDependMultiYield03Data d;
+  d.nd = read_nd(g);
+  d.rho = finite_attr(g, "rho");
+  d.refShearModul = finite_attr(g, "refShearModul");
+  d.refBulkModul = finite_attr(g, "refBulkModul");
+  d.frictionAng = finite_attr(g, "frictionAng");
+  d.peakShearStra = finite_attr(g, "peakShearStra");
+  d.refPress = finite_attr(g, "refPress");
+  d.pressDependCoe = finite_attr(g, "pressDependCoe");
+  d.PTAng = finite_attr(g, "PTAng");
+  d.mType = g.attr_int("mType");
+  d.ca = finite_attr(g, "ca");
+  d.cb = finite_attr(g, "cb");
+  d.cc = finite_attr(g, "cc");
+  d.cd = finite_attr(g, "cd");
+  d.ce = finite_attr(g, "ce");
+  d.da = finite_attr(g, "da");
+  d.db = finite_attr(g, "db");
+  d.dc = finite_attr(g, "dc");
+  read_surfaces(g, d.noYieldSurf, d.pairs, 20);
+  d.liquefac1 = finite_attr_or(g, "liquefac1", 1.0);
+  d.liquefac2 = finite_attr_or(g, "liquefac2", 0.0);
+  d.pa = finite_attr_or(g, "pa", 101.0);
+  d.c = finite_attr_or(g, "c", 1.73);
+  require_pdmy_common(g, d);
+  require(d.mType >= 0 && d.mType <= 2, g, "mType",
+          "must be 0 (triaxial compression), 1 (triaxial extension) or 2 (direct shear)");
+  return d;
+}
+
+// nDMaterial ManzariDafalias (schema 1.22). OpenSees' constructor checks nothing; the values the model divides by or
+// takes the logarithm of must be positive here.
+ManzariDafaliasData read_manzari_dafalias(Group& g) {
+  ManzariDafaliasData d;
+  const char* names[18] = {"G0", "nu", "e_init", "Mc", "c", "lambda_c", "e0", "ksi", "P_atm",
+                           "m", "h0", "Ch", "nb", "A0", "nd", "z_max", "cz", "Rho"};
+  double* v[18] = {&d.G0, &d.nu, &d.e_init, &d.Mc, &d.c, &d.lambda_c, &d.e0, &d.ksi, &d.P_atm,
+                   &d.m, &d.h0, &d.Ch, &d.nb, &d.A0, &d.nd, &d.z_max, &d.cz, &d.Rho};
+  for (int k = 0; k < 18; ++k) *v[k] = finite_attr(g, names[k]);
+  d.IntScheme = g.opt_attr_int("IntScheme").value_or(1);
+  d.TanType = g.opt_attr_int("TanType").value_or(0);
+  d.JacoType = g.opt_attr_int("JacoType").value_or(1);
+  d.TolF = finite_attr_or(g, "TolF", 1.0e-7);
+  d.TolR = finite_attr_or(g, "TolR", 1.0e-7);
+  require(d.G0 > 0.0, g, "G0", "must be positive");
+  require(d.nu > -1.0 && d.nu < 0.5, g, "nu", "must be in (-1, 0.5)");
+  require(d.e_init > 0.0, g, "e_init", "must be positive");
+  require(d.Mc > 0.0, g, "Mc", "must be positive");
+  require(d.c > 0.0, g, "c", "must be positive");
+  require(d.P_atm > 0.0, g, "P_atm", "must be positive");
+  require(d.m >= 0.0, g, "m", "must not be negative");
+  require(d.Rho >= 0.0, g, "Rho", "must not be negative");
+  require(d.TolF > 0.0, g, "TolF", "must be positive");
+  require(d.TolR > 0.0, g, "TolR", "must be positive");
+  // The options FemoraX has ported (physics/materials/manzari_dafalias.hpp); OpenSees' others are refused.
+  if (d.IntScheme != 1)
+    unsupported(g.attr_item("IntScheme") + " = " + std::to_string(d.IntScheme) + " of ManzariDafalias",
+                "IntScheme = 1 (modified Euler with error control)");
+  if (d.TanType != 0)
+    unsupported(g.attr_item("TanType") + " = " + std::to_string(d.TanType) + " of ManzariDafalias",
+                "TanType = 0 (the elastic tangent)");
+  // JacoType selects the Jacobian of OpenSees' implicit schemes; the modified Euler scheme does not read it.
+  return d;
+}
+
 // /materials/uniaxial/<tag> (schema 1.4): Elastic, Steel01, Concrete02, their parameters packed
 // as the physics takes them (physics/materials/uniaxial/: Concrete02's signs made negative and its
 // short form's defaults filled in, as OpenSees' constructors do).
+// A law of PlasticDamageConcrete (schema 1.25): <side>_strain, <side>_stress and, optionally, <side>_damage.
+ConcreteLawData read_concrete_law(Group& g, const std::string& side) {
+  ConcreteLawData law;
+  law.strain = g.dataset_double(side + "_strain").data;
+  law.stress = g.dataset_double(side + "_stress").data;
+  const auto given_damage = g.opt_dataset_double(side + "_damage");
+  if (given_damage) law.damage = given_damage->data;
+  const std::string strain = g.item(side + "_strain"), stress = g.item(side + "_stress"), damage = g.item(side + "_damage");
+  if (law.strain.empty()) invalid(strain + " must have at least one point");
+  if (law.stress.size() != law.strain.size()) invalid(stress + " must have one value per value of '" + side + "_strain'");
+  if (given_damage && law.damage.size() != law.strain.size())
+    invalid(damage + " must have one value per value of '" + side + "_strain'");
+  if (law.strain.size() > static_cast<std::size_t>(kMaxConcreteLawPoints))
+    unsupported(strain + " (" + std::to_string(law.strain.size()) + " points)",
+                "at most " + std::to_string(kMaxConcreteLawPoints) + " points");
+  for (std::size_t i = 0; i < law.strain.size(); ++i) {
+    if (!(std::isfinite(law.strain[i]) && law.strain[i] >= 0.0) || (i > 0 && !(law.strain[i] > law.strain[i - 1])))
+      invalid(strain + " must be finite, not negative, and grow from point to point");
+    if (!(std::isfinite(law.stress[i]) && law.stress[i] >= 0.0)) invalid(stress + " must be finite and not negative");
+    if (!law.damage.empty() && !(law.damage[i] >= 0.0 && law.damage[i] <= 1.0)) invalid(damage + " must lie between 0 and 1");
+  }
+  if (law.strain.back() == 0.0 || *std::max_element(law.stress.begin(), law.stress.end()) == 0.0)
+    invalid(stress + ": the law needs a point with a strain and a stress above zero");
+  return law;
+}
+
+// nDMaterial ASDConcrete3D, for the layers of shells (schema 1.25).
+PlasticDamageConcreteData read_plastic_damage_concrete(Group& g) {
+  PlasticDamageConcreteData d;
+  d.E = finite_attr(g, "E");
+  d.nu = finite_attr(g, "nu");
+  d.rho = g.opt_attr_double("rho").value_or(0.0);
+  d.Kc = g.opt_attr_double("Kc").value_or(2.0 / 3.0);
+  d.cdf = g.opt_attr_double("cdf").value_or(0.0);
+  const auto lch_ref = g.opt_attr_double("lch_ref");
+  d.lch_ref = lch_ref.value_or(0.0);
+  require(d.E > 0.0, g, "E", "must be positive");
+  require(d.nu >= 0.0 && d.nu < 0.5, g, "nu", "must be in [0, 0.5)");
+  require(std::isfinite(d.rho) && d.rho >= 0.0, g, "rho", "must be finite and >= 0");
+  require(d.Kc >= 2.0 / 3.0 && d.Kc <= 1.0, g, "Kc", "must be in [2/3, 1]");
+  require(std::isfinite(d.cdf) && d.cdf >= 0.0, g, "cdf", "must be finite and >= 0");
+  require(!lch_ref || (std::isfinite(*lch_ref) && *lch_ref > 0.0), g, "lch_ref",
+          "must be finite and positive; omit it to use the laws as given in elements of any size");
+  d.tension = read_concrete_law(g, "tension");
+  d.compression = read_concrete_law(g, "compression");
+  return d;
+}
+
+// nDMaterial PlateRebar (schema 1.25): its steel, resolved.
+BarLayerData read_smeared_rebar(Group& g, const Model& m) {
+  BarLayerData d;
+  const auto tag = g.attr_int("uniaxial");
+  const auto it = std::find_if(m.uniaxial.begin(), m.uniaxial.end(), [&](const UniaxialMaterial& u) { return u.tag == tag; });
+  if (it == m.uniaxial.end())
+    invalid(g.attr_item("uniaxial") + " names uniaxial material " + std::to_string(tag) + ", which /materials/uniaxial does not have");
+  d.steel = it->data;
+  d.angle = finite_attr(g, "angle");
+  d.rho = g.opt_attr_double("rho").value_or(0.0);
+  require(std::isfinite(d.rho) && d.rho >= 0.0, g, "rho", "must be finite and >= 0");
+  return d;
+}
+
 void read_uniaxial_materials(Group& mats, Model& m) {
   auto uni = mats.optional_group("uniaxial");
   if (!uni) return;
@@ -692,9 +995,36 @@ void read_materials(Group& root, Model& m) {
     } else if (type == "PressureIndependMultiYield") {
       require_minor(m, 4, g.path() + " (type \"PressureIndependMultiYield\")");
       mat.data = read_pimy(g);
+    } else if (type == "DruckerPrager") {
+      require_1_22(m, g.path() + " (type \"DruckerPrager\")");
+      mat.data = read_drucker_prager(g);
+    } else if (type == "J2CyclicBoundingSurface") {
+      require_1_22(m, g.path() + " (type \"J2CyclicBoundingSurface\")");
+      mat.data = read_j2_cyclic(g);
+    } else if (type == "PressureDependMultiYield02") {
+      require_1_22(m, g.path() + " (type \"PressureDependMultiYield02\")");
+      mat.data = read_pdmy02(g);
+    } else if (type == "PressureDependMultiYield03") {
+      require_1_22(m, g.path() + " (type \"PressureDependMultiYield03\")");
+      mat.data = read_pdmy03(g);
+    } else if (type == "ManzariDafalias") {
+      require_1_22(m, g.path() + " (type \"ManzariDafalias\")");
+      mat.data = read_manzari_dafalias(g);
+    } else if (type == "PlasticDamageConcrete" || type == "SmearedRebar") {
+      require_1_25(m, g.path() + " (type " + quoted(type) + ")");
+      LayerMaterial layer;
+      layer.tag = mat.tag;
+      if (type == "SmearedRebar") layer.data = read_smeared_rebar(g, m);
+      else layer.data = read_plastic_damage_concrete(g);
+      layer.meta = read_meta(g);
+      g.finish();
+      m.layer_materials.push_back(std::move(layer));
+      continue;
     } else {
       unsupported("nD material type " + quoted(type) + " in " + g.path(),
-                  "ElasticIsotropic, PressureDependMultiYield, PressureIndependMultiYield");
+                  "ElasticIsotropic, PressureDependMultiYield, PressureIndependMultiYield, DruckerPrager, "
+                  "J2CyclicBoundingSurface, PressureDependMultiYield02, PressureDependMultiYield03, ManzariDafalias, "
+                  "PlasticDamageConcrete, SmearedRebar");
     }
     mat.meta = read_meta(g);
     g.finish();
@@ -702,6 +1032,40 @@ void read_materials(Group& root, Model& m) {
   }
   nd.finish();
   mats.finish();
+}
+
+// section LayeredShell (schema 1.25): its layers' materials, resolved.
+LayeredShellSectionData read_layered_shell(Group& g, const Model& m) {
+  LayeredShellSectionData d;
+  d.thickness = g.dataset_double("thickness").data;
+  const auto tags = g.dataset_int("materials").data;
+  if (tags.empty()) invalid(g.item("materials") + " must name at least one layer's material");
+  if (d.thickness.size() != tags.size()) invalid(g.item("thickness") + " must have one value per value of 'materials'");
+  for (const double h : d.thickness)
+    if (!(std::isfinite(h) && h > 0.0)) invalid(g.item("thickness") + " must be finite and positive");
+  std::vector<std::int32_t> held;
+  for (const auto t : tags) {
+    const auto k = std::find(held.begin(), held.end(), t) - held.begin();
+    d.material.push_back(static_cast<std::int32_t>(k));
+    if (static_cast<std::size_t>(k) < held.size()) continue;
+    held.push_back(t);
+    const auto layer = std::find_if(m.layer_materials.begin(), m.layer_materials.end(),
+                                    [&](const LayerMaterial& x) { return x.tag == t; });
+    if (layer != m.layer_materials.end()) {
+      std::visit([&](const auto& x) { d.materials.emplace_back(x); }, layer->data);
+      continue;
+    }
+    const auto it = std::find_if(m.materials.begin(), m.materials.end(),
+                                 [&](const NDMaterial& x) { return !is_section(x) && x.tag == t; });
+    if (it == m.materials.end())
+      invalid(g.item("materials") + " names material " + std::to_string(t) + ", which /materials/nd does not have");
+    const auto* elastic = std::get_if<ElasticIsotropicData>(&it->data);
+    if (!elastic)
+      unsupported(g.item("materials") + " names material " + std::to_string(t) + " (" + material_type_name(*it) + ")",
+                  "ElasticIsotropic, PlasticDamageConcrete and SmearedRebar as layers");
+    d.materials.emplace_back(*elastic);
+  }
+  return d;
 }
 
 // /sections/<tag> (schema 1.1): `section Elastic tag E A Iz Iy G J` (3D).
@@ -802,7 +1166,36 @@ void read_sections(Group& root, Model& m) {
       m.materials.push_back(std::move(sec));
       continue;
     }
-    if (type != "Elastic") unsupported("section type " + quoted(type) + " in " + g.path(), "Elastic, Fiber, Aggregator, Parallel");
+    if (type == "ElasticMembranePlate") {
+      require_1_24(m, g.path() + " (type \"ElasticMembranePlate\")");
+      ElasticShellSectionData d;
+      d.E = g.attr_double("E");
+      d.nu = g.attr_double("nu");
+      d.h = g.attr_double("h");
+      d.rho = g.attr_double("rho");
+      d.Ep_mod = g.opt_attr_double("Ep_mod").value_or(1.0);
+      const std::array<std::pair<const char*, double>, 3> positive = {{{"E", d.E}, {"h", d.h}, {"Ep_mod", d.Ep_mod}}};
+      for (const auto& [k, v] : positive)
+        if (!(std::isfinite(v) && v > 0.0)) invalid(g.attr_item(k) + " must be finite and positive");
+      if (!(d.nu > -1.0 && d.nu < 0.5)) invalid(g.attr_item("nu") + " must lie between -1 and 0.5");
+      if (!(std::isfinite(d.rho) && d.rho >= 0.0)) invalid(g.attr_item("rho") + " must be finite and >= 0");
+      sec.data = d;
+      sec.meta = read_meta(g);
+      g.finish();
+      m.materials.push_back(std::move(sec));
+      continue;
+    }
+    if (type == "LayeredShell") {
+      require_1_25(m, g.path() + " (type \"LayeredShell\")");
+      sec.data = read_layered_shell(g, m);
+      sec.meta = read_meta(g);
+      g.finish();
+      m.materials.push_back(std::move(sec));
+      continue;
+    }
+    if (type != "Elastic")
+      unsupported("section type " + quoted(type) + " in " + g.path(),
+                  "Elastic, Fiber, Aggregator, Parallel, ElasticMembranePlate, LayeredShell");
     ElasticSection3dData d;
     d.E = g.attr_double("E");
     d.A = g.attr_double("A");
@@ -913,13 +1306,20 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
     const std::string type = g.attr_string("type");
     if (type == "stdBrick") eg.type = ElementType::StdBrick;
     else if (type == "SSPbrick") eg.type = ElementType::SSPbrick;
+    else if (type == "FourNodeTetrahedron") eg.type = ElementType::FourNodeTetrahedron;
+    else if (type == "TenNodeTetrahedron") eg.type = ElementType::TenNodeTetrahedron;
+    else if (type == "FourNodeShell") eg.type = ElementType::FourNodeShell;
+    else if (type == "ThreeNodeShell") eg.type = ElementType::ThreeNodeShell;
     else if (type == "dispBeamColumn") eg.type = ElementType::DispBeamColumn;
     else if (type == "forceBeamColumn") eg.type = ElementType::ForceBeamColumn;
     else if (type == "trussSection") eg.type = ElementType::TrussSection;
     else if (type == "PML") eg.type = ElementType::PML;
     else if (type == "EmbeddedNodeContact") eg.type = ElementType::EmbeddedNodeContact;
     else unsupported("element type " + quoted(type) + " in " + g.path(),
-                     "stdBrick, SSPbrick, dispBeamColumn, forceBeamColumn, trussSection, PML, EmbeddedNodeContact");
+                     "stdBrick, SSPbrick, FourNodeTetrahedron, TenNodeTetrahedron, FourNodeShell, ThreeNodeShell, "
+                     "dispBeamColumn, forceBeamColumn, trussSection, PML, EmbeddedNodeContact");
+    if (is_tetrahedron(eg.type)) require_1_23(m, g.path() + " (type " + quoted(type) + ")");
+    if (is_shell(eg.type)) require_1_24(m, g.path() + " (type " + quoted(type) + ")");
 
     if (eg.type == ElementType::EmbeddedNodeContact) {
       // OpenSees' `element EmbeddedNodeContact tag Cnode R1 R2 R3 R4 Kn Kt mu <-orient x y z> <-intType t>`
@@ -1101,11 +1501,24 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
       continue;
     }
 
-    eg.material = g.attr_int("material");
-    const auto b = g.attr_double_array("body_force", 3);
-    require_finite(b, g.attr_item("body_force"));
-    eg.body_force = {b[0], b[1], b[2]};
-    if (eg.type == ElementType::StdBrick) {
+    if (is_shell(eg.type)) {
+      eg.material = g.attr_int("section");
+      if (g.has_attr("local_axis")) {
+        const auto a = g.attr_double_array("local_axis", 3);
+        require_finite(a, g.attr_item("local_axis"));
+        if (a[0] == 0.0 && a[1] == 0.0 && a[2] == 0.0)
+          invalid(g.attr_item("local_axis") + " is zero; omit it for the elements' default");
+        eg.shell.axis = {a[0], a[1], a[2]};
+      }
+    } else {
+      eg.material = g.attr_int("material");
+      const auto b = g.attr_double_array("body_force", 3);
+      require_finite(b, g.attr_item("body_force"));
+      eg.body_force = {b[0], b[1], b[2]};
+    }
+    if (is_shell(eg.type)) {
+      eg.lumped = true;
+    } else if (eg.type != ElementType::SSPbrick) {
       eg.lumped = g.opt_attr_bool("lumped").value_or(false);
     } else {
       if (g.has_attr("lumped")) {
@@ -1690,10 +2103,12 @@ void read_recorders(Group& root, Model& m) {
       for (std::string w; words >> w;) {
         const bool member_response = w == "force3D" || w == "localForce3D";  // schema 1.10
         const bool element_response = w == "stress3D6" || w == "strain3D6";
-        if (w != "disp" && w != "vel" && w != "accel" && !element_response && !member_response) {
+        const bool shell_response = w == "shellForce8";  // schema 1.24
+        if (w != "disp" && w != "vel" && w != "accel" && !element_response && !member_response && !shell_response) {
           unsupported("VTKHDF response " + quoted(w) + " in " + g.path(),
-                      "disp, vel, accel, stress3D6, strain3D6, force3D, localForce3D");
+                      "disp, vel, accel, stress3D6, strain3D6, force3D, localForce3D, shellForce8");
         }
+        if (shell_response) require_1_24(m, g.attr_item("responses") + " " + quoted(w));
         if (member_response) require_1_10(m, g.attr_item("responses") + " " + quoted(w));
         if (element_response) require_minor(m, 4, g.attr_item("responses") + " " + quoted(w));
         if (std::find(r.responses.begin(), r.responses.end(), w) != r.responses.end()) {
@@ -2064,6 +2479,23 @@ std::string dup_message(const std::string& what, Key k) {
   return o.str();
 }
 
+// Each element group's material or section is in the file (sections have a tag space of their own).
+void check_group_materials(const Model& m) {
+  std::unordered_set<std::int32_t> materials, sections;
+  for (const auto& mat : m.materials) (is_section(mat) ? sections : materials).insert(mat.tag);
+  for (const auto& g : m.elements) {
+    const bool section = uses_section(g.type);
+    if (!section)
+      for (const auto& layer : m.layer_materials)
+        if (layer.tag == g.material)
+          unsupported("/elements/" + g.id + " (" + to_string(g.type) + ") with material " + std::to_string(g.material) + " (" +
+                          (std::holds_alternative<BarLayerData>(layer.data) ? "SmearedRebar" : "PlasticDamageConcrete") + ")",
+                      "this material in the layers of a LayeredShell section");
+    if (!(section ? sections : materials).count(g.material))
+      invalid("/elements/" + g.id + (section ? ": section " : ": material ") + std::to_string(g.material) + " does not exist");
+  }
+}
+
 // `whole`: the model is the whole file. A model read in blocks (the distributed setup) has only its block of the
 // nodes and of each element group: the checks of references to nodes and elements (that they exist, their DOFs, an
 // element load's element type) are then the setup's, through its directories (compile/distributed.cpp); every other
@@ -2094,19 +2526,15 @@ void validate(Model& m, bool whole = true) {
     }
   };
 
-  // Materials.
-  std::unordered_set<std::int32_t> materials, sections;
-  for (const auto& mat : m.materials) (is_section(mat) ? sections : materials).insert(mat.tag);
-
-  // Elements: material exists, nodes exist with the element's DOFs, unique tags.
+  check_group_materials(m);
+  // Elements: nodes exist with the element's DOFs, unique tags.
   std::unordered_set<Tag> element_tags;
   for (const auto& g : m.elements) {
     const std::string where = "/elements/" + g.id;
-    const bool beam = uses_section(g.type);
-    if (!(beam ? sections : materials).count(g.material)) {
-      invalid(where + (beam ? ": section " : ": material ") + std::to_string(g.material) + " does not exist");
-    }
-    const int need_ndf = g.type == ElementType::TrussSection ? g.truss.node_ndf : g.type == ElementType::PML ? 9 : beam ? 6 : 3;
+    const int need_ndf = g.type == ElementType::TrussSection ? g.truss.node_ndf
+                         : g.type == ElementType::PML        ? 9
+                         : uses_section(g.type)              ? 6
+                                                             : 3;
     const int nn = node_count(g);
     for (std::size_t e = 0; e < g.size(); ++e) {
       const auto tag = g.tags[e];
@@ -2497,11 +2925,66 @@ void read_file(const std::string& filename, Model& m, const Block* block) {
 Model read_model(const std::string& filename) {
   Model m;
   read_file(filename, m, nullptr);
-  check_beam_geometry(m);
+  check_element_geometry(m);
   return m;
 }
 
-void check_beam_geometry(const Model& m) {
+std::string no_positive_volume(ElementType type, Tag element) {
+  std::string s = std::string(to_string(type)) + " element " + std::to_string(element) +
+                  " has no positive volume at every integration point: its nodes n1 to n4 must be a right-handed corner "
+                  "(n2 - n1, n3 - n1, n4 - n1); swap two of them";
+  if (type == ElementType::TenNodeTetrahedron)
+    s += ", with their edge nodes, or put the edge nodes in the order 1-2, 2-3, 3-1, 1-4, 3-4, 2-4 (VTK has the last two "
+         "the other way round) and near the middle of their edges";
+  return s;
+}
+
+namespace {
+
+// The first element of a group of tetrahedra without a positive volume at every integration point; -1 without one.
+template <class Shape>
+Tag first_inside_out(const Model& m, const ElementGroup& g, const std::unordered_map<Tag, std::size_t>& row) {
+  for (std::size_t e = 0; e < g.size(); ++e) {
+    double xl[3][Shape::NNODE];
+    bool known = true;
+    for (std::size_t a = 0; a < Shape::NNODE && known; ++a) {
+      const auto it = row.find(g.connectivity[Shape::NNODE * e + a]);
+      known = it != row.end();  // a missing node is reported by the reader's own checks
+      for (std::size_t d = 0; d < 3 && known; ++d) xl[d][a] = m.nodes.coords[3 * it->second + d];
+    }
+    if (known && !has_positive_volume<Shape>(xl)) return g.tags[e];
+  }
+  return -1;
+}
+
+// Every shell of a group: its nodes in order around it, its section's direction not across it (OpenSees stops there too).
+template <class Shape>
+void check_shells(const Model& m, const ElementGroup& g, const std::unordered_map<Tag, std::size_t>& row) {
+  for (std::size_t e = 0; e < g.size(); ++e) {
+    double xe[Shape::NNODE][3];
+    bool known = true;
+    for (std::size_t a = 0; a < Shape::NNODE && known; ++a) {
+      const auto it = row.find(g.connectivity[Shape::NNODE * e + a]);
+      known = it != row.end();
+      for (std::size_t d = 0; d < 3 && known; ++d) xe[a][d] = m.nodes.coords[3 * it->second + d];
+    }
+    const int fault = known ? shell_fault<Shape>(xe, g.shell.axis.data()) : 0;
+    const std::string where = "/elements/" + g.id + ": " + to_string(g.type) + " element " + std::to_string(g.tags[e]);
+    if (fault == 1)
+      invalid(where + " has no positive area at every integration point: its nodes must follow each other around the shell "
+                      "and not lie on a line");
+    if (fault == 2)
+      invalid(where + " lies across the group's local_axis, which must have a part in the shell: give the element a group "
+                      "with another local_axis, or omit it for the elements' default");
+  }
+}
+
+}  // namespace
+
+void check_element_geometry(const Model& m) {
+  if (std::none_of(m.elements.begin(), m.elements.end(),
+                   [](const ElementGroup& g) { return is_beam(g.type) || is_tetrahedron(g.type) || is_shell(g.type); }))
+    return;
   std::unordered_map<Tag, std::size_t> row;
   row.reserve(m.nodes.size());
   for (std::size_t i = 0; i < m.nodes.size(); ++i) row.emplace(m.nodes.tags[i], i);
@@ -2511,6 +2994,13 @@ void check_beam_geometry(const Model& m) {
     return o.str();
   };
   for (const auto& g : m.elements) {
+    if (is_tetrahedron(g.type)) {
+      const Tag bad = g.type == ElementType::FourNodeTetrahedron ? first_inside_out<Tet4Shape>(m, g, row)
+                                                                 : first_inside_out<Tet10Shape>(m, g, row);
+      if (bad >= 0) invalid("/elements/" + g.id + ": " + no_positive_volume(g.type, bad));
+    }
+    if (g.type == ElementType::FourNodeShell) check_shells<FourNodeShellShape>(m, g, row);
+    if (g.type == ElementType::ThreeNodeShell) check_shells<ThreeNodeShellShape>(m, g, row);
     if (!is_beam(g.type)) continue;
     CrdTransf3dParams p{};
     for (std::size_t d = 0; d < 3; ++d) {
@@ -2548,6 +3038,7 @@ ModelBlock read_model_block(const std::string& filename, int part, int parts) {
     if (t <= 0) invalid("/nodes/tags: node tag " + std::to_string(t) + " is not positive");
     if (t >= kMaxTag) unsupported_tag("/nodes/tags: node", t);
   }
+  check_group_materials(b.model);
   for (const auto& g : b.model.elements)
     for (const auto t : g.tags) {
       if (t <= 0) invalid("/elements/" + g.id + "/tags: element tag " + std::to_string(t) + " is not positive");

@@ -5,13 +5,14 @@
 // level by level), so results are bit-identical for any thread count on a backend:
 //   dots(V, k, w, h):    h[c] = V(:, c) . w for c < k, all in one fused reduction (one
 //                        device-to-host copy instead of k), as classical Gram-Schmidt needs
-//   combine(V, k, y, a, w): w += a * sum_c y[c] V(:, c), each entry summed in column order
+//   combine(V, k, y, a, w): w += a * sum_c y[c] V(:, c), each entry summed in column order (32 columns at a time)
 // All workspace is allocated in the constructor.
 
 #include <cstdint>
 #include <vector>
 
 #include "solvers/linear_solver.hpp"
+#include "solvers/vector_ops.hpp"
 
 namespace femorax::solvers {
 
@@ -30,10 +31,10 @@ class BlockOps {
   static double host_dot(const std::vector<double>& v, const std::vector<double>& w, int lanes);
 
  private:
+  static constexpr int kCombine = 32;
   int lanes_, max_columns_;
-  Block partial_[2];
-  Kokkos::View<double*, Space> coef_;
-  Kokkos::View<double*, Kokkos::HostSpace> coef_host_;
+  Vector partial_[2];  // chunk sums of the current and the next level, column by column
+  HostResult result_;  // the last level's
   const Pieces* pieces_ = nullptr;
   Vector weighted_;
 };

@@ -3,7 +3,7 @@
 Issues 1-4: OpenSees TransformationConstraintHandler, four silently wrong constraint
 patterns. Issue 5: Newmark with stdBrick `-lumped`. Issue 6: SSPbrick's mass and body force
 on distorted elements. Issue 7: PressureDependMultiYield's global pAtm. Issues 8-12: the PML
-element (all below the table). Then other errors found later, without a script yet.
+element (all below the table). Issue 13: ASDShellQ4 with `-noeas`. Then other errors found later, without a script yet.
 
 Standalone examples for the OpenSees developers. Each is a few nodes in 2D, every free
 node held by unit springs (`zeroLength`) to its own fixed ground node, one unit load, and
@@ -181,6 +181,15 @@ comparisons with other codes stop at 1e-8.
 
 The `-Newmark` option's error message says "gamma, beta, dt, alpha_f", but the option reads gamma, beta, eta and keisi.
 
+## 13. ASDShellQ4 `-noeas`: an element depends on the one computed before it (2026-12-24)
+
+`13_asdshellq4_noeas_other_element.tcl` (one distorted element, alone and beside a held element that shares no node with
+it). `ASDShellQ4::calculateAll` forms the drilling matrix at the element's centre (line 1957) with `jac.invJ`, but `jac`,
+one object for all elements, is calculated only in the loop over the points (line 1971): the centre's matrix takes the
+Jacobian of the last point of whichever element was computed before. The displacement changes by 18.8 %. With the default
+options the area-coordinate gradients replace that Jacobian and nothing is wrong. Suggested fix:
+`jac.calculate(reference_cs, dN);` before line 1957. Same at 955ceb0 and 7c26b36.
+
 ## Other OpenSees errors found while porting (no standalone script yet; details in `docs/deviations.md`)
 
 - **HardeningMaterial:** an elastic trial does not reset the trial plastic strain and `revertToLastCommit` does
@@ -195,6 +204,14 @@ The `-Newmark` option's error message says "gamma, beta, dt, alpha_f", but the o
   inexact tangent (Newton then stops at the tolerance instead of converging quadratically).
 
 ## Output at commit 955ceb0
+
+### 13_asdshellq4_noeas_other_element.tcl
+```
+default  node 3, x displacement: alone -1.487528e-06, beside an unconnected element -1.487528e-06
+correct
+-noeas   node 3, x displacement: alone -1.299825e-06, beside an unconnected element -1.544275e-06
+WRONG: -noeas, 18.8 % apart
+```
 
 ### 8_pml_box_stretches_nothing.tcl
 ```

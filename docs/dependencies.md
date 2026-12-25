@@ -167,6 +167,7 @@ FemoraX or Kokkos code. Running on a GPU waits for the hardware.
 | Repository | Commit | Date | Used for |
 |---|---|---|---|
 | OpenSees (`../OpenSees`) | `955ceb0a55f7b5764856ea82fc9a9cc7f07a1eea` | 2026-10-31 | source of every port; reference drivers in `tests/reference/` |
+| OpenSees, a later commit | `7c26b36b711664930be16e585a7daa82d6a5a918` | 2026-12-18 | source of the tetrahedra and their reference data only (`tests/unit/reference_data.hpp`, `opensees_tetrahedra_commit`): the 10-node element's fixes of October 2026. `../OpenSees` stands at this commit since 2026-12-24; the other drivers' data stay those of 955ceb0, whose build (`build/reference-vista`) a rebuild must take from a checkout at 955ceb0 (`OPENSEES_SOURCE`, `scripts/vista_opensees.sh`) |
 | Femora (`../Femora`) | `79bd4f67f59b5c27560bc0a2e4b483627aa07df8` | 2026-10-30 | model description and Tcl export behaviour; test-only cross-validation (`femora.results` reads FemoraX's VTKHDF output) |
 
 `.venv` sees `../Femora/src` through a `.pth` file (`femora_readonly.pth`, which also

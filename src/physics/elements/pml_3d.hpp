@@ -471,7 +471,7 @@ struct Pml3d {
 
   // Precomputed operators. The layer is linear, so every matrix is constant and an element's force
   // and operator need only these numbers, built once from its coordinates and parameters by
-  // precompute (the launch layer keeps them per element when they fit, value[k * nElements + e];
+  // precompute (the launch layer keeps them per element when they fit;
   // otherwise each evaluation builds them again with the same function, so both give the same bits):
   //   A[l][a][b][k] = sum w det N_b dN_a/dx_k L_l(k)  (l = e, p, w; L(0) = L12, L(1) = L02, L(2) = L01),
   //   W[x][a]       = sum w det coef_x N_a            (the lumped weights; x = a, b, c, d),

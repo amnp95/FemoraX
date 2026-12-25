@@ -34,6 +34,9 @@ python3 benchmarks/check.py --no-build --preset tacc-vista-gh
 python3 benchmarks/check.py --no-build --preset tacc-vista-gh --update-baseline
 ```
 
+`femorax_bench --distorted` moves every node of the solid columns by up to a tenth of a brick (cases `<n>^3_distorted`): no
+two bricks have the same shape, so each keeps its own stored geometry (docs/design.md, "Geometry cache").
+
 Modules default to `gcc cuda cmake hdf5` (GPU nodes) or `gcc cmake hdf5` (CPU nodes);
 override with `FEMORAX_MODULES="gcc/13.2.0 cuda/12.6 cmake hdf5"`. The configure step
 downloads Kokkos and GoogleTest; if the compute node has no internet access, run
@@ -121,8 +124,8 @@ Current:
 - `explicit_force/<n>^3/<layout>_<scatter>[_ept<k>]`: stdBrick + ElasticIsotropic internal
   and Rayleigh damping force on an n x n x n Femora-style soil column (renumbering on), in
   every layout and scatter mode; team variants for each elements-per-team that fits the
-  backend's scratch. The fastest variant per backend goes into
-  `src/exec/force_settings.cpp`.
+  backend's scratch. The fastest variants per backend, element, material and batch size go into
+  `InternalForce::Batch::choose` (`src/exec/internal_force_batch.hpp`), the default of a GPU run.
 - `explicit_force_ssp/<n>^3/<variant>` and `operator_ssp/<n>^3/<variant>`: the same with
   SSPbrick (one integration point, lumped mass, the hourglass term `Kstab` from the element
   constants, cached with the geometry, or recomputed). FLOPs are not counted for SSPbrick
@@ -130,13 +133,37 @@ Current:
   11.9 ms (stdBrick 19.1 ms) on 8 threads, 1.67 ms (stdBrick 6.2 ms) on the RTX 3050 Ti;
   recomputed 47 ms / 10.7 ms (the stabilization's setup runs in every call); operator
   7.6 ms / 1.10 ms (stdBrick, consistent mass: 18.9 ms / 4.8 ms). Not baselines.
+- `explicit_force_tet4/<n>^3/<variant>`, `explicit_force_tet10/...` and `explicit_force_<mat>_tet4|_tet10/<n>^3/<mix>/<variant>`:
+  the same with the column's bricks cut into six tetrahedra each, so 6 n^3 elements (`--size 22`: 63,888) with one
+  (tet4) or four (tet10) integration points. `operator_tet4/<n>^3/<variant>`, `operator_tet10/...`: the implicit operator on
+  the same meshes, lumped mass, with the constant and with stored tangents.
+- `explicit_force[_ssp|_tet4|_tet10]/<n>^3/stable_step`: the exact stable step, every element's stiffness formed and its
+  largest eigenvalue found (24 x 24 for a brick, 12 x 12 and 30 x 30 for the tetrahedra): once an explicit stage, and at
+  the periodic checks of materials without a cheap bound.
 - `explicit_force_pdmy[_ssp]/<n>^3/<mix>/<variant>`: PressureDependMultiYield (dense below,
   loose above, plastic stage) under a shear field, `elastic` (no point yields), `mixed`
-  (the upper part yields: 56% of the points) and `plastic` (every point); the gather
-  cached variants, fused and with the compacted plastic corrector
-  (`src/exec/compacted_kernels.hpp`). The run prints the number of plastic points per mix.
+  (the upper part yields: 56% of the points) and `plastic` (every point), each reached in one
+  call from the initial state, and `step`: one explicit step (2e-6 of shear) of a soil that was
+  compressed (growing with depth) and sheared to 1e-3 in 140 committed steps. `step` is what a step
+  of a run costs and the case to optimize for: PressureDependMultiYield02 and 03 split the 2e-3 of
+  `plastic` into about 160 sub-increments (one per 1e-5 of octahedral shear), a run's step into one. `reverse` is the step back (a load reversal) and
+  `unload` the third step back, an elastic step of a soil that has yielded (each call of `elastic` repeats the one
+  switch to the material's own law). The gather
+  variants, fused with cached and with recomputed geometry, and with the compacted plastic corrector
+  (`src/exec/compacted_kernels.hpp`; cached). The run prints the number of plastic points per mix.
   Compulsory traffic adds the material state (committed read, trial written) and, for the
-  compacted path, 48 doubles per point written and read, plus a flag and a list entry.
+  compacted path, 48 doubles per point written and read, plus a flag and a list entry. The
+  column's Rayleigh damping has betaK, so every point forms its tangent; `<mix>_alphaM` is the
+  same case with alphaM only (a model damped by Uniform or mass damping alone), where no force
+  reads the tangent (docs/design.md, "Material traits": why the kernels form it anyway).
+- `explicit_force_<mat>[_ssp]/<n>^3/<mix>/<variant>`: the same cases for the soil materials of schema 1.22
+  (`pdmy02`: PressureDependMultiYield02, a medium-dense sand below and a loose one above; `pdmy03`:
+  PressureDependMultiYield03, the same sands with the contraction factor's parameters; `pimy`:
+  PressureIndependMultiYield, the basin's clay below and a frictional soil above; `dp`: DruckerPrager, a
+  cohesive sand with mixed hardening below and a frictional one above; `j2cyclic`: J2CyclicBoundingSurface, a stiff
+  clay below and a soft one above, no predictor / corrector split; `manzari`: ManzariDafalias, Toyoura sand, dense
+  below and loose above), each with its own dense and
+  loose parameter sets (`bench_explicit.cpp`).
   Laptop orientation, 16^3 (32768 points for stdBrick), RTX 3050 Ti, fused team ept4
   against compacted team ept4: elastic 8.5 / 9.1 ms, mixed 18.3 / 22.3 ms, plastic
   34.1 / 40.3 ms; SSPbrick (flat or ept8) 1.9 / 1.8, 4.1 / 4.5, 5.5 / 6.3 ms. On this card
@@ -144,6 +171,19 @@ Current:
   and compaction adds a scan, a count copied to the host, the per-point results and a
   second predictor pass in the corrector. CPU (8 threads): no gain either, as expected
   without warp divergence. The question for TACC is the H100/H200 balance. Not baselines.
+- `explicit_force_shells/<n>^3/{quad,tri}`: shells alone, a wall of n x n^2 cells (0.3 m, elastic section, no damping, its
+  base fixed), each cell a FourNodeShell (n^3) or two ThreeNodeShells (2 n^3). Equal shapes keep one stiffness; with
+  `--distorted` every shell keeps its own. `operator_quad/<n>^3/<variant>`, `operator_tri/...`: the implicit operator on the
+  same walls. Traffic: u, v, f, the maps, the kept stiffnesses (170 or 103 doubles each) and the gather's slots.
+  `{quad,tri}_uniform`: with Uniform damping, whose filters are read and written in every evaluation: (filters + 2) times 18
+  doubles a quad, 12 a triangle.
+- `explicit_force_layered_shells/<m>^3/{quad,tri}_{uncracked,cracked,unloading}_{flat,team}` (m = n / 2 and n / 4): the same
+  wall of reinforced concrete (eight layers of concrete, four of bars), a step of 1 % from a committed state: before cracking,
+  further along it after cracking, and back; one thread per shell (`flat`) or a team per shell whose vector lanes share the
+  layers (`team`). Traffic adds the state, committed read and trial written: 10 doubles per layer and point (16 layers, the size
+  class), 8 per point, and the quads' 4 internal modes. `..._uniform_{flat,team}`: with Uniform damping.
+- `operator_disp_beam/<n>^3/<variant>`, `operator_force_beam/...`: the implicit operator on n^3 beams alone (elastic section;
+  the beams of `explicit_force_beams`), their stiffness recomputed at every application or stored.
 - `explicit_force_beams/<n>^3/{disp,force}`: beams alone, n x n vertical cantilevers of n
   elements each (elastic section, PDelta, their own lumped mass, no damping): `disp` is
   dispBeamColumn with 3 Gauss-Legendre points, `force` forceBeamColumn with 5 Lobatto points

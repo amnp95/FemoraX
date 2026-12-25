@@ -584,8 +584,9 @@ void ed_lts_finish(const Vec& z, const Vec& un, const Vec& u, const Vec& vh, con
       });
 }
 
-// Rayleigh stiffness damping in explicit stages. Beams refuse it in every explicit stage (docs/design.md, "Beams",
-// step 4, and "Structures": it cuts the stable step and gives spurious damping forces in yielding frames). Every
+// Rayleigh stiffness damping in explicit stages. Beams, braces and shells refuse it in every explicit stage
+// (docs/design.md, "Beams", step 4, and "Structures": it cuts the stable step and gives spurious damping forces in
+// yielding frames). Every
 // element refuses it with CentralDifference (docs/todo.md item 24): its update solves the diagonal c3 M + c2 C with the
 // lumped alphaM part of C only, so stiffness damping would act on a lagged velocity and grow without bound at steps the
 // stable-step check accepts (OpenSees solves the full c3 M + c2 C there); check_supported refuses it for model files
@@ -604,8 +605,9 @@ void check_stiffness_damping(const io::Model& model, const compile::Compiled& c,
       const std::string what = "stage \"" + an.name + "\": element group \"" + g.id + "\" (" + io::to_string(g.type) +
                                ") has Rayleigh stiffness damping, ";
       if (beam)
-        throw io::ModelError(what + "which FemoraX refuses on beams in explicit stages (it cuts the stable step and "
-                                    "gives spurious damping forces in yielding frames); use mass-proportional damping "
+        throw io::ModelError(what + "which FemoraX refuses on beams, braces and shells in explicit stages (it cuts the "
+                                    "stable step and gives spurious damping forces in yielding structures); use "
+                                    "mass-proportional damping "
                                     "(docs/design.md, \"Structures\")");
       throw io::ModelError(what + "which CentralDifference cannot apply: its update solves the mass-proportional "
                                   "damping only (OpenSees solves the full c3 M + c2 C), and the stiffness terms would "
@@ -656,14 +658,14 @@ std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compil
   bool non_spd = false;
   for (const auto& b : c.batches) {
     nslots += static_cast<std::int64_t>(b.ndof) * b.padded;
-    geometry += static_cast<std::int64_t>(b.geometry_doubles) * b.padded * 8;
+    geometry += b.geometry_bytes();
     tangents += static_cast<std::int64_t>(b.tangent_doubles) * b.padded * 8;
     if (b.tangent != TangentSymmetry::SymmetricPositiveDefinite &&
         b.tangent != TangentSymmetry::SymmetricPositiveSemidefinite)
       non_spd = true;
   }
   std::int64_t bytes = compile::memory_estimate_bytes(c);
-  bytes += 2 * nslots * 8 + (neq + 1) * 8;  // gather: slots, their list, each equation's start
+  bytes += SlotGather::bytes_for(nslots, nslots, neq);  // gather: slots, their list, each equation's start
   bytes += geometry;                        // geometry cache and element constants
   bytes += 3 * neq * 8;                     // velocity, previous displacement, acceleration
   bool implicit = false, gmres = non_spd;
@@ -964,9 +966,29 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
   double time = 0.0;  // the domain time
   std::unique_ptr<ImplicitStage> implicit;  // created at the first implicit stage
   ImplicitStage::RelaxationReference relaxation_reference;  // kept when the stage object is made again
-  // Each material's stage (updateMaterialStage): 0 elastic, 1 plastic; the multi-yield materials start elastic.
+  // Each material's stage (updateMaterialStage): 0 elastic, 1 plastic; the multi-yield materials start elastic,
+  // DruckerPrager, J2CyclicBoundingSurface and ManzariDafalias in their own law (as in OpenSees).
   std::vector<int> material_stage(model.materials.size(), 0);
+  for (std::size_t i = 0; i < model.materials.size(); ++i) material_stage[i] = io::initial_material_stage(model.materials[i]);
   auto set_stage = [&](std::size_t i, int stage) {
+    // A stress the elastic stage left beyond the material's strength (J2CyclicBoundingSurface's bounding surface):
+    // the material starts those points from its strength (the deviatoric stress scaled back, the mean stress kept),
+    // so the next stage takes the difference as a load. Said here, with how many points and how far.
+    if (stage == 1 && material_stage[i] != 1) {
+      auto x = force.strength_excess(static_cast<std::int32_t>(i));
+      if (pieces) {
+        x.points = static_cast<std::int64_t>(comm.sum(static_cast<double>(x.points)));
+        x.outside = static_cast<std::int64_t>(comm.sum(static_cast<double>(x.outside)));
+        x.largest = comm.max(x.largest);
+      }
+      if (x.outside > 0 && opt.verbose)
+        std::printf("femorax: warning: material %d (%s): %lld of its %lld points have a stress outside its strength at "
+                    "the switch to its own law (the largest ||s|| / R %.4g); their deviatoric stress is scaled back onto "
+                    "the bounding surface with the mean stress kept, and the next stage takes the difference as a load "
+                    "(docs/deviations.md, \"J2CyclicBoundingSurface\")\n",
+                    model.materials[i].tag, io::material_type_name(model.materials[i]),
+                    static_cast<long long>(x.outside), static_cast<long long>(x.points), x.largest);
+    }
     force.set_material_stage(static_cast<std::int32_t>(i), stage);
     material_stage[i] = stage;
   };
@@ -1065,10 +1087,23 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
       }
       rep.explicit_lumped_elements = total;
     }
+    if (rep.explicit_shells == 0) {  // said once a run
+      std::int64_t shells = 0;
+      for (const auto& b : c.batches)
+        if (io::is_shell(b.element)) shells += b.count;
+      rep.explicit_shells = pieces ? static_cast<std::int64_t>(comm.sum(static_cast<double>(shells))) : shells;
+      if (rep.explicit_shells > 0 && opt.verbose)
+        progress.line("femorax: stage %s: explicit stages give the %lld shells at least the rotary inertia that keeps "
+                      "their rotations from setting the time step (their mass is unchanged)\n",
+                      an->name.c_str(), static_cast<long long>(rep.explicit_shells));
+    }
     const bool ed = an->integrator == io::Integrator::ExplicitDifference;
     const ExplicitScheme scheme = ed ? ExplicitScheme::ExplicitDifference : ExplicitScheme::CentralDifference;
     // Batches whose stable step cannot change keep it for the whole stage: computed once
     // here; the periodic re-check below covers only the others, with the cheap bound.
+    // Its reference values come first: with them the exact check looks only at the elements that can set the step.
+    const bool step_may_change = opt.stable_step_check_interval > 0 && force.stability_may_change();
+    if (step_may_change && !opt.local_time_stepping) force.prepare_stability_bounds();
     const double fixed_dt = global_min(force.min_critical_dt(scheme, InternalForce::Batches::Fixed));
     st.critical_dt = std::min(fixed_dt, global_min(force.min_critical_dt(scheme, InternalForce::Batches::Changing)));
     // A dynamic purpose step (docs/design.md, "Stages by purpose"): equal steps of at most its safety factor times the
@@ -1195,8 +1230,8 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     st.min_critical_dt = st.critical_dt;
     // Under LTS the step is the coarse level's, far above the model's smallest stable step, and
     // an LTS stage takes linear elements only, whose stable steps do not change: no re-check.
-    const bool recheck = !lts && opt.stable_step_check_interval > 0 && force.stability_may_change();
-    if (recheck) force.prepare_stability_bounds();
+    const bool recheck = !lts && step_may_change;
+    if (recheck && opt.local_time_stepping) force.prepare_stability_bounds();
     bool warned = false;
     // domainChanged: the integrator starts from the committed state.
     // A dynamic purpose step may shorten its step during the stage (the re-check below); the other stages keep theirs.

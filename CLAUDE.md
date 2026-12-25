@@ -124,6 +124,10 @@ ctest --preset cpu-debug
 - pip wheels (`femorax`, installed by `pip install femora`): `pyproject.toml`, `python/femorax/`,
   `scripts/wheel_deps.sh`, `scripts/build_wheel.sh` (Linux, in the manylinux_2_28 image with
   `apptainer exec --cleanenv`), `scripts/build_wheel_macos.sh`; the procedure in docs/release.md.
+- GPU wheels (`femorax-cuda`, one CUDA 13.1 program per GPU generation; `pip install "femora[cuda]"
+  --extra-index-url https://femora.io/whl/`): docs/design.md "GPU wheels", `.github/workflows/gpu-wheels.yml`
+  (attached to FemoraX's GitHub release of the tag), `scripts/build_cuda_program.sh`, `scripts/cuda_wheel_index.py`
+  (the index pages, written into Femora's `website/public/whl/` before Femora's tag).
 - Reader tests use fixtures written by `tests/io/make_fixtures.py` (one file per rule,
   listed in its manifest); add a fixture for every new reader rule.
 - CUDA build (laptop RTX 3050 Ti, Ampere 8.6; CUDA 13.1 in `/usr/local/cuda-13.1`):
@@ -224,8 +228,9 @@ Performance is the top priority after correctness. These rules apply to every ke
    (`benchmarks/README.md`).
 8. **Memory and parallelism contract** (docs/design.md):
    - Physics reads state through `Strided`/`PointArray` views, never a raw per-point
-     pointer. Per-element data is `value[k * nElements + e]`; per-point data is
-     `value[k * nPoints + e * NGP + gp]`.
+     pointer. On hosts per-element data is `value[k * nElements + e]` and per-point data
+     `value[k * nPoints + e * NGP + gp]`; on devices both lie in blocks of a warp's elements
+     (`src/exec/layout.hpp`, the only place that knows the order).
    - Inner loops inside an element or point use `inner_for` / `inner_reduce`, never raw
      Kokkos. Their outputs go to caller-provided (scratch) memory, and a lane reads only what
      the same index wrote.

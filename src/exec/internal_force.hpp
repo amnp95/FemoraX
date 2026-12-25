@@ -13,6 +13,8 @@
 //   Scatter::Colored    one launch per color (deterministic; needs the compile step's
 //                       coloring; developer option)
 //   Geometry::Recompute / Geometry::Cached
+//   Layout::Auto, Geometry::Auto   each batch its faster one on this backend (Batch::choose), a fixed rule of its element,
+//                       material and size, never a timing: the same choice in every run
 //   MaterialPath::Fused      the material update inside the element kernel
 //   MaterialPath::Compacted  for split materials (PressureDependMultiYield): predictor pass,
 //                            the plastic points compacted, corrector on those only, then
@@ -35,18 +37,32 @@
 
 namespace femorax::exec {
 
-enum class Layout { Flat, Team };
+enum class Layout { Flat, Team, Auto };
 enum class Scatter { Gather, Atomic, Colored };
-enum class Geometry { Recompute, Cached };
+enum class Geometry { Recompute, Cached, Auto };
+// Layout::Auto. A CPU runs one thread per element. So does a device once a batch fills it; a smaller batch leaves threads
+// idle, and a team per element with a thread per point uses them. Team is taken for elements with several points when the
+// batch has at most default_concurrency() / team_share elements; 0: never. history: a material with one, whose update
+// takes longer. Measured on an H200 (270,336 threads):
+// - 8 points (stdBrick), 4,224 and 11,264 elements: crossovers 4,000 to 7,000 (elastic) and 10,000 to 15,000 (PDMY, PIMY
+//   and ManzariDafalias, yielding and unloading); at 512 elements Team is 1.4 and 2.5 to 4 times faster, at 262,144 Flat
+//   2.8 and 1.1 to 1.4 times;
+// - 4 points (TenNodeTetrahedron), 16,896 with history: crossovers between 13,000 and 24,000 (PDMY, DruckerPrager); at
+//   2,058 elements Team is 2.1 and 1.6 times faster. Elastic, Flat is the faster one from 750 elements on.
+constexpr int team_share(int points, bool history) {
+  return points >= 8 ? (history ? 24 : 64) : (history ? 16 : 0);
+}
 enum class MaterialPath { Fused, Compacted };
-// Beams with fiber sections (docs/design.md, "Fiber sections"): Flat is one thread per element;
-// Lanes a team per element with its vector lanes over the fibers; Auto takes Lanes on a device
-// whose threads run in lockstep (simd_width() > 1) for a batch of at most kFiberLanesPerFiber
-// elements per fiber of its size class, where one thread per element leaves most of the device
-// idle, and Flat otherwise (the H200's crossover: about 3,000 elements with 32 fibers, 8,000 with
-// 100; benchmarks/README.md).
+// Beams with fiber sections and shells with layers (docs/design.md, "Fiber sections", "Shells"): Flat is one thread per
+// element; Lanes a team per element with its vector lanes over the fibers or layers; Auto takes Lanes on a device whose
+// threads run in lockstep (simd_width() > 1) for a batch of at most fiber_lanes_share(nodes) elements per fiber or layer of
+// its size class, where one thread per element leaves most of the device idle, and Flat otherwise. The H200's crossovers
+// (benchmarks/README.md):
+// - beams (2 nodes): about 3,000 elements with 32 fibers, 8,000 with 100;
+// - triangles (3): beyond 8,192 with 16 layers, where Lanes is still 8 to 26 % faster; at 2,000 it is 3 to 4 times faster;
+// - quads (4), 16 layers: 1,400 before they crack, 3,500 after.
 enum class FiberLayout { Auto, Flat, Lanes };
-inline constexpr int kFiberLanesPerFiber = 80;
+constexpr int fiber_lanes_share(int nodes) { return nodes == 2 ? 80 : nodes == 3 ? 512 : 128; }
 
 const char* to_string(Layout l);
 const char* to_string(Scatter s);
@@ -56,14 +72,15 @@ const char* to_string(MaterialPath m);
 struct ForceSettings {
   Layout layout = Layout::Flat;
   Scatter scatter = Scatter::Gather;
-  int elements_per_team = 0;  // team layout; 0 = the backend's default
+  int elements_per_team = 0;  // team layout (and Auto's); 0 = the backend's default
   Geometry geometry = Geometry::Recompute;
   MaterialPath material = MaterialPath::Fused;  // batches without a split material: Fused
   FiberLayout fibers = FiberLayout::Auto;        // beams with fiber sections
   bool deterministic() const { return scatter != Scatter::Atomic; }
 };
 
-// "flat_gather_cached", "team_gather_ept4", "flat_gather_cached_compacted", ...;
+// "flat_gather_cached", "team_gather_ept4", "flat_gather_cached_compacted", "auto_gather_ept4_auto" (batches that choose
+// differently), ...;
 // parse_settings reads the same form.
 std::string to_string(const ForceSettings& s);
 bool parse_settings(const std::string& text, ForceSettings& out);
@@ -77,7 +94,7 @@ const char* to_string(TangentSource t);
 
 struct OperatorSettings {
   Scatter scatter = Scatter::Gather;
-  Geometry geometry = Geometry::Cached;  // falls back to Recompute without a cache
+  Geometry geometry = Geometry::Auto;  // each batch's own choice; Cached falls back to Recompute without a cache
   TangentSource tangent = TangentSource::Auto;
 };
 std::string to_string(const OperatorSettings& s);  // "gather_cached_constant", ...
@@ -86,6 +103,13 @@ std::string to_string(const OperatorSettings& s);  // "gather_cached_constant", 
 // and the work vectors fit in 80% of the device's free memory; not built if the free
 // memory is unknown).
 enum class GeometryCache { Auto, On, Off };
+
+// The points of a material whose committed stress lies outside its strength (InternalForce::strength_excess).
+struct StrengthExcess {
+  std::int64_t points = 0;   // integration points of the material
+  std::int64_t outside = 0;  // of which outside its strength
+  double largest = 0.0;      // the largest ratio of the stress measure to its limit
+};
 
 class InternalForce {
  public:
@@ -136,9 +160,10 @@ class InternalForce {
   // load is -ag M r_d (Brick::addInertiaLoadToUnbalance). With a consistent mass the free
   // DOFs next to the base are loaded through their coupling to it.
   void mass_times_ground(int direction, const OperatorSettings& s, const Vec& u, const Vec& y);
-  // Allocates the per-point tangent storage (setup; packed for declared-symmetric tangents).
+  // Allocates the per-point tangent storage (setup; packed for declared-symmetric tangents). Elements that work their tangent
+  // out from what they keep per shape (elastic shells, damped or not) need none.
   void enable_stored_tangents();
-  bool has_stored_tangents() const { return stored_bytes_ > 0; }
+  bool has_stored_tangents() const { return stored_; }
   std::int64_t stored_tangent_bytes() const { return stored_bytes_; }
   // State determination for TangentSource::Stored: D at every point at u.
   void store_tangents(const Vec& u, const OperatorSettings& s);
@@ -164,6 +189,10 @@ class InternalForce {
   // (after a force evaluation) or in the committed state (after a commit), or -1. Only batches
   // whose elements record it are read: models without force beams pay nothing.
   io::Tag failed_element(bool committed = false) const;
+  // The points of model material `material` (an index into model.materials) whose committed stress lies
+  // outside the material's strength, as after an elastic stage loaded beyond it (contracts.hpp,
+  // kStrengthRatio; zeros for materials without such a measure). This process's points only.
+  StrengthExcess strength_excess(std::int32_t material) const;
   void commit_state();
   // updateMaterialStage: sets the stage of model material `material` (index into
   // model.materials) in every parameter set that uses it. Returns false if none does.
@@ -178,7 +207,8 @@ class InternalForce {
   // output rows, once; element_output writes, for the current u and the committed state, each
   // element's values to out(offset + row * width + c): which 0 stress3D6, 1 strain3D6 (width 6,
   // averaged over the points as the element does), 2 force3D, 3 localForce3D (width 12, the
-  // members' end forces; exec::cell_response_width). An element type without the response: zeros.
+  // members' end forces), 4 shellForce8 (width 8, the shells' section forces averaged over the points;
+  // exec::cell_response_width). An element type without the response: zeros.
   // missing_ok: a multi-node run's piece selects the elements it holds and skips the others' (their rows untouched).
   int select_elements(const std::vector<io::Tag>& tags, bool missing_ok = false);
   // The rows (positions in `tags`) a selection holds: on a piece, its own elements'.
@@ -195,9 +225,9 @@ class InternalForce {
                   const Vec& slots, std::int64_t base);
   // Whether batch `batch`'s DRM forces use the element's own force with a DRM state of their
   // own (a linear material with state: Uniform-damped elastic), and the doubles of that state
-  // per DRM element and buffer (both sides of the split).
+  // in one buffer for n DRM elements (both sides of the split).
   bool drm_needs_state(int batch) const;
-  std::int64_t drm_state_doubles(int batch) const;
+  std::int64_t drm_state_doubles(int batch, std::int32_t n) const;
 
   // Element subsets (local time stepping, docs/design.md): member[b][e] marks element e of
   // batch b (the compile step's order, real elements); returns the subset's id. Setup work.
@@ -294,6 +324,7 @@ class InternalForce {
   void require_no_constraints(const char* what) const;
   bool has_cache_ = false, has_coloring_ = true;
   std::int64_t cache_bytes_ = 0, stored_bytes_ = 0, last_plastic_points_ = 0;
+  bool stored_ = false;  // enable_stored_tangents() was called
   Vec coords_;
   Vec nodal_mass_;
   Vec nodal_alpha_mass_;           // alphaM M of the nodal masses (docs/design.md, "Structures")

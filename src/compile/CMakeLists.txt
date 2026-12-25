@@ -4,6 +4,8 @@ add_library(femorax_compile
   dof_numbering.cpp
   renumber.cpp
   batches.cpp
+  shapes.cpp
+  concrete_laws.cpp
   lts_levels.cpp
   linear_constraints.cpp
   pile_interface.cpp

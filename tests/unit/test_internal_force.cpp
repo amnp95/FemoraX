@@ -6,6 +6,7 @@
 #include "compile/registry.hpp"
 #include "exec/internal_force.hpp"
 #include "exec/force_settings.hpp"
+#include "exec/runtime.hpp"
 #include "physics/elements/std_brick.hpp"
 #include "physics/materials/elastic_isotropic.hpp"
 #include "../common/synthetic_models.hpp"
@@ -78,9 +79,9 @@ std::vector<double> reference_force(const Compiled& c, const std::vector<double>
     for (std::int32_t col = 0; col < b.num_colors(); ++col)
       for (std::int32_t i = b.color_start[col]; i < b.color_start[col + 1]; ++i) {
         const std::int32_t e = b.color_elements[i];
-        double fe[24];
-        element_force(c, b, e, u, v, fe);
-        for (int k = 0; k < 24; ++k) {
+        std::vector<double> fe(static_cast<std::size_t>(b.ndof));
+        element_force(c, b, e, u, v, fe.data());
+        for (int k = 0; k < b.ndof; ++k) {
           const auto q = b.eq[k * P + e];
           if (q >= 0) f[q] += fe[k];
         }
@@ -97,9 +98,9 @@ std::vector<double> reference_force_gather(const Compiled& c, const std::vector<
   for (const auto& b : c.batches) {
     const auto P = static_cast<std::size_t>(b.padded);
     for (std::int32_t e = 0; e < b.count; ++e) {
-      double fe[24];
-      element_force(c, b, e, u, v, fe);
-      for (int k = 0; k < 24; ++k) {
+      std::vector<double> fe(static_cast<std::size_t>(b.ndof));
+      element_force(c, b, e, u, v, fe.data());
+      for (int k = 0; k < b.ndof; ++k) {
         const auto q = b.eq[k * P + e];
         if (q >= 0) parts[q].push_back(fe[k]);
       }
@@ -144,8 +145,9 @@ femorax::io::Model column(femorax::io::ElementType type = femorax::io::ElementTy
   return femorax::testing::soil_column(s);
 }
 
-const femorax::io::ElementType kElementTypes[] = {femorax::io::ElementType::StdBrick,
-                                                  femorax::io::ElementType::SSPbrick};
+const femorax::io::ElementType kElementTypes[] = {
+    femorax::io::ElementType::StdBrick, femorax::io::ElementType::SSPbrick, femorax::io::ElementType::FourNodeTetrahedron,
+    femorax::io::ElementType::TenNodeTetrahedron};
 
 TEST(Compile, BatchesMapsAndColors) {
   const auto m = column();
@@ -292,7 +294,12 @@ TEST(InternalForce, PaddingIsInert) {
 // standard"): with the switch on, a consistent-mass column's force (its alphaM damping reads the mass) is the lumped
 // column's, bit for bit; switched off, the consistent column's own again. Every kernel variant.
 TEST(InternalForce, ExplicitStagesLumpAConsistentMass) {
+ for (const auto type : kElementTypes) {
+  if (type == femorax::io::ElementType::SSPbrick) continue;  // always lumped
+  SCOPED_TRACE(femorax::io::to_string(type));
+  const int count = 3 * 2 * 10 * (femorax::io::is_tetrahedron(type) ? 6 : 1);
   femorax::testing::ColumnSpec s;
+  s.element = type;
   s.nx = 3;
   s.ny = 2;
   s.nz = 10;
@@ -311,15 +318,16 @@ TEST(InternalForce, ExplicitStagesLumpAConsistentMass) {
     for (Scatter sc : {Scatter::Colored, Scatter::Gather}) {
       SCOPED_TRACE(static_cast<int>(l) * 10 + static_cast<int>(sc));
       const auto consistent = run(kc, u, v, l, sc, 2);
-      EXPECT_EQ(kc.set_explicit_mass(true), 3 * 2 * 10);
+      EXPECT_EQ(kc.set_explicit_mass(true), count);
       const auto lumped = run(kc, u, v, l, sc, 2), reference = run(kl, u, v, l, sc, 2);
       EXPECT_EQ(std::memcmp(lumped.data(), reference.data(), lumped.size() * sizeof(double)), 0);
       EXPECT_NE(std::memcmp(lumped.data(), consistent.data(), lumped.size() * sizeof(double)), 0);
-      EXPECT_EQ(kc.set_explicit_mass(false), 3 * 2 * 10);
+      EXPECT_EQ(kc.set_explicit_mass(false), count);
       const auto back = run(kc, u, v, l, sc, 2);
       EXPECT_EQ(std::memcmp(back.data(), consistent.data(), back.size() * sizeof(double)), 0);
     }
   }
+ }
 }
 
 TEST(InternalForce, RenumberingChangesOnlyTheRounding) {
@@ -378,9 +386,9 @@ TEST(ForceSettings, EveryTunableVariantGivesIdenticalResults) {
   const auto u = random_vector(static_cast<std::size_t>(k.num_equations()), 1e-3, 5);
   const auto v = random_vector(static_cast<std::size_t>(k.num_equations()), 1e-2, 6);
   const auto variants = femorax::exec::tunable_variants(k);
-  // Host backends: every layout and geometry mode; GPUs: the default's, several elements
-  // per team (force_settings.cpp).
-  ASSERT_GE(variants.size(), femorax::exec::layouts_share_arithmetic() ? 4u : 2u);
+  // Host backends: every layout and geometry mode; GPUs: the default (force_settings.cpp).
+  if (femorax::exec::layouts_share_arithmetic()) ASSERT_GE(variants.size(), 4u);
+  else ASSERT_EQ(variants.size(), 1u);
   const auto first = run(k, u, v, variants[0].layout, variants[0].scatter,
                          variants[0].elements_per_team, variants[0].geometry);
   for (const auto& s : variants) {
@@ -396,6 +404,12 @@ TEST(ForceSettings, EveryTunableVariantGivesIdenticalResults) {
         maxrel = std::max(maxrel, std::abs(f[q] - first[q]) / scale);
       }
     EXPECT_EQ(ndiff, 0) << ndiff << " of " << f.size() << " differ, max " << maxrel << " of the largest";
+  }
+  // The elements per team are a run-time value of one kernel: the same bits on GPUs too.
+  for (const auto g : {femorax::exec::Geometry::Recompute, femorax::exec::Geometry::Cached}) {
+    const auto one = run(k, u, v, femorax::exec::Layout::Team, Scatter::Gather, 1, g);
+    for (int ept = 2; ept <= k.max_elements_per_team() && ept <= 8; ept *= 2)
+      EXPECT_EQ(run(k, u, v, femorax::exec::Layout::Team, Scatter::Gather, ept, g), one) << ept << " elements per team";
   }
   // The default is one of them, and so is a cached choice on a force object without a
   // cache (it falls back to recomputing, with the same bits).
@@ -435,10 +449,12 @@ TEST(ForceSettings, ChoiceOrderOverrideThenSavedThenTuned) {
   setenv("FEMORAX_TUNE_CACHE", cache.string().c_str(), 1);
   unsetenv("FEMORAX_FORCE_SETTINGS");
   const auto first = femorax::exec::choose_force_settings(k, c);
-  EXPECT_EQ(first.source, "tuned");
+  // GPUs take the default without timing anything (tunable_variants).
+  const bool tunes = femorax::exec::layouts_share_arithmetic();
+  EXPECT_EQ(first.source, tunes ? "tuned" : "default");
   EXPECT_EQ(first.settings.scatter, Scatter::Gather);
   const auto again = femorax::exec::choose_force_settings(k, c);
-  EXPECT_EQ(again.source, "saved");
+  EXPECT_EQ(again.source, tunes ? "saved" : "default");
   EXPECT_EQ(femorax::exec::to_string(again.settings), femorax::exec::to_string(first.settings));
   setenv("FEMORAX_FORCE_SETTINGS", "flat_atomic", 1);
   const auto over = femorax::exec::choose_force_settings(k, c);
@@ -461,15 +477,68 @@ TEST(ForceSettings, SSPbrickDefaultsToTheCachedGeometry) {
   EXPECT_GT(k.geometry_cache_bytes(), 0);
 }
 
+TEST(ForceSettings, AutoTakesTheLayoutThatFitsTheBatch) {
+  // Hosts: one thread per element and the cache. Devices: a team per stdBrick in a batch too small to fill the device,
+  // one thread per element in a large one; stdBrick recomputes its geometry (no history here), the others read it.
+  using femorax::exec::Geometry;
+  using femorax::exec::Layout;
+  const bool device = !femorax::exec::layouts_share_arithmetic();
+  for (const auto type : kElementTypes)
+    for (const bool large : {false, true}) {
+      femorax::testing::ColumnSpec spec;
+      spec.element = type;
+      spec.nx = spec.ny = 4;
+      const int threads = femorax::default_concurrency();
+      spec.nz = large ? threads / femorax::exec::team_share(8, false) / 16 + 1 : 4;
+      if (large && !device) continue;
+      const Compiled c = compile_model(femorax::testing::soil_column(spec), CompileOptions{});
+      InternalForce k(c, femorax::exec::GeometryCache::On);
+      const auto s = k.resolve(femorax::exec::default_force_settings());
+      const bool std_brick = type == femorax::io::ElementType::StdBrick;
+      const bool small = 64 * femorax::exec::team_share(8, false) <= threads;
+      EXPECT_EQ(s.layout, device && std_brick && !large && small ? Layout::Team : Layout::Flat);
+      EXPECT_EQ(s.geometry, device && std_brick ? Geometry::Recompute : Geometry::Cached);
+    }
+}
+
 TEST(ForceSettings, SettingsStringsRoundTrip) {
   for (const auto* t : {"flat_gather", "flat_gather_cached", "team_gather_ept4_cached", "team_atomic_ept2",
-                        "flat_colored"}) {
+                        "flat_colored", "auto_gather_ept4_auto", "flat_gather_auto"}) {
     femorax::exec::ForceSettings s;
     ASSERT_TRUE(femorax::exec::parse_settings(t, s)) << t;
     EXPECT_EQ(femorax::exec::to_string(s), t);
   }
   femorax::exec::ForceSettings s;
   EXPECT_FALSE(femorax::exec::parse_settings("diagonal_magic", s));
+}
+
+TEST(SlotGather, TheWideListGivesTheNarrowOnesSums) {
+  // A batch of more slots than 32 bits count takes the 64-bit list, too large for a test: the limit is lowered instead.
+  // Target 3 has 400 slots, which a device splits into chunks; target 5 none.
+  using femorax::exec::SlotGather;
+  constexpr int targets = 40, slots = 1000;
+  std::vector<std::pair<std::int32_t, std::int64_t>> pairs;
+  for (int s = 0; s < slots; ++s) {
+    const int t = s % 5 < 2 ? 3 : (7 * s) % targets;
+    if (t != 5) pairs.push_back({t, (s * 37LL) % slots});
+  }
+  std::vector<double> want(targets, 0.0), value(slots);
+  for (int s = 0; s < slots; ++s) value[s] = std::ldexp(1.0 + s, -10);  // sums of these are exact in any order
+  for (const auto& [t, s] : pairs) want[t] += value[s];
+  for (const std::int64_t limit : {SlotGather::kNarrowSlots, std::int64_t{10}}) {
+    const SlotGather g(slots, targets, pairs, limit);
+    const auto h = Kokkos::create_mirror_view(g.slots());
+    for (int s = 0; s < slots; ++s) h(s) = value[s];
+    Kokkos::deep_copy(g.slots(), h);
+    const femorax::exec::Vec y("y", targets);
+    Kokkos::deep_copy(y, -1.0);
+    g.gather(y);
+    const auto got = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, y);
+    for (int t = 0; t < targets; ++t) EXPECT_EQ(got(t), want[t]) << "target " << t << ", limit " << limit;
+    if (limit == SlotGather::kNarrowSlots) {
+      EXPECT_GE(g.bytes(), SlotGather::bytes_for(slots, static_cast<std::int64_t>(pairs.size()), targets));
+    }
+  }
 }
 
 TEST(Compile, ColoringOnlyWhenRequested) {

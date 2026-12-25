@@ -76,8 +76,8 @@ void check_supported(const Model& m, const Capabilities& caps) {
         const NDMaterial& mat = *material_of_element.at(e);
         if ((r.ratio_volume || r.ratio_shear) && is_section(mat)) {
           unsupported("Uniform damping (/damping/uniform/" + r.id + ") with per-group ratios (ratio_volume / "
-                      "ratio_shear) on a beam or brace (element " + std::to_string(e) + "): the groups of beams "
-                      "(axial, bending, torsion) are not built yet");
+                      "ratio_shear) on a beam, brace or shell (element " + std::to_string(e) + "): the groups of beams "
+                      "(axial, bending, torsion) and shells (membrane, bending, transverse shear) are not built yet");
         }
         // Beams and braces: the damped sections are the Elastic and the Fiber section
         // (compile/registry.hpp; docs/design.md, "Uniform damping on beams and braces").
@@ -149,6 +149,27 @@ void check_supported(const Model& m, const Capabilities& caps) {
         if (u.type < 0 || u.type >= kUniaxialTypes)
           unsupported(where + " has a uniaxial material of an unknown type");
     }
+    if (const auto* ls = std::get_if<LayeredShellSectionData>(&mat.data)) {
+      const std::string where = "layered shell section " + std::to_string(mat.tag);
+      const auto at_most = [&](std::size_t n, int most, const char* what) {
+        if (n > static_cast<std::size_t>(most))
+          unsupported(where + " has " + std::to_string(n) + " " + what + ": at most " + std::to_string(most) + " are supported");
+      };
+      if (ls->material.empty() || ls->material.size() != ls->thickness.size())
+        unsupported(where + " has no layers, or its thicknesses and material indices differ in length");
+      at_most(ls->material.size(), kMaxShellLayers, "layers");
+      at_most(ls->materials.size(), kMaxShellLayerMaterials, "materials");
+      std::size_t concretes = 0;
+      for (const auto& x : ls->materials) {
+        concretes += std::holds_alternative<PlasticDamageConcreteData>(x) ? 1 : 0;
+        if (const auto* bar = std::get_if<BarLayerData>(&x); bar && (bar->steel.type < 0 || bar->steel.type >= kUniaxialTypes))
+          unsupported(where + " has a uniaxial material of an unknown type");
+      }
+      at_most(concretes, kMaxShellConcretes, "concretes");
+      for (const auto k : ls->material)
+        if (k < 0 || static_cast<std::size_t>(k) >= ls->materials.size())
+          unsupported(where + " names a material it does not hold");
+    }
     // Aggregator and Parallel sections (schema 1.6): what the build has kernels for
     // (docs/design.md, "Aggregator and Parallel sections").
     if (const auto* ag = std::get_if<AggregatorSectionData>(&mat.data)) {
@@ -195,6 +216,14 @@ void check_supported(const Model& m, const Capabilities& caps) {
     if ((pdmy && !caps.pressure_depend_multi_yield) || (pimy && !caps.pressure_independ_multi_yield)) {
       unsupported(std::string("nD material ") + material_type_name(mat) + " (/materials/nd/" +
                   std::to_string(mat.tag) + ") is not available yet (milestone 2)");
+    }
+    if ((std::holds_alternative<DruckerPragerData>(mat.data) && !caps.drucker_prager) ||
+        (std::holds_alternative<J2CyclicBoundingSurfaceData>(mat.data) && !caps.j2_cyclic_bounding_surface) ||
+        (std::holds_alternative<PressureDependMultiYield02Data>(mat.data) && !caps.pressure_depend_multi_yield02) ||
+        (std::holds_alternative<PressureDependMultiYield03Data>(mat.data) && !caps.pressure_depend_multi_yield03) ||
+        (std::holds_alternative<ManzariDafaliasData>(mat.data) && !caps.manzari_dafalias)) {
+      unsupported(std::string("nD material ") + material_type_name(mat) + " (/materials/nd/" +
+                  std::to_string(mat.tag) + ") is not available in this build yet");
     }
   }
   // PressureIndependMultiYield: nothing that reads its initial tangent after the switch to
@@ -259,6 +288,14 @@ void check_supported(const Model& m, const Capabilities& caps) {
           unsupported("trussSection with section " + std::to_string(g.material) + " (element group " + g.id +
                       "): an Elastic or a Fiber section is supported (a truss uses the axial response only)");
     }
+    if (uses_section(g.type))
+      for (const auto& mat : m.materials)
+        if (is_section(mat) && mat.tag == g.material &&
+            is_shell(g.type) != is_shell_section(mat))
+          unsupported(std::string(to_string(g.type)) + " with section " + std::to_string(g.material) + " (" +
+                      material_type_name(mat) + ", element group " + g.id + "): " +
+                      (is_shell(g.type) ? "shells take an ElasticMembranePlate or a LayeredShell section"
+                                        : "a shell section belongs to shells"));
     if (g.type == ElementType::PML) {
       for (const auto& mat : m.materials)
         if (!is_section(mat) && mat.tag == g.material && !std::holds_alternative<ElasticIsotropicData>(mat.data))

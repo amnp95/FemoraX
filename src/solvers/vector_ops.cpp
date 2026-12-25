@@ -4,6 +4,8 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <vector>
 
 namespace femorax::solvers {
 
@@ -14,75 +16,138 @@ using Scratch = Kokkos::View<double*, Space::scratch_memory_space, Kokkos::Memor
 
 std::int64_t chunks_of(std::int64_t n) { return (n + VectorOps::kChunk - 1) / VectorOps::kChunk; }
 
-// One level: out[c] = sum over chunk c of x[i] * y[i] (or x[i] if y is empty), in the
-// fixed lane order described in the header.
-void reduce_chunks(const ConstVector& x, const ConstVector& y, bool with_y, std::int64_t n, int lanes,
-                   const Vector& out) {
-  const std::int64_t nchunks = chunks_of(n);
-  const std::int64_t C = VectorOps::kChunk;
-  Kokkos::TeamPolicy<Space> policy(static_cast<int>(nchunks), lanes);
-  policy.set_scratch_size(0, Kokkos::PerTeam(Scratch::shmem_size(lanes)));
-  Kokkos::parallel_for(
-      "solvers_reduce_chunks", policy, KOKKOS_LAMBDA(const Team& t) {
-        Scratch lane_sum(t.team_scratch(0), t.team_size());
-        const std::int64_t c = t.league_rank();
-        const std::int64_t begin = c * C;
-        const std::int64_t len = (n - begin < C) ? n - begin : C;
-        const int T = t.team_size();
-        const int l = t.team_rank();
-        double s = 0.0;
-        for (std::int64_t k = l; k < len; k += T) s += with_y ? x(begin + k) * y(begin + k) : x(begin + k);
-        lane_sum(l) = s;
-        t.team_barrier();
-        if (l == 0) {
-          double total = 0.0;
-          for (int j = 0; j < T; ++j) total += lane_sum(j);
-          out(c) = total;
-        }
-      });
-}
+// One level of K sums: out[j * nchunks + c] = sum j over chunk c of what terms(i, s) adds to s[j], in the fixed lane
+// order described in the header.
+template <int K, class Terms>
+struct ChunkSums {
+  Terms terms;
+  double* out;
+  std::int64_t n, nchunks;
+
+  KOKKOS_INLINE_FUNCTION void operator()(const Team& t) const {
+    const int T = t.team_size(), l = t.team_rank();
+    Scratch lane_sum(t.team_scratch(0), static_cast<std::size_t>(K) * T);
+    const std::int64_t c = t.league_rank(), begin = c * VectorOps::kChunk;
+    const std::int64_t len = n - begin < VectorOps::kChunk ? n - begin : VectorOps::kChunk;
+    double s[K] = {};
+    for (std::int64_t k = l; k < len; k += T) terms(begin + k, s);
+    for (int j = 0; j < K; ++j) lane_sum(j * T + l) = s[j];
+    t.team_barrier();
+    if (l != 0) return;
+    for (int j = 0; j < K; ++j) {
+      double total = 0.0;
+      for (int m = 0; m < T; ++m) total += lane_sum(j * T + m);
+      out[j * nchunks + c] = total;
+    }
+  }
+};
+
+template <int K>
+struct PartialSums {  // the previous level's
+  const double* x;
+  std::int64_t nchunks;
+  KOKKOS_INLINE_FUNCTION void operator()(std::int64_t i, double (&s)[K]) const {
+    for (int j = 0; j < K; ++j) s[j] += x[j * nchunks + i];
+  }
+};
+
+// owned: each equation's weight in a multi-node run (1 or 0); empty on one process.
+struct Product {
+  ConstVector x, y, owned;
+  bool weighted;
+  KOKKOS_INLINE_FUNCTION void operator()(std::int64_t i, double (&s)[1]) const {
+    s[0] += weighted ? owned(i) * x(i) * y(i) : x(i) * y(i);
+  }
+};
+
+struct Update {
+  double a;
+  ConstVector p, q, d;
+  Vector x, r, z;
+  ConstVector owned;
+  bool weighted;
+  KOKKOS_INLINE_FUNCTION void operator()(std::int64_t i, double (&s)[2]) const {
+    x(i) += a * p(i);
+    const double ri = r(i) + -a * q(i), zi = d(i) * ri;
+    r(i) = ri;
+    z(i) = zi;
+    s[0] += weighted ? owned(i) * ri * ri : ri * ri;
+    s[1] += weighted ? owned(i) * ri * zi : ri * zi;
+  }
+};
 
 }  // namespace
 
 VectorOps::VectorOps(std::int64_t n, int lanes, const Pieces* pieces)
     : lanes_(lanes > 0 ? lanes : 1), pieces_(pieces) {
-  if (pieces_) weighted_ = Vector("solvers_weighted", static_cast<std::size_t>(std::max<std::int64_t>(n, 1)));
   const std::int64_t level1 = std::max<std::int64_t>(1, chunks_of(n));
-  partial_[0] = Vector("solvers_partial0", static_cast<std::size_t>(level1));
-  partial_[1] = Vector("solvers_partial1", static_cast<std::size_t>(std::max<std::int64_t>(1, chunks_of(level1))));
+  partial_[0] = Vector("solvers_partial0", static_cast<std::size_t>(kMaxSums * level1));
+  partial_[1] = Vector("solvers_partial1", static_cast<std::size_t>(kMaxSums * std::max<std::int64_t>(1, chunks_of(level1))));
+  result_ = HostResult("solvers_result", kMaxSums);
 }
 
-double VectorOps::reduce_levels(std::int64_t n_partial) const {
-  int cur = 0;
-  while (n_partial > 1) {
-    reduce_chunks(partial_[cur], partial_[cur], false, n_partial, lanes_, partial_[cur ^ 1]);
-    n_partial = chunks_of(n_partial);
-    cur ^= 1;
+// K sums over n entries, level by level; the last level writes them where the host reads them.
+template <int K, class Terms>
+void VectorOps::reduce(const Terms& terms, std::int64_t n, double (&sums)[K]) const {
+  static_assert(K <= kMaxSums);
+  if (K * chunks_of(n) > static_cast<std::int64_t>(partial_[0].extent(0)))
+    throw std::invalid_argument("VectorOps: a vector of " + std::to_string(n) + " entries exceeds the capacity");
+  auto level = [&](const auto& t, std::int64_t len, std::int64_t nchunks, double* out) {
+    Kokkos::TeamPolicy<Space> policy(static_cast<int>(nchunks), lanes_);
+    policy.set_scratch_size(0, Kokkos::PerTeam(Scratch::shmem_size(static_cast<std::size_t>(K) * lanes_)));
+    Kokkos::parallel_for("solvers_reduce_chunks", policy, ChunkSums<K, std::decay_t<decltype(t)>>{t, out, len, nchunks});
+  };
+  for (double& s : sums) s = 0.0;
+  if (n > 0) {
+    std::int64_t nchunks = chunks_of(n);
+    int cur = 0;
+    level(terms, n, nchunks, nchunks > 1 ? partial_[cur].data() : result_.data());
+    while (nchunks > 1) {
+      const std::int64_t next = chunks_of(nchunks);
+      level(PartialSums<K>{partial_[cur].data(), nchunks}, nchunks, next, next > 1 ? partial_[cur ^ 1].data() : result_.data());
+      nchunks = next;
+      cur ^= 1;
+    }
+    Space().fence("solvers_reduce");
+    for (int j = 0; j < K; ++j) sums[j] = result_(j);
   }
-  double r = 0.0;
-  Kokkos::deep_copy(r, Kokkos::subview(partial_[cur], 0));
-  return r;
+  if (!pieces_) return;  // a multi-node run: every process joins the sums (docs/design.md, "Multi-node: the plan")
+  if (K > 1 && pieces_->sums) {
+    std::vector<double> all(sums, sums + K);
+    pieces_->sums(all);
+    std::copy(all.begin(), all.end(), sums);
+  } else {
+    for (double& s : sums) s = pieces_->sum(s);
+  }
 }
 
 double VectorOps::dot(const ConstVector& x, const ConstVector& y) const {
-  const auto n = static_cast<std::int64_t>(x.extent(0));
-  if (n == 0) return pieces_ ? pieces_->sum(0.0) : 0.0;  // every process joins the sum
-  if (chunks_of(n) > static_cast<std::int64_t>(partial_[0].extent(0)))
-    throw std::invalid_argument("VectorOps::dot: vector of " + std::to_string(n) + " entries exceeds the capacity");
-  if (pieces_) {  // the owned equations' terms, then the processes' sum (docs/design.md, "Multi-node: the plan")
-    multiply(pieces_->owned, x, weighted_);
-    reduce_chunks(weighted_, y, true, n, lanes_, partial_[0]);
-    return pieces_->sum(reduce_levels(chunks_of(n)));
-  }
-  reduce_chunks(x, y, true, n, lanes_, partial_[0]);
-  return reduce_levels(chunks_of(n));
+  double s[1];
+  reduce(Product{x, y, pieces_ ? pieces_->owned : ConstVector(), pieces_ != nullptr},
+         static_cast<std::int64_t>(x.extent(0)), s);
+  return s[0];
+}
+
+VectorOps::ResidualSums VectorOps::cg_update(double a, const ConstVector& p, const ConstVector& q, const ConstVector& d,
+                                             const Vector& x, const Vector& r, const Vector& z) const {
+  double s[2];
+  reduce(Update{a, p, q, d, x, r, z, pieces_ ? pieces_->owned : ConstVector(), pieces_ != nullptr},
+         static_cast<std::int64_t>(x.extent(0)), s);
+  return {s[0], s[1]};
 }
 
 double VectorOps::norm2(const ConstVector& x) const { return std::sqrt(dot(x, x)); }
 
-void VectorOps::fill(const Vector& y, double a) { Kokkos::deep_copy(y, a); }
+// Launched like a kernel: a deep_copy without an execution space waits for the device, before and after.
+void VectorOps::fill(const Vector& y, double a) { Kokkos::deep_copy(Space(), y, a); }
 
-void VectorOps::copy(const ConstVector& x, const Vector& y) { Kokkos::deep_copy(y, x); }
+void VectorOps::copy(const ConstVector& x, const Vector& y) { Kokkos::deep_copy(Space(), y, x); }
+
+void VectorOps::scale(double a, const ConstVector& x, const Vector& y) {
+  Kokkos::parallel_for(
+      "solvers_scale", Kokkos::RangePolicy<Space, Kokkos::IndexType<std::int64_t>>(0, x.extent(0)),
+      KOKKOS_LAMBDA(const std::int64_t i) { y(i) = a * x(i); });
+}
 
 void VectorOps::axpy(double a, const ConstVector& x, const Vector& y) {
   Kokkos::parallel_for(

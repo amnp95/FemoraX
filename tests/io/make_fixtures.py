@@ -306,6 +306,131 @@ def m_pml(version=None, attrs=None, ndf=9, material=1):
     return m
 
 
+def m_tets(nn=4, version=None, attrs=None, order=None, corners=None, columns=None, ndf=3):
+    """An element group "tets" (schema 1.23): one FourNodeTetrahedron (`nn` 4) or TenNodeTetrahedron (10) on new nodes
+    9201.., material 1. `order`: the connectivity as positions of the right one (another order: an element inside out);
+    `corners`: other corner coordinates; `columns`: the connectivity cut to that many nodes; `ndf`: the nodes' DOFs."""
+    def m(f):
+        x = np.array(corners if corners is not None else [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=float)
+        if nn == 10:
+            x = np.vstack([x] + [0.5 * (x[a] + x[b]) for a, b in ((0, 1), (1, 2), (2, 0), (0, 3), (2, 3), (1, 3))])
+        nodes = f["nodes"]
+        new = np.arange(9201, 9201 + nn, dtype=np.int32)
+        tags = np.concatenate([nodes["tags"][...], new])
+        coords = np.concatenate([nodes["coords"][...], x + np.array([50.0, 0.0, 0.0])])
+        ndfs = np.concatenate([nodes["ndf"][...], np.full(nn, ndf, dtype=np.int32)])
+        replace(nodes, "tags", tags)
+        replace(nodes, "coords", coords)
+        replace(nodes, "ndf", ndfs)
+        g = f["elements"].create_group("tets")
+        g.attrs["type"] = "FourNodeTetrahedron" if nn == 4 else "TenNodeTetrahedron"
+        g.attrs["material"] = np.int32(1)
+        g.attrs["body_force"] = np.array([0.0, 0.0, -18.0])
+        g.attrs["lumped"] = np.uint8(1)
+        for k, v in (attrs or {}).items():
+            if v is None:
+                del g.attrs[k]
+            else:
+                g.attrs[k] = v
+        conn = new[list(order)] if order is not None else new
+        g.create_dataset("tags", data=np.array([9201], dtype=np.int32))
+        g.create_dataset("connectivity", data=conn[None, :columns])
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+
+    return m
+
+
+def m_shells(nn=4, version=None, attrs=None, section=None, order=None, corners=None, ndf=6, responses=None):
+    """An element group "shells" (schema 1.24): one FourNodeShell (`nn` 4) or ThreeNodeShell (3) on new nodes 9301.., with the
+    section 71 of type ElasticMembranePlate. `attrs`, `section`: attribute changes of the group and the section (None removes
+    one); `order`: the connectivity as positions of the right one; `corners`: other node coordinates; `ndf`: the nodes' DOFs;
+    `responses`: a VTKHDF recorder's responses."""
+    def change(g, changes):
+        for k, v in (changes or {}).items():
+            if v is None:
+                del g.attrs[k]
+            else:
+                g.attrs[k] = v
+
+    def m(f):
+        x = np.array(corners if corners is not None else [[0, 0, 0], [2, 0, 0], [2, 1, 0.5], [0, 1, 0.5]], dtype=float)[:nn]
+        nodes = f["nodes"]
+        new = np.arange(9301, 9301 + nn, dtype=np.int32)
+        replace(nodes, "tags", np.concatenate([nodes["tags"][...], new]))
+        replace(nodes, "coords", np.concatenate([nodes["coords"][...], x + np.array([80.0, 0.0, 0.0])]))
+        replace(nodes, "ndf", np.concatenate([nodes["ndf"][...], np.full(nn, ndf, dtype=np.int32)]))
+        s = f.require_group("sections").create_group("71")
+        s.attrs["type"] = "ElasticMembranePlate"
+        for k, v in dict(E=3.0e7, nu=0.2, h=0.3, rho=2.5, Ep_mod=0.35).items():
+            s.attrs[k] = np.float64(v)
+        change(s, section)
+        g = f["elements"].create_group("shells")
+        g.attrs["type"] = "FourNodeShell" if nn == 4 else "ThreeNodeShell"
+        g.attrs["section"] = np.int32(71)
+        g.attrs["local_axis"] = np.array([1.0, 1.0, 0.0])
+        change(g, attrs)
+        g.create_dataset("tags", data=np.array([9301], dtype=np.int32))
+        g.create_dataset("connectivity", data=(new[list(order)] if order is not None else new)[None, :])
+        if responses is not None:
+            m_responses(responses)(f)
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+
+    return m
+
+
+def m_layered(version=None, concrete=None, rebar=None, section=None, more=None):
+    """The shells of m_shells with a LayeredShell section 71 (schema 1.25): concrete 81, bars 82 (of Steel01 83) at 90
+    degrees, an elastic layer 84. `concrete`, `rebar`, `section`: changes of their attributes and datasets (None removes
+    one); `more`: a further change of the file."""
+    def change(g, changes):
+        for k, v in (changes or {}).items():
+            where = g if k in g else g.attrs
+            if k in where:
+                del where[k]
+            if isinstance(v, np.ndarray):
+                g.create_dataset(k, data=v)
+            elif v is not None:
+                g.attrs[k] = v
+
+    def m(f):
+        m_shells()(f)
+        nd = f["materials"]["nd"]
+        c = nd.create_group("81")
+        for k, v in dict(E=3.0e7, nu=0.2, rho=2.4, Kc=0.7, cdf=0.1, lch_ref=0.2).items():
+            c.attrs[k] = np.float64(v)
+        c.attrs["type"] = "PlasticDamageConcrete"
+        for k, v in dict(tension_strain=[1.0e-4, 5.0e-4, 3.0e-3], tension_stress=[3.0e3, 900.0, 30.0], tension_damage=[0.0, 0.7, 0.99],
+                         compression_strain=[5.0e-4, 2.0e-3, 1.0e-2], compression_stress=[1.5e4, 3.0e4, 6.0e3],
+                         compression_damage=[0.0, 0.1, 0.8]).items():
+            c.create_dataset(k, data=np.array(v))
+        change(c, concrete)
+        steel = f["materials"].require_group("uniaxial").create_group("83")
+        steel.attrs["type"] = "Steel01"
+        for k, v in dict(fy=4.0e5, E0=2.0e8, b=0.01).items():
+            steel.attrs[k] = np.float64(v)
+        b = nd.create_group("82")
+        b.attrs["type"] = "SmearedRebar"
+        b.attrs["uniaxial"], b.attrs["angle"], b.attrs["rho"] = np.int32(83), np.float64(90.0), np.float64(7.8)
+        change(b, rebar)
+        e = nd.create_group("84")
+        e.attrs["type"] = "ElasticIsotropic"
+        e.attrs["E"], e.attrs["nu"], e.attrs["rho"] = np.float64(3.0e7), np.float64(0.2), np.float64(2.4)
+        del f["sections"]["71"]
+        s = f["sections"].create_group("71")
+        s.attrs["type"] = "LayeredShell"
+        s.create_dataset("thickness", data=np.array([0.05, 0.001, 0.1, 0.001, 0.05]))
+        s.create_dataset("materials", data=np.array([81, 82, 81, 82, 84], dtype=np.int32))
+        change(s, section)
+        if more is not None:
+            more(f)
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+
+    return m
+
+
 def m_contact(version=None, attrs=None, ndf=3, orient=None, flat=False):
     """An element group "contact" of type EmbeddedNodeContact (schema 1.21): the pull request's tetrahedron on new
     nodes 9601-9604 with the embedded node 9605 inside it, `ndf` DOFs at the embedded node, Kn = Kt = 1e4, mu 0.5.
@@ -923,14 +1048,50 @@ PIMY = {"nd": np.int32(3), "rho": np.float64(1.8), "refShearModul": np.float64(6
 PAIRS = [[1e-4, 0.95], [3e-4, 0.85], [1e-3, 0.65], [3e-3, 0.4], [1e-2, 0.2]]
 
 
+# Schema 1.22's materials (kN, m, s): a Drucker-Prager sand (OpenSees' manual), a clay (J2CyclicBoundingSurface),
+# a medium-dense sand (PressureDependMultiYield02, OpenSees' manual), a Khosravifar et al. (2018) sand
+# (PressureDependMultiYield03) and Toyoura sand (ManzariDafalias, Dafalias and Manzari 2004).
+DP = {"k": np.float64(27777.78), "G": np.float64(9259.26), "sigmaY": np.float64(5.0), "rho": np.float64(0.398),
+      "rhoBar": np.float64(0.398), "Kinf": np.float64(0.0), "Ko": np.float64(0.0), "delta1": np.float64(0.0),
+      "delta2": np.float64(0.0), "H": np.float64(0.0), "theta": np.float64(1.0), "density": np.float64(1.8),
+      "atmPressure": np.float64(101.0)}
+J2C = {"G": np.float64(4.0e4), "K": np.float64(1.0e5), "Su": np.float64(40.0), "Den": np.float64(1.7),
+       "h": np.float64(1.0), "m": np.float64(1.0), "h0": np.float64(0.0), "chi": np.float64(0.0),
+       "beta": np.float64(0.5)}
+PDMY02 = {"nd": np.int32(3), "rho": np.float64(1.9), "refShearModul": np.float64(9.0e4),
+          "refBulkModul": np.float64(2.2e5), "frictionAng": np.float64(32.0), "peakShearStra": np.float64(0.1),
+          "refPress": np.float64(101.0), "pressDependCoe": np.float64(0.5), "PTAng": np.float64(26.0),
+          "contrac1": np.float64(0.067), "contrac3": np.float64(0.23), "dilat1": np.float64(0.06),
+          "dilat3": np.float64(0.27), "noYieldSurf": np.int32(20), "contrac2": np.float64(5.0),
+          "dilat2": np.float64(3.0), "liquefac1": np.float64(1.0), "liquefac2": np.float64(0.0),
+          "e": np.float64(0.77), "cs1": np.float64(0.9), "cs2": np.float64(0.02), "cs3": np.float64(0.7),
+          "pa": np.float64(101.0), "c": np.float64(0.1)}
+PDMY03 = {"nd": np.int32(3), "rho": np.float64(1.9), "refShearModul": np.float64(9.0e4),
+          "refBulkModul": np.float64(2.2e5), "frictionAng": np.float64(32.0), "peakShearStra": np.float64(0.1),
+          "refPress": np.float64(101.0), "pressDependCoe": np.float64(0.5), "PTAng": np.float64(26.0),
+          "mType": np.int32(0), "ca": np.float64(0.067), "cb": np.float64(5.0), "cc": np.float64(0.23),
+          "cd": np.float64(16.0), "ce": np.float64(2.0), "da": np.float64(0.06), "db": np.float64(3.0),
+          "dc": np.float64(-0.3), "noYieldSurf": np.int32(20), "liquefac1": np.float64(1.0),
+          "liquefac2": np.float64(0.0), "pa": np.float64(101.0), "c": np.float64(1.73)}
+MD = {"G0": np.float64(125.0), "nu": np.float64(0.05), "e_init": np.float64(0.8), "Mc": np.float64(1.25),
+      "c": np.float64(0.712), "lambda_c": np.float64(0.019), "e0": np.float64(0.934), "ksi": np.float64(0.7),
+      "P_atm": np.float64(100.0), "m": np.float64(0.01), "h0": np.float64(7.05), "Ch": np.float64(0.968),
+      "nb": np.float64(1.1), "A0": np.float64(0.704), "nd": np.float64(3.5), "z_max": np.float64(4.0),
+      "cz": np.float64(600.0), "Rho": np.float64(1.42), "IntScheme": np.int32(1), "TanType": np.int32(0),
+      "JacoType": np.int32(1), "TolF": np.float64(1e-7), "TolR": np.float64(1e-7)}
+MATERIAL_ATTRS = {"PressureDependMultiYield": PDMY, "PressureIndependMultiYield": PIMY, "DruckerPrager": DP,
+                  "J2CyclicBoundingSurface": J2C, "PressureDependMultiYield02": PDMY02,
+                  "PressureDependMultiYield03": PDMY03, "ManzariDafalias": MD}
+
+
 def m_soil(kind, overrides=None, drop=(), pairs=None, version=None, tag="1"):
-    """Replace /materials/nd/<tag> by a PressureDependMultiYield (or ...Independ...) group."""
+    """Replace /materials/nd/<tag> by a group of one of the soil materials (MATERIAL_ATTRS)."""
     def m(f):
         nd = f["materials"]["nd"]
         del nd[tag]
         g = nd.create_group(tag)
         g.attrs["type"] = kind
-        for k, v in (PDMY if kind == "PressureDependMultiYield" else PIMY).items():
+        for k, v in MATERIAL_ATTRS[kind].items():
             if k not in drop:
                 g.attrs[k] = v
         for k, v in (overrides or {}).items():
@@ -942,10 +1103,10 @@ def m_soil(kind, overrides=None, drop=(), pairs=None, version=None, tag="1"):
     return m
 
 
-def m_stage(materials, stage, version=None, soil=True):
+def m_stage(materials, stage, version=None, soil=True, kind="PressureDependMultiYield"):
     def m(f):
         if soil:
-            m_soil("PressureDependMultiYield")(f)
+            m_soil(kind)(f)
         names = sorted(f["process"])
         g = f["process"].create_group(f"{len(names):0{len(names[0])}d}")
         g.attrs["kind"] = "update_material_stage"
@@ -1191,7 +1352,7 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 22)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 26)),
     # schema 1.9: the nodes of a Rayleigh region
     ("rayleigh_nodes", "explicit", "valid", "", m_rayleigh_nodes()),
     ("rayleigh_nodes_in_1_8_file", "explicit", "invalid", "was added in schema 1.9", m_rayleigh_nodes(version=[1, 8])),
@@ -1631,8 +1792,8 @@ CASES = [
     # --- unsupported -----------------------------------------------------------------
     ("element_type", "explicit", "unsupported", 'element type "SSPquad"',
      m_set_attr("elements/000000", "type", "SSPquad")),
-    ("material_type", "explicit", "unsupported", 'nD material type "DruckerPrager"',
-     m_set_attr("materials/nd/1", "type", "DruckerPrager")),
+    ("material_type", "explicit", "unsupported", 'nD material type "BoundingCamClay"',
+     m_set_attr("materials/nd/1", "type", "BoundingCamClay")),
     ("material_kind", "explicit", "unsupported", 'material kind "plate"', m_uniaxial),
     ("ndm_2", "explicit", "unsupported", "ndm = 2", m_set_attr("/", "ndm", np.int32(2))),
     # a root group no schema defines yet (/sections is schema 1.1's)
@@ -1707,6 +1868,195 @@ CASES = [
 ]
 
 
+# Schema 1.22: DruckerPrager, J2CyclicBoundingSurface, PressureDependMultiYield02 and 03, ManzariDafalias. A material
+# this build does not run yet (io::Capabilities) makes its valid files unsupported.
+AVAILABLE_1_22 = {"PressureDependMultiYield02", "PressureDependMultiYield03", "DruckerPrager",
+                  "J2CyclicBoundingSurface", "ManzariDafalias"}
+NOT_YET = "is not available in this build yet"
+
+
+def valid_if_available(kind):
+    return ("valid", "") if kind in AVAILABLE_1_22 else ("unsupported", NOT_YET)
+
+
+def material_1_22_cases(cases):
+    """Each valid case of a material this build does not run yet becomes an unsupported one."""
+    out = []
+    for name, base, expect, text, mutate in cases:
+        kind = KIND_OF_PREFIX[name.split("_")[0]]
+        if expect == "valid":
+            expect, text = valid_if_available(kind)
+        out.append((name, base, expect, text, mutate))
+    return out
+
+
+KIND_OF_PREFIX = {"dp": "DruckerPrager", "j2cyclic": "J2CyclicBoundingSurface", "pdmy02": "PressureDependMultiYield02",
+                  "pdmy03": "PressureDependMultiYield03", "manzari": "ManzariDafalias"}
+
+MATERIAL_1_22_CASES = [
+    ("dp", "explicit", "valid", "", m_soil("DruckerPrager")),
+    ("dp_defaults", "explicit", "valid", "", m_soil("DruckerPrager", drop=("density", "atmPressure"))),
+    ("dp_stage", "explicit", "valid", "", m_stage([1], 0, kind="DruckerPrager")),
+    ("dp_in_1_21_file", "explicit", "invalid", "was added in schema 1.22", m_soil("DruckerPrager", version=[1, 21])),
+    ("dp_missing_attribute", "explicit", "invalid", "attribute 'rhoBar'", m_soil("DruckerPrager", drop=("rhoBar",))),
+    ("dp_shear_modulus", "explicit", "invalid", "'G' must be positive",
+     m_soil("DruckerPrager", {"G": np.float64(0.0)})),
+    ("dp_theta", "explicit", "invalid", "'theta' must be in [0, 1]", m_soil("DruckerPrager", {"theta": np.float64(1.5)})),
+    ("dp_not_finite", "explicit", "invalid", "sigmaY", m_soil("DruckerPrager", {"sigmaY": np.float64(np.nan)})),
+    ("j2cyclic", "explicit", "valid", "", m_soil("J2CyclicBoundingSurface")),
+    ("j2cyclic_stage", "explicit", "valid", "", m_stage([1], 1, kind="J2CyclicBoundingSurface")),
+    ("j2cyclic_missing_attribute", "explicit", "invalid", "attribute 'h0'",
+     m_soil("J2CyclicBoundingSurface", drop=("h0",))),
+    ("j2cyclic_strength", "explicit", "invalid", "'Su' must be positive",
+     m_soil("J2CyclicBoundingSurface", {"Su": np.float64(0.0)})),
+    ("j2cyclic_hardening", "explicit", "invalid", "'h' must be positive",
+     m_soil("J2CyclicBoundingSurface", {"h": np.float64(0.0)})),
+    ("j2cyclic_beta", "explicit", "invalid", "'beta' must be in [0, 1]",
+     m_soil("J2CyclicBoundingSurface", {"beta": np.float64(2.0)})),
+    ("pdmy02", "explicit", "valid", "", m_soil("PressureDependMultiYield02")),
+    ("pdmy02_defaults", "explicit", "valid", "",
+     m_soil("PressureDependMultiYield02", drop=("noYieldSurf", "contrac2", "dilat2", "liquefac1", "liquefac2", "e",
+                                                "cs1", "cs2", "cs3", "pa", "c"))),
+    ("pdmy02_pairs", "explicit", "valid", "",
+     m_soil("PressureDependMultiYield02", {"noYieldSurf": np.int32(-5)}, pairs=PAIRS)),
+    ("pdmy02_stage", "explicit", "valid", "", m_stage([1], 1, kind="PressureDependMultiYield02")),
+    ("pdmy02_missing_attribute", "explicit", "invalid", "attribute 'dilat3'",
+     m_soil("PressureDependMultiYield02", drop=("dilat3",))),
+    ("pdmy02_friction_range", "explicit", "invalid", "must be in (0, 90) degrees",
+     m_soil("PressureDependMultiYield02", {"frictionAng": np.float64(0.0)})),
+    ("pdmy02_void_ratio", "explicit", "invalid", "'e' must not be negative",
+     m_soil("PressureDependMultiYield02", {"e": np.float64(-0.1)})),
+    ("pdmy02_surfaces_40", "explicit", "invalid", "must be non-zero and less than 40 in magnitude",
+     m_soil("PressureDependMultiYield02", {"noYieldSurf": np.int32(40)})),
+    ("pdmy02_nd_2", "explicit", "unsupported", "nd' = 2 (plane strain)",
+     m_soil("PressureDependMultiYield02", {"nd": np.int32(2)})),
+    ("pdmy03", "explicit", "valid", "", m_soil("PressureDependMultiYield03")),
+    ("pdmy03_defaults", "explicit", "valid", "",
+     m_soil("PressureDependMultiYield03", drop=("noYieldSurf", "liquefac1", "liquefac2", "pa", "c"))),
+    ("pdmy03_direct_shear", "explicit", "valid", "", m_soil("PressureDependMultiYield03", {"mType": np.int32(2)})),
+    ("pdmy03_stage", "explicit", "valid", "", m_stage([1], 1, kind="PressureDependMultiYield03")),
+    ("pdmy03_mtype", "explicit", "invalid", "must be 0 (triaxial compression)",
+     m_soil("PressureDependMultiYield03", {"mType": np.int32(3)})),
+    ("pdmy03_missing_attribute", "explicit", "invalid", "attribute 'dc'",
+     m_soil("PressureDependMultiYield03", drop=("dc",))),
+    ("pdmy03_in_1_21_file", "explicit", "invalid", "was added in schema 1.22",
+     m_soil("PressureDependMultiYield03", version=[1, 21])),
+    ("manzari_dafalias", "explicit", "valid", "", m_soil("ManzariDafalias")),
+    ("manzari_dafalias_defaults", "explicit", "valid", "",
+     m_soil("ManzariDafalias", drop=("IntScheme", "TanType", "JacoType", "TolF", "TolR"))),
+    ("manzari_dafalias_stage", "explicit", "valid", "", m_stage([1], 1, kind="ManzariDafalias")),
+    ("manzari_dafalias_missing_attribute", "explicit", "invalid", "attribute 'z_max'",
+     m_soil("ManzariDafalias", drop=("z_max",))),
+    ("manzari_dafalias_poisson", "explicit", "invalid", "'nu' must be in (-1, 0.5)",
+     m_soil("ManzariDafalias", {"nu": np.float64(0.5)})),
+    ("manzari_dafalias_void_ratio", "explicit", "invalid", "'e_init' must be positive",
+     m_soil("ManzariDafalias", {"e_init": np.float64(0.0)})),
+    ("manzari_dafalias_tolerance", "explicit", "invalid", "'TolF' must be positive",
+     m_soil("ManzariDafalias", {"TolF": np.float64(0.0)})),
+    ("manzari_dafalias_scheme", "explicit", "unsupported", "IntScheme",
+     m_soil("ManzariDafalias", {"IntScheme": np.int32(9)})),
+]
+MATERIAL_1_22_CASES = material_1_22_cases(MATERIAL_1_22_CASES)
+
+# Schema 1.23: FourNodeTetrahedron and TenNodeTetrahedron.
+TETRAHEDRON_CASES = [
+    ("tet4", "explicit", "valid", "", m_tets()),
+    ("tet10", "explicit", "valid", "", m_tets(10)),
+    ("tet10_consistent", "explicit", "valid", "", m_tets(10, attrs={"lumped": None})),
+    ("tet4_in_1_22_file", "explicit", "invalid", "was added in schema 1.23", m_tets(version=[1, 22])),
+    ("tet10_in_1_22_file", "explicit", "invalid", "was added in schema 1.23", m_tets(10, version=[1, 22])),
+    ("tet4_inside_out", "explicit", "invalid", "FourNodeTetrahedron element 9201 has no positive volume",
+     m_tets(order=(0, 2, 1, 3))),
+    ("tet4_flat", "explicit", "invalid", "has no positive volume",
+     m_tets(corners=[[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]])),
+    ("tet10_inside_out", "explicit", "invalid", "TenNodeTetrahedron element 9201 has no positive volume",
+     m_tets(10, order=(0, 2, 1, 3, 6, 5, 4, 7, 9, 8))),
+    ("tet10_vtk_order", "explicit", "invalid", "VTK has the last two the other way round",
+     m_tets(10, order=(0, 1, 2, 3, 4, 5, 6, 7, 9, 8))),
+    ("tet10_columns", "explicit", "invalid", "connectivity", m_tets(10, columns=8)),
+    ("tet4_ndf_6", "explicit", "invalid", "needs 3 DOFs", m_tets(ndf=6)),
+    ("tet4_missing_body_force", "explicit", "invalid", "attribute 'body_force'", m_tets(attrs={"body_force": None})),
+    ("embedded_node_tetrahedron_host", "explicit", "unsupported", "the host must be an 8-node brick",
+     lambda f: (m_tets()(f), m_constraint("embedded", host=[9201])(f))),
+    ("piles_tetrahedron_as_brick", "implicit", "invalid", "is not a stdBrick or SSPbrick element",
+     lambda f: (m_tets()(f), m_piles(bricks=(9201,))(f))),
+]
+
+# Schema 1.24: FourNodeShell, ThreeNodeShell, the section ElasticMembranePlate, the response shellForce8.
+SHELL_CASES = [
+    ("shell4", "explicit", "valid", "", m_shells()),
+    ("shell3", "explicit", "valid", "", m_shells(3)),
+    ("shell_defaults", "explicit", "valid", "", m_shells(attrs={"local_axis": None}, section={"Ep_mod": None})),
+    ("shell_force8", "explicit", "valid", "", m_shells(responses="disp stress3D6 shellForce8")),
+    ("shell4_in_1_23_file", "explicit", "invalid", "ElasticMembranePlate\") was added in schema 1.24", m_shells(version=[1, 23])),
+    ("shell_force8_in_1_23_file", "explicit", "invalid", "was added in schema 1.24", m_responses("disp shellForce8", version=[1, 23])),
+    ("shell_group_in_1_23_file", "explicit", "invalid", "was added in schema 1.24",
+     lambda f: (m_shells(version=[1, 23])(f), f["sections"].__delitem__("71"))),
+    ("shell_no_section", "explicit", "invalid", "section 9 does not exist", m_shells(attrs={"section": np.int32(9)})),
+    ("shell_material_is_no_section", "explicit", "invalid", "section 1 does not exist", m_shells(attrs={"section": np.int32(1)})),
+    ("shell_body_force", "explicit", "invalid", "body_force", m_shells(attrs={"body_force": np.zeros(3)})),
+    ("shell_ndf_3", "explicit", "invalid", "needs 6 DOFs", m_shells(ndf=3)),
+    ("shell_crossed", "explicit", "invalid", "FourNodeShell element 9301 has no positive area", m_shells(order=(0, 1, 3, 2))),
+    ("shell_on_a_line", "explicit", "invalid", "ThreeNodeShell element 9301 has no positive area",
+     m_shells(3, corners=[[0, 0, 0], [1, 1, 0], [3, 3, 0]])),
+    ("shell_local_axis_zero", "explicit", "invalid", "is zero", m_shells(attrs={"local_axis": np.zeros(3)})),
+    ("shell_local_axis_across", "explicit", "invalid", "lies across the group's local_axis",
+     m_shells(corners=[[0, 0, 0], [2, 0, 0], [2, 1, 0], [0, 1, 0]], attrs={"local_axis": np.array([0.0, 0.0, 2.0])})),
+    ("shell_section_nu", "explicit", "invalid", "between -1 and 0.5", m_shells(section={"nu": np.float64(0.5)})),
+    ("shell_section_h", "explicit", "invalid", "must be finite and positive", m_shells(section={"h": np.float64(0.0)})),
+    ("shell_section_ep_mod", "explicit", "invalid", "must be finite and positive", m_shells(section={"Ep_mod": np.float64(-1.0)})),
+    ("shell_section_rho", "explicit", "invalid", "must be finite and >= 0", m_shells(section={"rho": np.float64(-1.0)})),
+    ("shell_with_beam_section", "explicit", "unsupported", "shells take an ElasticMembranePlate or a LayeredShell section",
+     lambda f: (m_beam()(f), m_shells(attrs={"section": np.int32(1)})(f))),
+    ("beam_with_shell_section", "explicit", "unsupported", "a shell section belongs to shells",
+     lambda f: (m_beam()(f), m_shells()(f), f["elements"]["beam"].attrs.__setitem__("section", np.int32(71)))),
+]
+
+# Schema 1.25: the section LayeredShell, the materials PlasticDamageConcrete and SmearedRebar of its layers.
+LAYERED_CASES = [
+    ("layered", "explicit", "valid", "", m_layered()),
+    ("layered_defaults", "explicit", "valid", "",
+     m_layered(concrete=dict(rho=None, Kc=None, cdf=None, lch_ref=None, tension_damage=None, compression_damage=None), rebar=dict(rho=None))),
+    ("layered_in_1_24_file", "explicit", "invalid", "was added in schema 1.25", m_layered(version=[1, 24])),
+    ("layered_section_in_1_24_file", "explicit", "invalid", "LayeredShell\") was added in schema 1.25",
+     m_layered(version=[1, 24], section=dict(materials=np.full(5, 84, dtype=np.int32)),
+               more=lambda f: (f["materials"]["nd"].__delitem__("81"), f["materials"]["nd"].__delitem__("82")))),
+    ("layered_no_layers", "explicit", "invalid", "at least one layer", m_layered(section=dict(thickness=np.zeros(0), materials=np.zeros(0, np.int32)))),
+    ("layered_lengths", "explicit", "invalid", "one value per value of 'materials'", m_layered(section=dict(thickness=np.ones(4)))),
+    ("layered_thickness_zero", "explicit", "invalid", "thickness must be finite and positive",
+     m_layered(section=dict(thickness=np.array([0.1, 0.0, 0.1, 0.1, 0.1])))),
+    ("layered_no_material", "explicit", "invalid", "names material 99, which /materials/nd does not have",
+     m_layered(section=dict(materials=np.array([81, 82, 99, 82, 81], dtype=np.int32)))),
+    ("layered_soil_layer", "explicit", "unsupported", "ElasticIsotropic, PlasticDamageConcrete and SmearedRebar as layers",
+     m_layered(section=dict(materials=np.array([81, 82, 85, 82, 81], dtype=np.int32)),
+               more=lambda f: f["materials"]["nd"].create_group("85").attrs.update({"type": "J2CyclicBoundingSurface", **J2C}))),
+    ("layered_33_layers", "explicit", "unsupported", "33 layers",
+     m_layered(section=dict(thickness=np.full(33, 0.01), materials=np.full(33, 81, dtype=np.int32)))),
+    ("layered_concrete_in_brick", "explicit", "unsupported", "PlasticDamageConcrete)",
+     m_layered(more=lambda f: next(g for g in f["elements"].values() if g.attrs["type"] == "stdBrick").attrs.__setitem__("material", np.int32(81)))),
+    ("concrete_E", "explicit", "invalid", "must be positive", m_layered(concrete=dict(E=np.float64(0.0)))),
+    ("concrete_nu", "explicit", "invalid", "must be in [0, 0.5)", m_layered(concrete=dict(nu=np.float64(-0.1)))),
+    ("concrete_rho", "explicit", "invalid", "must be finite and >= 0", m_layered(concrete=dict(rho=np.float64(-1.0)))),
+    ("concrete_Kc", "explicit", "invalid", "must be in [2/3, 1]", m_layered(concrete=dict(Kc=np.float64(0.6)))),
+    ("concrete_cdf", "explicit", "invalid", "must be finite and >= 0", m_layered(concrete=dict(cdf=np.float64(-0.1)))),
+    ("concrete_lch_ref", "explicit", "invalid", "must be finite and positive", m_layered(concrete=dict(lch_ref=np.float64(0.0)))),
+    ("concrete_implex", "explicit", "invalid", "implex", m_layered(concrete=dict(implex=np.int32(1)))),
+    ("concrete_strain_falls", "explicit", "invalid", "grow from point to point", m_layered(concrete=dict(tension_strain=np.array([1e-4, 5e-4, 5e-4])))),
+    ("concrete_stress_negative", "explicit", "invalid", "compression_stress must be finite and not negative",
+     m_layered(concrete=dict(compression_stress=np.array([1.5e4, -3.0e4, 6.0e3])))),
+    ("concrete_law_lengths", "explicit", "invalid", "one value per value of 'tension_strain'", m_layered(concrete=dict(tension_stress=np.ones(2)))),
+    ("concrete_damage", "explicit", "invalid", "must lie between 0 and 1", m_layered(concrete=dict(tension_damage=np.array([0.0, 0.7, 1.1])))),
+    ("concrete_damage_lengths", "explicit", "invalid", "one value per value of 'compression_strain'",
+     m_layered(concrete=dict(compression_damage=np.zeros(2)))),
+    ("concrete_no_strength", "explicit", "invalid", "a strain and a stress above zero", m_layered(concrete=dict(tension_stress=np.zeros(3)))),
+    ("concrete_16_points", "explicit", "unsupported", "at most 15 points",
+     m_layered(concrete=dict(tension_strain=np.linspace(1e-4, 1e-3, 16), tension_stress=np.full(16, 3.0e3), tension_damage=None))),
+    ("rebar_no_steel", "explicit", "invalid", "names uniaxial material 99", m_layered(rebar=dict(uniaxial=np.int32(99)))),
+    ("rebar_angle", "explicit", "invalid", "angle", m_layered(rebar=dict(angle=np.float64(np.nan)))),
+    ("rebar_rho", "explicit", "invalid", "must be finite and >= 0", m_layered(rebar=dict(rho=np.float64(-1.0)))),
+]
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__)
@@ -1716,7 +2066,7 @@ def main() -> int:
     rows = []
     write_drm_file(out / "drm_fixture.h5drm")
     write_drm_file(out / "drm_fixture_no_box.h5drm", box=False)
-    for name, base, expect, text, mutate in CASES + SOIL_CASES + RECOVERY_CASES + DRM_CASES + UNIFORM_CASES:
+    for name, base, expect, text, mutate in CASES + SOIL_CASES + MATERIAL_1_22_CASES + TETRAHEDRON_CASES + SHELL_CASES + LAYERED_CASES + RECOVERY_CASES + DRM_CASES + UNIFORM_CASES:
         path = out / f"{name}.femorax.h5"
         if base is None:
             path.write_text("this is not an HDF5 file\n")

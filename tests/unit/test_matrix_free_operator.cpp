@@ -90,7 +90,11 @@ struct Case {
 };
 const Case kCases2[] = {{false, femorax::io::ElementType::StdBrick, "stdBrick consistent"},
                         {true, femorax::io::ElementType::StdBrick, "stdBrick lumped"},
-                        {true, femorax::io::ElementType::SSPbrick, "SSPbrick"}};
+                        {true, femorax::io::ElementType::SSPbrick, "SSPbrick"},
+                        {false, femorax::io::ElementType::FourNodeTetrahedron, "FourNodeTetrahedron consistent"},
+                        {true, femorax::io::ElementType::FourNodeTetrahedron, "FourNodeTetrahedron lumped"},
+                        {false, femorax::io::ElementType::TenNodeTetrahedron, "TenNodeTetrahedron consistent"},
+                        {true, femorax::io::ElementType::TenNodeTetrahedron, "TenNodeTetrahedron lumped"}};
 
 TEST(MatrixFreeOperator, MatchesTheAssembledReferenceInEveryVariant) {
   for (const auto& cs : kCases2) {

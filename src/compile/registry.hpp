@@ -17,6 +17,7 @@
 
 #include "io/h5.hpp"
 #include "io/model.hpp"
+#include "compile/concrete_laws.hpp"
 #include "compile/uniform_damping_fit.hpp"
 #include "physics/contracts.hpp"
 #include "physics/damping/uniform_damped.hpp"
@@ -26,15 +27,26 @@
 #include "physics/elements/truss_section_3d.hpp"
 #include "physics/elements/ssp_brick.hpp"
 #include "physics/elements/std_brick.hpp"
+#include "physics/elements/four_node_tetrahedron.hpp"
+#include "physics/elements/ten_node_tetrahedron.hpp"
+#include "physics/elements/four_node_shell.hpp"
+#include "physics/elements/three_node_shell.hpp"
 #include "physics/materials/elastic_isotropic.hpp"
 #include "physics/elements/pile_spring_element.hpp"
 #include "physics/elements/pml_3d.hpp"
 #include "physics/elements/embedded_node_contact.hpp"
 #include "physics/materials/no_material.hpp"
 #include "physics/materials/pressure_depend_multi_yield.hpp"
+#include "physics/materials/pressure_depend_multi_yield02.hpp"
+#include "physics/materials/pressure_depend_multi_yield03.hpp"
+#include "physics/materials/drucker_prager.hpp"
+#include "physics/materials/j2_cyclic_bounding_surface.hpp"
+#include "physics/materials/manzari_dafalias.hpp"
 #include "physics/materials/pressure_independ_multi_yield.hpp"
 #include "physics/sections/elastic_section_3d.hpp"
+#include "physics/sections/elastic_shell_section.hpp"
 #include "physics/sections/fiber_section_3d.hpp"
+#include "physics/sections/layered_shell_section.hpp"
 #include "physics/sections/parallel_section.hpp"
 #include "physics/sections/section_aggregator.hpp"
 
@@ -241,6 +253,189 @@ struct PressureDependMultiYieldEntry {
   }
 };
 
+// PressureDependMultiYield02 (schema 1.22) in the same surface buckets.
+template <int NS>
+struct PressureDependMultiYield02Entry {
+  using Material = PressureDependMultiYield02<NS>;
+  static constexpr const char* name = NS == 20 ? "PressureDependMultiYield02_20" : "PressureDependMultiYield02_40";
+  static int surfaces(const io::NDMaterial& m) {
+    const auto* d = std::get_if<io::PressureDependMultiYield02Data>(&m.data);
+    if (!d) return -1;
+    return d->noYieldSurf < 0 ? -d->noYieldSurf : d->noYieldSurf;
+  }
+  static bool matches(const io::NDMaterial& m) {
+    const int n = surfaces(m);
+    if (n < 0) return false;
+    if constexpr (NS == 20) return n <= 20;
+    else return n > 20 && n <= NS;
+  }
+  static typename Material::Params params(const io::NDMaterial& m) {
+    const auto& d = std::get<io::PressureDependMultiYield02Data>(m.data);
+    if (d.nd != 3) throw io::UnsupportedComponent("unsupported component: PressureDependMultiYield02 nd = 2");
+    PressureDependMultiYield02Input in{};
+    in.rho = d.rho;
+    in.refShearModul = d.refShearModul;
+    in.refBulkModul = d.refBulkModul;
+    in.frictionAng = d.frictionAng;
+    in.peakShearStra = d.peakShearStra;
+    in.refPress = d.refPress;
+    in.pressDependCoe = d.pressDependCoe;
+    in.phaseTransformAng = d.PTAng;
+    in.contractionParam1 = d.contrac1;
+    in.contractionParam3 = d.contrac3;
+    in.dilationParam1 = d.dilat1;
+    in.dilationParam3 = d.dilat3;
+    in.numberOfYieldSurf = surfaces(m);
+    in.gredu = d.noYieldSurf < 0 ? d.pairs.data() : nullptr;
+    in.contractionParam2 = d.contrac2;
+    in.dilationParam2 = d.dilat2;
+    in.liquefactionParam1 = d.liquefac1;
+    in.liquefactionParam2 = d.liquefac2;
+    in.e = d.e;
+    in.volLimit1 = d.cs1;
+    in.volLimit2 = d.cs2;
+    in.volLimit3 = d.cs3;
+    in.atm = d.pa;
+    in.cohesi = d.c;
+    in.hv = 0.0;  // not in the schema (OpenSees' defaults)
+    in.pv = 1.0;
+    typename Material::Params p{};
+    const int r = Material::setup(in, p);
+    const std::string where = "/materials/nd/" + std::to_string(m.tag);
+    switch (r) {
+      case Material::Ok: return p;
+      case Material::InvalidFrictionAngle:
+        throw io::ModelError(where + ": the G/Gmax curve and refPress give sin(friction angle) outside [0, 1] "
+                             "(OpenSees: \"Invalid friction angle, please modify ref. pressure or G/Gmax curve\")");
+      case Material::NegativeModulus:
+        throw io::ModelError(where + ": the G/Gmax curve gives a yield surface with a plastic modulus <= 0 "
+                             "(OpenSees: \"has plastic modulus < 0. Please modify G/Gmax curve\")");
+      case Material::TooFewPairs:
+        throw io::ModelError(where + ": a user-defined backbone needs at least two (gamma, G/Gmax) pairs");
+      default:
+        throw io::ModelError(where + ": invalid PressureDependMultiYield02 parameters");
+    }
+  }
+};
+
+// PressureDependMultiYield03 (schema 1.22) in the same surface buckets.
+template <int NS>
+struct PressureDependMultiYield03Entry {
+  using Material = PressureDependMultiYield03<NS>;
+  static constexpr const char* name = NS == 20 ? "PressureDependMultiYield03_20" : "PressureDependMultiYield03_40";
+  static int surfaces(const io::NDMaterial& m) {
+    const auto* d = std::get_if<io::PressureDependMultiYield03Data>(&m.data);
+    if (!d) return -1;
+    return d->noYieldSurf < 0 ? -d->noYieldSurf : d->noYieldSurf;
+  }
+  static bool matches(const io::NDMaterial& m) {
+    const int n = surfaces(m);
+    if (n < 0) return false;
+    if constexpr (NS == 20) return n <= 20;
+    else return n > 20 && n <= NS;
+  }
+  static typename Material::Params params(const io::NDMaterial& m) {
+    const auto& d = std::get<io::PressureDependMultiYield03Data>(m.data);
+    if (d.nd != 3) throw io::UnsupportedComponent("unsupported component: PressureDependMultiYield03 nd = 2");
+    PressureDependMultiYield03Input in{};
+    in.rho = d.rho;
+    in.refShearModul = d.refShearModul;
+    in.refBulkModul = d.refBulkModul;
+    in.frictionAng = d.frictionAng;
+    in.peakShearStra = d.peakShearStra;
+    in.refPress = d.refPress;
+    in.pressDependCoe = d.pressDependCoe;
+    in.phaseTransformAng = d.PTAng;
+    in.mType = d.mType;
+    in.ca = d.ca;
+    in.cb = d.cb;
+    in.cc = d.cc;
+    in.cd = d.cd;
+    in.ce = d.ce;
+    in.da = d.da;
+    in.db = d.db;
+    in.dc = d.dc;
+    in.numberOfYieldSurf = surfaces(m);
+    in.gredu = d.noYieldSurf < 0 ? d.pairs.data() : nullptr;
+    in.liquefactionParam1 = d.liquefac1;
+    in.liquefactionParam2 = d.liquefac2;
+    in.atm = d.pa;
+    in.cohesi = d.c;
+    typename Material::Params p{};
+    const int r = Material::setup(in, p);  // keeps tangentFromUpdated = 0: the fixed tangent (docs/deviations.md)
+    const std::string where = "/materials/nd/" + std::to_string(m.tag);
+    switch (r) {
+      case Material::Ok: return p;
+      case Material::InvalidFrictionAngle:
+        throw io::ModelError(where + ": the G/Gmax curve and refPress give sin(friction angle) outside [0, 1] "
+                             "(OpenSees: \"Invalid friction angle, please modify ref. pressure or G/Gmax curve\")");
+      case Material::NegativeModulus:
+        throw io::ModelError(where + ": the G/Gmax curve gives a yield surface with a plastic modulus <= 0 "
+                             "(OpenSees: \"has plastic modulus < 0. Please modify G/Gmax curve\")");
+      case Material::TooFewPairs:
+        throw io::ModelError(where + ": a user-defined backbone needs at least two (gamma, G/Gmax) pairs");
+      default:
+        throw io::ModelError(where + ": invalid PressureDependMultiYield03 parameters");
+    }
+  }
+};
+
+// DruckerPrager (schema 1.22): the corrected return mapping (docs/deviations.md).
+struct DruckerPragerEntry {
+  using Material = DruckerPrager;
+  static constexpr const char* name = "DruckerPrager";
+  static bool matches(const io::NDMaterial& m) { return std::holds_alternative<io::DruckerPragerData>(m.data); }
+  static Material::Params params(const io::NDMaterial& m) {
+    const auto& d = std::get<io::DruckerPragerData>(m.data);
+    DruckerPragerInput in{d.k, d.G, d.sigmaY, d.rho, d.rhoBar, d.Kinf, d.Ko, d.delta1, d.delta2, d.H, d.theta};
+    in.massDen = d.density;
+    in.atm = d.atmPressure;
+    Material::Params p{};
+    if (Material::setup(in, p) != Material::Ok)
+      throw io::ModelError("/materials/nd/" + std::to_string(m.tag) + ": invalid DruckerPrager parameters");
+    return p;
+  }
+};
+
+// J2CyclicBoundingSurface (schema 1.22): OpenSees' bugs fixed (docs/deviations.md).
+struct J2CyclicBoundingSurfaceEntry {
+  using Material = J2CyclicBoundingSurface;
+  static constexpr const char* name = "J2CyclicBoundingSurface";
+  static bool matches(const io::NDMaterial& m) {
+    return std::holds_alternative<io::J2CyclicBoundingSurfaceData>(m.data);
+  }
+  static Material::Params params(const io::NDMaterial& m) {
+    const auto& d = std::get<io::J2CyclicBoundingSurfaceData>(m.data);
+    const J2CyclicBoundingSurfaceInput in{d.G, d.K, d.Su, d.Den, d.h, d.m, d.h0, d.chi, d.beta};
+    Material::Params p{};
+    if (Material::setup(in, p) != Material::Ok)
+      throw io::ModelError("/materials/nd/" + std::to_string(m.tag) + ": invalid J2CyclicBoundingSurface parameters");
+    return p;
+  }
+};
+
+// ManzariDafalias (schema 1.22): OpenSees' modified Euler scheme with the elastic tangent; alpha in an elastic
+// sub-step follows the yield function's stress ratio (docs/deviations.md).
+struct ManzariDafaliasEntry {
+  using Material = ManzariDafalias;
+  static constexpr const char* name = "ManzariDafalias";
+  static bool matches(const io::NDMaterial& m) { return std::holds_alternative<io::ManzariDafaliasData>(m.data); }
+  static Material::Params params(const io::NDMaterial& m) {
+    const auto& d = std::get<io::ManzariDafaliasData>(m.data);
+    ManzariDafaliasInput in{d.G0, d.nu,  d.e_init, d.Mc, d.c,  d.lambda_c, d.e0,    d.ksi, d.P_atm,
+                            d.m,  d.h0,  d.Ch,     d.nb, d.A0, d.nd,       d.z_max, d.cz,  d.Rho};
+    in.IntScheme = d.IntScheme;
+    in.TanType = d.TanType;
+    in.JacoType = d.JacoType;
+    in.TolF = d.TolF;
+    in.TolR = d.TolR;
+    Material::Params p{};
+    if (Material::setup(in, p) != Material::Ok)
+      throw io::ModelError("/materials/nd/" + std::to_string(m.tag) + ": invalid ManzariDafalias parameters");
+    return p;
+  }
+};
+
 // PressureIndependMultiYield in the same surface buckets.
 template <int NS>
 struct PressureIndependMultiYieldEntry {
@@ -295,6 +490,31 @@ struct StdBrickEntry {
   template <class Mat>
   static typename Element<Mat>::Params params(const io::ElementGroup& g,
                                               const typename Mat::Params& mp) {
+    return {mp, {g.body_force[0], g.body_force[1], g.body_force[2]}, g.lumped ? 1 : 0};
+  }
+};
+
+// The tetrahedra (docs/design.md, "Tetrahedra"): the stdBrick's parameters.
+struct FourNodeTetrahedronEntry {
+  template <class Mat>
+  using Element = FourNodeTetrahedron<Mat>;
+  static constexpr io::ElementType type = io::ElementType::FourNodeTetrahedron;
+  static constexpr MaterialKind kind = MaterialKind::NDMaterial3D;
+  static constexpr const char* name = "FourNodeTetrahedron";
+  template <class Mat>
+  static typename Element<Mat>::Params params(const io::ElementGroup& g, const typename Mat::Params& mp) {
+    return {mp, {g.body_force[0], g.body_force[1], g.body_force[2]}, g.lumped ? 1 : 0};
+  }
+};
+
+struct TenNodeTetrahedronEntry {
+  template <class Mat>
+  using Element = TenNodeTetrahedron<Mat>;
+  static constexpr io::ElementType type = io::ElementType::TenNodeTetrahedron;
+  static constexpr MaterialKind kind = MaterialKind::NDMaterial3D;
+  static constexpr const char* name = "TenNodeTetrahedron";
+  template <class Mat>
+  static typename Element<Mat>::Params params(const io::ElementGroup& g, const typename Mat::Params& mp) {
     return {mp, {g.body_force[0], g.body_force[1], g.body_force[2]}, g.lumped ? 1 : 0};
   }
 };
@@ -393,18 +613,29 @@ struct UniformDampingFits {
 };
 template <class BaseEntry, int NF>
 struct UniformDampedEntry {
-  // A soil material is wrapped as a material (its stresses are filtered), a section as a section
-  // (its resultants: beams, force beams and trusses; "Uniform damping on beams and braces").
-  using Material = std::conditional_t<BaseEntry::Material::KIND == MaterialKind::Section3d,
-                                      UniformDampedSection<typename BaseEntry::Material, NF>,
-                                      UniformDamped<typename BaseEntry::Material, NF>>;
+  // A soil material is wrapped as a material (its stresses are filtered), a section as a section (its resultants: beams,
+  // force beams and trusses; "Uniform damping on beams and braces"); a shell filters its nodal forces ("Shells", step 7).
+  static constexpr auto wrapped = [] {
+    using Mat = typename BaseEntry::Material;
+    if constexpr (Mat::KIND == MaterialKind::Section3d) return std::type_identity<UniformDampedSection<Mat, NF>>{};
+    else if constexpr (Mat::KIND == MaterialKind::ShellSection) return std::type_identity<UniformDampedShellSection<Mat, NF>>{};
+    else return std::type_identity<UniformDamped<Mat, NF>>{};
+  }();
+  using Material = typename decltype(wrapped)::type;
   static constexpr int filters = NF;
   static constexpr const char* name = BaseEntry::name;
   static bool matches(const io::NDMaterial& m) { return BaseEntry::matches(m); }
+  static bool fitted(const io::NDMaterial& m)
+    requires requires { BaseEntry::fitted(m); }
+  {
+    return BaseEntry::fitted(m);
+  }
+  // size: the element's, for an entry that is fitted to it.
   static typename Material::Params params(const io::NDMaterial& m, const io::UniformDampingRegion& r,
-                                          const UniformDampingFits& fits) {
+                                          const UniformDampingFits& fits, double size = 0.0) {
     typename Material::Params p{};
-    p.mat = BaseEntry::params(m);
+    if constexpr (requires { BaseEntry::params(m, size); }) p.mat = BaseEntry::params(m, size);
+    else p.mat = BaseEntry::params(m);
     p.fl = fits.shear;
     p.eta = uniform_damping_eta(fits.ratio_shear);
     p.ta = r.activate_time;
@@ -418,13 +649,82 @@ struct UniformDampedEntry {
     } else if (fits.split) {
       throw io::UnsupportedComponent("unsupported component: Uniform damping region \"" + r.id +
                                      "\" gives per-group ratios (ratio_volume / ratio_shear) to an element with a section "
-                                     "(beams, braces): their groups (axial, bending, torsion) are not built yet");
+                                     "(beams, braces, shells): their groups (axial, bending, ...) are not built yet");
     }
     return p;
   }
 };
 template <class M>
 inline constexpr bool is_damped_entry = requires { M::filters; };
+
+// `section ElasticMembranePlateSection` (docs/design.md, "Shells").
+struct ElasticShellSectionEntry {
+  using Material = ElasticShellSection;
+  static constexpr const char* name = "ElasticShellSection";
+  static bool matches(const io::NDMaterial& m) { return std::holds_alternative<io::ElasticShellSectionData>(m.data); }
+  static Material::Params params(const io::NDMaterial& m) {
+    const auto& d = std::get<io::ElasticShellSectionData>(m.data);
+    return {d.E, d.nu, d.h, d.rho, d.Ep_mod};
+  }
+};
+
+// `section LayeredShell` (docs/design.md, "Shells", step 6): NL the size class, the smallest that holds the layers. A concrete
+// whose fracture energy belongs to a size of element is fitted to each element's own (fitted: one parameter set per size).
+inline constexpr int kShellLayerClasses[] = {16, 32};
+static_assert(kShellLayerClasses[1] == io::kMaxShellLayers && kLayerMaterials == io::kMaxShellLayerMaterials &&
+              kLayerConcretes == io::kMaxShellConcretes && kHardeningPoints == io::kMaxConcreteLawPoints + 1);
+template <int NL>
+typename LayeredShellSection<NL>::Params layered_shell_params(const io::NDMaterial& m, double size) {
+  const auto& d = std::get<io::LayeredShellSectionData>(m.data);
+  typename LayeredShellSection<NL>::Params p{};
+  int concretes = 0;
+  for (std::size_t k = 0; k < d.materials.size(); ++k) {
+    LayerMaterial& to = p.materials[k];
+    if (const auto* e = std::get_if<io::ElasticIsotropicData>(&d.materials[k])) {
+      to.type = static_cast<int>(LayerType::Elastic);
+      to.E = e->E, to.nu = e->nu, to.rho = e->rho;
+    } else if (const auto* b = std::get_if<io::BarLayerData>(&d.materials[k])) {
+      to.type = static_cast<int>(LayerType::Rebar);
+      to.rho = b->rho;
+      set_bar_angle(to, b->angle);
+      to.bar.type = b->steel.type;
+      for (int j = 0; j < kUniaxialMaxParam; ++j) to.bar.v[j] = b->steel.v[static_cast<std::size_t>(j)];
+    } else {
+      const auto& c = std::get<io::PlasticDamageConcreteData>(d.materials[k]);
+      to.type = static_cast<int>(LayerType::Concrete);
+      to.E = c.E, to.nu = c.nu, to.rho = c.rho;
+      to.concrete = concretes;
+      PlasticDamageConcrete::Params& q = p.concretes[concretes++];
+      q.E = c.E, q.nu = c.nu, q.rho = c.rho, q.Kc = c.Kc, q.cdf = c.cdf;
+      const auto law = [](const io::ConcreteLawData& l) { return compile::ConcreteLaw{l.strain, l.stress, l.damage}; };
+      compile::set_concrete_laws(q, {law(c.tension), law(c.compression), c.lch_ref}, c.lch_ref > 0.0 ? size : 0.0);
+    }
+  }
+  LayeredShellSection<NL>::set_layers(p, static_cast<int>(d.thickness.size()), d.thickness.data());
+  for (std::size_t i = 0; i < d.material.size(); ++i) p.material[i] = d.material[i];
+  return p;
+}
+template <int NL>
+struct LayeredShellSectionEntry {
+  using Material = LayeredShellSection<NL>;
+  static constexpr const char* name = NL == 16 ? "LayeredShellSection16" : "LayeredShellSection32";
+  static bool matches(const io::NDMaterial& m) {
+    const auto* d = std::get_if<io::LayeredShellSectionData>(&m.data);
+    if (!d) return false;
+    for (const int c : kShellLayerClasses)
+      if (static_cast<int>(d->material.size()) <= c) return c == NL;
+    return false;
+  }
+  static bool fitted(const io::NDMaterial& m) {
+    for (const auto& x : std::get<io::LayeredShellSectionData>(m.data).materials)
+      if (const auto* c = std::get_if<io::PlasticDamageConcreteData>(&x); c != nullptr && c->lch_ref > 0.0) return true;
+    return false;
+  }
+  // size: the element's crack band (0: not fitted).
+  static typename Material::Params params(const io::NDMaterial& m, double size = 0.0) {
+    return layered_shell_params<NL>(m, size);
+  }
+};
 
 // No material: the pile-soil spring's partner (one entry; the spring's parameters are its group's).
 struct NoMaterialEntry {
@@ -442,14 +742,27 @@ using Materials = TypeList<ElasticIsotropicEntry, ElasticSection3dEntry, FiberSe
                            ParallelSectionEntry<ElasticSection3dEntry, FiberSection3dEntry<128>>,
                            PressureDependMultiYieldEntry<20>, PressureDependMultiYieldEntry<40>,
                            PressureIndependMultiYieldEntry<20>, PressureIndependMultiYieldEntry<40>,
+                           PressureDependMultiYield02Entry<20>, PressureDependMultiYield02Entry<40>,
+                           PressureDependMultiYield03Entry<20>, PressureDependMultiYield03Entry<40>,
+                           DruckerPragerEntry, J2CyclicBoundingSurfaceEntry, ManzariDafaliasEntry,
                            UniformDampedEntry<ElasticIsotropicEntry, 8>, UniformDampedEntry<ElasticIsotropicEntry, 32>,
                            UniformDampedEntry<PressureDependMultiYieldEntry<20>, 8>,
                            UniformDampedEntry<PressureDependMultiYieldEntry<20>, 32>,
                            UniformDampedEntry<PressureIndependMultiYieldEntry<20>, 8>,
                            UniformDampedEntry<PressureIndependMultiYieldEntry<20>, 32>,
+                           UniformDampedEntry<PressureDependMultiYield02Entry<20>, 8>,
+                           UniformDampedEntry<PressureDependMultiYield02Entry<20>, 32>,
+                           UniformDampedEntry<PressureDependMultiYield03Entry<20>, 8>,
+                           UniformDampedEntry<PressureDependMultiYield03Entry<20>, 32>,
+                           UniformDampedEntry<DruckerPragerEntry, 8>, UniformDampedEntry<DruckerPragerEntry, 32>,
+                           UniformDampedEntry<J2CyclicBoundingSurfaceEntry, 8>,
+                           UniformDampedEntry<J2CyclicBoundingSurfaceEntry, 32>,
+                           UniformDampedEntry<ManzariDafaliasEntry, 8>, UniformDampedEntry<ManzariDafaliasEntry, 32>,
                            UniformDampedEntry<ElasticSection3dEntry, 8>, UniformDampedEntry<FiberSection3dEntry<32>, 8>,
                            UniformDampedEntry<FiberSection3dEntry<128>, 8>,
-                           UniformDampedEntry<FiberSection3dEntry<256>, 8>, NoMaterialEntry>;
+                           UniformDampedEntry<FiberSection3dEntry<256>, 8>, NoMaterialEntry, ElasticShellSectionEntry,
+                           LayeredShellSectionEntry<16>, LayeredShellSectionEntry<32>, UniformDampedEntry<ElasticShellSectionEntry, 8>,
+                           UniformDampedEntry<LayeredShellSectionEntry<16>, 8>, UniformDampedEntry<LayeredShellSectionEntry<32>, 8>>;
 
 // The smallest bucket that holds the material's surfaces.
 template <int NS>
@@ -564,11 +877,30 @@ struct EmbeddedNodeContactEntry {
   }
 };
 
+// The shells (OpenSees' ASDShellQ4 and ASDShellT3; docs/design.md, "Shells").
+template <template <class> class Shell, io::ElementType Type>
+struct ShellEntry {
+  template <class Sec>
+  using Element = Shell<Sec>;
+  static constexpr io::ElementType type = Type;
+  static constexpr MaterialKind kind = MaterialKind::ShellSection;
+  static constexpr const char* name = Type == io::ElementType::FourNodeShell ? "FourNodeShell" : "ThreeNodeShell";
+  template <class Sec>
+  static typename Element<Sec>::Params params(const io::ElementGroup& g, const typename Sec::Params& sp) {
+    typename Element<Sec>::Params p{};
+    p.mat = sp;
+    for (int i = 0; i < 3; ++i) p.axis[i] = g.shell.axis[static_cast<std::size_t>(i)];
+    return p;
+  }
+};
+
 using Elements = TypeList<StdBrickEntry, SSPbrickEntry, DispBeam3dEntry<2>, DispBeam3dEntry<3>, DispBeam3dEntry<4>,
                           DispBeam3dEntry<5>, ForceBeam3dEntry<3>, ForceBeam3dEntry<4>, ForceBeam3dEntry<5>,
                           ForceBeam3dEntry<6>, ForceBeam3dEntry<7>, TrussSection3dEntry<3>, TrussSection3dEntry<6>, PileSpringEntry<16>,
                           PileSpringEntry<32>, PileSpringEntry<64>, Pml3dEntry,
-                          EmbeddedNodeContactEntry>;
+                          EmbeddedNodeContactEntry, FourNodeTetrahedronEntry, TenNodeTetrahedronEntry,
+                          ShellEntry<FourNodeShell, io::ElementType::FourNodeShell>,
+                          ShellEntry<ThreeNodeShell, io::ElementType::ThreeNodeShell>>;
 
 // Whether an element entry is paired with a material entry at all (an entry may narrow its
 // materials with `takes`; every other pair of matching kinds is formed).

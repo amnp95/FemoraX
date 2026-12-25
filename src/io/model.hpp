@@ -24,7 +24,7 @@ struct SchemaVersion {
 // with a minor version up to this one, and the 0.x files (up to 0.7) except their H5DRM
 // patterns: 1.0 changed what an H5DRM pattern means (the DRM file is read in its own frame,
 // with no flip of z; schema/v0/README.md).
-inline constexpr SchemaVersion reader_schema_version{1, 21};
+inline constexpr SchemaVersion reader_schema_version{1, 25};
 inline constexpr int last_v0_minor = 7;
 
 // Femora's own identifiers, kept for messages only (never used to resolve references).
@@ -76,11 +76,75 @@ struct PressureIndependMultiYieldData {
   std::vector<double> pairs;
 };
 
+// nDMaterial DruckerPrager (schema 1.22), Femora's names: `nDMaterial DruckerPrager tag K G sigma_y rho rho_bar Kinf
+// Ko delta1 delta2 H theta [massDensity [atm]]`. rho and rhoBar are friction parameters, density the mass density.
+struct DruckerPragerData {
+  double k = 0.0, G = 0.0, sigmaY = 0.0, rho = 0.0, rhoBar = 0.0, Kinf = 0.0, Ko = 0.0, delta1 = 0.0, delta2 = 0.0,
+         H = 0.0, theta = 0.0, density = 0.0, atmPressure = 101.0;
+};
+
+// nDMaterial J2CyclicBoundingSurface (schema 1.22), Femora's names: `nDMaterial J2CyclicBoundingSurface tag G K su
+// rho h m k_in chi beta` (Den is OpenSees' rho, the mass density; h0 is OpenSees' k_in).
+struct J2CyclicBoundingSurfaceData {
+  double G = 0.0, K = 0.0, Su = 0.0, Den = 0.0, h = 0.0, m = 0.0, h0 = 0.0, chi = 0.0, beta = 0.0;
+};
+
+// nDMaterial PressureDependMultiYield02 (schema 1.22), named as PressureDependMultiYield; defaults of OpenSees' Tcl
+// parser. OpenSees' Hv and Pv are not in the schema (their defaults 0 and 1).
+struct PressureDependMultiYield02Data {
+  std::int32_t nd = 3;
+  double rho = 0.0, refShearModul = 0.0, refBulkModul = 0.0, frictionAng = 0.0, peakShearStra = 0.0, refPress = 0.0,
+         pressDependCoe = 0.0, PTAng = 0.0, contrac1 = 0.0, contrac3 = 0.0, dilat1 = 0.0, dilat3 = 0.0;
+  std::int32_t noYieldSurf = 20;  // < 0: |noYieldSurf| user (gamma, G/Gmax) pairs
+  std::vector<double> pairs;      // [|noYieldSurf| * 2], row-major (gamma, G/Gmax)
+  double contrac2 = 5.0, dilat2 = 3.0, liquefac1 = 1.0, liquefac2 = 0.0, e = 0.6, cs1 = 0.9, cs2 = 0.02, cs3 = 0.7,
+         pa = 101.0, c = 0.1;
+};
+
+// nDMaterial PressureDependMultiYield03 (schema 1.22), OpenSees' Tcl names; defaults of OpenSees' Tcl parser.
+struct PressureDependMultiYield03Data {
+  std::int32_t nd = 3;
+  double rho = 0.0, refShearModul = 0.0, refBulkModul = 0.0, frictionAng = 0.0, peakShearStra = 0.0, refPress = 0.0,
+         pressDependCoe = 0.0, PTAng = 0.0;
+  std::int32_t mType = 0;
+  double ca = 0.0, cb = 0.0, cc = 0.0, cd = 0.0, ce = 0.0, da = 0.0, db = 0.0, dc = 0.0;
+  std::int32_t noYieldSurf = 20;
+  std::vector<double> pairs;
+  double liquefac1 = 1.0, liquefac2 = 0.0, pa = 101.0, c = 1.73;
+};
+
+// nDMaterial ManzariDafalias (schema 1.22), OpenSees' Tcl names (nd is the dilatancy exponent, Rho the mass density);
+// the integration options with OpenSees' defaults.
+struct ManzariDafaliasData {
+  double G0 = 0.0, nu = 0.0, e_init = 0.0, Mc = 0.0, c = 0.0, lambda_c = 0.0, e0 = 0.0, ksi = 0.0, P_atm = 0.0,
+         m = 0.0, h0 = 0.0, Ch = 0.0, nb = 0.0, A0 = 0.0, nd = 0.0, z_max = 0.0, cz = 0.0, Rho = 0.0;
+  std::int32_t IntScheme = 1, TanType = 0, JacoType = 1;
+  double TolF = 1.0e-7, TolR = 1.0e-7;
+};
+
 // `section Elastic tag E A Iz Iy G J` (3D). Sections share the materials table in memory (an
 // element group names one by tag); the schema keeps them in /sections (docs/design.md, "Beams",
 // step 5).
 struct ElasticSection3dData {
   double E = 0.0, A = 0.0, Iz = 0.0, Iy = 0.0, G = 0.0, J = 0.0;
+};
+
+// `section ElasticMembranePlateSection tag E nu h rho [Ep_mod]`: an elastic shell section; Ep_mod times E is the modulus in
+// bending.
+struct ElasticShellSectionData {
+  double E = 0.0, nu = 0.0, h = 0.0, rho = 0.0, Ep_mod = 1.0;
+};
+
+// Concrete that cracks and crushes (docs/design.md, "Shells", step 6; OpenSees' `nDMaterial ASDConcrete3D`): a law in tension and
+// one in compression, given by points (total strain, stress, damage; damage may be empty: 0), and the size of element whose
+// fracture energy they are (0: used as they are in elements of any size).
+struct ConcreteLawData {
+  std::vector<double> strain, stress, damage;
+};
+struct PlasticDamageConcreteData {
+  double E = 0.0, nu = 0.0, rho = 0.0, Kc = 2.0 / 3.0, cdf = 0.0;
+  ConcreteLawData tension, compression;
+  double lch_ref = 0.0;
 };
 
 inline constexpr int kUniaxialTypes = 8;    // the physics' kUniaxialTypes (asserted in the registry)
@@ -119,10 +183,35 @@ struct FiberSection3dData {
   std::vector<UniaxialData> materials;
 };
 
+// `section LayeredShell tag n mat1 h1 ...`: the layers of a shell from its bottom face to its top one, each of an elastic plate, of
+// concrete, or of smeared bars at an angle (degrees from the section's first axis; OpenSees' PlateRebar). In memory the section
+// holds its materials, resolved. The registry asserts the limits against the physics.
+inline constexpr int kMaxShellLayers = 32;
+inline constexpr int kMaxShellLayerMaterials = 8;
+inline constexpr int kMaxShellConcretes = 2;
+struct BarLayerData {
+  UniaxialData steel;
+  double angle = 0.0, rho = 0.0;
+};
+struct LayeredShellSectionData {
+  std::vector<double> thickness;        // [n], bottom to top
+  std::vector<std::int32_t> material;   // [n]: index into materials
+  std::vector<std::variant<ElasticIsotropicData, PlasticDamageConcreteData, BarLayerData>> materials;
+};
+// A material for the layers of a LayeredShell section only (/materials/nd types PlasticDamageConcrete and SmearedRebar,
+// schema 1.25), as the file names it; the sections hold their own resolved copies.
+inline constexpr int kMaxConcreteLawPoints = 15;  // besides the origin (the registry asserts it against the physics)
+struct LayerMaterial {
+  std::int32_t tag = 0;
+  std::variant<PlasticDamageConcreteData, BarLayerData> data;
+  Metadata meta;
+};
+
 // Sections have a tag space of their own (OpenSees, Femora): `section Elastic 1` and
 // `nDMaterial ElasticIsotropic 1` may both exist; look materials up by (kind, tag).
 struct NDMaterial;
 bool is_section(const NDMaterial& m);
+bool is_shell_section(const NDMaterial& m);
 
 // `section Aggregator tag mat1 code1 ... -section base` (docs/design.md, "Aggregator and Parallel
 // sections"): the base section (a copy: Elastic or Fiber) and the added uniaxial materials with
@@ -146,7 +235,9 @@ struct NoMaterialData {};
 struct NDMaterial {
   std::int32_t tag = 0;
   std::variant<ElasticIsotropicData, PressureDependMultiYieldData, PressureIndependMultiYieldData,
-               ElasticSection3dData, FiberSection3dData, AggregatorSectionData, ParallelSectionData, NoMaterialData>
+               ElasticSection3dData, FiberSection3dData, AggregatorSectionData, ParallelSectionData, NoMaterialData,
+               DruckerPragerData, J2CyclicBoundingSurfaceData, PressureDependMultiYield02Data,
+               PressureDependMultiYield03Data, ManzariDafaliasData, ElasticShellSectionData, LayeredShellSectionData>
       data;
   Metadata meta;
 };
@@ -154,18 +245,33 @@ struct NDMaterial {
 const char* material_type_name(const NDMaterial& m);
 // Whether the material has stages (updateMaterialStage): the multi-yield soil materials.
 bool has_material_stage(const NDMaterial& m);
+// The stage a material starts in, as in OpenSees: 0 (elastic) for the multi-yield materials, 1 (its own law) for
+// DruckerPrager, J2CyclicBoundingSurface and ManzariDafalias.
+int initial_material_stage(const NDMaterial& m);
 
 // ---------------------------------------------------------------------------
-enum class ElementType { StdBrick, SSPbrick, DispBeamColumn, ForceBeamColumn, TrussSection, PileSpring, PML, EmbeddedNodeContact };
+enum class ElementType { StdBrick, SSPbrick, DispBeamColumn, ForceBeamColumn, TrussSection, PileSpring, PML, EmbeddedNodeContact,
+                         FourNodeTetrahedron, TenNodeTetrahedron, FourNodeShell, ThreeNodeShell };
 // The pile-soil spring (docs/design.md, "Embedded piles"): made by the compile step's setup, in memory only.
 inline constexpr int kPileSpringNodes = 16;     // pile nodes of the spring element's smallest size class
 inline constexpr int kPileSpringMaxNodes = 64;  // and of its largest (classes 16, 32, 64)
 // The beam-column elements (two 6-DOF nodes, a section and a transformation).
 inline bool is_beam(ElementType t) { return t == ElementType::DispBeamColumn || t == ElementType::ForceBeamColumn; }
 // The elements whose "material" is a section (the sections' tag space).
-inline bool uses_section(ElementType t) { return is_beam(t) || t == ElementType::TrussSection; }
+constexpr bool is_shell(ElementType t) { return t == ElementType::FourNodeShell || t == ElementType::ThreeNodeShell; }
+// Beams and trusses: lines, whose connected structures several processes keep in one piece.
+inline bool is_member(ElementType t) { return is_beam(t) || t == ElementType::TrussSection; }
+inline bool uses_section(ElementType t) { return is_member(t) || is_shell(t); }
+
+// The solid elements with an nD material and 3-DOF nodes (docs/design.md, "Tetrahedra").
+constexpr bool is_brick(ElementType t) { return t == ElementType::StdBrick || t == ElementType::SSPbrick; }
+constexpr bool is_tetrahedron(ElementType t) {
+  return t == ElementType::FourNodeTetrahedron || t == ElementType::TenNodeTetrahedron;
+}
 
 const char* to_string(ElementType t);
+// What is wrong with a tetrahedron that has no positive volume at every integration point.
+std::string no_positive_volume(ElementType type, Tag element);
 int node_count(ElementType t);
 struct ElementGroup;
 // The nodes of each element of a group: node_count(type), or a pile spring's class.
@@ -176,7 +282,7 @@ struct ElementGroup {
   ElementType type = ElementType::StdBrick;
   std::int32_t material = 0;            // tag of an NDMaterial
   std::array<double, 3> body_force{};   // b1 b2 b3
-  bool lumped = false;                  // stdBrick -lumped; SSPbrick always lumps
+  bool lumped = false;                  // stdBrick -lumped, the tetrahedra; SSPbrick always lumps
   // The element's own parameters as bytes (the pile-soil spring's, made by the setup; in memory only).
   std::vector<unsigned char> element_params;
   // dispBeamColumn (docs/design.md, "Beams"): its geomTransf, the number of integration
@@ -204,6 +310,11 @@ struct ElementGroup {
     bool do_rayleigh = false;
     int node_ndf = 6;
   } truss;
+  // FourNodeShell, ThreeNodeShell (docs/design.md, "Shells"): OpenSees' -local, the direction whose part in the shell is the
+  // section's x axis; zeros: the element's default.
+  struct Shell {
+    std::array<double, 3> axis{};
+  } shell;
   // A pile spring's size class (pile nodes; the element has twice as many nodes: the pile's, then
   // their shadows). Set by the compile step's setup.
   int pile_class = kPileSpringNodes;
@@ -569,6 +680,7 @@ struct Model {
   Nodes nodes;
   std::vector<NDMaterial> materials;
   std::vector<UniaxialMaterial> uniaxial;  // /materials/uniaxial (schema 1.4), as read
+  std::vector<LayerMaterial> layer_materials;  // of /materials/nd (schema 1.25), as read
   std::vector<ElementGroup> elements;
   NodalMass mass;
   Fix fix;

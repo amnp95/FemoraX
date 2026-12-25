@@ -32,6 +32,7 @@ struct Strided {
 //   SoA (value[k * nPoints + elem * NGP + gp]):  base = array + elem * NGP,
 //                                                 point_step = 1, stride = nPoints
 //   contiguous (value[(elem * NGP + gp) * NSTATE + k]): point_step = NSTATE, stride = 1
+//   devices: blocks of a warp's elements (exec/layout.hpp)
 template <class T>
 struct PointArray {
   T* base = nullptr;

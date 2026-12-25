@@ -18,6 +18,8 @@ namespace femorax::test {
 
 // Commit the reference data must come from (docs/dependencies.md).
 inline constexpr const char* opensees_pinned_commit = "955ceb0a55f7b5764856ea82fc9a9cc7f07a1eea";
+// The tetrahedra were ported from a later commit.
+inline constexpr const char* opensees_tetrahedra_commit = "7c26b36b711664930be16e585a7daa82d6a5a918";
 
 inline std::filesystem::path reference_data_dir() { return FEMORAX_REFERENCE_DATA; }
 

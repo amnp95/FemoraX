@@ -108,7 +108,7 @@ void assemble_batch(const compile::Compiled& c, const compile::Batch& b, const s
     } else {
     constexpr int NS = Elem::NSTRESS;
     // K_0 and K_c from the pointwise functions, with the materials' D_0 and D_c.
-    double xl[3][8];
+    double xl[3][NNODE];
     Elem::local_coords(xe, xl);
     double D0[NS][NS], Dc[NS][NS];
     Mat::initial_tangent(p.mat, D0);

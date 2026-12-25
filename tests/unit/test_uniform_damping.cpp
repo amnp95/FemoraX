@@ -19,6 +19,7 @@
 #include "compile/uniform_damping_fit.hpp"
 #include "exec/force_settings.hpp"
 #include "exec/internal_force.hpp"
+#include "exec/layout.hpp"
 #include "physics/damping/element_damping.hpp"
 #include "physics/damping/uniform_damped.hpp"
 #include "physics/damping/uniform_damping.hpp"
@@ -738,7 +739,8 @@ std::vector<double> force_at(exec::InternalForce& k, const std::vector<double>& 
 }
 
 TEST(UniformDampedKernels, DampedBatchesStaticEqualUndampedAndEveryVariantAgrees) {
-  for (const auto type : {io::ElementType::StdBrick, io::ElementType::SSPbrick}) {
+  for (const auto type : {io::ElementType::StdBrick, io::ElementType::SSPbrick, io::ElementType::FourNodeTetrahedron,
+                          io::ElementType::TenNodeTetrahedron}) {
     SCOPED_TRACE(io::to_string(type));
     const auto cd = compile::compile_model(damped_column(true, type), compile::CompileOptions{});
     const auto cu = compile::compile_model(damped_column(false, type), compile::CompileOptions{});
@@ -806,7 +808,8 @@ TEST(UniformDampedKernels, TheStableStepAccountsForTheStiffening) {
   // The damped column's stable explicit step is the undamped one over sqrt(1 + 2 eta sum
   // alpha_i - kcorr): the wrapper's stability tangent is the material's times that bound, and without
   // Rayleigh damping the step is 2 / omega_max (docs/design.md, "Stable time step").
-  for (const auto type : {io::ElementType::StdBrick, io::ElementType::SSPbrick}) {
+  for (const auto type : {io::ElementType::StdBrick, io::ElementType::SSPbrick, io::ElementType::FourNodeTetrahedron,
+                          io::ElementType::TenNodeTetrahedron}) {
     SCOPED_TRACE(io::to_string(type));
     const auto md = damped_column(true, type);
     const auto cd = compile::compile_model(md, compile::CompileOptions{});
@@ -995,7 +998,8 @@ TEST(UniformDampedMaterial, AYieldingPointStopsAddingDamping) {
 
 TEST(UniformDampedKernels, DampedMultiYieldColumnsTakeTheStageAndEveryVariantAgrees) {
   for (const auto soil : {Soil::Pimy, Soil::Pdmy})
-  for (const auto type : {io::ElementType::StdBrick, io::ElementType::SSPbrick}) {
+  for (const auto type : {io::ElementType::StdBrick, io::ElementType::SSPbrick, io::ElementType::FourNodeTetrahedron,
+                          io::ElementType::TenNodeTetrahedron}) {
     SCOPED_TRACE(io::to_string(type));
     SCOPED_TRACE(soil == Soil::Pimy ? "PressureIndependMultiYield" : "PressureDependMultiYield");
     const auto md = damped_column(true, type, soil);
@@ -1017,7 +1021,12 @@ TEST(UniformDampedKernels, DampedMultiYieldColumnsTakeTheStageAndEveryVariantAgr
         EXPECT_TRUE(ku.set_material_stage(static_cast<std::int32_t>(i), stage));
       }
       const auto fs = force_at(kd, u, StepContext{}, fused), fu = force_at(ku, u, StepContext{}, fused);
-      for (std::size_t q = 0; q < fs.size(); ++q) ASSERT_EQ(fs[q], fu[q]) << q;
+      // Two kernels: a GPU's compiler may merge other multiply-adds in one than in the other (it does for the 10-node
+      // element: docs/deviations.md, "Tolerances of other compilers and GPUs").
+      double largest = 0.0;
+      for (const double f : fu) largest = std::max(largest, std::fabs(f));
+      const bool rounding = exec::kernels::kDeviceSpace && type == io::ElementType::TenNodeTetrahedron;
+      for (std::size_t q = 0; q < fs.size(); ++q) ASSERT_NEAR(fs[q], fu[q], rounding ? 1e-14 * largest : 0.0) << q;
       kd.commit_state();
       ku.commit_state();
     }
@@ -1363,7 +1372,8 @@ TEST(UniformDampedGroups, SW4sLayerOneGetsItsPAndSWaveDamping) {
 // one-ratio column (to rounding), a smaller volume ratio changes the damping force, and every kernel variant
 // gives the same bits.
 TEST(UniformDampedGroups, TheRegionsGroupRatiosReachTheKernels) {
-  for (const auto type : {io::ElementType::StdBrick, io::ElementType::SSPbrick}) {
+  for (const auto type : {io::ElementType::StdBrick, io::ElementType::SSPbrick, io::ElementType::FourNodeTetrahedron,
+                          io::ElementType::TenNodeTetrahedron}) {
     SCOPED_TRACE(io::to_string(type));
     auto with = [&](std::optional<double> rv, std::optional<double> rs) {
       auto m = damped_column(true, type);

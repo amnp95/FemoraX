@@ -1,6 +1,7 @@
 #include "compile/batches.hpp"
 #include "compile/distributed.hpp"
 #include "compile/partition.hpp"
+#include "compile/shapes.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -363,7 +364,8 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
       b.nnode = Elem::NNODE;
       b.ndof = Elem::NDOF;
       b.nstate = Elem::NSTATE;
-      if constexpr (Elem::GEOMETRY_CACHEABLE) b.geometry_doubles = Elem::NGEOM * Elem::NGP + element_constant_count<Elem>();
+      if constexpr (PrecomputedElement<Elem>) b.geometry_doubles = Elem::NPRECOMPUTED;
+      else if constexpr (Elem::GEOMETRY_CACHEABLE) b.geometry_doubles = Elem::NGEOM * Elem::NGP + element_constant_count<Elem>();
       {
         using Mat = typename Elem::Material;
         constexpr int NS = Mat::NSTRAIN;
@@ -375,15 +377,18 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
         b.compact_bytes = Elem::NGP * ((2 * NS + NS * NS) * 8 + 2 * 4);
       }
       b.count = static_cast<std::int32_t>(list.size());
-      b.padded = round_up(b.count, opt.simd_width);
+      // Value k of an element lies padded values after value k - 1. On a host an odd count keeps an element's values in
+      // different sets of its caches: with 64,000 elements 200 of them met in one set of the first cache (4 lines), and
+      // one element more made the force 11 to 34 % faster (72 Grace threads).
+      b.padded = opt.simd_width > 1 ? round_up(b.count, opt.simd_width) : b.count | 1;
       const auto P = static_cast<std::size_t>(b.padded);
       b.tag.assign(P, -1);
       b.node.assign(static_cast<std::size_t>(b.nnode) * P, -1);
       b.eq.assign(static_cast<std::size_t>(b.ndof) * P, -1);
       b.param.assign(P, 0);
 
-      // (group, region, uniform, element load, contact normal)
-      std::map<std::tuple<std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t>, std::int32_t> param_of;
+      // (group, region, uniform, element load, contact normal, size)
+      std::map<std::tuple<std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int64_t>, std::int32_t> param_of;
       for (std::int32_t e = 0; e < b.count; ++e) {
         const auto [gi, ei] = where[list[e]];
         const auto& g = m.elements[gi];
@@ -393,7 +398,21 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
         const std::int32_t uregion = uniform_region(g.tags[ei]);
         const std::int32_t eload = load_index(g.tags[ei]);
         const std::int32_t orient = g.contact.orient_of.empty() ? -1 : g.contact.orient_of[ei];
-        const auto [pit, fresh] = param_of.emplace(std::make_tuple(gi, region, uregion, eload, orient),
+        // A material fitted to the element's size: one parameter set per size, sizes within 1e-9 of each other as one.
+        double size = 0.0;
+        std::int64_t size_class = 0;
+        if constexpr (requires(const double(*xe)[3]) { M::fitted(m.materials[0]); Elem::crack_band(xe); }) {
+          if (M::fitted(m.materials[material_of(g)])) {
+            double xe[Elem::NNODE][3];
+            for (int a = 0; a < Elem::NNODE; ++a) {
+              const std::int32_t node = internal_of_tag.at(g.connectivity[static_cast<std::size_t>(ei) * b.nnode + a]);
+              for (int k = 0; k < 3; ++k) xe[a][k] = c.coords[static_cast<std::size_t>(k) * N + node];
+            }
+            size_class = std::llround(std::log(Elem::crack_band(xe)) / 1e-9);
+            size = std::exp(static_cast<double>(size_class) * 1e-9);
+          }
+        }
+        const auto [pit, fresh] = param_of.emplace(std::make_tuple(gi, region, uregion, eload, orient, size_class),
                                                    static_cast<std::int32_t>(b.params.size()));
         if (fresh) {
           ParamSet ps;
@@ -419,7 +438,9 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
           if constexpr (registry::is_damped_entry<M>) {
             const auto ur = static_cast<std::size_t>(uregion);
             ps.element = with_load(E::template params<typename M::Material>(
-                g, M::params(m.materials[ps.material], m.uniform[ur], uniform_filters[ur])));
+                g, M::params(m.materials[ps.material], m.uniform[ur], uniform_filters[ur], size)));
+          } else if constexpr (requires { M::params(m.materials[0], size); }) {
+            ps.element = with_load(E::template params<typename M::Material>(g, M::params(m.materials[ps.material], size)));
           } else {
             ps.element = with_load(E::template params<typename M::Material>(g, M::params(m.materials[ps.material])));
           }
@@ -436,6 +457,21 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
           b.node[static_cast<std::size_t>(a) * P + e] = node;
           for (int d = 0; d < Elem::NODE_NDF[a]; ++d, ++k)
             b.eq[static_cast<std::size_t>(k) * P + e] = n.equation(node, d);
+        }
+      }
+      b.share_shapes = opt.share_shapes;
+      if constexpr (Elem::GEOMETRY_CACHEABLE || operator_per_shape<Elem>()) {
+        // Hosts keep OpenSees' bits for solids, so there the launch layer shares equal rows only.
+        if (opt.share_shapes && (opt.simd_width > 1 || operator_per_shape<Elem>())) {
+          // The element constants and the precomputed operators depend on the parameters too.
+          constexpr bool kParams = element_constant_count<Elem>() > 0 || operator_per_shape<Elem>();
+          Shapes s = distinct_shapes(b.nnode, b.count, b.padded, b.node, c.coords, n.num_nodes(), kParams ? b.param : std::vector<std::int32_t>{});
+          if (!s.of.empty()) {
+            b.shape = std::move(s.of);
+            b.shape.resize(P, 0);
+            b.shape_element = std::move(s.element);
+            b.shape_element.resize(static_cast<std::size_t>(round_up(static_cast<std::int32_t>(b.shape_element.size()), opt.simd_width)), 0);
+          }
         }
       }
       if (opt.build_coloring) color(b, n.num_slots);
@@ -597,12 +633,21 @@ void assemble_masses(const io::Model& m, Compiled& c, const std::vector<std::int
           for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = c.coords[static_cast<std::size_t>(d) * static_cast<std::size_t>(N) + static_cast<std::size_t>(node)];
         }
         const ParamSet& ps = b.params[static_cast<std::size_t>(b.param[static_cast<std::size_t>(e)])];
+        auto p = ps.template params<Elem>();
+        if constexpr (requires { p.explicitMass; }) p.explicitMass = 1;  // these are the explicit stages' masses
+        if constexpr (io::is_tetrahedron(E::type)) {
+          // Mesh generators write tetrahedra either way round; one turned inside out would get a negative mass.
+          double xl[3][Elem::NNODE];
+          Elem::local_coords(xe, xl);
+          if (!has_positive_volume<typename Elem::ShapeType>(xl))
+            throw io::ModelError(io::no_positive_volume(b.element, b.tag[static_cast<std::size_t>(e)]));
+        }
         double mk[Elem::NDOF];
         if constexpr (requires(double* x) { Elem::lumped_mass_dof(ps.template params<Elem>(), xe, x); }) {
-          Elem::lumped_mass_dof(ps.template params<Elem>(), xe, mk);
+          Elem::lumped_mass_dof(p, xe, mk);
         } else {
           double mj[Elem::NNODE];
-          Elem::lumped_mass(ps.template params<Elem>(), xe, mj);
+          Elem::lumped_mass(p, xe, mj);
           int k = 0;
           for (int a = 0; a < Elem::NNODE; ++a)
             for (int d = 0; d < Elem::NODE_NDF[a]; ++d, ++k) mk[k] = mj[a];

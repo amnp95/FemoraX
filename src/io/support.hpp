@@ -12,12 +12,20 @@ namespace femorax::io {
 struct Capabilities {
   std::vector<ElementType> elements = {ElementType::StdBrick, ElementType::SSPbrick, ElementType::DispBeamColumn,
                                        ElementType::ForceBeamColumn, ElementType::TrussSection, ElementType::PileSpring,
-                                       ElementType::PML, ElementType::EmbeddedNodeContact};
+                                       ElementType::PML, ElementType::EmbeddedNodeContact,
+                                       ElementType::FourNodeTetrahedron, ElementType::TenNodeTetrahedron,
+                                       ElementType::FourNodeShell, ElementType::ThreeNodeShell};
   bool implicit = true;  // Newmark, LoadControl, Newton, ModifiedNewton, load_const (1b)
   // Milestone 2 (schema 0.4), switched on as each part is ported and verified:
   bool pressure_depend_multi_yield = true;
   bool pressure_independ_multi_yield = true;
   bool material_stages = true;            // the update_material_stage action
+  // Schema 1.22, switched on as each is registered and verified:
+  bool drucker_prager = true;
+  bool j2_cyclic_bounding_surface = true;
+  bool pressure_depend_multi_yield02 = true;
+  bool pressure_depend_multi_yield03 = true;
+  bool manzari_dafalias = true;
   bool vtkhdf_element_responses = true;   // VTKHDF stress3D6, strain3D6
   // Milestone 4 (schema 0.6), switched on when it runs:
   bool h5drm = true;                      // the H5DRM pattern

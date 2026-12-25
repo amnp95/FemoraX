@@ -21,20 +21,41 @@ add_executable(femorax_unit_tests
   unit/test_elastic_isotropic_reference.cpp
   unit/test_std_brick.cpp
   unit/test_std_brick_reference.cpp
+  unit/test_shells.cpp
+  unit/test_layered_shell_kernels.cpp
+  unit/test_damped_shell_kernels.cpp
+  unit/test_shell_kernels.cpp
+  unit/test_tetrahedra.cpp
+  unit/test_tetrahedra_run.cpp
   unit/test_ssp_brick.cpp
   unit/test_ssp_brick_reference.cpp
   unit/test_pdmy.cpp
   unit/test_pdmy_reference.cpp
+  unit/test_pdmy02.cpp
+  unit/test_pdmy02_reference.cpp
+  unit/test_pdmy03.cpp
+  unit/test_pdmy03_reference.cpp
+  unit/test_multi_yield_state.cpp
+  unit/test_drucker_prager.cpp
+  unit/test_drucker_prager_reference.cpp
   unit/test_uniform_damping.cpp
   unit/test_memory_estimate.cpp
   unit/test_pimy.cpp
   unit/test_pimy_reference.cpp
+  unit/test_j2cyclic.cpp
+  unit/test_j2cyclic_reference.cpp
+  unit/test_manzari_dafalias.cpp
+  unit/test_manzari_dafalias_reference.cpp
   unit/test_material_state.cpp
   unit/test_memory_contract.cpp
   unit/test_dof_numbering.cpp
   unit/test_renumber.cpp
+  unit/test_slot_gather.cpp
+  unit/test_sym_eigen.cpp
   unit/test_internal_force.cpp
   unit/test_ground_motion.cpp
+  unit/test_layout.cpp
+  unit/test_shapes.cpp
   unit/test_vector_ops.cpp
   unit/test_sparsity.cpp
   unit/test_reference_assembly.cpp
@@ -55,6 +76,10 @@ add_executable(femorax_unit_tests
   unit/test_force_beam_3d.cpp
   unit/test_uniaxial.cpp
   unit/test_fiber_section_3d.cpp
+  unit/test_plastic_damage_concrete.cpp
+  unit/test_layered_shell_section.cpp
+  unit/test_inelastic_shells.cpp
+  unit/test_damped_shells.cpp
   unit/test_fiber_beam_3d.cpp
   unit/test_section_aggregator.cpp
   unit/test_parallel_section.cpp
@@ -325,6 +350,11 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
                   OUTPUT_QUIET ERROR_QUIET)
   if(_femora_rc EQUAL 0)
     set(FEMORAX_HAVE_FEMORA TRUE)
+    if(NOT EXISTS "${PROJECT_SOURCE_DIR}/../Femora/examples")
+      message(WARNING "FemoraX tests: no Femora clone beside the source folder (${PROJECT_SOURCE_DIR}/../Femora): the tests "
+                      "that run its examples are not registered (system.femora_direct_export, "
+                      "system.femora_braced_frame_matrix_vs_opensees, system.femora_verification.*). In a git worktree, link it there.")
+    endif()
   else()
     message(STATUS "FemoraX tests: no femora in ${FEMORAX_VENV_PYTHON}: the system tests that need "
                    "it are not registered (vtkhdf_single_precision, nonlinear, wide_column, femora_example)")
@@ -380,6 +410,15 @@ if(FEMORAX_HAVE_FEMORA AND EXISTS "${PROJECT_SOURCE_DIR}/../Femora/examples/buil
     set(export_timeout 600)
   endif()
   set_tests_properties(system.femora_direct_export PROPERTIES TIMEOUT ${export_timeout} SKIP_RETURN_CODE 77)
+endif()
+if(FEMORAX_HAVE_FEMORA)
+  # Femora's shells and tetrahedra: a small house of reinforced concrete walls and a slab, written by Femora and converted from its
+  # Tcl, and columns and slabs against theory (tests/system/femora_export/shell_house.py). Skipped while femora has no shells.
+  add_test(NAME system.femora_shells_and_tetrahedra
+           COMMAND ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/tests/system/femora_export/shell_house.py
+                   $<TARGET_FILE:femorax> ${CMAKE_CURRENT_BINARY_DIR}/system_femora_shells)
+  set_tests_properties(system.femora_shells_and_tetrahedra PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77
+                       ENVIRONMENT "OMP_NUM_THREADS=4")
 endif()
 # Femora's verification gallery (examples/verification in the Femora clone): each case writes one model
 # for OpenSees and FemoraX, runs both and checks them against each other and a closed form
@@ -525,6 +564,45 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
            COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/braced_frame/braced_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_braced_frame
                    ${femorax_pile_tol})
+  # Tetrahedra (schema 1.23): a shaken layer against its exact solution, with bricks and both tetrahedra, and boxes of
+  # tetrahedra against stored runs of OpenSees 7c26b36 (tests/system/tetrahedra/tets_check.sh). GPUs: nvcc's merged
+  # multiply-adds move the elastic boxes by rounding (2.4e-13 on the H200), and boxes that yield as another equation solver
+  # moves OpenSees' (3.7e-10).
+  if(femorax_device_build)
+    set(femorax_tets_tol 1e-11 5e-9)
+  else()
+    set(femorax_tets_tol 1e-12 5e-9)
+  endif()
+  add_test(NAME system.tetrahedra
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/tetrahedra/tets_check.sh
+                   $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_tetrahedra
+                   ${femorax_tets_tol})
+  # Shells (schema 1.24): a wall-and-slab building on soil, static then shaken, against stored runs of OpenSees 7c26b36
+  # (tests/system/shells/shells_check.sh): 1.6e-12 of the peak on CPUs.
+  add_test(NAME system.shells
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/shells/shells_check.sh
+                   $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_shells 1e-10)
+  # The same building with Uniform damping on its triangles and on every shell (tests/system/shells/uniform_check.sh): 4.3e-12 of
+  # the peak on CPUs with the triangles; the quads' drilling part differs by design (docs/deviations.md, "Shells").
+  add_test(NAME system.damped_shells
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/shells/uniform_check.sh
+                   $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_damped_shells 1e-10)
+  # Their layered section of concrete and bars (schema 1.25): two walls under a cyclic push, implicit and explicit, against a
+  # stored run of OpenSees 7c26b36 (tests/system/shells/wall_check.sh): 4.7e-7 of the peak on CPUs. The implicit run has 75,000
+  # small linear solves: on GPUs only the first push, 0.1 s of 0.4. Not in Debug builds, where it would take half an hour; the
+  # unit tests cover the element there.
+  if(femorax_device_build OR NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+    if(femorax_device_build)
+      set(femorax_wall_args 1e-6 0.1)
+    else()
+      set(femorax_wall_args 1e-6)
+    endif()
+    add_test(NAME system.shell_walls
+             COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/shells/wall_check.sh
+                     $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_shell_walls
+                     ${femorax_wall_args})
+    set_tests_properties(system.shell_walls PROPERTIES TIMEOUT 900 PROCESSORS 8)
+  endif()
   # PML (schema 1.20): OpenSees' element PML around a soil box, implicit against stored OpenSees runs
   # (and OpenSees' Box mesh type, which stretches nothing), explicit against a wide box without a layer,
   # and a long undamped explicit run (tests/system/pml/pml_check.sh). Not in Debug builds (debug, UBSan,
@@ -634,6 +712,37 @@ if(FEMORAX_ENABLE_MPI)
                          ${MPIEXEC_EXECUTABLE} ${np} ${CMAKE_CURRENT_BINARY_DIR}/parallel_distributed_${soil}_${np} ${soil} ${_tol})
         set_tests_properties(parallel.distributed_box_${soil}_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_PROC_BIND=false")
       endforeach()
+    endforeach()
+  endif()
+  # Tetrahedra (schema 1.23) read in blocks and cut into pieces: a shaken layer (tests/system/tetrahedra/wave.py).
+  if(EXISTS "${FEMORAX_VENV_PYTHON}")
+    foreach(np 2 3)
+      add_test(NAME parallel.distributed_tetrahedra_${np}
+               COMMAND ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/tests/system/tetrahedra/wave.py $<TARGET_FILE:femorax>
+                       ${CMAKE_CURRENT_BINARY_DIR}/parallel_distributed_tetrahedra_${np} --cells 20
+                       --elements FourNodeTetrahedron TenNodeTetrahedron --mpiexec ${MPIEXEC_EXECUTABLE} --processes ${np})
+      set_tests_properties(parallel.distributed_tetrahedra_${np} PROPERTIES PROCESSORS ${np}
+                           ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
+    endforeach()
+  endif()
+  # Shells (schema 1.24): the wall-and-slab building cut into pieces, the file read whole and in blocks, against one process;
+  # with Uniform damping too, explicit.
+  if(EXISTS "${FEMORAX_VENV_PYTHON}")
+    foreach(np 2 3)
+      add_test(NAME parallel.shells_${np}
+               COMMAND ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/tests/system/shells/pieces.py $<TARGET_FILE:femorax>
+                       ${CMAKE_CURRENT_BINARY_DIR}/parallel_shells_${np} --mpiexec ${MPIEXEC_EXECUTABLE} --processes ${np})
+      set_tests_properties(parallel.shells_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_PROC_BIND=false")
+      add_test(NAME parallel.damped_shells_${np}
+               COMMAND ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/tests/system/shells/pieces.py $<TARGET_FILE:femorax>
+                       ${CMAKE_CURRENT_BINARY_DIR}/parallel_damped_shells_${np} --mpiexec ${MPIEXEC_EXECUTABLE}
+                       --processes ${np} --explicit 2.0e-5 --uniform)
+      set_tests_properties(parallel.damped_shells_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_PROC_BIND=false")
+      add_test(NAME parallel.shell_walls_${np}
+               COMMAND ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/tests/system/shells/pieces.py $<TARGET_FILE:femorax>
+                       ${CMAKE_CURRENT_BINARY_DIR}/parallel_shell_walls_${np} --mpiexec ${MPIEXEC_EXECUTABLE}
+                       --processes ${np} --explicit 2.0e-5 --walls)
+      set_tests_properties(parallel.shell_walls_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_PROC_BIND=false")
     endforeach()
   endif()
   # The references the reader checks in a whole model (nodes, elements, DOFs), checked by the distributed setup.

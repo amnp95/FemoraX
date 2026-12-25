@@ -1,4 +1,55 @@
-# Handoff: where FemoraX stands (updated 2026-11-11)
+# Handoff: where FemoraX stands (updated 2026-12-24)
+
+## Release 0.4.0: prepared 2026-12-25, not tagged
+
+Branches `release/0.4.0` in both repositories (versions, Femora's changelog). Femora's tests on GitHub have been red since its main
+writes model file 1.22 (2026-12-24): they install femorax 0.3.0, which reads up to 1.21; the nine failing tests pass with 0.4.0. A
+change of the model file therefore needs a femorax release before Femora's main is green again.
+Built on Vista with the release's scripts: the aarch64 CPU wheel and the Hopper program; Femora's whole suite with both 0.4.0 packages
+installed 1,599 passed; `pip install femora[cuda]` with the local wheels and `model.run()` on the H200. Against the 0.3.0 programs: a
+million plastic SSPbricks 123.7 -> 9.1 s (H200), 216,000 41.1 -> 10.4 s (72 Grace cores), the results within what another node order
+changes. clang 22 with libc++ and Kokkos Threads builds the solver without an error. Not seen yet: MSVC, Apple's clang, x86-64 and
+the other GPU programs, which a push to the branch `gpu-wheels` builds (docs/release.md). Then the steps of docs/release.md.
+Logs and scripts: /work/08189/amnp95/femorax_logs/release_040/.
+
+## Tetrahedra, then shells (asked by the user, 2026-12-24)
+
+Built, optimized and in the model file (schema 1.23, approved 2026-12-24): FourNodeTetrahedron and TenNodeTetrahedron
+(OpenSees 7c26b36, after its own fixes) on the code stdBrick has, with every nD material (docs/design.md, "Tetrahedra").
+Checked on the H200 (2026-12-24: the whole suite, 639 tests; against OpenSees within 2.4e-13 elastic, 3.7e-10 yielding). Logs: /work/08189/amnp95/femorax_logs/tetrahedra_20261224/.
+The shells FourNodeShell and ThreeNodeShell (OpenSees' ASDShellQ4 and ASDShellT3; plan and names approved by the user,
+2026-12-24; docs/design.md, "Shells"; branch `elem/shells`, on `elem/tetrahedra`) are in the model file with the elastic section
+(schema 1.24, approved 2026-12-25), on CPUs and the H200, checked against theory and against OpenSees in a whole building. The
+layered section (elastic, bar and concrete layers) and the shells that carry it are verified as physics (design.md, "Shells",
+step 6 a to c), run through the kernels on CPUs and the H200, 4 to 5 times faster than as first built for cracked quads (d), in the
+model file (schema 1.25, approved 2026-12-25; e) and compared with OpenSees on two cyclic walls (f). Merged into master and
+pushed with the user's yes (d233992, 2026-12-25). Then, both asked for by the user that day: Uniform damping on shells (design.md,
+"Shells", step 7; branch `elem/shell-damping`) and Femora's side, tetrahedra, shells, layered concrete sections, surface mesh parts,
+export and Tcl (Femora's branch `feat/shells-and-tetrahedra`, from its main 81b081ee), checked end to end by
+`system.femora_shells_and_tetrahedra`. Both merged and pushed with the user's yes (FemoraX fb1d294, Femora 0adf7a268, 2026-12-25).
+Later: `-crackPlanes` and `-eta` if the user wants them, PlasticDamageConcrete in bricks. The full check on b8f38ff (2026-12-25): vista-cpu-debug 667,
+release 672, ubsan 667; the H200's suite 670 on the same sources. The full check of the damping (52c2b67, 2026-12-25): debug 676,
+release 681, ubsan 676, the H200 679. Both ran in a git worktree without the Femora clone beside it, so CMake had left out, without
+a message, the tests that run Femora's examples (the direct export, the frame matrix, the verification gallery); they passed
+afterwards on 52c2b67, and CMake warns now. In a worktree, link the clone: `ln -s <Femora clone> <worktree>/../Femora`.
+Logs: /work/08189/amnp95/femorax_logs/shells_20261224/.
+For H200 test runs: NVIDIA's sharing service (`nvidia-cuda-mps-control -d`, its two directories set to folders of one's own)
+lets many tests share the card: groups that took minutes take seconds. Never kill a test under it while a kernel runs: every
+later test then hangs until the service is restarted.
+
+## Five soil materials, then speed (goals set by the user, 2026-12-23)
+
+Done: PressureDependMultiYield02 and 03, DruckerPrager, J2CyclicBoundingSurface and ManzariDafalias ported from OpenSees
+955ceb0 (schema 1.22), OpenSees' errors fixed and recorded (docs/deviations.md), the four open points decided with the
+user and built (PDMY03's horizontal shear, J2's stress beyond its strength, ManzariDafalias' void ratio and constants in
+kPa). Then the soil kernels, the stable step, the memory order and the Krylov solvers made faster (docs/design.md, "What
+costs time in the soil kernels on a GPU", "Stable time step", memory contract rule 2, "Linear solvers"): a million plastic
+SSPbricks on the H200 from 122 to 8.2 s, the last fifth by storing the bricks' geometry once per shape (approved by the
+user, 2026-12-24; docs/design.md, "Geometry cache"), and 216,000 on 72 Grace cores from 28 to 5.3 s. The full check on c41a120 passed: the
+three Vista CPU presets (592, 1,054, 592), the H200 (592) and the 18 GPU + MPI tests. All local, not pushed; logs in
+/work/08189/amnp95/femorax_logs/nd_materials_20261223/.
+Known: ManzariDafalias' cyclic runs into liquefaction agree between CPU and GPU only
+statistically (docs/deviations.md); two Newmark pile tests take more than an hour each on the H200.
 
 ## PML (goal set by the user, 2026-12-19): done 2026-12-19
 

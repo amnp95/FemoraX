@@ -243,7 +243,7 @@ Default tolerances (until a component states otherwise):
 
 ### Tolerances of other compilers and GPUs — Intel's and Windows' math libraries, borderline retries (decided 2026-11-11; MSVC 2026-12-21)
 
-**What.** Two checks are looser outside the GCC host builds, and only there:
+**What.** Three checks are looser outside the GCC host builds, and only there:
 
 1. The PressureDependMultiYield strain-path test (`tests/unit/test_pdmy_reference.cpp`)
    allows a relative difference of 1e-13 (instead of 1e-14) when compiled with Intel's
@@ -253,9 +253,13 @@ Default tolerances (until a component states otherwise):
 2. The Femora example system test (`tests/system/femora_example/femora_example_check.sh`)
    compares the retry and substep events exactly on host builds and only reports a
    difference on GPU builds; its field tolerances are unchanged on every backend.
+3. A TenNodeTetrahedron with Uniform damping equals the undamped one in a static step within
+   1e-14 of the largest force on GPU builds (2026-12-24;
+   `UniformDampedKernels.DampedMultiYieldColumnsTakeTheStageAndEveryVariantAgrees`); bit for bit
+   on hosts, and for every other element on GPUs too.
 
-**Why.** Both checks are bug detectors that rely on GCC builds reproducing OpenSees bit for
-bit; no physical result depends on these last digits.
+**Why.** The checks are bug detectors that rely on one compiler's arithmetic (the first two on GCC
+builds reproducing OpenSees bit for bit); no physical result depends on these last digits.
 
 1. Intel's compilers, even with `-fp-model=precise`, call Intel's own math library (`pow`,
    `exp`, ...), whose last bits differ from glibc's. The differences are at rounding level
@@ -267,6 +271,9 @@ bit; no physical result depends on these last digits.
 2. A Newton iteration whose convergence test lands on the edge of its tolerance passes or
    fails on the last bits of the residual, so a retry can appear on one backend and not on
    another while every field stays within tolerance.
+3. The two elements are two kernels, and nvcc merges other multiply-adds in one than in the other
+   (`--fmad=true`). H200: one unit in the last place (-489.79964709476218 against
+   -489.79964709476224); the same test with `--fmad=false` is bit for bit.
 
 **Evidence.** (1) The Intel-built OpenSees against the stored GCC data: up to 5.8e-14 of a
 file's largest value (`tests/reference/README.md`); FemoraX built with `icpx`: up to 5.8e-14
@@ -489,6 +496,233 @@ library, not to either program. (No Windows build of OpenSees was run for this e
   elements, both force paths), the stored system cases in
   `tests/system/soil_column/nonlinear_cases.sh`.
 
+### PressureDependMultiYield02 — the elastic-step tangent, uncommitted members
+- OpenSees: `SRC/material/nD/soil/PressureDependMultiYield02.cpp` (with `T2Vector.cpp`, `MultiYieldSurface.cpp`),
+  commit 955ceb0. Port: `physics/materials/pressure_depend_multi_yield02.hpp`, on a copy of the PressureDependMultiYield
+  port (the same structure: static arrays as Params, workspaces as locals, `elast2Plast` inside the update, `pAtm`
+  per material).
+- Differences:
+  - **The tangent of an elastic step in the plastic stage (a fix).** OpenSees' `getTangent` takes its moduli from
+    `updatedTrialStress` when no surface is active at the end of a step. That member is not committed and is never set
+    by `getStress`'s elastic branch: it holds the stress at the start of the last sub-increment of an earlier update, of a
+    discarded trial, or zero in a new material. FemoraX starts every plastic-stage update with `updatedTrialStress` at
+    the committed stress, as the sub-increment loop's first pass does, so the tangent of an elastic step is the
+    derivative of its stress (within 1e-11; `ElasticStepTangentIsTheDerivativeOfTheStress`). The stresses do not change.
+    Evidence: after isotropic consolidation to 100 kPa OpenSees' tangent is 0.0399 G (the modulus factor of a zero
+    stress) where the response is 0.995-1.07 G; along the reference paths OpenSees' tangent at 52 of the 54 elastic
+    plastic-stage steps differs from FemoraX's by a shear-modulus ratio of 0.036 to 2.71
+    (`OpenSeesTangentAfterTheSwitchReadsAZeroStress`). Effect: implicit convergence only.
+  - **`damage` and the trial stress read with Hv (judgement calls).** OpenSees' `damage` is not committed and is read
+    stale in `updatePPZ` (onPPZ = 2), and with `Hv` `setTrialStress` reads the previous trial stress. FemoraX keeps both
+    as committed state, which is OpenSees' value with one trial per commit (bit for bit at the 414 reference steps with
+    damage). With discarded trials OpenSees' stress changes through Hv by up to 1.9e-3 of its peak; FemoraX's does not.
+    The schema has no `Hv` (OpenSees' default 0), so only damage acts in a model file.
+  - Kept as OpenSees (decided with the user, 2026-12-23): the plastic tangent (not the derivative of the stress update: it lacks the coupling of the
+    normal's deviatoric and volumetric parts and the contraction and dilation flow; about 6 times the incremental
+    response at the median of the reference paths); PTAng above the friction angle is not reset for automatic surfaces
+    (OpenSees' reset is commented out); OpenSees' resets of negative cohesion, pressDependCoe and volLimit1.
+  - Not ported: stage 2, `updateParameter` 12 and 13, `initPress`.
+- Evidence: `test_pdmy02_reference` (4 parameter sets x 6 paths with stage switches and discarded trials, strided state:
+  7,872 stresses and 45,288 tangent values bit for bit outside the fixed steps), `test_pdmy02` (11 formulation checks:
+  elastic stage, purity, the tangent against differences, the yield surfaces, objectivity, step size, the backbone,
+  buckets); the kernels: `MaterialState.*` columns against the host reference, bit for bit in every layout.
+
+### PressureDependMultiYield03 — the elastic-path tangent, uncommitted members, the C factor's shear ratio
+- OpenSees: `SRC/material/nD/soil/PressureDependMultiYield03.cpp`, commit 955ceb0 (Khosravifar, Elgamal, Lu and Li
+  2018, Soil Dyn. Earthq. Eng. 110:43-52). Port: `physics/materials/pressure_depend_multi_yield03.hpp`, on a copy of the
+  PressureDependMultiYield port (static arrays as Params, workspaces as locals, `elast2Plast` inside the update, `pAtm`
+  per material).
+- Differences:
+  - **The tangent after an update that crosses no surface (a fix)**, as in PressureDependMultiYield02: OpenSees takes
+    its moduli from `updatedTrialStress`, set only inside the sub-increment loop; right after the switch that is a zero
+    stress, so the tangent is 0.167 of the elastic one at 101 kPa while the stress uses the committed confinement.
+    FemoraX uses the committed stress: the exact derivative there (`ElasticPathTangentIsTheDerivativeOfTheStress`). It
+    changes the tangent at 16 of the 1,274 plastic-stage steps of the reference paths and never the stress.
+    `Params::tangentFromUpdated = 1` reproduces OpenSees (tests only).
+  - **`damage` and `updatedTrialStress` are committed state.** OpenSees neither commits nor reverts them, so a discarded
+    trial leaves its values for the next call. With one trial per commit the results are the same bit for bit; with
+    discarded trials that reverse the increment OpenSees' stress changes by up to 4.6e-5 of its peak and FemoraX's does
+    not (`FemoraXDiffersOnlyByItsTwoFixes`).
+  - **The contraction factor's shear ratio (a fix, decided with the user 2026-12-23).** C = (1 + (|CSR - CSR0| cd)^3)
+    (1 + ce CSR0)^2 measures the static shear ratio (the K-alpha effect). The 2D original takes tau12, the shear on the
+    horizontal plane there; OpenSees' 3D form adds all three shears, sqrt(tau12^2 + tau23^2 + tau13^2), so tau12 (the
+    shear on a vertical plane, z vertical) enters and the response depends on how the model is turned in plan once
+    sigma_xx and sigma_yy differ (bidirectional shaking). FemoraX takes the horizontal plane's shear,
+    sqrt(tau23^2 + tau13^2), over OpenSees' mean stress at the switch (so calibrations keep their meaning); z is
+    vertical, as in Femora's models. `Params::cFactorAllShears = 1` restores OpenSees' sum (the comparison tests
+    only). Evidence (`ObjectiveAboutTheVerticalAxis`, cd 16, ce 2, a history with all six strains): turned about z the
+    response is the same within 6.3e-15 of the largest stress (OpenSees' factor: 0.28); where tau12 stays 0 the two
+    factors agree (7.9e-16). Along the reference paths the stress changes in the 4 random walks (which carry tau12),
+    by up to 0.17 of the largest stress, and nowhere else. A rotation that tilts z changes the problem (0.58), by
+    design.
+  - PTAng above the friction angle is kept for automatic surfaces (OpenSees' reset is commented out); stages 2 and 3
+    and `updateParameter` 10 to 13 are not ported.
+- Evidence: `test_pdmy03_reference` (four sands, mType 0, 1 and 2 and a user backbone, 23 strain-path files with stage
+  switches and discarded trials, strided state: 58,758 values bit for bit in OpenSees' mode), `test_pdmy03` (14
+  formulation checks: the mType slopes, setup, purity, the tangent against differences, objectivity about the vertical
+  axis, step size, the undrained plateau, the C factor's closed form); the kernels: `MaterialState.*` columns, bit for
+  bit in every layout.
+
+### DruckerPrager — the tension cutoff, the back stress, the consistent tangent, the stage
+- OpenSees: `SRC/material/nD/UWmaterials/DruckerPrager.cpp`, `DruckerPrager3D.cpp`, commit 955ceb0. Port:
+  `physics/materials/drucker_prager.hpp` (`update`, the corrected form FemoraX runs; `update_as_opensees`, OpenSees'
+  arithmetic, for the tests only).
+- Differences (each a fix, shown by a test; the multi-surface return map of Simo and Hughes 1998, sections 3.3 and 5.2,
+  and de Souza Neto et al. 2008, section 8.3):
+  - **The tension cutoff is never enforced in OpenSees.** `plastic_integrator` assembles the residual and the Jacobian
+    with `if (Jact(i)==1) ... else if (Jact(i)==2) ...`, and Jact only holds 0 or 1, so the cutoff's terms are never
+    formed: a cutoff-only return solves the cone's equation (in the test a trial I1 = 302 kPa goes outwards to 379.5
+    where the cutoff To is 52.0), and at the corner Newton pairs R(0) = 0 with a relation that is not even dimensionally
+    consistent (the apex test ends at I1 = 34.6 with 4 kPa of deviatoric stress; the correct return is 52.0 with none).
+    FemoraX assembles each active surface's own terms (`ReturnToTheCutoffAlone`, `ReturnToTheApex`).
+  - **Kinematic hardening moves the back stress the wrong way.** OpenSees updates `mBeta_n1 = mBeta_n - (2/3) H' gamma
+    n` while its residual and Jacobian assume `+`; the committed state lies outside its own surface by (4/3) H' gamma.
+    Von Mises in simple shear to 10 yield strains (sigma_y 60, H 3000): with theta 0 OpenSees ends at 2.14 kPa (the
+    closed form 62.98), with theta 0.4 at 29.4. FemoraX uses `+` (`SimpleShearWithLinearHardeningIsTheClosedForm`, within
+    3.8e-16 of the closed form).
+  - **The consistent tangent.** OpenSees' n-derivative term uses the updated deviatoric norm where the trial norm is
+    right: one von Mises step to 5 yield strains gives a tangent 0.20 of the elastic stiffness away from finite
+    differences (FemoraX 6.1e-12), and a hydrostatic return to the apex gives entries of -2.1e14. FemoraX uses the trial
+    norm, and for a trial on the hydrostatic axis with the cone active the apex limit (no deviatoric stiffness at a
+    perfectly plastic apex).
+  - **The return-mapping loop** never ends in OpenSees for a NaN strain; FemoraX stops after 20 passes (`ANaNStrainEnds`).
+  - **The stage-1 moduli** (mElastFlag 1: K and G from the confinement) are point state, committed: OpenSees keeps them
+    and the flag as members set by the first trial and not restored by a revert, so a discarded trial decides them (it
+    moves K by 6.8 % and stresses by up to 20 % in the reference). Kept as OpenSees: the switch step's stress uses the
+    old moduli and its tangent the new ones.
+  - **The stage** (deliberate, schema 1.22): OpenSees' `updateMaterialStage` has no effect on DruckerPrager (its
+    `setParameter` returns -1; the state changes only through `setParameter ... materialState`), and it starts
+    elastoplastic. FemoraX starts it elastoplastic too, and applies the model file's `update_material_stage` step:
+    stage 0 is mElastFlag 0 (elastic), stage 1 is mElastFlag 2 (elastoplastic). Femora writes no stage step for
+    DruckerPrager, so a Femora model behaves as in OpenSees.
+- Evidence: `test_drucker_prager_reference` (4 parameter sets x 7 paths with discarded trials and commits, strided
+  state): `update_as_opensees` gives OpenSees' 64,400 values bit for bit; `update` gives OpenSees' bits wherever no fix
+  acts (26,294 values); `test_drucker_prager` (18 formulation checks: surfaces, closed forms, apex and cutoff returns,
+  the consistent tangent against differences over 1,246 plastic steps within 3e-10, objectivity, step size). On other
+  machines (x86, MKL) OpenSees' last bits differ (its 2 x 2 inverse is LAPACK's), so the tests use 1e-13 there. The
+  kernels: `MaterialState.*` DruckerPrager columns, bit for bit in every layout and on the compacted path.
+
+### J2CyclicBoundingSurface — OpenSees' errors fixed
+- OpenSees: `SRC/material/nD/UWmaterials/J2CyclicBoundingSurface.cpp`, `J2CyclicBoundingSurface3D.cpp`, commit 955ceb0
+  (Borja and Amies 1994; Restrepo and Taborda 2018, eqs. 3-8). Port: `physics/materials/j2_cyclic_bounding_surface.hpp`
+  (`J2CyclicBoundingSurface`, the form FemoraX runs; `J2CyclicBoundingSurfaceOpenSees`, OpenSees' arithmetic, for the
+  tests only; each fix marked "FIX n" where it is made).
+- Differences (each a fix, shown in OpenSees' own output by `test_j2cyclic_reference`):
+  1. **The elastic moduli:** OpenSees' `m_Ce` has G where 2G belongs in its normal deviatoric terms, in the initial
+     tangent, the elastic and visco-elastic stages and the viscous matrix too. Its elastic K0 is 0.684 where
+     nu / (1 - nu) is 0.478 (Femora's parameters), 0.647 for 0.429, 0.903 for 0.818.
+  2. **The plastic tangent:** `1/3` is an integer division, so OpenSees' tangent is K 1 x 1 + 0.5 psi I; FemoraX's is
+     K 1 x 1 + psi (I - 1 x 1 / 3) (psi / 2 on the engineering-shear diagonal).
+  3. **A stale stress:** a deviatoric increment below 1e-10 returns the previous trial's stress (isotropic compression
+     from rest gives 0 at every step; after a discarded trial, that trial's stress). FemoraX computes the stress on
+     every path.
+  4. **The local Newton:** its first iterate can take kappa below 0, where pow(kappa, m + 1) is NaN (step 39 of a
+     monotonic shear with the Lotung parameters: stress 0 and a NaN state committed), and it accepts roots with kappa
+     < 0 (the stress freezes). FemoraX brackets kappa > 0 with a bisection; a step that starts on the surface stays on
+     it, and a step that starts outside it starts from the surface (below; OpenSees commits a NaN state there).
+  5. **The Newton tolerance** is relative to a first residual of about 1e10 (kappa starts at 1e10 after a reversal), so
+     image points 2-30 % off the bounding surface are accepted on ordinary paths, up to 15 R after large steps. FemoraX
+     caps the relative part: the image point stays on the surface within 1.8e-10 over 3,600 random multiaxial steps.
+  - Shared problems, fixed in both forms: `m_ElastFlag` is static in OpenSees (one stage switch changes every
+    J2CyclicBoundingSurface material); FemoraX keeps each material's own stage. `m_psi_np1` is never initialized and the
+    elastic stage commits it (the tangent at the switch changed from 386,667 to -297,524,055 with the memory's previous
+    contents in the test); FemoraX initializes it.
+  - The explicit stable step includes the viscous term chi Ce deps / dT as betaKinit = chi (contracts.hpp, `kViscous`;
+    `MaterialState.AViscousMaterialLowersTheStableStepAsBetaKinit`); OpenSees has no stable-step check.
+  - Kept as OpenSees: `h0` (`k_in`) is read and unused; the viscous term uses dT in static stages too and keeps the
+    committed viscous stress when dT = 0; the formulation's own limits (the stress increment is parallel to the strain
+    increment, so on the surface the stress does not flow along it; the cyclic loops are not Masing's).
+  - **A stress beyond the strength at the switch (a fix, decided with the user 2026-12-23).** An elastic stage can
+    leave a stress outside the bounding surface (Femora's parameters under oedometric gravity reach ||s|| / R = 1.155
+    with the corrected moduli). From there the plastic equations have no root: OpenSees' Newton fails or ends at
+    kappa < 0, and FemoraX's step failed with a NaN stress. Now a plastic step that starts outside the surface starts
+    from the stress scaled back onto it, the deviatoric part divided by ||s|| / R and the mean stress kept
+    (`onto_bounding_surface`; a stress on or inside it is left alone, bit for bit), and at the switch to the
+    material's own law the run warns, naming the material, how many of its points lie outside and the largest
+    ||s|| / R (`strength_ratio`, contracts.hpp `kStrengthRatio`; a reduction over the committed state when the stage
+    switches). The scaled stress no longer balances the loads: the next stage takes the difference (the plastic
+    balance of a purpose `gravity` step re-equilibrates it; a dynamic stage right after the switch sees it as a
+    sudden load). Tests: `AStressBeyondTheStrengthStartsFromTheSurface` (a start at ||s|| / R = 1.58 with
+    consolidation and unequal normal stresses: the step stays on the surface within 1e-8 with the mean stress taking
+    only the volumetric increment, then unloads inside it; OpenSees' form stays at 1.58);
+    `PurposeStages.AStressBeyondJ2sStrengthIsNamedAndBalancedAgain` (a column under an elastic, then a plastic gravity
+    balance, up to ||s|| / R = 1.495: the warning names 64 of 96 points, and the column settles by the closed form,
+    the lost vertical stress over K, within 8e-11; with twice the strength no warning and no movement). Along the
+    reference paths 39 steps start outside (OpenSees' own states), Femora's oedometric path among them (1.1547).
+- Evidence: `test_j2cyclic_reference` (5 parameter sets x 10 paths with stage switches, viscous steps and discarded
+  trials: OpenSees' form 80,088 values bit for bit; FemoraX's form OpenSees' bits wherever no fix acts), `test_j2cyclic`
+  (the moduli, the strengths 2 su / sqrt(3) and q = 2 su, the bounding surface, monotonic shear against the closed form
+  at second order for beta 0.5, the steady cyclic loop, objectivity). The kernels: `MaterialState.*` J2 columns, bit
+  for bit in every layout.
+
+### ManzariDafalias — alpha in an elastic sub-step, the sub-steps' void ratio, constants in kPa, per-material stages
+- OpenSees: `SRC/material/nD/UWmaterials/ManzariDafalias.cpp`, `ManzariDafalias3D.cpp`, commit 955ceb0 (Dafalias and
+  Manzari 2004). Port: `physics/materials/manzari_dafalias.hpp`, IntScheme 1 (modified Euler with error control and
+  Stress_Correction) with TanType 0 (the elastic tangent); the other schemes and tangents are refused (unsupported).
+- Difference, a fix (`ManzariDafaliasInput::unloadingAlpha`, 1 by default; 0 reproduces OpenSees for the tests): in a
+  sub-step of ModifiedEuler whose plastic multiplier comes out negative, OpenSees moves alpha by the change of
+  3 dev / tr(sigma), a stress ratio without the yield function's Presidual. Near p = 0 it has no bound: alpha jumps
+  (1.1 to 19.5 in a measured case, later 677) and the stress leaves the yield surface for good (f / (p + Presidual)
+  up to 630, q / p up to 13), and the next steps start from there. FemoraX moves alpha by dev / (p + Presidual), the
+  yield function's ratio, which keeps a stress on the surface on it; where p >> Presidual the two differ by a step-size
+  effect only.
+- Shared problems, fixed in both forms: OpenSees' stage (`mElastFlag`) is static, so one `updateMaterialStage` switches
+  every ManzariDafalias material of the program; FemoraX keeps each material's own. Elastic2Plastic runs once, at the
+  switch (OpenSees runs it at every `updateMaterialStage 1`, which can raise Mc again); the raised Mc is per point
+  (OpenSees' member belongs to one Gauss point's instance anyway). Values that OpenSees leaves from the previous trial
+  in some branches (fabric in the elastic stage, alpha at p near 0) are the committed ones: OpenSees' values after one
+  trial per commit.
+- **The sub-steps' void ratio (a fix, decided with the user 2026-12-23; `substepVoidRatio`, 1 by default, 0
+  OpenSees').** ModifiedEuler's sub-steps take the void ratio at NextStrain + T dStrain, one whole strain increment
+  beyond the sub-step's start. FemoraX takes it at the strain each evaluation stands for: CurStrain + T dStrain for the
+  first, CurStrain + (T + dT) dStrain for the second and for Stress_Correction. Evidence
+  (`TheSubstepsTakeTheirOwnVoidRatio`): one update against its own equations (the committed moduli held) in 4,000
+  updates, 24 steps of 1e-3 and 3e-3 on dense to loose sand: 7.1e-4 of the stress with OpenSees' (up to 8.6e-3), 9.1e-6
+  with FemoraX's (up to 5.3e-4). What it does not change: the scheme holds the elastic moduli over each update (as
+  OpenSees), an error of first order in the strain step that is as large or larger over a whole drained path. OpenSees'
+  void ratio, wrong by one step, happens to cancel part of it on some paths (loose sand compressed to 4 %: 2 to 6
+  times closer to the converged stress at 200 to 800 steps) and adds to it on others (medium sand near constant volume:
+  2 to 30 times further); both forms converge at first order. Moduli that follow the stress would remove the error itself. Along the
+  reference paths the stress changes by up to 3.1e-3 (0.16 on the walk to p near 0), and not where the volume is kept.
+- **Constants in kPa (a fix, decided with the user 2026-12-23; `scaleStressConstants`, 1 by default, 0 OpenSees').**
+  OpenSees writes TolF (1e-7), the guards of 1e-10 on stresses, the sub-step error's switch at a stress norm of 0.5 and
+  the dilatancy limit at small p, 1 / (1 + exp(7.6349 - 7.2713 p)), as numbers in kPa, so a model in another unit is
+  another material at low pressure: a loose sand in MPa differs from the same sand in kPa by 5.2e-2 of the largest
+  stress on a random walk and by 0.22 on the reference path into liquefaction. FemoraX takes them in the model's own
+  unit, 1 kPa = P_atm / 101.325, or the power of ten within 1.5 % of it (P_atm 100 and 101.3 kPa: exactly 1, 1e5 Pa:
+  1000). So a kPa model keeps OpenSees' numbers (the 24 reference files in kPa bit for bit), and `TolF` in a model file
+  is in kPa whatever the model's units. Evidence (`TheResponseDoesNotDependOnTheUnitOfStress`): in a unit of 1 / 1024 kPa
+  the stresses are the kPa model's bits, so no such constant is left; in Pa, MPa and psi they agree within 3.2e-6
+  (dense) and 3.0e-9 (loose), near the level at which a relative 1e-15 on the strains moves the kPa model (4.4e-7, 6.6e-9).
+- Kept as OpenSees: the elastic moduli from the initial void ratio, held over each update; `getInitialTangent` is the
+  stiffness of a new material at p = P_atm (OpenSees: its current mCe).
+- Evidence: `test_manzari_dafalias_reference` (33 paths: drained and undrained triaxial and simple shear, cyclic, random
+  walks, the stage switch, discarded trials; strided state): with the three fixes off OpenSees' 69,930 values bit for
+  bit; with the alpha fix alone the 27 paths where no elastic sub-step occurs near p = 0 are OpenSees' bits, the other 6
+  stay on the yield surface. `test_manzari_dafalias` (the critical state reached in drained and undrained shear, the moduli,
+  objectivity, step-size convergence). The kernels: `MaterialState.*` MD columns, bit for bit in every layout and on the
+  compacted path.
+- Found by the H200 (2026-12-23), a property of the integration, both alpha rules, kept (decided with the user,
+  2026-12-23): the result jumps at the rounding level. ModifiedEuler's error-controlled sub-steps, Stress_Correction's iterations and, above all, the
+  alpha update of a sub-step whose plastic multiplier is negative (alpha moved by the change of the stress ratio, against
+  about nothing for a multiplier slightly positive: a jump at a zero multiplier, which an increment tangent to the yield
+  surface reaches) make a stress that is not a continuous function of the strain. On the test column's cyclic path
+  (loose sand to p of 0.01-0.6 kPa, a reversal and a zero crossing of the shear) a relative 1e-15 on every displacement
+  moves the column's force by up to 8e-2 of its largest value after three cycles on the host (stdBrick: 9.0e-3, 4.5e-2,
+  8.0e-2 at the last three steps; OpenSees' rule 3.8e-3, 1.8e-2), and the H200, whose multiply-adds are fused, differs
+  from the host by as much (7.3e-2, 3.8e-2). One point on the same kind of path: OpenSees' rule 9e-15, FemoraX's
+  6e-3. Keeping alpha in those sub-steps (the formulation's elastic unloading) removes the jump at moderate shear and
+  is worse at large shear (the next sub-steps then start inside the surface, which ModifiedEuler does not handle). So
+  runs of MD on a CPU and on a GPU agree to rounding on paths that stay away from the jumps (a shear ramp and an
+  unloading: within 1.8e-11 on the host's perturbation) and only statistically on cyclic paths into liquefaction. The
+  kernel test keeps the cyclic path on the host (bits) and takes the ramp and unloading on devices
+  (`device_shear` in `test_material_state.cpp`). Notes: `femorax_logs/nd_materials_20261223/md_sensitivity/`.
+  In 10-node tetrahedra (2026-12-24) the same nudge moves the ramp and unloading too: 1e-12 at the switch to the material's
+  own law (step 5), 7e-9 at step 7, 7e-5 at step 14, and more with a random part 3 to 30 times larger (5e-2 to 2e-1); with none, every
+  element's column moves by 0.2 to 0.3 (all points of a level sit on the same jump). There a device is held to the host's
+  values (1e-9) for as long as a nudged copy of the host reference stays within 1e-10 of it, at least through step 5
+  (`Nudged`); the bricks for all 14 steps, as before.
+
 ### SSPbrick — Kstab applied matrix-free, damping summed term by term
 - OpenSees: `SRC/element/UWelements/SSPbrick.cpp` with `SRC/element/Element.cpp`
   (`getRayleighDampingForces`), commit 955ceb0
@@ -624,6 +858,129 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   geometry through the OpenSees-formula variant; the production element on the
   parallelepipeds); the standalone OpenSees example
   `tests/reference/opensees_issues/6_sspbrick_distorted_mass.tcl`.
+
+### Tetrahedra — a lumped mass, inside-out elements refused (2026-12-24)
+- OpenSees: `SRC/element/tetrahedron/FourNodeTetrahedron.cpp`, `TenNodeTetrahedron.cpp`, commit 7c26b36
+- Difference: (i) OpenSees' tetrahedra have a consistent mass only. FemoraX adds a lumped one, used in every explicit stage
+  and in implicit ones when the model asks for it: rho V / 4 a node (4 nodes); Hinton, Rock and Zienkiewicz' (10 nodes:
+  rho V / 36 at a corner, 4 rho V / 27 at an edge node). (ii) An element without positive volume at every integration point
+  stops the run with its tag; OpenSees runs it with a negative mass and stiffness. (iii) VTKHDF files have the 10-node cell
+  (VTK_QUADRATIC_TETRA, its last two nodes in VTK's order); OpenSees' recorder has no cell type for it. They have the
+  stresses and strains of both elements; OpenSees' have zeros there (its tetrahedra do not answer `stress3D6` and `strain3D6`,
+  only `stresses` and `strains`: its element recorder's stresses are FemoraX's within 9e-16). (iv) Not ported: the
+  4-node element's `-doInitDisp`, element Damping objects (Uniform damping is FemoraX's own), `eleLoad`.
+  (v) GPU builds keep the 10-node element's shape functions as the gradients of the corner coordinates and work the
+  derivatives at the nodes out of them: the same values within 4e-15, not bit for bit (`Tet10Corners`); CPU builds keep
+  OpenSees' arithmetic.
+- Why: explicit stages need a diagonal mass; the 10-node element's row sums are negative at its corners.
+- Kept as OpenSees': the consistent mass is integrated with the stiffness' points (one and four), so its split between nodes
+  is approximate (docs/design.md, "Tetrahedra": the frequencies converge as with the exact mass).
+- Effect on results: implicit stages with the consistent mass: none (force, tangents and mass bit for bit, damping within
+  4.3e-15). Explicit stages: the lumped mass' model.
+- Whole runs (2026-12-24, `system.tetrahedra`), Newmark with Newton to 1e-12, boxes of 72 elements. Elastic: within 2.5e-15
+  (displacement) and 1.5e-13 (acceleration) of the peak. Soil that yields is held to 5e-9 and 5e-7 on hosts, ten times what
+  OpenSees' own runs differ by when only its equation solver changes (UmfPack to BandGeneral), because the multi-yield
+  materials decide a load reversal on rounding when an increment is about zero ("PressureDependMultiYield" above):
+
+  | box | FemoraX against OpenSees | OpenSees against itself |
+  |---|---|---|
+  | 4 nodes, sand switched to its own law | 5.5e-10, 5.6e-8 | 4.8e-10, 5.5e-8 |
+  | 10 nodes, clay from rest | 1.7e-10, 2.8e-8 | 4.1e-10, 3.8e-8 |
+  | 10 nodes, sand switched to its own law (not in the test) | 8.8e-7, 3.3e-4 | 8.8e-7, 3.3e-4 |
+
+  Where OpenSees' Newton iteration fails (clay coming to rest) FemoraX's fails at the same step.
+- Test: `TetrahedraReference.MatchOpenSees`, `Tetrahedra.*`, `Tet10Corners.*`, `TetrahedraRun.*`, `system.tetrahedra`.
+
+### Shells — rotary inertia, one option left out for a bug (2026-12-24)
+- OpenSees: `SRC/element/shell/ASDShellQ4.cpp`, `ASDShellT3.cpp`, `SRC/material/section/ElasticMembranePlateSection.cpp`,
+  commit 7c26b36 (FemoraX: FourNodeShell, ThreeNodeShell, ElasticShellSection)
+- Difference: (i) OpenSees' shells have translational mass only. FemoraX's rotations have the section's rotary inertia,
+  rho h^3 / 12 per area; in explicit stages at least the node's mass times a part of the element's area A: quads A / 8 about
+  the shell's axes and A / 40 about its normal, triangles A / 12 and A / 2, as the diagonal in global axes. (ii) Not
+  ported: `-corotational`, `-drillingStab`, `-drillingNL`, T3's `-reducedIntegration` and Q4's `-noeas`.
+- Why: (i) an explicit stage needs mass on every DOF, and with the section's own inertia the thickness would set the step
+  (0.20 L / c for a square with h = 0.2 L, against 0.91). (ii) `-noeas` is wrong in OpenSees: the drilling matrix at the
+  element's centre takes the Jacobian of the last point of whichever element was computed before (ASDShellQ4.cpp, line
+  1957, before the loop that calculates it): an element that shares no node with another changes its displacements by 19 %
+  (`tests/reference/opensees_issues/13_asdshellq4_noeas_other_element.tcl`). The default (internal modes on) is right.
+- Effect on results: none in statics (within 2.0e-15 on single elements). In dynamics the rotary inertia: a thin plate's
+  first frequency 0.8 % lower at 12 x 12 quads with explicit stages' values (docs/design.md, "Shells").
+- Test: `ShellsReference.MatchOpenSees`, `Shells.*`, `ShellKernels.*`.
+
+### Layered shell section — the shear correction, the initial stiffness, the bars' mass (2026-12-24)
+- OpenSees: `SRC/material/section/LayeredShellFiberSection.cpp`, `.h`, `SRC/material/nD/PlateRebarMaterial.cpp`, commit 7c26b36
+  (FemoraX: `LayeredShellSection`)
+- Difference: (i) FemoraX multiplies the transverse shear stiffness by 5/6; OpenSees' layered section has the factor in
+  lines that are commented out. (ii) FemoraX's initial stiffness is the untouched section's; OpenSees' `getInitialTangent()`
+  returns the current one. (iii) FemoraX's bars may have a density, and the section has rotary inertia.
+- Why: (i) a section of equal elastic layers must be the elastic section (OpenSees' own `ElasticMembranePlateSection` and
+  `PlateFiber` section have the factor): without it a shell is 20 % too stiff in transverse shear. (ii) damping by the
+  initial stiffness would follow the current one. (iii) as every shell ("Shells" above).
+- Effect on results: thick shells deflect more in shear, by up to 20 % of that part (thin walls: none to speak of). With
+  `Params::shear = 1` the section is OpenSees', bit for bit.
+- Test: `LayeredShellSection.*`.
+
+### Shells with a layered section — the quad's internal modes, stiffnesses that stay behind (2026-12-25)
+- OpenSees: `SRC/element/shell/ASDShellQ4.cpp`, `ASDShellT3.cpp`, commit 7c26b36 (FemoraX: `FourNodeShell`, `ThreeNodeShell`
+  with a `LayeredShellSection`: `InelasticShellElement`)
+- Difference: (i) FemoraX balances the quad's four internal modes in every evaluation, from the committed state. OpenSees moves
+  them once per `update()` with the residual of the call before, but `getTangentStiff()` clears that residual
+  (`AGQIbeginGaussLoop`), and Newton's method calls it between `getResistingForce()` and `update()`: the correction is lost and
+  the modes stay out of balance. (ii) The triangle's transverse shear factor comes from the untouched section; OpenSees asks
+  its section for the initial tangent, and the layered one returns the current (above). (iii) Damping by the committed
+  stiffness (`betaKcomm`) uses the committed stiffness; OpenSees' shells do not call `Element::commitState()`, so theirs stays
+  the one at the time the factors were set. (iv) The angle between the element's and the section's axes: OpenSees' arc
+  cosine gives about 1e-8 where they coincide; FemoraX uses the cosine and sine themselves.
+- Why: (i) the modes' equation is part of the element's equilibrium; without it the result depends on the solver's calls.
+  FemoraX solves it with Newton's method, to 1e-9. Where a crack opens on one side of a shell the equation can have several
+  stable solutions; FemoraX goes downhill from the committed state's, OpenSees from its last call's, so the two can part there
+  (the wall of `system.shell_walls`, 0.32 s). A load step that opens a crack at once can leave a shell unbalanced after 24
+  passes: 9 of 120,000 evaluations with steps of 3e-5 in strain, none of 240,000 with steps of 3e-6 (docs/design.md, "Shells").
+- Effect on results: (i) with bars that yield, up to 1.0e-5 of the largest force (the driver's second element, called in
+  Newton's order, 6 iterations a step); with concrete that cracks and crushes up to 7.7e-2 (600 steps of growing cycles, a warped
+  quad), and 1.5e-4 for triangles, whose only cause is the stress through the thickness ("PlasticDamageConcrete" below). With
+  the calls in an order that keeps the residual, repeated 12 times (bars) or 200 times (concrete, whose stiffness is the secant
+  one), OpenSees converges to FemoraX's values within 1.8e-15 and 6.3e-9.
+- Tolerance: with bars, quads 1e-11 (force) and 1e-10 (tangent, resultants), the modes' balance of 1e-9; triangles 1e-13 and
+  1e-12. With concrete, quads 3e-8 and triangles 3e-9.
+- Test: `InelasticShells.*`.
+
+### Uniform damping on shells — the quads' drilling stiffness is damped, the initial stiffness stays the initial one (2026-12-25)
+- OpenSees: `SRC/element/shell/ASDShellQ4.cpp`, `ASDShellT3.cpp`, commit 7c26b36 (`-damp`; FemoraX: `ShellBase::add_damping`,
+  `physics/damping/uniform_damped_shell.hpp`)
+- Difference: (i) FemoraX filters a shell's internal nodal forces, OpenSees the eight resultants at its integration points. The
+  filters are linear with the same coefficients at every point, so the two are the same element (triangles: within 1e-13), but
+  for the drilling stiffness of the quads: its forces are nodal forces too, and FemoraX damps them; OpenSees adds them beside
+  the resultants, undamped. (ii) The stiffness correction of FemoraX's fit ("Uniform damping — FemoraX's fit" above).
+  (iii) Damping by the initial stiffness (`betaK0`) uses the section's own; OpenSees multiplies it by the filters' multiplier,
+  as in its beams. (iv) Per-group ratios are refused.
+- Why: (i) 18 values an element are filtered instead of 32 (triangles 12 instead of 24): less state to read and write in every
+  step, and every deformation of the element is damped alike. (iii) the initial stiffness of the undamped element is what
+  Rayleigh's coefficient names.
+- Effect on results: (i) a wall-and-slab building, 5 % over 0.5-20 Hz in all its shells: 1.3e-5 (displacements), 1.6e-4
+  (rotations) and 6.7e-5 (accelerations) of the peaks; with the triangles alone damped 4.3e-12.
+- Tolerance: `system.damped_shells` allows 3e-4 for the case with the quads and 1e-10 for the triangles.
+- Test: `DampedShells.*`, `DampedShellKernels.*`, `system.damped_shells`.
+
+### PlasticDamageConcrete — the stress through a shell's thickness, laws that outlive their model (2026-12-25)
+- OpenSees: `SRC/material/nD/ASDConcrete3DMaterial.cpp`, `SRC/material/nD/PlateFiberMaterial.cpp`, commit 7c26b36
+- Difference: (i) in a shell FemoraX brings the stress through the thickness to zero in every evaluation: Newton's method with
+  the stress's own derivative, until the next step is below 1e-9 of the largest effective stress's strain; what that step
+  would do is added. OpenSees stops after 21 passes with the secant stiffness, wherever it is then; a cracked layer can need
+  more than 1,000. The stiffness a layer reports (implicit stages, `betaK` damping) is OpenSees' secant one.
+  (ii) OpenSees keeps the laws it fits to the elements' sizes under the material's tag for the whole process, and only the first
+  laws a tag had: after `wipe`, a new material with that tag and other laws is fitted from the old ones. FemoraX fits a model's
+  own laws.
+  (iii) A recorder reads the stress that the step computed; its stiffness for `betaKcomm` is that of a step without
+  further damage. (iv) The principal stresses down to rounding (OpenSees: 1e-8 in the model's stress units).
+  (v) Not ported, and refused by the converter: `-implex`, `-crackPlanes`, `-eta`, `-tangent` (all off by default in OpenSees).
+- Why: (i) a layer with stress left through its thickness is no plate, and what is left depends on the solver's calls. (ii) a
+  model's result must not depend on the model before it in the same process.
+- Effect on results: (i) OpenSees' layered wall called once a step is off by 1.5 to 2 % of the largest resultant in bending and 4
+  to 8 % on a random walk of the deformations; called 300 times a step it converges to FemoraX's values within 1.0e-9.
+- Tolerance: stresses 1e-9 of the strength where shears turn the principal directions (OpenSees' (iv)), 1e-12 otherwise; the
+  section 5e-9 (resultants) and 2e-8 (stiffness).
+- Test: `PlasticDamageConcrete.*`, `LayeredShellSection.MatchesOpenSeesAlongDeformationPaths`, `InelasticShells.*`.
 
 ### stdBrick — features not ported
 - OpenSees: `SRC/element/brick/Brick.cpp`, commit 955ceb0

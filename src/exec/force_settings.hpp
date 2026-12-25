@@ -9,8 +9,9 @@
 //   1. FEMORAX_FORCE_SETTINGS (developer only, not in user docs or Femora): a settings
 //      string such as "flat_atomic_cached" or "team_colored_ept4"; atomic and colored are
 //      reachable only this way.
-//   2. A saved auto-tune result for this machine and model type (tune cache file).
-//   3. Auto-tune now (times every gather variant on the actual model), then save it.
+//   2. On GPUs the default: each batch's kernel by a fixed rule (default_force_settings).
+//   3. On CPUs a saved auto-tune result for this machine and model type (tune cache file).
+//   4. Auto-tune now (times every gather variant on the actual model), then save it.
 // The tune cache is $FEMORAX_TUNE_CACHE, else $XDG_CACHE_HOME/femorax/autotune.txt, else
 // ~/.cache/femorax/autotune.txt.
 
@@ -23,17 +24,16 @@
 
 namespace femorax::exec {
 
-// Measured per-device defaults (benchmarks/bench_explicit.cpp); used when auto-tuning is
-// off (tests) and as the first candidate. Gather everywhere: the same model always gives
-// identical results.
+// Measured defaults (benchmarks/bench_explicit.cpp): each batch the layout and geometry source
+// that are fastest for its element, material and size on this backend. What a GPU runs, and
+// what everything runs when auto-tuning is off (tests). Gather everywhere: the same model
+// always gives identical results.
 ForceSettings default_force_settings();
 
-// The variants the auto-tune chooses among: gather scatter, every elements-per-team that
-// fits, cached geometry if the force object has a cache; every layout and geometry mode on
-// host backends, the default's layout and geometry mode on GPU backends
-// (layouts_share_arithmetic); with a split material,
-// each of these also with the compacted corrector path (host backends only, for the same
-// reason). All bit-identical.
+// The variants the auto-tune chooses among, all bit-identical: on host backends, with the
+// gather scatter, every layout, elements per team that fits and geometry mode (cached if the
+// force object has a cache), and with a split material each of these also with the compacted
+// corrector path; on GPU backends the default alone (layouts_share_arithmetic).
 std::vector<ForceSettings> tunable_variants(const InternalForce& force);
 
 // Whether the flat and team layouts compile to the same arithmetic (host backends: yes;
@@ -60,7 +60,7 @@ std::string machine_key();
 
 struct Choice {
   ForceSettings settings;
-  std::string source;  // "override", "saved", "tuned"
+  std::string source;  // "override", "default", "saved", "tuned"
 };
 
 // The precedence above. Saves a new auto-tune result to the tune cache.

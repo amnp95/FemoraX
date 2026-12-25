@@ -387,7 +387,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
   const int ndm = mb.ndm;
   const std::size_t G = mb.elements.size();
   std::vector<char> member(G);
-  for (std::size_t g = 0; g < G; ++g) member[g] = io::uses_section(mb.elements[g].type) ? 1 : 0;
+  for (std::size_t g = 0; g < G; ++g) member[g] = io::is_member(mb.elements[g].type) ? 1 : 0;
   // Element model indices: the groups' offsets in the file.
   std::vector<I64> group_offset(G + 1, 0);
   for (std::size_t g = 0; g < G; ++g) group_offset[g + 1] = group_offset[g] + block.elements[g];
@@ -485,7 +485,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
     const int nn = io::node_count(eg);
     if (eg.type == io::ElementType::TrussSection && !eg.connectivity.empty())
       eg.truss.node_ndf = known.at(eg.connectivity[0]).ndf;
-    const int need_ndf = eg.type == io::ElementType::TrussSection ? eg.truss.node_ndf : member[g] ? 6 : 3;
+    const int need_ndf = eg.type == io::ElementType::TrussSection ? eg.truss.node_ndf : io::uses_section(eg.type) ? 6 : 3;
     for (std::size_t e = 0; e < eg.size(); ++e)
       for (int a = 0; a < nn; ++a) {
         const auto n = eg.connectivity[e * static_cast<std::size_t>(nn) + static_cast<std::size_t>(a)];
@@ -565,7 +565,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
     for (std::size_t i = 0; i < row_nodes.size(); ++i) on_soil[i] = soil_nodes.count(row_nodes[i]) ? 1.0 : 0.0;
     comm.max(on_soil);
     for (std::size_t i = 0; i < row_nodes.size(); ++i)
-      if (on_soil[i] > 0.0) unsupported("a rigid link or diaphragm on node " + std::to_string(row_nodes[i]) + " of a solid element");
+      if (on_soil[i] > 0.0) unsupported("a rigid link or diaphragm on node " + std::to_string(row_nodes[i]) + " of a solid element or a shell");
   }
   for (const auto& [c, r] : row_ties) {
     const auto ic = at_node.find(c), ir = at_node.find(r);
@@ -771,6 +771,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
   pm.version = mb.version, pm.ndm = mb.ndm, pm.generator = mb.generator, pm.model_name = mb.model_name, pm.units = mb.units;
   pm.materials = mb.materials;
   pm.uniaxial = mb.uniaxial;
+  pm.layer_materials = mb.layer_materials;
   pm.time_series = mb.time_series, pm.simple_series = mb.simple_series, pm.patterns = mb.patterns;
   pm.drm_patterns = mb.drm_patterns, pm.recorders = mb.recorders, pm.warnings = mb.warnings;
   std::unordered_set<Tag> element_set;
@@ -1004,7 +1005,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
   for (const auto x : el) part.elements.push_back(static_cast<std::int64_t>(x));
   part.border_nodes = border;
   out.report = part.report();
-  io::check_beam_geometry(out.model);  // read_model's check of the beams, on this piece's beams and nodes
+  io::check_element_geometry(out.model);  // read_model's check, on this piece's elements and nodes
   out.nodes = block.nodes;
   out.elements = group_offset[G];
   return out;

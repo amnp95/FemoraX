@@ -71,6 +71,18 @@ struct UniformDamped {
     UniformDampingFilters flv;
     double etav = 0.0;
   };
+  // The wrapped material's viscous term (contracts.hpp, kViscous).
+  static constexpr bool VISCOUS = kViscous<Mat>;
+  FEMORAX_HD static double viscous_beta(const Params& p) {
+    if constexpr (kViscous<Mat>) return Mat::viscous_beta(p.mat);
+    else return 0.0;
+  }
+  // The wrapped material's stage (updateMaterialStage), when it has stages.
+  static void set_stage(Params& p, int stage)
+    requires has_material_stage<Mat>
+  {
+    apply_material_stage<Mat>(p.mat, stage);
+  }
 
   // The wrapped material's part of a point's state, and the filters' part.
   template <class T>
@@ -220,6 +232,12 @@ struct UniformDamped {
     requires ScaledStability<Mat>
   {
     return Mat::stability_scale(p.mat, material_part(committed));
+  }
+  // The wrapped material's strength_ratio (contracts.hpp, kStrengthRatio).
+  FEMORAX_HD static double strength_ratio(const Params& p, Strided<const double> committed)
+    requires kStrengthRatio<Mat>
+  {
+    return Mat::strength_ratio(p.mat, material_part(committed));
   }
 
   // What a recorder reads (getStress): the material's own stress, without the damping stress,

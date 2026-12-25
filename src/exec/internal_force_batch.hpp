@@ -39,6 +39,16 @@ inline Kokkos::View<T*, Space> upload(const char* label, const std::vector<T>& h
   Kokkos::deep_copy(d, m);
   return d;
 }
+
+// An element map of the compile step, value[k * padded + e] with n values per element, in the order of layout.hpp.
+inline Kokkos::View<Index*, Space> upload_map(const char* label, const std::vector<Index>& h, int n, Index padded) {
+  const Index rows = kernels::batch_rows(padded);
+  std::vector<Index> m(static_cast<std::size_t>(n) * static_cast<std::size_t>(rows), -1);
+  for (int k = 0; k < n; ++k)
+    for (Index e = 0; e < padded; ++e)
+      m[kernels::value_at<std::size_t>(n, k, e, rows)] = h[static_cast<std::size_t>(k) * static_cast<std::size_t>(padded) + static_cast<std::size_t>(e)];
+  return upload(label, m);
+}
 }  // namespace batch_impl
 
 // Type-erased batch: the typed kernels behind one interface (virtual dispatch on the host,
@@ -52,6 +62,9 @@ struct InternalForce::Batch {
   virtual void activate_from(const Vec& u) = 0;
   // Deactivation: the batch's gather slots zeroed (they are not written while it is inactive).
   virtual void zero_slots(const Vec& slots) const = 0;
+  // The settings with this batch's own layout and geometry source in place of Auto, which stays where its element has no
+  // choice.
+  virtual ForceSettings choose(const ForceSettings& s) const = 0;
   // Returns the number of points that took the plastic corrector (compacted path; 0 else).
   virtual std::int64_t run(const ForceSettings& s, Out out, const Vec& coords, Index N, const Vec& u,
                            const Vec& v, const Vec& f, const Vec& slots) = 0;
@@ -73,6 +86,8 @@ struct InternalForce::Batch {
   // start of a stage; then the stable step from the bound. Other batches: the exact check.
   virtual void prepare_stability_bound(const Vec& coords, Index N) = 0;
   virtual double min_critical_dt_bound(const Vec& coords, Index N, ExplicitScheme s) const = 0;
+  // The operator's geometry source: this batch's own in place of Auto, which stays where its element has no choice.
+  virtual Geometry operator_geometry(Geometry g) const = 0;
   // Matrix-free operator (resolved settings): y (or the diagonal) through `out`.
   virtual void run_operator(const OperatorSettings& s, bool diagonal, const OperatorCoefficients& k, Out out,
                             const Vec& coords, Index N, const Vec& u, const Vec& x, const Vec& y,
@@ -93,6 +108,10 @@ struct InternalForce::Batch {
   // the trial (committed = false) or the committed state buffer, or -1.
   virtual bool checks_convergence() const = 0;
   virtual Index first_failed(bool committed) const = 0;
+  // The points of model material `material` whose committed stress lies outside the material's
+  // strength (contracts.hpp, kStrengthRatio): {points of the material, points outside, the largest
+  // ratio}. Zeros for materials without strength_ratio.
+  virtual StrengthExcess strength_excess(std::int32_t material) const = 0;
   virtual void commit_state() = 0;
   virtual void set_step(const StepContext& s) = 0;
   virtual void set_nodal_share(const Vec& share) = 0;  // the equations' nodal-mass shares
@@ -110,7 +129,7 @@ struct InternalForce::Batch {
                           const Vec& dv, bool damped, const Vec& sc, const Vec& st, const Vec& slots,
                           std::int64_t base) = 0;
   virtual bool drm_needs_state() const = 0;
-  virtual std::int64_t drm_state_doubles() const = 0;
+  virtual std::int64_t drm_state_doubles(Index n) const = 0;
   virtual void element_output(int which, const Kokkos::View<Index*, Space>& elems,
                               const Kokkos::View<Index*, Space>& rows, const Vec& out, std::int64_t offset,
                               const Vec& coords, Index N, const Vec& u) = 0;
@@ -129,6 +148,7 @@ struct TypedBatch final : InternalForce::Batch {
   static constexpr bool kBound =
       kernels::kScaledStability<Elem> && femorax::stability_may_change<typename Elem::Material>();
   Vec omega_ref;  // per element, the reference omega^2 (kBound)
+  bool bound_ready = false;  // omega_ref holds the values of the parameter sets on the device
 
   std::vector<kernels::DevParams<Elem>> host_params;
   std::vector<std::int32_t> param_material;
@@ -139,9 +159,9 @@ struct TypedBatch final : InternalForce::Batch {
   TypedBatch(const compile::Batch& hb, std::int64_t slot_offset, bool cache, const Vec& coords,
              Index N) {
     b.count = hb.count;
-    b.padded = hb.padded;
-    b.node = upload("batch_node", hb.node);
-    b.eq = upload("batch_eq", hb.eq);
+    b.padded = kernels::batch_rows(hb.padded);
+    b.node = upload_map("batch_node", hb.node, Elem::NNODE, hb.padded);
+    b.eq = upload_map("batch_eq", hb.eq, Elem::NDOF, hb.padded);
     b.param = upload("batch_param", hb.param);
     b.color_elements = upload("batch_colors", hb.color_elements);
     b.color_start = hb.color_start;
@@ -189,22 +209,39 @@ struct TypedBatch final : InternalForce::Batch {
       }
       t.constant = upload("batch_constant_tangent", d);
     }
-    if constexpr (PrecomputedElement<Elem>) {
-      // Precomputed operators, kept when the geometry cache would be (the same memory check).
-      if (cache) {
-        b.constants = Vec("batch_precomputed", static_cast<std::size_t>(Elem::NPRECOMPUTED) * b.padded);
-        kernels::fill_precomputed<Elem>(b, coords, N);
-      }
-    } else if constexpr (!Elem::GEOMETRY_CACHEABLE) {
+    // The geometry cache, or the precomputed operators (PrecomputedElement), after the same memory check.
+    if constexpr (!Elem::GEOMETRY_CACHEABLE && !PrecomputedElement<Elem>) {
       (void)cache;
     } else if (cache) {
-      b.geometry = Vec("batch_geometry", static_cast<std::size_t>(Elem::NGEOM) * Elem::NGP * b.padded);
-      kernels::fill_geometry<Elem>(b, coords, N);
-      if constexpr (ElementTermElement<Elem>) {
-        b.constants = Vec("batch_element_constants", static_cast<std::size_t>(Elem::NCONST) * b.padded);
-        kernels::fill_constants<Elem>(b, coords, N);
+      Kokkos::View<Index*, Space> elements;  // each shape's first element
+      b.geometry.rows = b.padded;
+      if (!hb.shape.empty()) {
+        b.geometry.shape = upload("batch_shape", hb.shape);
+        // Whole blocks of rows, whatever width the model was compiled for: the rows added are element 0's,
+        // as the compile step's own.
+        std::vector<std::int32_t> first = hb.shape_element;
+        b.geometry.rows = kernels::batch_rows(static_cast<Index>(first.size()));
+        first.resize(static_cast<std::size_t>(b.geometry.rows), 0);
+        elements = upload("batch_shape_element", first);
       }
+      const auto rows = static_cast<std::size_t>(b.geometry.rows);
+      if constexpr (kernels::kGeometry<Elem> > 0)
+        b.geometry.points = Vec("batch_geometry", static_cast<std::size_t>(kernels::kGeometry<Elem>) * Elem::NGP * rows);
+      if constexpr (kernels::kConstants<Elem> > 0)
+        b.geometry.constants = Vec("batch_element_constants", static_cast<std::size_t>(kernels::kConstants<Elem>) * rows);
+      kernels::fill_geometry<Elem>(b, coords, N, elements);
+      if constexpr (!kernels::kDeviceSpace && (!PrecomputedElement<Elem> || operator_per_shape<Elem>()))
+        if (hb.share_shapes) kernels::share_equal_rows<Elem>(b);
     }
+  }
+
+  // Changed parameter sets to the device; the stable step's reference values were formed with the old ones.
+  void upload_params() {
+    auto m = Kokkos::create_mirror_view(b.params);
+    for (std::size_t i = 0; i < host_params.size(); ++i) m(i) = host_params[i];
+    Kokkos::deep_copy(b.params, m);
+    upload_replay_params();
+    bound_ready = false;
   }
 
   // The parameter sets retyped for the Replay element (the same bytes: Replay's Params is
@@ -222,8 +259,50 @@ struct TypedBatch final : InternalForce::Batch {
 
   bool split_material() const override { return kCompact; }
 
-  std::int64_t run(const ForceSettings& s, Out out, const Vec& coords, Index N, const Vec& u,
+  ForceSettings choose(const ForceSettings& settings) const override {
+    ForceSettings s = settings;
+    constexpr bool history = Elem::Material::NSTATE > 0;
+    if constexpr (PointwiseElement<Elem>) {
+      if (s.layout == Layout::Auto) {
+        constexpr int share = Elem::NGP > 1 ? team_share(Elem::NGP, history) : 0;
+        const bool idle = share > 0 && static_cast<std::int64_t>(b.count) * share <= default_concurrency();
+        s.layout = kernels::kDeviceSpace && idle ? Layout::Team : Layout::Flat;
+      }
+    }
+    if constexpr (Elem::GEOMETRY_CACHEABLE) {
+      // A device forms stdBrick's shape functions from its 24 coordinates faster than it reads the stored ones (elastic,
+      // H200, 64,000 elements: 108 us against 127), unless a material with history leaves no registers for it (PDMY's
+      // step 909 against 831) or few shapes repeat (few_shapes).
+      if (s.geometry == Geometry::Auto)
+        s.geometry = kernels::kDeviceSpace && !history && kStoresMuch && !few_shapes() ? Geometry::Recompute : Geometry::Cached;
+    }
+    return s;
+  }
+
+  // Reading an element's stored geometry takes a device longer than forming it from the coordinates: stdBrick, whose 200
+  // values stand for 24 coordinates. Tetrahedra read about as much either way (13 values for 12 coordinates, 40 for 30)
+  // and save the arithmetic: H200, 384,000 elastic elements, stored against formed, 87 us and 90 (4 nodes), 264 and 288
+  // (10). SSPbrick's element constants are always read: 206 us against 566, its operator 78 against 436.
+  static constexpr bool kStoresMuch = [] {
+    if constexpr (Elem::GEOMETRY_CACHEABLE && !kernels::kHasTerm<Elem>)
+      return kernels::kGeometry<Elem> * Elem::NGP > 4 * Elem::NDM * Elem::NNODE;
+    else return false;
+  }();
+
+  // The stored geometry is so small that the elements find it in the device's caches.
+  bool few_shapes() const { return b.geometry.shared() && b.geometry.rows <= b.count / kernels::kFewShapes; }
+
+  Geometry operator_geometry(Geometry g) const override {
+    // A device forms stdBrick's shape functions faster than it reads them, whatever the material (H200, 64,000
+    // elements: constant tangents 80 us against 94, stored ones 108 against 115).
+    if constexpr (Elem::GEOMETRY_CACHEABLE)
+      if (g == Geometry::Auto) return kernels::kDeviceSpace && kStoresMuch && !few_shapes() ? Geometry::Recompute : Geometry::Cached;
+    return g;
+  }
+
+  std::int64_t run(const ForceSettings& settings, Out out, const Vec& coords, Index N, const Vec& u,
                    const Vec& v, const Vec& f, const Vec& slots) override {
+    const ForceSettings s = choose(settings);
     if constexpr (kCompact) {
       if (s.material == MaterialPath::Compacted) return run_compacted(s, out, coords, N, u, v, f, slots);
     }
@@ -231,12 +310,13 @@ struct TypedBatch final : InternalForce::Batch {
     return 0;
   }
 
-  void run_list(const ForceSettings& s, const Vec& coords, Index N, const Vec& u, const Vec& v, const Vec& slots,
+  void run_list(const ForceSettings& settings, const Vec& coords, Index N, const Vec& u, const Vec& v, const Vec& slots,
                 const Kokkos::View<Index*, Space>& list, Index n) override {
     if (n <= 0) return;
+    const ForceSettings s = choose(settings);  // by the batch's size: the kernel of its full evaluation
     kernels::DevBatch<Elem> lb = b;  // the same device data, launched over the list
     lb.color_elements = list;
-    const bool cached = s.geometry == Geometry::Cached && Elem::GEOMETRY_CACHEABLE;
+    const bool cached = keeps(b, s);
     const Vec none;
     if (s.layout == Layout::Team) {
       if constexpr (PointwiseElement<Elem>) {
@@ -247,7 +327,7 @@ struct TypedBatch final : InternalForce::Batch {
       }
     }
     if constexpr (requires { requires Elem::LANE_PARALLEL; }) {
-      if (fiber_lanes<Elem>(s, b.count)) {
+      if (fiber_lanes<Elem>(b, s)) {
         kernels::launch_lanes<Elem>(lb, coords, N, u, v, none, slots, Out::Slots, 0, n, true, simd_width());
         return;
       }
@@ -271,30 +351,36 @@ struct TypedBatch final : InternalForce::Batch {
     }
   }
 
-  // Whether a batch of beams with fiber sections runs the lane layout (ForceSettings::fibers).
+  // Whether a batch of beams with fiber sections, or of shells with layers, runs the lane layout (ForceSettings::fibers; a
+  // precomputed element's lanes read the operators its batch keeps).
   template <class E>
-  static bool fiber_lanes(const ForceSettings& s, Index count) {
+  static bool fiber_lanes(const kernels::DevBatch<E>& b, const ForceSettings& s) {
+    if (s.fibers == FiberLayout::Flat || (PrecomputedElement<E> && b.geometry.constants.extent(0) == 0)) return false;
     if (s.fibers == FiberLayout::Lanes) return true;
-    if (s.fibers == FiberLayout::Flat) return false;
-    return simd_width() > 1 && count <= static_cast<Index>(kFiberLanesPerFiber) * E::LANE_ITEMS;
+    return simd_width() > 1 && b.count <= static_cast<Index>(fiber_lanes_share(E::NNODE)) * E::LANE_ITEMS;
+  }
+
+  // Whether the force kernels are the ones for what the batch keeps: its operators, whenever it has them (kKeptKernels),
+  // or its cached geometry, when the settings ask for it (beams have neither).
+  template <class E>
+  static bool keeps(const kernels::DevBatch<E>& b, const ForceSettings& s) {
+    if constexpr (kernels::kKeptKernels<E>) return b.geometry.constants.extent(0) > 0;
+    else return s.geometry == Geometry::Cached && E::GEOMETRY_CACHEABLE;
   }
 
   template <class E>
   static void run_kernels(const kernels::DevBatch<E>& b, const ForceSettings& s, Out out, const Vec& coords, Index N,
                           const Vec& u, const Vec& v, const Vec& f, const Vec& slots) {
-    // Cached geometry only for elements that have a cache (beams recompute theirs).
-    const bool cached = s.geometry == Geometry::Cached && E::GEOMETRY_CACHEABLE;
+    const bool cached = keeps(b, s);
     auto launch = [&](Index begin, Index end, bool by_color) {
       if constexpr (requires { requires E::LANE_PARALLEL; }) {
-        // beams with fiber sections: their own layout choice (ForceSettings::fibers)
-        if (fiber_lanes<E>(s, b.count)) {
+        // Their own layout choice (ForceSettings::fibers); else one thread per element.
+        if (fiber_lanes<E>(b, s)) {
           kernels::launch_lanes<E>(b, coords, N, u, v, f, slots, out, begin, end, by_color, simd_width());
           return;
         }
-        kernels::launch_flat<E, false>(b, coords, N, u, v, f, slots, out, begin, end, by_color);
-        return;
       }
-      if (s.layout == Layout::Flat) {
+      if (s.layout != Layout::Team) {
         if (cached) kernels::launch_flat<E, true>(b, coords, N, u, v, f, slots, out, begin, end, by_color);
         else kernels::launch_flat<E, false>(b, coords, N, u, v, f, slots, out, begin, end, by_color);
       } else {
@@ -303,7 +389,8 @@ struct TypedBatch final : InternalForce::Batch {
           if (cached) kernels::launch_team<E, true>(b, coords, N, u, v, f, slots, out, begin, end, by_color, ept);
           else kernels::launch_team<E, false>(b, coords, N, u, v, f, slots, out, begin, end, by_color, ept);
         } else {
-          kernels::launch_flat<E, false>(b, coords, N, u, v, f, slots, out, begin, end, by_color);
+          if (cached) kernels::launch_flat<E, true>(b, coords, N, u, v, f, slots, out, begin, end, by_color);
+          else kernels::launch_flat<E, false>(b, coords, N, u, v, f, slots, out, begin, end, by_color);
         }
       }
     };
@@ -318,9 +405,9 @@ struct TypedBatch final : InternalForce::Batch {
   std::int64_t count() const override { return b.count; }
   std::int64_t device_bytes() const override {
     return static_cast<std::int64_t>(b.node.extent(0) + b.eq.extent(0) + b.param.extent(0) +
-                                     b.color_elements.extent(0)) * 4 +
+                                     b.color_elements.extent(0) + b.geometry.shape.extent(0)) * 4 +
            static_cast<std::int64_t>(b.params.extent(0) * sizeof(kernels::DevParams<Elem>)) +
-           static_cast<std::int64_t>(b.geometry.extent(0) + b.constants.extent(0) + t.constant.extent(0) +
+           static_cast<std::int64_t>(b.geometry.points.extent(0) + b.geometry.constants.extent(0) + t.constant.extent(0) +
                                      t.stored.extent(0) + b.state[0].extent(0) + b.state[1].extent(0) +
                                      omega_ref.extent(0)) * 8 +
            compact_bytes();
@@ -335,6 +422,8 @@ struct TypedBatch final : InternalForce::Batch {
     }
   }
   double min_critical_dt(const Vec& coords, Index N, ExplicitScheme s) const override {
+    if constexpr (kBound)
+      if (bound_ready) return kernels::min_critical_dt_selected<Elem>(b, coords, N, omega_ref, s);
     return kernels::min_critical_dt<Elem>(b, coords, N, s);
   }
   std::vector<double> element_critical_dts(const Vec& coords, Index N, ExplicitScheme s) const override {
@@ -345,10 +434,16 @@ struct TypedBatch final : InternalForce::Batch {
   }
   bool stability_may_change() const override { return femorax::stability_may_change<typename Elem::Material>(); }
   bool drm_needs_state() const override { return kernels::kLinearWithState<typename Elem::Material>; }
-  std::int64_t drm_state_doubles() const override { return 2 * static_cast<std::int64_t>(Elem::NSTATE); }
+  std::int64_t drm_state_doubles(Index n) const override {
+    return static_cast<std::int64_t>(Elem::NSTATE) * kernels::batch_rows(2 * n);
+  }
   void prepare_stability_bound(const Vec& coords, Index N) override {
-    if constexpr (kBound) kernels::reference_omega_sq<Elem>(b, coords, N, omega_ref);
-    else (void)coords, (void)N;
+    if constexpr (kBound) {
+      kernels::reference_omega_sq<Elem>(b, coords, N, omega_ref);
+      bound_ready = true;
+    } else {
+      (void)coords, (void)N;
+    }
   }
   double min_critical_dt_bound(const Vec& coords, Index N, ExplicitScheme s) const override {
     if constexpr (kBound) return kernels::min_critical_dt_bound<Elem>(b, omega_ref, s);
@@ -358,7 +453,7 @@ struct TypedBatch final : InternalForce::Batch {
                     const Vec& coords, Index N, const Vec& u, const Vec& x, const Vec& y,
                     const Vec& slots, int unit_dir) override {
     if constexpr (MatrixFreeElement<Elem>) {
-      const bool cached = s.geometry == Geometry::Cached && Elem::GEOMETRY_CACHEABLE;
+      const bool cached = b.geometry.points.extent(0) > 0 && operator_geometry(s.geometry) == Geometry::Cached;
       const int src = s.tangent == TangentSource::Constant ? 0 : s.tangent == TangentSource::Stored ? 1 : 2;
       auto launch = [&](Index begin, Index end, bool by_color) {
         dispatch(cached, src, diagonal, k, coords, N, u, x, y, slots, out, begin, end, by_color, unit_dir);
@@ -369,17 +464,25 @@ struct TypedBatch final : InternalForce::Batch {
       } else {
         launch(0, b.count, false);
       }
-    } else if constexpr (requires { &Elem::operator_apply; }) {
+    } else if constexpr (kernels::kStoredOperator<Elem> || requires { &Elem::operator_apply; }) {
       // Elements that apply their operator themselves (beams): the tangent from u, any source.
       auto launch = [&](Index begin, Index end, bool by_color) {
         // Stored: the operator data of the last store_tangents (elements with NTANGENT).
         const bool use_stored = s.tangent == TangentSource::Stored && t.stored.extent(0) > 0;
-        if (diagonal)
-          kernels::launch_element_operator<Elem, true>(b, coords, N, k, u, x, y, slots, out, begin, end, by_color,
-                                                       unit_dir, t.stored, use_stored);
-        else
-          kernels::launch_element_operator<Elem, false>(b, coords, N, k, u, x, y, slots, out, begin, end, by_color,
-                                                        unit_dir, t.stored, use_stored);
+        if (kernels::kStoredOperator<Elem> && !use_stored)
+          Kokkos::abort("InternalForce: shells whose section has a history need stored tangents");
+        auto apply = [&]<bool Kept>() {
+          if (diagonal)
+            kernels::launch_element_operator<Elem, true, Kept>(b, coords, N, k, u, x, y, slots, out, begin, end, by_color,
+                                                               unit_dir, t.stored, use_stored);
+          else
+            kernels::launch_element_operator<Elem, false, Kept>(b, coords, N, k, u, x, y, slots, out, begin, end, by_color,
+                                                                unit_dir, t.stored, use_stored);
+        };
+        if constexpr (kernels::kKeptKernels<Elem>) {
+          if (b.geometry.constants.extent(0) > 0) return apply.template operator()<true>();
+        }
+        apply.template operator()<false>();
       };
       if (s.scatter == Scatter::Colored) {
         for (std::size_t col = 0; col + 1 < b.color_start.size(); ++col)
@@ -422,11 +525,18 @@ struct TypedBatch final : InternalForce::Batch {
 
   void store_tangents(const OperatorSettings& s, const Vec& coords, Index N, const Vec& u) override {
     if constexpr (MatrixFreeElement<Elem>) {
-      if (s.geometry == Geometry::Cached) kernels::launch_store_tangents<Elem, true>(b, t, coords, N, u);
+      // A material with history: its shape functions from the cache, as the force kernel's.
+      if (b.geometry.points.extent(0) > 0 && s.geometry != Geometry::Recompute) kernels::launch_store_tangents<Elem, true>(b, t, coords, N, u);
       else kernels::launch_store_tangents<Elem, false>(b, t, coords, N, u);
     } else if constexpr (requires { Elem::NTANGENT; }) {
       (void)s;
-      kernels::launch_element_store_tangent<Elem>(b, coords, N, u, t.stored);
+      if constexpr (kernels::kKeptKernels<Elem>) {
+        if (b.geometry.constants.extent(0) > 0) {
+          kernels::launch_element_store_tangent<Elem, true>(b, coords, N, u, t.stored);
+          return;
+        }
+      }
+      kernels::launch_element_store_tangent<Elem, false>(b, coords, N, u, t.stored);
     }
   }
   std::int64_t enable_stored_tangents() override {
@@ -436,7 +546,6 @@ struct TypedBatch final : InternalForce::Batch {
       t.stored = Vec("batch_stored_tangent", n);
       return static_cast<std::int64_t>(n) * 8;
     } else if constexpr (requires { Elem::NTANGENT; }) {
-      // per-element layout: value k of element e at [k * padded + e]
       const auto n = static_cast<std::size_t>(Elem::NTANGENT) * b.padded;
       t.stored = Vec("batch_stored_element_tangent", n);
       return static_cast<std::int64_t>(n) * 8;
@@ -470,30 +579,86 @@ struct TypedBatch final : InternalForce::Batch {
       return -1;
     }
   }
+  StrengthExcess strength_excess(std::int32_t material) const override {
+    using Mat = typename Elem::Material;
+    StrengthExcess r;
+    if constexpr (kStrengthRatio<Mat> && requires(const typename Elem::Params& q) { q.mat; }) {
+      std::vector<int> uses(host_params.size(), 0);
+      bool any = false;
+      for (std::size_t i = 0; i < host_params.size(); ++i)
+        if (param_material[i] == material) uses[i] = 1, any = true;
+      if (!any || b.count == 0) return r;
+      const auto used = upload("strength_material", uses);  // between stages, not in the time loop
+      const auto s = b.state[b.current];
+      const auto params = b.params;
+      const auto param = b.param;
+      const Index P = b.padded;
+      constexpr double kOutside = 1.0 + 1.0e-9;  // the materials' on-surface tolerance
+      Kokkos::parallel_reduce(
+          "strength_points", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
+          KOKKOS_LAMBDA(const Index e, std::int64_t& n) {
+            if (used(param(e))) n += Elem::NGP;
+          },
+          r.points);
+      Kokkos::parallel_reduce(
+          "strength_outside", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
+          KOKKOS_LAMBDA(const Index e, std::int64_t& n) {
+            if (!used(param(e))) return;
+            const auto pts = kernels::state_of<Elem>(s, e, P);
+            for (int gp = 0; gp < Elem::NGP; ++gp)
+              if (Mat::strength_ratio(params(param(e)).p.mat, pts.point(gp)) > kOutside) ++n;
+          },
+          r.outside);
+      double largest = 0.0;
+      Kokkos::parallel_reduce(
+          "strength_ratio", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
+          KOKKOS_LAMBDA(const Index e, double& m) {
+            if (!used(param(e))) return;
+            const auto pts = kernels::state_of<Elem>(s, e, P);
+            for (int gp = 0; gp < Elem::NGP; ++gp) {
+              const double x = Mat::strength_ratio(params(param(e)).p.mat, pts.point(gp));
+              if (x > m) m = x;
+            }
+          },
+          Kokkos::Max<double>(largest));
+      r.largest = largest > 0.0 ? largest : 0.0;  // Max starts from the lowest double
+    } else {
+      (void)material;
+    }
+    return r;
+  }
   void element_output(int which, const Kokkos::View<Index*, Space>& elems, const Kokkos::View<Index*, Space>& rows,
                       const Vec& out, std::int64_t offset, const Vec& coords, Index N, const Vec& u) override {
     // which: 0 stress3D6, 1 strain3D6 (6 values, solid elements), 2 force3D, 3 localForce3D (12
-    // values, members); a response the element type does not have is zeros, and so is an inactive element's.
+    // values, members), 4 shellForce8 (8 values, shells); a response the element type does not have is zeros, and so is an
+    // inactive element's.
     if (elems.extent(0) == 0) return;
-    const bool member = which >= 2;
+    const bool solid = which < 2, member = which == 2 || which == 3;
+    const int width = solid ? 6 : member ? 12 : 8;
     if (!active) {
-      kernels::launch_zero_output(member ? 12 : 6, rows, out, offset);
+      kernels::launch_zero_output(width, rows, out, offset);
       return;
     }
     if constexpr (PointwiseElement<Elem>) {
-      if (!member) {
+      if (solid) {
         kernels::launch_element_output<Elem>(b, which, elems, rows, out, offset, coords, N, u);
         return;
       }
     }
     if constexpr (requires { &Elem::recorded_local_force; }) {
       if (member) {
-        kernels::launch_member_output<Elem>(b, which, elems, rows, out, offset, coords, N, u);
+        kernels::launch_output<Elem, 12>(b, kernels::MemberForces<Elem>{which == 3}, elems, rows, out, offset, coords, N, u);
         return;
       }
     }
-    (void)coords, (void)N, (void)u;
-    kernels::launch_zero_output(member ? 12 : 6, rows, out, offset);
+    if constexpr (Elem::MATERIAL_KIND == MaterialKind::ShellSection) {
+      if (which == 4) {
+        kernels::launch_output<Elem, 8>(b, kernels::ShellForces<Elem>{}, elems, rows, out, offset, coords, N, u);
+        return;
+      }
+    }
+    (void)solid, (void)coords, (void)N, (void)u;
+    kernels::launch_zero_output(width, rows, out, offset);
   }
   void drm_forces(bool cached, const Vec& coords, Index N, const Kokkos::View<Index*, Space>& elems,
                   const Kokkos::View<std::uint32_t*, Space>& masks, const Kokkos::View<Index*, Space>& node_slot,
@@ -505,7 +670,7 @@ struct TypedBatch final : InternalForce::Batch {
                                                base);
     } else if constexpr (MatrixFreeElement<Elem> && Elem::Material::CONSTANT_TANGENT) {
       (void)sc, (void)st;
-      if (cached && b.geometry.extent(0) > 0)
+      if (cached && b.geometry.points.extent(0) > 0)
         kernels::launch_drm_forces<Elem, true>(b, t, coords, N, elems, masks, node_slot, du, da, dv, damped, slots,
                                                base);
       else
@@ -528,8 +693,8 @@ struct TypedBatch final : InternalForce::Batch {
     Kokkos::parallel_for(
         "batch_activate", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count), KOKKOS_LAMBDA(const Index e) {
           for (int k = 0; k < NDOF; ++k) {
-            const Index q = eq(k * P + e);
-            ur(k * P + e) = q >= 0 ? u(q) : 0.0;
+            const Index q = eq(kernels::value_at(Elem::NDOF, k, e, P));
+            ur(kernels::value_at(Elem::NDOF, k, e, P)) = q >= 0 ? u(q) : 0.0;
           }
         });
     kernels::init_state<Elem>(b);
@@ -548,23 +713,17 @@ struct TypedBatch final : InternalForce::Batch {
   }
   void set_step(const StepContext& s) override { b.step = s; }
   bool set_material_stage(std::int32_t material, int stage) override {
-    using MP = typename Elem::Material::Params;
-    // The material's own loadStage, or the wrapped material's (UniformDamped keeps it in mat).
-    constexpr bool own = requires(MP q) { q.loadStage = 0; };
-    constexpr bool wrapped = requires(MP q) { q.mat.loadStage = 0; };
-    if constexpr (own || wrapped) {
+    // The material's stage (contracts.hpp: its own set_stage or its loadStage; UniformDamped forwards to the
+    // material it wraps).
+    if constexpr (has_material_stage<typename Elem::Material>) {
       bool any = false;
       for (std::size_t i = 0; i < host_params.size(); ++i)
         if (param_material[i] == material) {
-          if constexpr (own) host_params[i].p.mat.loadStage = stage;
-          else host_params[i].p.mat.mat.loadStage = stage;
+          apply_material_stage<typename Elem::Material>(host_params[i].p.mat, stage);
           any = true;
         }
       if (any) {
-        auto m = Kokkos::create_mirror_view(b.params);
-        for (std::size_t i = 0; i < host_params.size(); ++i) m(i) = host_params[i];
-        Kokkos::deep_copy(b.params, m);
-        upload_replay_params();
+        upload_params();
       }
       return any;
     } else if constexpr (requires(typename Elem::Params q) { Elem::set_material_stage(q, 0, 0); }) {
@@ -572,9 +731,7 @@ struct TypedBatch final : InternalForce::Batch {
       bool any = false;
       for (auto& hp : host_params) any = Elem::set_material_stage(hp.p, material, stage) || any;
       if (any) {
-        auto m = Kokkos::create_mirror_view(b.params);
-        for (std::size_t i = 0; i < host_params.size(); ++i) m(i) = host_params[i];
-        Kokkos::deep_copy(b.params, m);
+        upload_params();
       }
       return any;
     } else {
@@ -584,6 +741,14 @@ struct TypedBatch final : InternalForce::Batch {
     }
   }
   std::int64_t set_explicit_mass(bool lumped) override {
+    if constexpr (requires(typename Elem::Params q) { q.explicitMass = 0; }) {  // shells: the rotary inertia
+      if (lumped != mass_lumped) {
+        for (auto& hp : host_params) hp.p.explicitMass = lumped ? 1 : 0;
+        upload_params();
+        mass_lumped = lumped;
+      }
+      return 0;
+    }
     if (consistent_elements == 0 || lumped == mass_lumped) return consistent_elements;
     using P = typename Elem::Params;
     for (std::size_t i = 0; i < host_params.size(); ++i) {
@@ -591,10 +756,7 @@ struct TypedBatch final : InternalForce::Batch {
       if constexpr (requires(P q) { q.massType = 0; }) host_params[i].p.massType = lumped ? 1 : 0;
       else if constexpr (requires(P q) { q.cMass = 0; }) host_params[i].p.cMass = lumped ? 0 : 1;
     }
-    auto m = Kokkos::create_mirror_view(b.params);
-    for (std::size_t i = 0; i < host_params.size(); ++i) m(i) = host_params[i];
-    Kokkos::deep_copy(b.params, m);
-    upload_replay_params();
+    upload_params();
     mass_lumped = lumped;
     return consistent_elements;
   }
@@ -640,7 +802,7 @@ void register_batches(BatchFactory* table) {
 }
 
 // The generated translation units: material entries 0..kSplitUnits-1.
-inline constexpr int kSplitUnits = 29;
+inline constexpr int kSplitUnits = 48;
 static_assert(registry::num_materials <= kSplitUnits,
               "more material entries than generated translation units: raise kSplitUnits and the count in "
               "src/exec/CMakeLists.txt");

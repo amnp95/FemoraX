@@ -35,6 +35,7 @@ int main(int argc, char* argv[]) {
     else if (a == "--warmup") options.warmup = std::atoi(next());
     else if (a == "--quick") options.quick = true;
     else if (a == "--size") options.size = std::atoi(next());
+    else if (a == "--distorted") options.distorted = true;
     else {
       std::fprintf(stderr, "femorax_bench: unknown option '%s'\n", argv[i]);
       return 1;
@@ -52,11 +53,11 @@ int main(int argc, char* argv[]) {
   int status = 0;
   {
     femorax::bench::Registry registry;
-    femorax::bench::register_stream(registry, options);
-    femorax::bench::register_peak(registry, options);
+    registry.add_group(femorax::bench::register_stream);
+    registry.add_group(femorax::bench::register_peak);
     femorax::bench::register_explicit(registry, options);
-    femorax::bench::register_solvers(registry, options);
-    femorax::bench::register_operator(registry, options);
+    registry.add_group(femorax::bench::register_solvers);
+    registry.add_group(femorax::bench::register_operator);
 
     const auto results = femorax::bench::run_all(registry, options);
     if (results.empty()) {

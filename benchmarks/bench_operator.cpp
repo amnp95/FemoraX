@@ -8,10 +8,13 @@
 // when used, u when the tangent is recomputed, and the gather's slots (written and read)
 // and pair lists.
 
+#include <array>
 #include <memory>
 #include <utility>
 #include <string>
 
+#include "../tests/common/beam_models.hpp"
+#include "../tests/common/shell_models.hpp"
 #include "../tests/common/synthetic_models.hpp"
 #include "compile/batches.hpp"
 #include "exec/internal_force.hpp"
@@ -27,51 +30,82 @@ namespace femorax::bench {
 
 namespace {
 
-// operator_ssp/<n>^3/<variant>: the same variants with SSPbrick (lumped mass, one point,
-// the hourglass term from the element constants or recomputed).
-void register_ssp(Registry& registry, const Options& options) {
-  testing::ColumnSpec s;
-  s.nx = s.ny = s.nz = options.side();
-  s.element = io::ElementType::SSPbrick;
-  const auto model = testing::soil_column(s);
+// The same variants with a lumped mass and the elastic material's constant tangent:
+//   operator_ssp/<n>^3/<variant>     SSPbrick (one point, the hourglass term from the element constants or recomputed)
+//   operator_tet4/<n>^3/<variant>    each brick cut into six 4-node tetrahedra,
+//   operator_tet10/<n>^3/<variant>   or 10-node ones (6 n^3 elements), with stored tangents too
+//   operator_quad/<n>^3/<variant>    the wall of FourNodeShells of explicit_force_shells (n^3 elements),
+//   operator_tri/<n>^3/<variant>     or of ThreeNodeShells (2 n^3)
+//   operator_disp_beam/<n>^3/<variant>, operator_force_beam/...   n^3 beams with an elastic section, alone
+void register_other(Registry& registry, const Options& options, io::ElementType type, const char* prefix) {
+  const std::string group = std::string(prefix) + options.column() + "/";
+  if (!may_match(group, options.filter, true)) return;  // the model is large
+  io::Model model;
+  if (io::is_shell(type)) {
+    const int n = options.side();
+    const io::ElasticShellSectionData section{3.0e7, 0.2, 0.25, 2.5, 1.0};
+    model = testing::shell_surface(
+        type, n, n * n, [&](double s, double t) { return std::array<double, 3>{0.3 * n * s, 0.0, 0.3 * n * n * t}; }, options.distortion(),
+        section, section);
+    testing::fix_nodes(model, 1, n + 1);
+  } else if (io::is_beam(type)) {
+    model = testing::beam_columns(type, options.side(), {1, io::ElasticSection3dData{2.0e8, 0.05, 4.0e-4, 4.0e-4, 7.7e7, 8.0e-4}, {}});
+  } else {
+    testing::ColumnSpec s;
+    s.nx = s.ny = s.nz = options.side();
+    s.distortion = options.distortion();
+    s.element = type;
+    model = testing::soil_column(s);
+  }
   compile::CompileOptions co;
   co.simd_width = simd_width();
   co.build_coloring = true;
   const auto compiled = std::make_shared<compile::Compiled>(compile::compile_model(model, co));
   auto k = std::make_shared<exec::InternalForce>(*compiled, exec::GeometryCache::On);
-  k->enable_stored_tangents();
+  if (!io::is_shell(type)) k->enable_stored_tangents();  // a shell keeps its stiffness instead
   const std::int64_t neq = k->num_equations(), nel = k->num_elements(), N = compiled->dofs.num_nodes();
+  const std::int64_t nnode = compiled->batches.at(0).nnode, ndof = compiled->batches.at(0).ndof;
   auto x = std::make_shared<exec::Vec>("x", static_cast<std::size_t>(neq));
   auto y = std::make_shared<exec::Vec>("y", static_cast<std::size_t>(neq));
   auto u = std::make_shared<exec::Vec>("u", static_cast<std::size_t>(neq));
   Kokkos::deep_copy(*x, 1e-3);
-  k->store_tangents(*u, {});
+  if (!io::is_shell(type)) k->store_tangents(*u, {});
   const OperatorCoefficients coef{1.0, 2e3, 1.6e7};
   const std::string def = exec::to_string(k->resolve(exec::OperatorSettings{}));
   for (auto sc : {exec::Scatter::Gather, exec::Scatter::Atomic})
-    for (auto g : {exec::Geometry::Recompute, exec::Geometry::Cached}) {
-      const exec::OperatorSettings v = k->resolve({sc, g, exec::TangentSource::Auto});
-      const std::string name = exec::to_string(v);
-      std::int64_t bytes = 2 * neq * 8 + nel * 25 * 4;
-      bytes += g == exec::Geometry::Cached ? k->geometry_cache_bytes() : 3 * N * 8;
-      if (sc == exec::Scatter::Gather) bytes += 2 * nel * 24 * 8 + nel * 24 * 8 + neq * 8;
-      registry.add({.name = "operator_ssp/" + std::to_string(s.nx) + "^3/" + name,
-                    .unit = "call",
-                    .bytes = bytes,
-                    .flops = 0.0,
-                    .items = nel,
-                    .run = [k, v, coef, x, y, u] { k->apply_operator(coef, v, *u, *x, *y); },
-                    .gated = name == def,
-                    .bound = "compute"});
-    }
+    for (auto g : {exec::Geometry::Recompute, exec::Geometry::Cached})
+      for (auto t : {exec::TangentSource::Auto, exec::TangentSource::Stored}) {
+        if ((type == io::ElementType::SSPbrick || io::is_shell(type)) && t == exec::TangentSource::Stored) continue;
+        const exec::OperatorSettings v = k->resolve({sc, g, t});
+        const std::string name = exec::to_string(v);
+        std::int64_t bytes = 2 * neq * 8 + nel * (ndof + 1) * 4;
+        bytes += g == exec::Geometry::Cached ? k->geometry_cache_bytes() : 3 * N * 8 + nel * nnode * 4;
+        if (t == exec::TangentSource::Stored) bytes += k->stored_tangent_bytes();
+        if (sc == exec::Scatter::Gather) bytes += 2 * nel * ndof * 8 + nel * ndof * 4 + neq * 8;
+        registry.add({.name = group + name,
+                      .unit = "call",
+                      .bytes = bytes,
+                      .flops = 0.0,
+                      .items = nel,
+                      .run = [k, v, coef, x, y, u] { k->apply_operator(coef, v, *u, *x, *y); },
+                      .gated = name == def,
+                      .bound = "compute"});
+      }
 }
 
 }  // namespace
 
 void register_operator(Registry& registry, const Options& options) {
-  register_ssp(registry, options);
+  register_other(registry, options, io::ElementType::SSPbrick, "operator_ssp/");
+  register_other(registry, options, io::ElementType::FourNodeTetrahedron, "operator_tet4/");
+  register_other(registry, options, io::ElementType::TenNodeTetrahedron, "operator_tet10/");
+  register_other(registry, options, io::ElementType::FourNodeShell, "operator_quad/");
+  register_other(registry, options, io::ElementType::ThreeNodeShell, "operator_tri/");
+  register_other(registry, options, io::ElementType::DispBeamColumn, "operator_disp_beam/");
+  register_other(registry, options, io::ElementType::ForceBeamColumn, "operator_force_beam/");
   testing::ColumnSpec s;
   s.nx = s.ny = s.nz = options.side();
+  s.distortion = options.distortion();
   s.lumped = false;
   const auto model = testing::soil_column(s);
   compile::CompileOptions co;
@@ -98,8 +132,8 @@ void register_operator(Registry& registry, const Options& options) {
         bytes += g == exec::Geometry::Cached ? k->geometry_cache_bytes() : 3 * N * 8;
         if (t == exec::TangentSource::Stored) bytes += k->stored_tangent_bytes();
         if (t == exec::TangentSource::Recomputed) bytes += neq * 8;
-        if (sc == exec::Scatter::Gather) bytes += 2 * nel * 24 * 8 + nel * 24 * 8 + neq * 8;
-        registry.add({.name = "operator/" + std::to_string(s.nx) + "^3/" + name,
+        if (sc == exec::Scatter::Gather) bytes += 2 * nel * 24 * 8 + nel * 24 * 4 + neq * 8;
+        registry.add({.name = "operator/" + options.column() + "/" + name,
                       .unit = "call",
                       .bytes = bytes,
                       .flops = 0.0,

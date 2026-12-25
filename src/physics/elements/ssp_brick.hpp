@@ -55,6 +55,7 @@
 #include <cmath>
 
 #include "physics/common/element_term.hpp"
+#include "physics/common/force_sum.hpp"
 #include "physics/common/inner.hpp"
 #include "physics/common/small_dense.hpp"
 #include "physics/common/strided.hpp"
@@ -905,7 +906,9 @@ struct SSPbrick {
 
   // Geometry sources (MatrixFreeElement): recomputed from coordinates and parameters, or
   // loaded from the geometry cache and the element-constants array. Both give the same bits.
+  // STORED: whether shape() reads stored values (cheap to ask for twice).
   struct RecomputedGeometry {
+    static constexpr bool STORED = false;
     const double (*xl)[8];
     double c[NCONST];
     FEMORAX_HD RecomputedGeometry(const double (*xl_)[8], const Params& p) : xl(xl_) {
@@ -915,6 +918,7 @@ struct SSPbrick {
     FEMORAX_HD Strided<const double> constants() const { return {c, 1}; }
   };
   struct CachedGeometry {
+    static constexpr bool STORED = true;
     PointArray<const double> g;
     Strided<const double> c;
     FEMORAX_HD void shape(int gp, PointShape& s) const { point_load_geometry(gp, g.point(gp), s); }
@@ -1032,8 +1036,12 @@ struct SSPbrick {
     return Mat::density(p.mat) * s.nodeVol[j];
   }
 
+  // Unused: the mass is lumped.
+  FEMORAX_HD static void point_motion(const Params&, const PointShape&, const double*, double vp[3]) {
+    vp[0] = vp[1] = vp[2] = 0.0;
+  }
   // (M v) at node j: the lumped mass times v_j (one point holds the whole mass).
-  FEMORAX_HD static void point_mass_apply(const Params& p, const PointShape& s, const double* v, int j,
+  FEMORAX_HD static void point_mass_apply(const Params& p, const PointShape& s, const double* v, const double*, int j,
                                           double* out) {
     const double m = node_mass(p, s, j);
     for (int q = 0; q < 3; q++) out[q] = m * v[3 * j + q];
@@ -1059,16 +1067,16 @@ struct SSPbrick {
                                             const double (*D0)[NSTRESS], PointResult& r, double (*dd)[NSTRESS]) {
     (void)D0;
     r.s = s;
-    double strain[NSTRESS];
-    point_strain(r.s, ue, strain);
-    material_update<Mat>(damp.step, p.mat, committed_i, trial_i, strain, r.stress, dd);
+    // What needs the shape comes before the material update (as StdBrick).
     r.stiffDamping = damp.betaK != 0.0 || damp.betaKinit != 0.0 || damp.betaKcomm != 0.0;
+    double strain[NSTRESS], rate[NSTRESS] = {};  // rate: used only with stiffDamping
+    point_strain(r.s, ue, strain);
+    if (r.stiffDamping) point_strain(r.s, ve, rate);
+    material_update<Mat>(damp.step, p.mat, committed_i, trial_i, strain, r.stress, dd);
     for (int a = 0; a < NSTRESS; ++a) r.dampStress[a] = 0.0;
     if (r.stiffDamping) {
       double Dc[NSTRESS][NSTRESS];
       if (damp.betaKcomm != 0.0) Mat::committed_tangent(p.mat, committed_i, Dc);
-      double rate[NSTRESS];
-      point_strain(r.s, ve, rate);
       for (int a = 0; a < NSTRESS; ++a) {
         double sum = 0.0;
         for (int c = 0; c < NSTRESS; ++c) {
@@ -1079,6 +1087,11 @@ struct SSPbrick {
         }
         r.dampStress[a] = sum;
       }
+#if FEMORAX_DEVICE_CODE
+      // One B^T product for both stresses; a host keeps OpenSees' two, and its bits.
+      for (int a = 0; a < NSTRESS; ++a) r.stress[a] += r.dampStress[a];
+      r.stiffDamping = false;
+#endif
     }
   }
 
@@ -1113,8 +1126,7 @@ struct SSPbrick {
     // Kstab's share first (OpenSees: mInternalForces = Kstab * d, then the stress and body
     // terms). The element-wide reductions run redundantly on every lane (inner.hpp).
     double zu[NTERM], zv[NTERM];
-    element_term_reduce(p, c, ue, zu);
-    element_term_reduce(p, c, ve, zv);
+    element_term_force_reduce<SSPbrick>(p, damp, c, ue, ve, zu, zv);
     inner_for(ctx, NNODE, [&](int j) {
       element_term_force_node<SSPbrick>(p, damp, c, zu, zv, j, &work.resid[3 * j], &work.fdamp[3 * j]);
     });
@@ -1131,13 +1143,12 @@ struct SSPbrick {
       PointResult r;
       double dd[NSTRESS][NSTRESS];
       point_update_shape(p, damp, s, ue, ve, committed.point(i), trial.point(i), nullptr, r, dd);
+      if constexpr (kReadShapeAgain<Mat, Geometry>) geometry.shape(i, r.s);
       inner_for(ctx, NNODE, [&](int j) {
         double residJ[3], body[3], dampJ[3];
         point_node_contribution(p, damp, r, ve, j, residJ, body, dampJ);
         for (int q = 0; q < 3; q++) {
-          work.resid[3 * j + q] += residJ[q];
-          work.resid[3 * j + q] -= body[q];
-          work.fdamp[3 * j + q] += dampJ[q];
+          force_sum_add(work.resid[3 * j + q], work.fdamp[3 * j + q], residJ[q], body[q], dampJ[q]);
         }
       });
       if constexpr (WantK) {
@@ -1151,7 +1162,7 @@ struct SSPbrick {
       }
     }
     inner_for(ctx, NNODE, [&](int j) {
-      for (int q = 0; q < 3; q++) fe[3 * j + q] = work.resid[3 * j + q] + work.fdamp[3 * j + q];
+      for (int q = 0; q < 3; q++) fe[3 * j + q] = force_sum(work.resid[3 * j + q], work.fdamp[3 * j + q]);
     });
   }
 
@@ -1213,79 +1224,91 @@ struct SSPbrick {
   // (contracts.hpp; Kstab included). Runs once per element at each stable step check, so the
   // 24 x 24 matrix in one thread is acceptable here.
   FEMORAX_HD static double max_omega_sq(const Params& p, const double (*xe)[NDM], PointArray<const double> committed) {
-    return max_omega_sq_with(p, xe, [&](double (*dd)[NSTRESS]) { stability_tangent<Mat>(p.mat, committed.point(0), dd); });
+    double dd[NSTRESS][NSTRESS], A[NLOWER], point[NLOWER];
+    stability_tangent<Mat>(p.mat, committed.point(0), dd);
+    if (!scaled_stiffness(p, xe, dd, A, point)) return 0.0;
+    for (int n = 0; n < NLOWER; ++n) A[n] += point[n];
+    return max_eigenvalue_packed<NDOF>(A);
   }
   // ScaledStability materials (contracts.hpp): reference values once per stage, the bound at
   // each re-check. With the point's factor s the stiffness is Kstab + s K_ref (Kstab
   // constant), and w(s), its largest omega^2, is convex in s (a maximum of functions linear
-  // in s). ref[k] = w(s_k) at s_k = 2^((k - 4) / 2), 0.25 to 16: between two of them the chord
-  // lies above w; below s_0, w(s) <= w(s_0); above the last, w(s) <= (s / s_last) w(s_last)
-  // (Kstab + s K_ref <= (s / s_last) (Kstab + s_last K_ref)). A hair above, so rounding never
-  // makes the bound too small.
-  static constexpr int NSTABILITY_REFERENCE = 13;
+  // in s). ref[0] = s_c, the point's factor when the values are formed (at least 0.5), and ref[1 + k] = w(s_k) at
+  // s_k = 0, s_c / 2, s_c, sqrt(2) s_c and 2 s_c: between two of them the chord lies above w; above the last,
+  // w(s) <= (s / s_last) w(s_last) (Kstab + s K_ref <= (s / s_last) (Kstab + s_last K_ref)). A hair above, so
+  // rounding never makes the bound too small.
+  static constexpr int NSTABILITY_GRID = 5;
+  static constexpr int NSTABILITY_REFERENCE = 1 + NSTABILITY_GRID;
   static constexpr bool STABILITY_BOUND = true;  // the launch layer's cheap re-check (element_kernels.hpp)
-  FEMORAX_HD static double stability_grid(int k) { return std::exp2(0.5 * (k - 4)); }
-  FEMORAX_HD static void max_omega_sq_reference(const Params& p, const double (*xe)[NDM], Strided<double> ref)
+  FEMORAX_HD static double stability_grid(double center, int k) {
+    return k == 0 ? 0.0 : k == 1 ? 0.5 * center : center * std::exp2(0.5 * (k - 2));
+  }
+  FEMORAX_HD static void max_omega_sq_reference(const Params& p, const double (*xe)[NDM],
+                                                PointArray<const double> committed, Strided<double> ref)
     requires ScaledStability<Mat>
   {
-    for (int k = 0; k < NSTABILITY_REFERENCE; ++k) {
-      const double sk = stability_grid(k);
-      ref[k] = max_omega_sq_with(p, xe, [&](double (*dd)[NSTRESS]) {
-        Mat::stability_reference(p.mat, dd);
-        for (int a = 0; a < NSTRESS; ++a)
-          for (int b = 0; b < NSTRESS; ++b) dd[a][b] *= sk;
-      });
+    const double s = Mat::stability_scale(p.mat, committed.point(0));
+    const double center = s > 0.5 ? s : 0.5;
+    ref[0] = center;
+    double dd[NSTRESS][NSTRESS], Kel[NLOWER], point[NLOWER], A[NLOWER];
+    Mat::stability_reference(p.mat, dd);
+    const bool massive = scaled_stiffness(p, xe, dd, Kel, point);
+    for (int k = 0; k < NSTABILITY_GRID; ++k) {
+      const double sk = stability_grid(center, k);
+      for (int n = 0; n < NLOWER; ++n) A[n] = Kel[n] + sk * point[n];
+      ref[1 + k] = massive ? max_eigenvalue_packed<NDOF>(A) : 0.0;
     }
   }
   FEMORAX_HD static double max_omega_sq_bound(const Params& p, Strided<const double> ref,
                                               PointArray<const double> committed)
     requires ScaledStability<Mat>
   {
-    constexpr int L = NSTABILITY_REFERENCE - 1;
-    const double s = Mat::stability_scale(p.mat, committed.point(0));
+    constexpr int L = NSTABILITY_GRID - 1;
+    const double s = Mat::stability_scale(p.mat, committed.point(0)), center = ref[0];
     double w;
-    if (s <= stability_grid(0)) {
-      w = ref[0];
-    } else if (s >= stability_grid(L)) {
-      w = s / stability_grid(L) * ref[L];
+    if (s <= stability_grid(center, 0)) {
+      w = ref[1];
+    } else if (s >= stability_grid(center, L)) {
+      w = s / stability_grid(center, L) * ref[1 + L];
     } else {
       int k = 0;
-      while (k < L - 1 && s > stability_grid(k + 1)) ++k;
-      const double s0 = stability_grid(k), s1 = stability_grid(k + 1);
-      w = ref[k] + (s - s0) / (s1 - s0) * (ref[k + 1] - ref[k]);
+      while (k < L - 1 && s > stability_grid(center, k + 1)) ++k;
+      const double s0 = stability_grid(center, k), s1 = stability_grid(center, k + 1);
+      w = ref[1 + k] + (s - s0) / (s1 - s0) * (ref[2 + k] - ref[1 + k]);
     }
     return w * (1.0 + 1e-12);
   }
 
-  template <class TangentAt>
-  FEMORAX_HD static double max_omega_sq_with(const Params& p, const double (*xe)[NDM], const TangentAt& tangent_at) {
+  // The two parts of M^-1/2 K M^-1/2 (M lumped): Kstab's, and the point's with the tangent dd. Lower triangles, packed
+  // by rows. False for an element without mass, which sets no limit.
+  static constexpr int NLOWER = NDOF * (NDOF + 1) / 2;
+  FEMORAX_HD static bool scaled_stiffness(const Params& p, const double (*xe)[NDM], const double (*dd)[NSTRESS],
+                                          double (&Kel)[NLOWER], double (&point)[NLOWER]) {
     double xl[3][8];
     local_coords(xe, xl);
     const RecomputedGeometry geo(xl, p);
     const Strided<const double> c = geo.constants();
     PointShape s;
     point_geometry(xl, 0, s);
-    double A[NDOF][NDOF];
-    for (int a = 0; a < NDOF; ++a)
-      for (int b = 0; b < NDOF; ++b) A[a][b] = element_term_entry(p, c, a, b);
-    double dd[NSTRESS][NSTRESS];
-    tangent_at(dd);
-    for (int j = 0; j < NNODE; j++)
-      for (int k = 0; k < NNODE; k++) {
-        double stiffJK[3][3];
-        point_block_tangent(s, dd, j, k, stiffJK);
-        for (int a = 0; a < 3; a++)
-          for (int b = 0; b < 3; b++) A[3 * j + a][3 * k + b] += stiffJK[a][b];
-      }
     double inv_sqrt_m[NNODE];
     for (int j = 0; j < NNODE; j++) {
       const double m = node_mass(p, s, j);
-      if (!(m > 0.0)) return 0.0;  // massless element: sets no limit
+      if (!(m > 0.0)) return false;
       inv_sqrt_m[j] = 1.0 / std::sqrt(m);
     }
-    for (int a = 0; a < NDOF; ++a)
-      for (int b = 0; b < NDOF; ++b) A[a][b] *= inv_sqrt_m[a / 3] * inv_sqrt_m[b / 3];
-    return max_eigenvalue_symmetric(A);
+    for (int j = 0; j < NNODE; j++)
+      for (int k = 0; k <= j; k++) {
+        const double scale = inv_sqrt_m[j] * inv_sqrt_m[k];
+        double stiffJK[3][3];
+        point_block_tangent(s, dd, j, k, stiffJK);
+        for (int a = 0; a < 3; a++)
+          for (int b = 0; b < (j == k ? a + 1 : 3); b++) {
+            const int row = 3 * j + a, col = 3 * k + b, n = row * (row + 1) / 2 + col;
+            Kel[n] = scale * element_term_entry(p, c, row, col);
+            point[n] = scale * stiffJK[a][b];
+          }
+      }
+    return true;
   }
 
   FEMORAX_HD static double critical_dt(const Params& p, const Rayleigh& damp, ExplicitScheme scheme,

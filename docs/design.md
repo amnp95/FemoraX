@@ -151,6 +151,16 @@ state, or from a stored copy when the material is expensive; the material decide
 optional `stability_tangent(p, committed, D)` gives the stable step its tangent ("Stable
 time step"); without it the committed tangent serves.
 
+An explicit force reads no tangent unless stiffness-proportional damping acts, yet every kernel
+has the material form it. Skipping it was measured and dropped (2026-12-23, H200, the eight soil
+materials, `explicit_force_<mat>/40^3/<mix>[_alphaM]`): a tangent formed under a run-time flag
+grows a large kernel's stack by about 288 bytes per thread (36 doubles), in the fused kernels when
+the material skips it (the fused stdBrick kernel with PDMY 14 % slower with betaK) and in the
+compacted path's `Replay` when only the stored tangent is skipped (1-3 % slower with betaK);
+without betaK the gain was at most 3 % on the fused kernels and 3-11 % on the compacted path,
+which is the slower variant in most of those cases. A compile-time choice (a kernel per damping
+kind) would avoid the stack but doubles the force kernels' instantiations.
+
 ### Registration
 
 `src/compile/registry.hpp` is the one place that maps model types onto physics types:
@@ -182,7 +192,7 @@ matrices and interface elements. The contract has an optional part for them
 
 - **Element constants:** `NCONST` doubles per element, built once from the coordinates and
   the parameters by `element_constants(p, xl, c)`. They live in the element-constants array
-  (per-element layout, `value[k * nElements + e]`), built together with the geometry cache;
+  (per element, memory contract rule 2), built together with the geometry cache;
   without the cache every kernel recomputes them with the same function, so both paths give
   the same bits. The element's geometry sources carry them (`geometry.constants()`), made
   by the element's own factories `recomputed_geometry(xl, p)` and `cached_geometry(g, c)`.
@@ -285,12 +295,28 @@ the step:
   of each explicit stage every element stores reference eigenvalues
   (`max_omega_sq_reference`), and each re-check only reads its points' factors
   (`max_omega_sq_bound`). stdBrick: the largest factor times the reference (exact when every
-  point has the same factor). SSPbrick (with its constant Kstab): the eigenvalue at 13
-  factors from 0.25 to 16, interpolated linearly, an upper bound because the eigenvalue is
-  convex in the factor. The bound is never below the true value; when it puts the step below
+  point has the same factor). SSPbrick (with its constant Kstab): the eigenvalue at 5
+  factors, 0 and half to twice the point's own at the start of the stage, interpolated
+  linearly, an upper bound because the eigenvalue is convex in the factor (13 fixed factors
+  from 0.25 to 16 until 2026-12-24). The bound is never below the true value; when it puts the step below
   `dt`, the exact check decides, so a run stops only when the stable step itself is below
   `dt`. The stage summary's smallest limit is the bound's (within about 1 % of the exact one
   on the test columns).
+
+The eigenproblem itself was solved by Jacobi rotations until 2026-12-23. It is now reduced to tridiagonal
+form and its largest eigenvalue found by bisection, from above (`max_eigenvalue_lower`: the same value within
+1e-14, 24 to 41 times less time), and SSPbrick's 13 matrices are combined from two parts formed once: 1,681 to
+59 us per element on a Grace core for SSPbrick's reference values, 125 to 8 us for stdBrick's. In a run of a
+million plastic SSPbricks on the H200 (gravity, 274 steps) that table and three exact checks were 29 of
+34 s of GPU time.
+
+The exact check solves only the elements that can set the step (2026-12-24, `min_critical_dt_selected`). An
+element's bound is never above its own step, so (1) the own steps of the elements whose bound is within 0.1 % of the
+lowest give a step m that is the answer or above it, and (2) of the others only those with a bound below m can lower
+it. The value is that of the check over every element (test `TheStableStepBoundNeverOverstatesTheStep`).
+With the smaller table (5 eigenvalues an element, not 13) it takes the run of a million plastic SSPbricks (2,279
+shaking steps, its step shortened 9 times) from 11.3 to 10.3 s, the shaking from 1.90 to 1.71 ms a step, with the same
+output bit for bit.
 
 ## Element kernels
 
@@ -360,12 +386,20 @@ through one interface, `ExplicitForce::compute(ForceSettings)`, with layout, sca
 elements per team and geometry mode as settings. No code assumes a variant; every variant
 stays in the code, the tests and the benchmarks.
 
-- **Defaults** are per device, chosen by benchmark (`src/exec/force_settings.cpp`), for two
-  purposes: production (fastest) and deterministic (validation, bit-identical run to run).
-  An entry changes only with benchmark numbers in the commit message.
-- **Auto-tune** (`exec::autotune`) times every valid variant on the actual model and
-  hardware at startup and returns the fastest, for when the table has no entry for the
-  device or a run wants to check it.
+- **The default** (`default_force_settings`) leaves the layout and the geometry source to each batch
+  (`Layout::Auto`, `Geometry::Auto`; `InternalForce::Batch::choose`), a rule of its element,
+  material and size measured by benchmark, never a timing, so a model gives the same bits in
+  every run. CPUs: one thread per element, cached geometry. GPUs: one thread per element, but a
+  team per element (a thread per Gauss point) for batches of elements with several points too
+  small to fill the device (`exec::team_share`; stdBrick: at most a 24th of its threads in elements
+  with a history material, a 64th without, 11,264 and 4,224 on an H200; the 10-node tetrahedron a
+  16th, 16,896, and never without history); cached geometry, except stdBrick with a material
+  without history, whose 200 stored values take longer to read than its 24 coordinates to work out.
+  A rule changes only with benchmark numbers in the commit message.
+- **Auto-tune** (`exec::autotune`) times every valid variant on the actual model and hardware at
+  startup and returns the fastest: CPU backends only, where every variant gives the same bits. On
+  GPUs the kernels of two layouts, and of cached and recomputed geometry, differ in the last bit,
+  and a choice by timing could change from run to run.
 - **Scatter modes:** atomic (production); colored (one launch per color); gather (each
   element writes its 24 values to its own slots in locality order, then each equation adds
   its slots in a fixed precomputed order). Colored and gather are deterministic. Elements
@@ -381,12 +415,76 @@ stays in the code, the tests and the benchmarks.
   fit in 80% of the device's free memory (`exec::device_free_memory_bytes`). Otherwise
   `Geometry::Cached` falls back to recomputing, with the same bits on host backends; on
   GPUs the two are different kernel instantiations, which nvcc may contract differently
-  (seen with PressureIndependMultiYield on SSPbrick: last bits), so there the auto-tune
-  keeps to the default's geometry mode.
-- Later: share the geometry between elements of identical shape (regular grids, the common
-  case in soil columns and boxes): store each distinct shape once and give elements a shape
-  index, so the cache costs almost no memory. Elements are identical when their nodal
-  coordinates differ by a translation only.
+  (seen with PressureIndependMultiYield on SSPbrick: last bits).
+- **One row per shape (2026-12-24).** The geometry of a small-strain element depends only on where its nodes lie relative
+  to each other, and most meshes repeat a few shapes: of Femora's website models, the basin's 46,080 bricks have one a
+  layer, the two-pile bent's 18,900 have 3, the laterally loaded pile's graded 6,400 have 64. The compile step finds them
+  (`compile/shapes.hpp`: the nodes' offsets from the first node, equal within the coordinates' own rounding; the parameter
+  set too where the values depend on it, SSPbrick's element constants), the launch layer stores each shape's geometry once
+  and gives every element its row (`kernels::StoredGeometry`, which every kernel reads through). Not shared when more than
+  half of the elements would keep a shape of their own. With 16 elements a shape or more, a device reads stdBrick's stored
+  geometry even where it would otherwise recompute it. The most this could gain had been measured first, with every
+  element reading the same 32's, and it gains that. H200, 64,000 bricks, us, before and after (stdBrick / SSPbrick):
+
+  | kernel | stdBrick | SSPbrick |
+  |---|---|---|
+  | elastic force | 69.5 -> 59.9 | 59.2 -> 36.4 |
+  | PDMY step | 646 -> 577 | 152 -> 134 |
+  | PIMY step | 410 -> 340 | 96.9 -> 77.7 |
+  | DruckerPrager step | 276 -> 207 | 87.7 -> 66.1 |
+  | ManzariDafalias step | 540 -> 468 | 114 -> 95.5 |
+  | implicit operator, constant tangent | 80.9 -> 69.6 | 76.0 -> 51.3 |
+  | implicit operator, stored tangents | 107 -> 97.1 | |
+
+  A million plastic PDMY SSPbricks: 1.71 -> 1.40 ms a step of shaking, the whole run 10.4 -> 8.2 s, 5.98 -> 4.84 GB of
+  device memory, the same output bit for bit. On a mesh without two equal bricks (`femorax_bench --distorted`) every
+  kernel keeps its time (within 1.5 %, ManzariDafalias in stdBrick 3 % less).
+
+  Hosts keep OpenSees' bits, so their elements share a row only where all its computed values are equal
+  (`kernels::share_equal_rows`: the rows formed as before, hashed, and cut to the different ones when there are at least 16
+  elements a row). SSPbrick forms its geometry from sums of coordinates, exact on a mesh of whole or half metres, and shares
+  there; a mesh of 0.3 m bricks may keep its own rows. 72 Grace cores, 64,000 bricks, us a step: SSPbrick elastic 410 -> 345,
+  PDMY 985 -> 906, PIMY 762 -> 660, DruckerPrager 624 -> 543, ManzariDafalias 1,036 -> 959; stdBrick 0 to 6 % less. A run of
+  216,000 plastic PDMY SSPbricks, whose own rows (250 MB) no longer fit in the caches: 5.1 -> 3.6 ms a step of shaking, the
+  whole run 8.6 -> 5.3 s, the same output files bit for bit. The memory estimate before a run counts every element's
+  geometry there, an upper bound (`test_memory_estimate`).
+
+### What costs time in the soil kernels on a GPU (2026-12-23, H200)
+
+Found with hardware counters and stall samples (ncu), each fixed on its own and measured
+(`explicit_force_<mat>[_ssp]/40^3/{step,reverse,unload}`, 64,000 bricks; the commits have the numbers).
+PDMY's explicit step went from 2,480 to about 650 us in stdBrick and from 450 to 153 us in SSPbrick; a run of a
+million plastic PDMY SSPbricks (gravity, 2,279 steps of shaking) from 122 to 8.2 s, a step of its shaking from 20.97
+to 1.40 ms (2026-12-24, the geometry per shape included).
+
+- **History copied for nothing.** A trial buffer must hold what the next commit keeps, but most of
+  a multi-yield point's state does not change in a step. The state names what differs from the
+  committed buffer (`STATE::GEN`, `STATE::MOVED`), and only those yield surfaces are copied.
+- **Registers.** What is live across the material's update goes to the thread's stack and back.
+  Whatever needs the shape functions (strain, strain rate) is computed before the update and the
+  shape is read from the cache again after it (`kReadShapeAgain`): cheaper than keeping 30 doubles.
+- **Division.** A GPU has no double division: each one tests its numerator, and a zero (a stress
+  component often is) goes through a slow routine that was 16 % of the instructions executed.
+  Tensors divided by one number use `Divisor` (one reciprocal, each quotient corrected).
+- **Two sums per node.** The element kept the internal and the damping force apart (48 values on the thread's
+  stack, read and written at every point) and pushed the stress and the damping stress through B^T one after
+  the other. Devices add the two stresses first and keep one sum (`force_sum.hpp`): 4 to 34 % off every
+  explicit kernel. Hosts keep OpenSees' order, and its bits.
+- **The gather's long rows.** An equation tied along the sides of a laminar box has up to 632 slots; one
+  thread summing them set the gather's time (87 us of every step, 15 after). `SlotGather` splits
+  them into chunks on devices and adds the chunks in order.
+- **The wrong thread layout and memory order**, the largest factor for elastic bricks ("Settings,
+  defaults and auto-tune", memory contract rule 2), and an address computed for every value: with the blocks'
+  constant distances (rule 2) a soil's step is 1 to 17 % shorter, except in stdBrick with DruckerPrager and
+  ManzariDafalias (4 % longer; their updates, rewritten next, won it back, but ManzariDafalias' elastic steps stayed
+  9 % longer until the geometry was stored once per shape: 344 -> 264 us).
+
+Tried and dropped, no gain or a loss: skipping the tangent under a run-time flag (above), square roots in
+place of powers with exponent 0.5, a gather that reads 8 or 16 slots at once, limits on the
+registers, the plastic update as a function of its own (not inlined: elastic steps up to 20 % faster with
+ManzariDafalias, plastic ones 10 % slower; with PDMY 2.5 times slower). On CPUs a copy of a benchmark binary can land in memory so that its kernel waits for its own
+instructions (up to 5 times slower, about one copy in five, on Grace): compare medians over
+several fresh copies.
 
 ### Later
 
@@ -427,10 +525,20 @@ Rules every kernel follows, so the same physics code is fast on every backend. T
    (contiguous per point for some CPU kernels, a padded stride) without touching physics
    code. Offsets are computed in 64 bits; indices stay 32-bit. The same rule applies to
    any per-element or per-point array physics code reads from global memory.
-2. **Storage order follows the thread mapping.** Per-element data: `value[k * nElements + e]`.
-   Per-Gauss-point data: `value[k * nPoints + (e * NGP + gp)]`. Consecutive threads read
-   consecutive addresses in the flat layout (thread = element) and in the team layout
-   (thread = Gauss point).
+2. **Storage order follows the thread mapping** (`src/exec/layout.hpp`: the index maps, the output
+   slots, the geometry, the element constants, the state, the stored tangents). Hosts: per element
+   `value[k * nElements + e]`, per Gauss point `value[k * nPoints + (e * NGP + gp)]`. Devices: the
+   elements in blocks of a warp (B = 32; 64 on AMD), each block's values together,
+   `value[(e / B) * B * n + i * B + e % B]` with n values an element and i = k, or k * NGP + gp per
+   point. Neighbouring threads of the flat layout (thread = element), which run the same point at the
+   same time, read consecutive addresses; with the hosts' order a warp read every 8th double, and flat
+   stdBrick kernels with a history material took twice as long (H200, PDMY's step 1,847 against
+   910 us). The blocks (2026-12-24) came after `value[(k * NGP + gp) * nElements + e]`: a warp's data
+   lies in a few pages, not one for every value (PDMY in SSPbrick, a million elements: 2.62 -> 2.06
+   ms), and the distances are constants, so an address is one base and a number in the instruction
+   (64,000 elements: PDMY 739 -> 651 us in stdBrick, 182 -> 152 in SSPbrick). The blocks' size does not
+   matter (32 to 4,096 within 4 %); with the same order and distances read at run time the kernels
+   were slower than before.
 3. **Inner loops through our own helpers.** Work inside an element or point that can use
    several threads (node-pair tangent blocks, yield surfaces, fibers, network neurons) is
    written with `inner_for(ctx, n, f)` and `inner_reduce(ctx, n, f)`
@@ -459,7 +567,10 @@ Rules every kernel follows, so the same physics code is fast on every backend. T
    - All data is device-resident; host copies exist only for I/O (recorders, reader).
    - Per-element and per-point work arrays live in Kokkos team scratch, not global memory.
    - Batches are padded to a multiple of the SIMD width; padding elements are inert
-     (zero mass and stiffness, scattered nowhere).
+     (zero mass and stiffness, scattered nowhere). On hosts (width 1) they are padded to an odd count:
+     with a stride that is a multiple of a large power of two (64,000 elements) an element's values
+     compete for a few sets of the first cache, and one more element made every force kernel 11 to 34 %
+     faster on 72 Grace threads (2026-12-23).
    - Before a run, a memory estimate (state, maps, vectors, recorder buffers, per backend)
      is compared with the device's free memory; the run stops with a clear message naming
      the estimate and the available memory if the model will not fit.
@@ -1598,7 +1709,7 @@ element), and the lanes use it (4 to 6 times faster at 343 beams, 2.4 to 5 at 1,
 beams the flat layout already fills the device and the lanes' repeated element code costs (2 to 4
 times slower at 27,000). The crossover is near 3,000 beams with 32 fibers and 8,000 with 100, so
 Auto takes the lanes for a batch of at most 80 elements per fiber of its size class
-(`kFiberLanesPerFiber`: 2,560 for the class 32, 10,240 for the class 128) on devices with
+(`fiber_lanes_share`: 2,560 for the class 32, 10,240 for the class 128) on devices with
 `simd_width() > 1`.
 What these numbers also say: fiber beams are expensive on the GPU. 8,000 force beams with 100
 fibers take 7.6 ms on the H200 against 2.1 ms on 144 Grace threads (and 1,000 take 1.5 ms with the
@@ -4255,6 +4366,425 @@ nodes' assembled lumped masses, shared among the contact elements on each node (
 `EmbeddedNodeContact` groups with each element's normal from its orient map. Verification and the open question of
 contact rattling: docs/deviations.md ("EmbeddedNodeContact"), docs/todo.md 25.
 
+## Tetrahedra: FourNodeTetrahedron and TenNodeTetrahedron (asked by the user, 2026-12-24)
+
+**Why.** Shapes that bricks cannot mesh (piles through layers, pits, dams, foundations of any plan); mesh generators
+make tetrahedra of anything.
+
+**Ports of OpenSees 7c26b36** (`SRC/element/tetrahedron/`; not the 955ceb0 of the other ports: the 10-node element's
+integration weights and its Jacobian on curved elements were fixed in October 2026). The 4-node element has linear shape
+functions and one integration point, the 10-node one quadratic shape functions, straight or curved edges and four points.
+
+**Shared code.** `physics/elements/solid_element.hpp`, `SolidElement<Shape, Mat>`, is what stdBrick had apart from its
+shape functions: the force, the tangent, damping, mass, the operator's point functions, the stored geometry, the stable
+step. A `Shape` gives nodes, points, shape functions and the lumping weights. `StdBrick<Mat>` is `SolidElement<Brick8Shape,
+Mat>`, with the bits it had. So every nD material, Uniform damping, both thread layouts, the compacted path and the shared
+geometry work for tetrahedra with no code of their own, and a later solid element (a 20-node brick, a wedge) is a `Shape`
+and a registry line.
+
+**Which one to use.** The 4-node element has one strain in the whole element: it locks where the soil deforms at constant
+volume (undrained clay, plastic flow) and is too stiff in bending. The 10-node element is right for those; its cost is
+four points an element and a smaller stable step (below).
+
+**Mass.** Implicit stages with a consistent mass use OpenSees' (the stiffness' integration points: the total is exact, the
+split between nodes approximate). Explicit stages, and `lumped`, use a lumped mass, which OpenSees does not have:
+rho V / 4 a node for the 4-node element; Hinton, Rock and Zienkiewicz' (1976) for the 10-node one, the consistent mass'
+diagonal scaled to the total, 1/36 at a corner and 4/27 at an edge node (its row sums are negative at the corners).
+Frequency of the first mode of a box on rollers against the exact one: 4-node, 12 cells a side: OpenSees' mass 1.71 %,
+an exactly integrated one 1.48 %, lumped 0.58 %; 10-node, 6 cells a side: 0.068 %, 0.057 %, -0.62 %.
+
+**Is OpenSees' element right?** (asked by the user) Matching it bit for bit shows a faithful copy only, so its numbers were
+checked against the definition, with shape functions and integration of our own (`tests/reference/independent/`):
+- `tetrahedron_matrices.py`: the stiffness against the integral of B^T D B with 512 points: within 2.6e-15 for every element
+  with straight edges. With strongly curved edges (the test's edge nodes) four points leave 1.2 to 1.8 % of the largest
+  entry, and a four-point rule of our own gives OpenSees' numbers within 2.1e-15: the rule, not an error. The mass:
+  the total exact, entries up to 38 % (4-node) and 28 % (10-node) of the largest from the exact integral's.
+- `tetrahedron_meshes.py`: OpenSees run on distorted meshes with known answers, every boundary node given the exact motion:
+  a constant strain is reproduced to 2e-16 by both elements, pure bending to 3e-16 by the 10-node one; the 4-node one is
+  1.33, 0.42 and 0.14 % off in bending with 4, 8 and 16 cells a side. With curved edges the 10-node one misses the constant
+  strain by 3.8e-5 and bending by 0.41 and 0.15 % (2 and 4 cells a side).
+
+**Tests.** Against OpenSees (`TetrahedraReference`: 22 files, three shapes, two materials): force, tangent, initial tangent
+and mass bit for bit, Rayleigh damping within 4.3e-15. Closed forms and patch tests on distorted meshes (`Tetrahedra`,
+`Tet10Exactness`), whole runs (`TetrahedraRun`: a layered column under its weight, the stable step, explicit against
+Newmark, VTKHDF), and the bricks' kernel tests run on tetrahedra too. An element turned inside out, which mesh generators
+do write, stops the compile step with its tag.
+
+**Speed.** What the profile showed on an H200 for a 4-node element was the gather (58 of 103 us), for a 10-node one its
+stored geometry (992 bytes an element, read twice with a history material). Each change measured alone:
+- *The gather's list in 32 bits.* Every equation adds its slots through a list of slot numbers, 64-bit until now: as much
+  memory as the slots themselves. 32 bits hold 4.29 billion slots; a larger batch keeps the wide list (`SlotGather`). Every
+  element gains, the bricks too (table).
+- *Ten numbers a point, not 31* (`Tet10CornerPoint`). Every derivative of the 10 shape functions is a combination of the
+  gradients of the four corner coordinates at the point, on curved edges too, and those add up to zero: nine numbers and
+  the volume. The strain comes from the four corner sums of the displacements, a third of the arithmetic. The loops over the
+  nodes are unrolled (`unrolled_for`): which corners an edge node lies between is then settled by the compiler; left as a
+  loop the same code took 6.5 times longer. GPU builds only (`FEMORAX_GPU_BUILD`): a host keeps the values at the nodes and
+  OpenSees' bits. The two agree within 4e-15 (`Tet10Corners`).
+- *The implicit operator's mass after its stiffness.* Every node of every point asked whether there is a mass, which kind,
+  and a consistent one summed the motion at the point anew for every node; now once a point, in a loop of its own, the
+  same sums in the same order (`Elem::point_motion`). H200, constant and stored tangents, every element with a shape of its
+  own: 10 nodes (lumped) 397 -> 357 and 458 -> 418 us, stdBrick (consistent) 77.4 -> 69.1 and 106 -> 98.0, stdBrick on a
+  regular mesh 62.2 -> 53.3 and 94.7 -> 88.2; 4 nodes and SSPbrick unchanged.
+- *Defaults of their own* ("Settings, defaults and auto-tune").
+
+H200, us for one force evaluation, before and after; 384,000 elements (elastic, 64,000 bricks) and 162,000 (soils, 27,000
+bricks), every element with a shape of its own / a regular mesh:
+
+| | stdBrick | SSPbrick | 4 nodes | 10 nodes |
+|---|---|---|---|---|
+| elastic, own shapes | 81.8 -> 79.2 | 61.6 -> 59.2 | 103 -> 87.3 | 362 -> 261 |
+| elastic, regular | 60.3 -> 56.3 | 38.1 -> 34.3 | 101 -> 83.3 | 289 -> 241 |
+| PDMY step, own shapes | | 82.0 -> 80.5 | 209 -> 206 | 987 -> 947 |
+| DruckerPrager step, own shapes | | | 91.1 -> 86.9 | 547 -> 400 |
+
+The 32-bit list on 72 Grace cores, 384,000 elastic elements: 4 nodes 659 -> 633 us, 10 nodes 4,748 -> 4,111.
+
+Tried and dropped: the ten numbers on hosts too (72 Grace cores, elastic: 13 % faster, for OpenSees' bits); a node's three
+slots side by side (4 nodes 2 to 3 % faster, everything else slower), padded to four (slower); the gather's list interleaved
+over 32 rows (elastic: 4 nodes 11 % faster, 10 nodes 5 to 6 % and bricks up to 4 % slower; soils the same); the
+mass-proportional damping in a loop of its own in the explicit force too (no gain); the compacted path as ManzariDafalias'
+default (162,000 elements with 10 nodes: 12 % faster while yielding, 9 and 15 % slower on reversal and unloading; in every
+other element slower on all three).
+
+**In the model file** (schema 1.23, approved by the user 2026-12-24 with the text as proposed): the element types
+`FourNodeTetrahedron` and `TenNodeTetrahedron` (schema/v0/README.md 3.4), 14 fixtures, the Tcl converter
+(`FourNodeTetrahedron`, `SSPtet`, `TenNodeTetrahedron`, `TenNodeTetrahedronStd`). `femorax check` finds an element turned
+inside out, and with it a 10-node one with its edge nodes in VTK's order (of 224 random elements written that way none kept
+a positive volume at its four points). `system.tetrahedra` (tests/system/tetrahedra/):
+- *Against theory, for whole runs* (the user: do not always trust OpenSees). An elastic layer on a base that moves by a
+  smooth pulse; the surface's exact motion is the sum of the wave's reflections. Explicit, 1.2 s, the largest error of the
+  surface's motion, in cells of the height (a brick, or six tetrahedra):
+
+  | cells | stdBrick, SSPbrick | 4 nodes | 10 nodes |
+  |---|---|---|---|
+  | 2 m | 36 % | 38 % | 7.4 % |
+  | 1 m | 12.5 % | 13.4 % | 1.8 % |
+  | 0.5 m | 3.1 % | 3.3 % | 0.44 % |
+
+- *Against OpenSees 7c26b36.* Boxes of distorted elements, the 10-node ones curved, gravity then shaking: elastic, within
+  2.5e-15 of the peak displacement and 1.5e-13 of the peak acceleration, the stresses of the VTKHDF file within 9e-16 (from
+  OpenSees' element recorder). With yielding sand or clay within 5.5e-10 and 5.6e-8: as far as OpenSees' own runs lie apart
+  when only its equation solver changes (docs/deviations.md).
+- *Read in blocks and cut into pieces* (`femorax run --distributed`, `parallel.distributed_tetrahedra_{2,3}`): the layer on
+  2 and 3 processes moves as on one within 2.1e-15.
+
+**Which element for which ground.** On an H200 a 4-node mesh costs what stdBrick costs a step (87 against 79 us for the same
+nodes, elastic) at 0.67 of its stable step, and is no more accurate: 1.7 times the cost of a second of shaking for the same
+answer, and it locks in undrained soil. A 10-node mesh in cells twice as large has about the nodes of the brick mesh and 0.63 of
+its stable step, and is more accurate (2 m cells 7.4 %, 1 m bricks 12.5 %); scaled from the measured 261 us for 384,000
+elements it costs about 0.65 of stdBrick's second of shaking (not measured at that size). So: bricks where the ground takes
+them, SSPbrick first; 10-node tetrahedra where it does not; 4-node ones only to fill.
+
+**Not yet.** Embedded nodes hosted by a tetrahedron, piles in tetrahedra, H5DRM layers of tetrahedra (untested), Femora's
+elements and meshes.
+
+## Shells: FourNodeShell and ThreeNodeShell (plan approved by the user, 2026-12-24)
+
+**Decided with the user (2026-12-24).** The order below, elastic sections first; FemoraX's names say what the elements are,
+as its tetrahedra's do: **FourNodeShell** (OpenSees' ASDShellQ4) and **ThreeNodeShell** (ASDShellT3). The sources name
+OpenSees' elements and their authors; Femora keeps writing OpenSees' names in its Tcl.
+
+**Why these two.** The user asked for shells for walls, slabs, tanks and tunnel linings in buildings on soil. OpenSees
+has about ten shell elements; the ones by ASDEA (M. Petracca, G. Camata) are the current state of the art there:
+ASDShellQ4 (4 nodes: MITC4 against shear locking, the AGQ6-I membrane with 4 internal modes, a drilling rotation, warped
+shapes) and ASDShellT3 (3 nodes: MITC3 and the ANDeS membrane). Both have 6 DOFs a node, so walls and slabs meet beams
+and columns without special ties, and both take the same sections. Read at OpenSees 7c26b36. The others there:
+
+| Element | Nodes | What it is | Against it here |
+|---|---|---|---|
+| ShellMITC4 | 4 | the classic one, thick and thin plates | plain bilinear membrane (stiff in in-plane bending: walls); the drilling rotation held by a penalty stiffness |
+| ShellMITC9 | 9 | the same with 9 nodes | the same penalty; a node inside each element, a mesh few tools make |
+| ShellDKGQ, ShellDKGT | 4, 3 | discrete Kirchhoff bending, a good membrane with a true drilling rotation (GQ12, GT9) | thin plates only: no shear deformation (its shear B matrix is zero), so not for thick mats and linings |
+| ShellNLDKGQ, ShellNLDKGT | 4, 3 | the same two with large displacements | the same; much used for collapse of shear-wall buildings with layered sections |
+| ShellMITC4Thermal, ShellNLDKGQThermal, ShellNLDKGTThermal | 4, 4, 3 | fire | not needed |
+
+**What Femora would write.** `element ASDShellQ4 tag i j k l secTag [-corotational] [-noeas] [-drillingStab s]
+[-drillingNL] [-local x y z] [-damp tag]`, `element ASDShellT3 tag i j k secTag [...]`; `section
+ElasticMembranePlateSection tag E nu h rho [Ep_mod]`; later `section LayeredShell`. Femora has no shell element or mesh
+part yet: its side is a plan of its own.
+
+**What the reading says for an explicit GPU solver.**
+1. *Mass.* OpenSees gives a shell translational mass only. An explicit stage needs mass on every DOF ("Structures"), so
+   FemoraX adds rotary inertia: the section's own, rho h^3 / 12, in implicit stages; in explicit ones scaled up so that
+   the rotations do not set the step (Hughes, Cohen and Haroun 1978: at least the element's area over 8 in place of
+   h^2 / 12), which every explicit shell code does and which leaves the motions a mesh can resolve unchanged. The drilling
+   rotation takes the same value. The run summary names the scaling.
+2. *The internal modes* of ASDShellQ4 (4 values an element, condensed out). OpenSees moves them from one Newton iterate
+   to the next, so a result depends on the iterations; FemoraX's elements start every evaluation from the committed state
+   (as the force-based beam does). With an elastic section the condensation is exact and both agree to rounding; with a
+   yielding one the internal modes are iterated to balance from the committed state. State: 4 values and their matrices
+   (about 230 doubles) an element, kept only with sections that can yield.
+3. *The kernel.* 4 Gauss points of 8 resultants with a 24 x 24 stiffness: the elastic one costs about what a stdBrick
+   does. The geometry (B matrices) is constant for small displacements and stored once per shape, as the bricks'.
+4. *Layered sections* are fiber sections in another form: up to some 30 layers a point, each a plane-stress material
+   (a 3D material with the stress across the layer condensed to zero, an inner iteration) or a smeared rebar layer (the
+   uniaxial materials that exist). They reuse the fiber sections' thread layout. Concrete walls need ASDConcrete3D
+   (plastic-damage with crack-band regularization), a port of its own.
+
+**Steps (one commit each, each with its OpenSees comparison; the schema text asked before it is written).**
+1. The section contract for shells (8 resultants) and ElasticMembranePlateSection.
+2. ASDShellQ4, small displacements, elastic section: patch tests, rigid motion, OpenSees' element (force, stiffness,
+   mass), the standard benchmarks (Scordelis-Lo roof, pinched cylinder, twisted beam, hemisphere), a plate's frequencies.
+3. Its mass and stable step; kernels, implicit operator, explicit runs; the H200.
+4. ASDShellT3 the same way.
+5. Schema (element types, the section type), reader, converter, recorders (VTK_QUAD, VTK_TRIANGLE, section forces), a wall
+   and slab building on soil against OpenSees.
+6. The layered section with elastic layers and rebar, then ASDConcrete3D (a cyclic wall test).
+7. Uniform damping; `-corotational` when a model needs it.
+Steps 1 to 5 give elastic walls, slabs and linings; step 6 gives reinforced concrete that cracks and crushes.
+
+Corotational kinematics are left for later, Femora's shell elements and its wall and slab mesh parts planned after step 3.
+
+**Steps 1 and 2, and step 4's physics, done (2026-12-24).** `ShellSection` in `contracts.hpp` (the moments with the sign that
+makes resultant times deformation the work; OpenSees' sections have the other one, and recorders write OpenSees'),
+`physics/sections/elastic_shell_section.hpp`, `physics/elements/shell_element.hpp` (what the two share) with the shapes in
+`four_node_shell.hpp` and `three_node_shell.hpp`.
+- *The element keeps its stiffness* (`PrecomputedElement`), not its B matrices: with an elastic section it is linear. In the
+  element's own axes the DOFs fall into two groups of 12 (9) that do not couple, (u, v, rz) and (w, rx, ry), so it keeps
+  two packed matrices, the axes, the warpage and the nodes' areas: 170 doubles (103), against 300 (171) for the packed
+  matrix in global axes; the force is about 330 multiply-adds and two rotations a node.
+- *Against OpenSees 7c26b36* (reference driver `shell_element`: square, skew and warped quads, right and skew triangles,
+  turned in space, a 0.2 m slab and a thin section with `Ep_mod` 0.35): force, stiffness, translational mass, Rayleigh
+  damping forces and section resultants within 2.0e-15 of the largest value.
+- *Against theory* (`test_shells`): rigid motion gives no force and the stiffness has exactly six rigid modes; constant
+  strains and curvatures are exact on distorted meshes (1e-14 and 1e-12); a square plate's first four frequencies at
+  16 x 16 within 1.1 % of Mindlin's, thin (h / a 0.01) and thick (0.1). The classic problems, displacement over the
+  reference's, quads / triangles:
+
+  | cells | Scordelis-Lo roof | pinched cylinder | hemisphere |
+  |---|---|---|---|
+  | 4 x 4 | 1.045 / 1.035 | 0.387 / 0.501 | 0.975 / 0.063 |
+  | 8 x 8 | 1.005 / 1.006 | 0.754 / 0.794 | 0.987 / 0.397 |
+  | 16 x 16 | 0.998 / 1.000 | 0.932 / 0.932 | 0.990 / 0.897 |
+  | 32 x 32 | 0.997 / 0.998 | 0.989 / 0.986 | 0.994 / 0.990 |
+
+  The beam twisted by 90 degrees (warped quads), 12 x 2 cells: 0.998 in plane and 1.002 out of plane (triangles 0.992,
+  1.000). So quads are the element to use; triangles lock on coarse, thin, doubly curved shells (the hemisphere).
+- *The rotary inertia of explicit stages* is the least that keeps the rotations from setting the step, found by a scan over
+  shapes (eight quads, five triangles) and thicknesses: quads, the element's area A over 8 about the shell's own axes
+  (Hughes, Cohen and Haroun) and A / 40 about its normal; triangles A / 12 and A / 2. The step is then the membrane's
+  whatever the thickness: 0.91 L / c for a square of side L, 0.57 for its half (0.20 and 0.10 with the section's own
+  inertia at h = 0.2 L), c the plane-stress wave speed. The normal's value matters: OpenSees' quad holds rotations about
+  the normal that alternate from node to node with 1 % of its drilling stiffness, so with A / 8 there they swing at 0.046
+  cs / L (17 Hz in a 1 m concrete mesh; with A / 40, 37 Hz), slow motions beside the real ones, which they do not touch
+  (their share of translation is 0.00); the triangle's rotations are part of its membrane and stiff, and with A / 8 they
+  cut its step to 0.40 L / c. What it costs: a simply supported thin plate's first frequency 3.4 % lower at 6 x 6 quads and
+  0.8 % at 12 x 12 (triangles less); a clamped wall's first in-plane one 0.0 % at 16 x 16 (triangles 0.1 %).
+
+**Step 3 (and 4) in the solver, done (2026-12-24, CPUs and the H200).** In memory (the schema is step 5):
+`io::ElementType::FourNodeShell` and `ThreeNodeShell`, `io::ElasticShellSectionData`, the group's `shell.axis` (`-local`);
+the registry's `ElasticShellSectionEntry` and `ShellEntry`. No kernel is new: the shells run through the kernels of the
+elements that keep their operators (`PrecomputedElement`, the PML's).
+- *One stiffness per shape.* The kept values depend on where the nodes lie relative to each other and on the section
+  (`OPERATOR_PER_SHAPE`), so the bricks' shape table serves them: a wall of equal elements keeps one, a lining one for each
+  position around its ring. Hosts share by shape too (solids share equal bits only there, to keep OpenSees'; the shells agree
+  with OpenSees to rounding, not to the bit).
+- *Two masses.* Implicit and static stages use the section's rotary inertia, explicit ones the larger one:
+  `InternalForce::set_explicit_mass` switches the parameter sets on the device, and the masses that the compile step
+  assembles, which only explicit stages read, take the larger one always. The run says so once.
+- *Several processes.* A shell is cut as the soil is (a lining can be long); beams and braces stay in one piece with what
+  they connect to (`io::is_member`).
+- *Refused with a message:* Rayleigh stiffness damping on shells in explicit stages (as on beams), Uniform damping on
+  shells, a beam's section in a shell and the other way round. Element output for shells: step 5.
+- *Verified* (`test_shell_kernels`; a curved, distorted panel of two thicknesses unless said): the force in every kernel
+  variant, the implicit operator, its diagonal and the ground motion's mass equal the host assembly (1e-12);
+  CentralDifference within 1.4e-12 and Newmark within 5.1e-13 of the host recurrences' peaks under base shaking with
+  damping; a simply supported plate (16 x 16) under a load put on at once: its deflection within 0.5 % and its period within
+  0.8 % of Mindlin's plate, static, explicit and implicit, thin (h / a 0.02) and thick (0.1); a run at 0.999 of the
+  element bound follows the one at half of it, one at twice the bound grows without limit.
+- *Cost* (`explicit_force_shells/40^3`, `operator_{quad,tri}/40^3`; 72 Grace cores): 64,000 quads 169 us a force
+  evaluation (225 when every shell keeps its own stiffness) and 190 us an operator application; 128,000 triangles 221
+  (309) and 252 us. For scale, 64,000 displacement beams 104 us.
+- *On the H200*, us, the first version and the tuned one (a wall of n^3 quads or 2 n^3 triangles):
+
+  | | quads, 64,000 | triangles, 128,000 | quads, 262,144 | triangles, 524,288 |
+  |---|---|---|---|---|
+  | force | 34.9 -> 31.2 | 50.6 -> 48.2 | 106 -> 96 | 148 -> 129 |
+  | implicit operator | 54.1 -> 45.9 | 80.4 -> 61.9 | 190 -> 150 | 277 -> 201 |
+
+  For scale, 262,144 elastic SSPbricks: 111 us. Two changes. (i) Kernels of their own for the kept stiffness, which read
+  neither the coordinates nor, in the operator, the displacements (`kKeptKernels`); not for the PML, whose kernel does less
+  that way and takes longer (150 -> 188 us for 8,000 elements), so it keeps the one it had. (ii) The operator of every element that applies
+  its own (beams, braces, shells, PML) gathers over the element's DOFs, a constant count, not over each node's, a number read
+  at run time, which put the values on the thread's stack: 64,000 displacement beams 43.4 -> 37.3 us (from stored tangents
+  69.6 -> 64.3), force beams from stored tangents 76.6 -> 74.2. What is left is memory: the force of the larger walls moves 2.8 TB/s, 78 % of
+  the card's STREAM triad.
+
+**Step 5 done (2026-12-25, schema 1.24 approved by the user with the text as proposed).** The element types `FourNodeShell` and
+`ThreeNodeShell`, the section type `ElasticMembranePlate`, the VTKHDF response `shellForce8` (`schema/v0/README.md` 3.3.1, 3.4.6,
+3.10); the reader (1.0 to 1.23 still read; shells without area or lying across their `local_axis` are invalid), 21 fixtures; files
+read in blocks check each group's material or section too, which they did not. Recorders: one output kernel for members and shells
+(`launch_output`). The converter reads `section ElasticMembranePlateSection` and `element ASDShellQ4 | ASDShellT3 [-local]`.
+- `system.shells` (`tests/system/shells/`): a building of walls and slabs (80 quads, 32 triangles, skew cells, three sections) on a
+  block of soil (192 stdBricks), loaded, then shaken, against OpenSees 7c26b36 with the shells' rotary inertia given as nodal masses:
+  displacements and rotations within 3.3e-13 of their peaks, the roof's acceleration 1.6e-12, the section forces 3.5e-13 (H200: 1.6e-13,
+  2.1e-12, 2.2e-13). Without those masses OpenSees' peaks move by 5e-4 (displacements) and 1e-3 (rotations).
+- `parallel.shells_{2,3}`: the same building cut into pieces, the file read whole or in blocks: 8.5e-13 of one process, the same
+  mesh in the VTKHDF file.
+
+**Step 6, the layered section: the parts (2026-12-24).** (a) the section with elastic and bar layers; (b) the elements with
+sections that have a history: the strain matrices kept per shape in place of the stiffness, the internal modes brought to
+balance in every evaluation from the committed state (a predictor with the committed stiffness, corrected while they are out
+of balance), a tangent stored per element for implicit stages; (c) ASDConcrete3D and its layer (the stress through the
+thickness condensed to zero); (d) the kernels, lanes sharing the layers on GPUs; (e) the model file; (f) a wall under cyclic
+load against OpenSees and a test.
+- *(a) done, as physics (2026-12-24):* `physics/sections/layered_shell_section.hpp`, `LayeredShellSection<NL>` (OpenSees'
+  LayeredShellFiberSection; NL the size class): each layer an elastic plate or bars at an angle with any of the uniaxial
+  materials, chosen at run time as a fiber's. Against OpenSees 7c26b36 (reference driver `layered_shell_section`: five
+  elastic layers, a wall with two unequal meshes of Steel02 bars, bars at 30 and -52.5 degrees; in-plane shear cycles,
+  bending, a random walk of the eight deformations, with commits and thrown-away trials): every resultant and every
+  stiffness entry bit for bit. Against theory: equal elastic layers are ElasticShellSection (the bending less 1 / n^2, one
+  point a layer), bars carry their yield force along their direction, the stiffness is the resultants' derivative. FemoraX's
+  own: the shear correction 5/6, which OpenSees' layered section leaves out (docs/deviations.md, "Shells").
+- *(b) done, as physics (2026-12-25):* `physics/elements/inelastic_shell_element.hpp`, `InelasticShellElement<Shape, Sec>`:
+  `FourNodeShell<Sec>` and `ThreeNodeShell<Sec>` are it for a section with a history and the elastic form (`ShellElement`)
+  otherwise; the two share the Shapes, the masses and the DOF groups (`ShellBase`). Kept per shape: the strain matrices in the
+  section's axes (499 values a quad, 233 a triangle). State beside the layers': the quad's internal modes q = q0 + M d (their
+  condensation M, 4 x 24, at the committed state, and q0 with what was still out of balance there), spread over the points. An
+  evaluation predicts q from the committed state and corrects it while Bq^T s is above 1e-9 of its terms (at most 24 passes);
+  the force is (B + Bq M)^T s, so what is left enters it to second order. Checks: with an elastic section it is the elastic
+  form (force, tangent, each damping term, operator, masses, stable step; 1e-13). Against OpenSees 7c26b36 with a
+  LayeredShell section whose bars yield (reference driver `layered_shell_element`: a skew and a warped quad, a skew triangle,
+  bars along and across the shell, 60 steps of growing cycles): triangles to rounding (force 1.2e-15), quads within 2.8e-12
+  in the force and 3e-11 in the points' resultants (1.8e-15 and 1.8e-13 with the balance at 1e-13). A yielded patch of
+  distorted cells carries the closed form's force; the tangent is the force's derivative; lanes sharing the layers give the
+  same bits. Found on the way: in Newton's call order OpenSees never balances the quad's modes (docs/deviations.md, "Shells").
+- *(c) done, as physics (2026-12-25):* `physics/materials/plastic_damage_concrete.hpp`, `PlasticDamageConcrete` (OpenSees'
+  ASDConcrete3D: cracking, crushing, permanent strains, cracks that close; the tension and compression laws given by points or
+  made from the strength, and stretched to the element's size so that the fracture energy does not depend on the mesh:
+  `compile/concrete_laws.hpp`), and its layer, whose stress through the thickness is zero (OpenSees' PlateFiberMaterial). At
+  most two concretes a section; 10 doubles a layer. Checks: the laws are OpenSees'; the 3D material along 12 strain paths
+  within 1.7e-10 of the stress (OpenSees' own 1e-8 absolute limit for the principal directions); the layered wall within
+  1.0e-9 of the resultants; whole elements over 600 steps of growing cycles (skew and warped quads 6.3e-9 in the force, a skew
+  triangle 9.6e-10). Against theory: uniaxial closed forms, the energy of a crack for four element sizes, a cracked patch of
+  distorted cells that carries its law's force, a layer that unloads along its committed stiffness.
+  *The two iterations, as first built* (faster ones under (d)). (1) The strain through the thickness: from the committed one, the secant stiffness first, then the slope
+  between the last two values, and once the solution is bracketed the regula falsi, started from the end where the crack is
+  closed (that side is up to a hundred times stiffer, and the plain rule took up to 40 passes there): 5.4 to 8.3 passes a layer
+  on average, 24 at most. (2) The quad's modes: with the secant stiffness that concrete returns a pass gains little (33 to 41
+  on average); corrected by what each step did to the residual (Broyden's method) 8 to 12, and as few as before with bars.
+  A layer that softens much in one step can be without stress through its thickness at three strains: the driver therefore
+  takes ten commits between two compared steps.
+- *(d) done (2026-12-25):* the kernels, in memory (`io::LayeredShellSectionData`; no file can name the section before (e)). The
+  registry's `LayeredShellSectionEntry<NL>` for at most 16 and at most 32 layers; `check_supported` refuses more, more than eight
+  materials or two concretes, and Uniform damping. A concrete whose fracture energy belongs to a size of element is fitted in the
+  compile step to each element's own (`crack_band`: the least distance between two nodes, half of it for quads, as OpenSees):
+  one parameter set per size, sizes within 1e-9 of each other as one. The force: one thread per shell, or a team per shell
+  whose vector lanes share the layers (`ForceSettings::fibers`, as fiber beams); implicit stages store the section stiffnesses
+  at the points and the modes' condensation, of the current and the committed state (704 doubles a quad, 384 a triangle), with
+  GMRES (concrete's stiffness is not symmetric). The stable step is the untouched section's, formed once. Checks
+  (`test_layered_shell_kernels`: a curved, distorted panel, reinforced concrete below, plates with yielding bars above, taken
+  into cracking and back): the force in every kernel variant is the elements' own on the host, on CPUs within 2e-16 and with the
+  same bits in every layout, on the H200 within 2.2e-9 (quads, whose modes are balanced to 1e-9) and 2.3e-14; the section forces; the
+  operator and its diagonal within 3e-15; explicit and Newmark runs within 4e-12 and 5e-15 of host recurrences (H200 the same).
+- *(d), made faster (2026-12-25).* A cracked quad's evaluation updated each concrete layer about 45 times: some 10 passes over
+  its internal modes, each with 5 to 8 passes over the strain through the layer's thickness, both led by the secant stiffness,
+  which says little about where the balance lies. Now both are Newton's method with the stress's own derivative
+  (`PlasticDamageConcrete::tangent`: how the principal stresses' weights, the two laws and the principal directions change
+  with the strain; checked against differences of the stress). What a section reports to implicit stages and damping stays
+  OpenSees' secant stiffness (`SectionStiffness`, `section_update_for` in `contracts.hpp`: none, the derivative or the reported
+  one, chosen at compile time, so an explicit force forms no stiffness it does not use). A search through the thickness starts
+  from the strain that the last pass over the modes found; the laws keep their slopes; what depends on the committed state
+  alone is formed once a layer.
+  A layer without transverse shear needs no search: its stress through the thickness is zero where the effective stress there
+  is, a closed form (2.1 to 2.6 passes a layer before, 1 now); a search that leaves the range of the strains it started from
+  stops (it once ran to a strain of 1e12 and gave a force that is no number).
+  *What the quad's modes need beyond Newton's method.* Cracking concrete softens, so the modes' stiffness can vanish or turn
+  negative, and a plain Newton step then jumps anywhere: in a benchmark of coarse steps a few of 1,000 quads ran away and set
+  the time of the whole kernel (1.3 s). And where a crack opens on one side of a shell the modes have several balances, stable
+  ones and unstable ones between them. Kept, each found with 2,000 quads taken through random paths far past cracking, in 60
+  steps (3e-5 in strain each) or, for 400 of them, in 600 as an explicit run would:
+  (1) the search only goes downhill: the stiffness is factored as L D U and the sizes of the pivots are used, which is
+  Newton's step where it is positive (`downhill_inverse`).
+  (2) No step strains the shell by more than 0.3 of what it is strained already. (3) After five passes a step that overshoots
+  is taken back to where the residual along it crosses zero. (4) The modes are in balance when the next step would do less than
+  1e-18 of the shell's work, not when each is small against its own terms, which are rounding in a uniform strain.
+  With (3), (4) and a limit on a step's work alone 474 of the 120,000 coarse steps end out of balance and 431 in an unstable one, and of the 240,000 fine
+  ones 19 and 323; with (1) 99 and 62, 89 and 1; with (2) too 9 and 5, and none of the fine ones.
+  Tried and dropped: a line search from the second pass on, which cost the H200 more than the derivative had gained (a second
+  stiffness in the code slowed uncracked shells from 0.69 to 1.73 ms); that limit on a step's work, which (2) replaces.
+  *A quad's own state is 4 values, not 101.* An evaluation starts from where the modes were committed plus what an untouched
+  section's modes would follow (M, kept per shape). It started with the cracked section's M, a 4 x 24 matrix in the state,
+  which costs its reading and writing and is a worse guess where the stiffness is almost gone.
+  `explicit_force_layered_shells` (8,000 quads or 16,000 triangles, then 1,000 and 2,000, of eight concrete and four bar
+  layers, a step of 1 % beyond the committed state), ms, before and after:
+
+  | shells | 72 Grace cores: uncracked | cracked | closing | H200: uncracked | cracked | closing |
+  |---|---|---|---|---|---|---|
+  | 8,000 quads | 3.59 -> 2.45 | 70.2 -> 17.5 | 56.4 -> 15.9 | 0.84 -> 0.58 | 30.4 -> 6.11 | 19.2 -> 4.74 |
+  | 16,000 triangles | 5.60 -> 3.24 | 14.7 -> 10.5 | 13.1 -> 9.24 | 0.85 -> 0.80 | 3.33 -> 2.22 | 3.42 -> 2.05 |
+  | 1,000 quads | 0.47 -> 0.32 | 10.2 -> 2.40 | 7.17 -> 2.01 | 0.65 -> 0.40 | 7.60 -> 1.89 | 5.35 -> 1.58 |
+  | 2,000 triangles | 0.67 -> 0.40 | 1.71 -> 1.26 | 1.58 -> 1.12 | 0.82 -> 0.19 | 2.56 -> 0.53 | 2.37 -> 0.48 |
+
+  On the H200 the layout is the one a run takes: a thread per shell for the large meshes, a team per shell for the small ones.
+  That choice was the beams' rule (80 elements a layer of the size class); measured for shells it is 128 for quads and 512 for
+  triangles (`fiber_lanes_share`), so 2,000 triangles now take the team, 3 to 4 times faster.
+- *(e) done (2026-12-25, schema 1.25 approved by the user with the text as proposed):* the section type `LayeredShell` and the
+  layer materials `PlasticDamageConcrete` and `SmearedRebar` (`schema/v0/README.md` 3.3 to 3.3.3); the reader (1.0 to 1.24 still
+  read), 28 fixtures; files read in blocks; the converter reads `nDMaterial ASDConcrete3D` (laws by points or from `-fc` and
+  `-ft`), `PlateRebar`, `PlateFiber` around concrete and `section LayeredShell`, and refuses `-implex`, `-crackPlanes`, `-eta`
+  and `-tangent` by name.
+- *(f) done (2026-12-25):* `system.shell_walls` (`tests/system/shells/`): two reinforced concrete walls, 1.2 x 2.4 m, of quads and
+  of triangles, under their load and one cycle of a sideways push as a dynamic stage: cracks on both sides, cracks that close,
+  bars at 1.2 to 1.5 of their yield strain. Against a stored run of OpenSees 7c26b36, both with Newmark at 1 ms and
+  ModifiedNewton with the initial stiffness: the triangles' displacements within 2.5e-7 of the peak over the whole run, the
+  quads' within 4.4e-7 to 0.31 s. There one quad's modes have several stable balances, the two programs take different ones, and
+  the walls end 2.4 % apart. Past cracking a step of 1 ms has several answers for the wall as well: Newton's method with the
+  current stiffness finds another one for the triangles, 1 % away. Explicit runs with steps from 2e-5 down to 5e-6 s, which
+  follow the cracks as they open, stay within 1 % (quads) and 5 % (triangles) of each other; both programs' implicit runs are
+  3 to 6 % from them, OpenSees' quads a little nearer (3.1 % against 4.6 %). The explicit stage (20,000 steps) takes 2.9 s on 8 Grace cores,
+  OpenSees' whole run 173 s on one.
+  `parallel.shell_walls_{2,3}`: the first push, explicit, on two and three processes, the file read whole or in blocks: within
+  2.5e-13 of one process.
+  *What it asks of an implicit run.* A static push of these walls past cracking does not converge with GMRES(30) and Jacobi
+  (dynamic relaxation does), and Newton's method with the secant stiffness takes 53 iterations a step in the dynamic one, 189
+  with the initial stiffness; loose linear solves (1e-3) are enough for both.
+  *`-crackPlanes`, OpenSees' memory of each crack's direction, left out of FemoraX.* OpenSees with 4 planes per 90 degrees on
+  such walls: no difference until they crack, 0.2 % of the peak by 0.48 s of two cycles; there, and at 0.09 s of the walls above,
+  its solver stops converging, so no whole cycle could be compared.
+
+**Step 7, Uniform damping, done (2026-12-25).** `UniformDampedShellSection<Sec, NF>` (`physics/damping/uniform_damped_shell.hpp`)
+marks a section as damped, the elastic and the layered one; the element keeps the filters and applies them to its internal nodal
+forces.
+- *Why the nodal forces.* OpenSees filters the eight resultants at every point. The filters are linear, with the same
+  coefficients at every point, and the nodal forces are sums of the resultants with constant weights, so filtering these is the
+  same element. The last node's follow from the others by equilibrium: 18 values for a quad and 12 for a triangle in place of 32
+  and 24. The quad's internal modes stay in balance without a term of their own (where Bq^T s is zero at all times, so is what the
+  filters make of it).
+- *State:* each value now, the value when the damping started to act, and one per filter: (NF + 2) 18 doubles a quad, 180 with the
+  8 filters of the only size class. OpenSees' recursion for the damping force follows from the filters' own states and need not be
+  kept.
+- *The rest of the element:* the stiffness, the operator and damping by the current stiffness times the filters' multiplier; the
+  stable step with its limit for a small step; section forces recorded without the damping, as OpenSees does.
+- *Checks.* Single elements against OpenSees 7c26b36 (elastic, bars that yield, concrete that cracks; static steps, damped ones,
+  the damping switched off again). Through the kernels: within 2.1e-16 of the elements' own forces, the same bits in every layout
+  on CPUs; explicit and Newmark runs within 1.1e-12 and 2.1e-14 of host recurrences. A plate's free vibration dies out at 5.15 %
+  where 5 % is asked (what the filters give at its frequency) and keeps its frequency within 0.13 %. The wall-and-slab building of
+  `system.shells` with damped shells against OpenSees (`system.damped_shells`): with the triangles damped within 4.3e-12 of the
+  peaks, with the quads too within 1.6e-4, because FemoraX damps their drilling stiffness and OpenSees does not (docs/deviations.md).
+  On two and three processes (`parallel.damped_shells_{2,3}`, explicit) the displacements are those of one within 4e-14 and the
+  accelerations within 1.5e-10 (the forces' rounding over the masses).
+- *Cost* (`explicit_force_shells/40^3/{quad,tri}[_uniform]`, `explicit_force_layered_shells/...[_uniform]_{flat,team}`), us for one
+  force evaluation, without -> with damping (5 % over 0.5-20 Hz: 5 filters). As first built the 64,000 elastic quads took 163 us on
+  the H200 with it: every value was read just before its use, so a thread waited for its memory 126 times. Now a filter's values
+  are read together, in unrolled loops, and lie side by side in memory:
+
+  | shells | H200 | with damping, first version | now | 72 Grace cores | first version | now |
+  |---|---|---|---|---|---|---|
+  | 64,000 elastic quads | 30 | 163 | 83 | 164 | 888 | 441 |
+  | 128,000 elastic triangles | 47 | 216 | 100 | 214 | 1,258 | 744 |
+  | 8,000 quads of concrete and bars, before cracking | 579 | 680 | 680 | 2,439 | 2,480 | 2,471 |
+  | the same, cracked | 6,094 | 6,386 | 6,418 | 17,438 | 17,485 | 17,470 |
+  | 16,000 triangles, before cracking | 797 | 828 | 820 | 3,223 | 3,273 | 3,272 |
+  | the same, cracked | 2,207 | 2,226 | 2,224 | 10,410 | 10,511 | 10,453 |
+
+  What is left for the elastic ones is the filters' memory (126 doubles read and written a quad): 53 us at 2.3 TB/s on the H200, and
+  490 GB/s on the CPU.
+  Concrete shells pay 1 to 17 % there and at most 2 % on CPUs.
+- *Found by the new tests:* a model of damped elastic shells alone stopped in implicit stages, asked for stored tangents it does
+  not need (`InternalForce::has_stored_tangents` looked at their size, which is zero for elements that keep their stiffness).
+
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
 **The problem.** An explicit stage steps every element at the smallest stable step of the
@@ -4623,7 +5153,10 @@ So symmetry is declared, not assumed:
 - **CG** (our own, in Kokkos, all backends): for symmetric positive definite stages. Each solve
   starts from the previous solution. Dot products use a fixed-chunk two-stage reduction,
   so results are bit-identical for any thread count on a backend
-  (`src/solvers/vector_ops.hpp`). Implicit dynamics suits it: at practical steps `K_eff`
+  (`src/solvers/vector_ops.hpp`). On a GPU waiting for a sum costs as much as forming it, so an iteration
+  waits twice, not three times: with a diagonal preconditioner one kernel (`cg_update`) updates x, r and z and
+  forms r . r and r . z, and the last level of a sum writes where the host reads (2026-12-23: 20 iterations over
+  182,640 equations on an H200 4.2 -> 2.8 ms). Implicit dynamics suits it: at practical steps `K_eff`
   is dominated by `M/dt^2`, so its condition number stays bounded as the mesh grows.
 - **GMRES(m)** (our own, in Kokkos, all backends): for symmetric indefinite and
   non-symmetric stages. Restarted GMRES with right preconditioning in its flexible form
@@ -6034,6 +6567,7 @@ index (PEP 503) that points at them with each wheel's SHA-256, so pip, uv and lo
 No CUDA installation: the programs carry the CUDA runtime; the NVIDIA driver must be 580 or newer (CUDA 13).
 `model.run()` uses the GPU when femorax-cuda is installed and has a program for the card (`device="auto"`;
 `"gpu"` requires it, `"cpu"` refuses it), otherwise the CPU with a line saying why; `fm.info()` names the choice.
+There is no `femora install-gpu` command (decided with the user): the extra and the index are the one way in.
 
 **One program per GPU generation.** Kokkos builds for one architecture. Machine code runs on its generation's
 newer cards (8.0 on 8.6, 8.7, 8.9), never across generations, and Kokkos refuses code newer than the card. The
@@ -6068,15 +6602,30 @@ from the same sources: the tag reuses the test branch's programs. `scripts/pack_
 release. `scripts/cuda_wheel_index.py` writes the index pages into Femora's website (`website/public/whl/`), which
 Femora's release deploys.
 
-**Build time.** `internal_force.cpp` declared 16 of the 29 kernel units extern and so compiled the other 13 a
-second time (93 of the Windows CUDA build's 295 minutes of compiler time, the longest single file); the
-declarations are now generated with the units (`src/exec/CMakeLists.txt`). A Hopper program then builds in 5
+**Build time.** The planned split of `internal_force.cpp`: its kernels were already split into 29 units, but it
+declared only 16 of them extern and so compiled the other 13 a second time (93 of the Windows CUDA build's 295
+minutes of compiler time, the longest single file); the declarations are now generated with the units
+(`src/exec/CMakeLists.txt`), which completes the split. A Hopper program then builds in 5
 minutes on 48 Grace cores (30 before) and its `internal_force.cpp.o` is 1 MB (102 MB).
 
-**Not yet.** No GPU program ran on a card before 0.3.0 (no x86-64 or Windows card at hand): the next tests are the
-laptop's 3050 Ti, Colab's T4 and L4, and TACC's A100, H100 and GH200. The name `femorax-cuda` should be reserved
-on PyPI with a placeholder 0.0.0, so that `--extra-index-url` cannot install a stranger's package of that name
-(the PyPI token is the user's).
+**Released with 0.3.0 (2026-12-22).** Three wheels on the v0.3.0 release (Linux x86-64 470 MB, Linux aarch64 330 MB,
+Windows 300 MB), each installed and its programs started on GitHub's machines (no GPU there). On a card: the Linux
+aarch64 wheel on a Vista GH200 (driver 615), the release's own Hopper program, in an environment without modules or
+CUDA, against the CPU build on the node's 72 Grace cores: Femora's soil columns (explicit and implicit) within 4e-13
+of the peak in their VTKHDF output (7e-10 in the text recorder: its printed digits); boxes of layered sand
+(PressureDependMultiYield, gravity, then shaking) of 18,000 SSPbrick or stdBrick within 9e-6 (displacement) to 5e-4
+(acceleration) of the peak; of 200,000 SSPbrick 1.1e-5 and 1.6e-3 until the two runs shorten their explicit step at
+slightly different times (the stable step differs in its last digits), 1.1e-3 and 2.2e-2 after (a yielding sand's
+sensitivity); that box 5.8 ms a step against 9.5 ms on the CPU. `pip install "femora[cuda]"` from PyPI
+and the index on that node, then `model.run()` on a cantilever: the GPU program chosen and the tip exact. Found by
+the first Windows 12.0 build: Kokkos 5.1.0 turns on desul's 16-byte device atomics (`__int128`) for 9.0 and newer,
+which MSVC lacks; patched under MSVC (docs/dependencies.md, "Windows CUDA development").
+
+**Not yet.** No x86-64 or Windows program and no Blackwell program has run on a card, nor any PTX on a newer card:
+the next tests are the 8.0 program on the laptop's 3050 Ti (8.6: its speed against a native 8.6 build), Colab's T4
+(7.5) and L4 (8.9, the 8.0 program), Lonestar6's A100 (8.0) and Stampede3's H100 (9.0, x86-64). The name
+`femorax-cuda` should be reserved on PyPI with a placeholder 0.0.0, so that `--extra-index-url` cannot install a
+stranger's package of that name (the PyPI token is the user's).
 
 ## Model file (the contract with Femora)
 
@@ -6108,8 +6657,8 @@ Correctness is checked against physics first and OpenSees second.
 ## Supported-component target (from Femora's API)
 
 - Elements: SSPbrick, stdBrick, PML3D, SSPquad, ElasticBeamColumn, DispBeamColumn,
-  ForceBeamColumn, Truss, ASDEmbeddedNodeElement3D, embedded node contact,
-  ZeroLengthContactASDimplex.
+  ForceBeamColumn, Truss, ASDEmbeddedNodeElement3D, embedded node contact
+  (ZeroLengthContactASDimplex removed from Femora, 2026-12-24).
 - nD materials: ElasticIsotropic, DruckerPrager, J2CyclicBoundingSurface,
   PressureDependMultiYield, PressureIndependMultiYield (LinearElasticGGmax removed from Femora,
   2026-12-19).
@@ -6175,8 +6724,8 @@ Correctness is checked against physics first and OpenSees second.
       a standalone OpenSees issue example.
       Done so far: schema 0.4 (reader, fixtures; the build refuses the new items until each
       runs); the PressureDependMultiYield material (`physics/materials/pressure_depend_multi_yield.hpp`,
-      bit-identical to OpenSees along 32 strain paths; state 89 + 6 NS doubles per buffer,
-      3.3 KiB per Gauss point for NS = 20 with both buffers, 5.1 KiB for NS = 40; Params
+      bit-identical to OpenSees along 32 strain paths; state 69 + 6 NS doubles per buffer,
+      2.95 KiB per Gauss point for NS = 20 with both buffers, 4.8 KiB for NS = 40; Params
       544 / 864 bytes per parameter set). Its surface loops are written with `inner_for`,
       but later code reads surfaces another index wrote (the copy of the committed surfaces,
       `updateInnerSurface`), which needs a lane barrier the `VectorLanes` context does not
@@ -6201,7 +6750,7 @@ Correctness is checked against physics first and OpenSees second.
       are not compared yet (docs/todo.md). Compacted-corrector kernel done (2026-11-09).
       PressureIndependMultiYield done (2026-11-09): bit-identical to OpenSees along 34
       strain paths; per-point moduli and surfaces (paramScaling at the switch) in the
-      state, 30 + 8 NS doubles per buffer (2.97 KiB per point for NS = 20 with both
+      state, 22 + 8 NS doubles per buffer (2.84 KiB per point for NS = 20 with both
       buffers); stored system cases (docs/deviations.md).
    3. Verification against OpenSees: strain paths at the Gauss-point level (the OpenSees
       material called directly, no domain), then single elements, then the system test.

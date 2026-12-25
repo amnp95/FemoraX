@@ -33,8 +33,14 @@ otherwise) or written to reproduce its algorithms. Every such file names its Ope
 parts remain subject to the OpenSees copyright notice, reproduced in full below. They are:
 
 Elements
-  src/physics/elements/std_brick.hpp                        SRC/element/brick/Brick.cpp
+  src/physics/elements/std_brick.hpp, solid_element.hpp     SRC/element/brick/Brick.cpp
   src/physics/elements/ssp_brick.hpp                        SRC/element/UWelements/SSPbrick.cpp
+  src/physics/elements/four_node_tetrahedron.hpp            SRC/element/tetrahedron/FourNodeTetrahedron.cpp (commit 7c26b36)
+  src/physics/elements/ten_node_tetrahedron.hpp             SRC/element/tetrahedron/TenNodeTetrahedron.cpp (commit 7c26b36)
+  src/physics/elements/four_node_shell.hpp,                 SRC/element/shell/ASDShellQ4.cpp (commit 7c26b36)
+  shell_element.hpp, inelastic_shell_element.hpp
+  src/physics/elements/three_node_shell.hpp,                SRC/element/shell/ASDShellT3.cpp (commit 7c26b36)
+  shell_element.hpp, inelastic_shell_element.hpp
   src/physics/elements/disp_beam_3d.hpp                     SRC/element/dispBeamColumn/DispBeamColumn3d.cpp
   src/physics/elements/force_beam_3d.hpp                    SRC/element/forceBeamColumn/ForceBeamColumn3d.cpp,
                                                             LobattoBeamIntegration.cpp
@@ -52,6 +58,11 @@ Materials and sections
                                                             MultiYieldSurface.cpp, T2Vector.cpp
   src/physics/materials/pressure_independ_multi_yield.hpp   SRC/material/nD/soil/PressureIndependMultiYield.cpp,
                                                             MultiYieldSurface.cpp, T2Vector.cpp
+  src/physics/materials/pressure_depend_multi_yield02.hpp   SRC/material/nD/soil/PressureDependMultiYield02.cpp
+  src/physics/materials/pressure_depend_multi_yield03.hpp   SRC/material/nD/soil/PressureDependMultiYield03.cpp
+  src/physics/materials/drucker_prager.hpp                  SRC/material/nD/UWmaterials/DruckerPrager.cpp
+  src/physics/materials/j2_cyclic_bounding_surface.hpp      SRC/material/nD/UWmaterials/J2CyclicBoundingSurface.cpp
+  src/physics/materials/manzari_dafalias.hpp                SRC/material/nD/UWmaterials/ManzariDafalias.cpp
   src/physics/common/t2_vector.hpp                          SRC/material/nD/soil/T2Vector.cpp
   src/physics/materials/uniaxial/elastic_uniaxial.hpp       SRC/material/uniaxial/ElasticMaterial.cpp
   src/physics/materials/uniaxial/elastic_pp.hpp             SRC/material/uniaxial/ElasticPPMaterial.cpp
@@ -65,6 +76,10 @@ Materials and sections
   src/physics/sections/fiber_section_3d.hpp                 SRC/material/section/FiberSection3d.cpp
   src/physics/sections/section_aggregator.hpp               SRC/material/section/SectionAggregator.cpp
   src/physics/sections/parallel_section.hpp                 SRC/material/section/ParallelSection.cpp
+  src/physics/sections/elastic_shell_section.hpp            SRC/material/section/ElasticMembranePlateSection.cpp (7c26b36)
+  src/physics/sections/layered_shell_section.hpp            SRC/material/section/LayeredShellFiberSection.cpp,
+                                                            SRC/material/nD/ElasticIsotropicPlateFiber.cpp,
+                                                            PlateRebarMaterial.cpp (commit 7c26b36)
   src/physics/transformations/crd_transf_3d.hpp             SRC/coordTransformation/LinearCrdTransf3d.cpp,
                                                             PDeltaCrdTransf3d.cpp
 

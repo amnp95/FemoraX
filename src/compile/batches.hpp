@@ -50,13 +50,22 @@ struct Batch {
   // Doubles per element of the geometry cache (and the element constants built with it); 0
   // when the element's geometry may not be cached.
   int geometry_doubles = 0;
+  bool share_shapes = true;  // CompileOptions::share_shapes
+  // GPUs: the elements' distinct shapes (compile/shapes.hpp); the geometry is stored once per shape. Empty: once per
+  // element (hosts then share the rows that are equal: kernels::share_equal_rows).
+  std::vector<std::int32_t> shape;          // [padded]: the element's shape (0 for padding)
+  std::vector<std::int32_t> shape_element;  // [shapes, padded as the batch]: the element whose geometry the shape takes
+  std::int32_t geometry_rows() const { return shape.empty() ? padded : static_cast<std::int32_t>(shape_element.size()); }
+  std::int64_t geometry_bytes() const {
+    return static_cast<std::int64_t>(geometry_doubles) * geometry_rows() * 8 + static_cast<std::int64_t>(shape.size()) * 4;
+  }
   // Doubles per element of the stored Gauss-point tangents of implicit stages (packed when
   // the tangent is declared symmetric); 0 for materials with a constant tangent.
   int tangent_doubles = 0;
   // The material's declared tangent symmetry.
   TangentSymmetry tangent = TangentSymmetry::SymmetricPositiveDefinite;
   std::int32_t count = 0;   // real elements
-  std::int32_t padded = 0;  // count rounded up to the SIMD width
+  std::int32_t padded = 0;  // count rounded up to the SIMD width; without one (a host), to an odd number
   std::vector<io::Tag> tag;         // [padded]; -1 for padding
   std::vector<std::int32_t> node;   // [nnode * padded]: internal node index, -1 padding
   std::vector<std::int32_t> eq;     // [ndof * padded]: equation, -1 fixed or padding
@@ -160,8 +169,11 @@ struct DistributedPiece;
 using CombineActivity = std::function<void(const Subdomain&, std::vector<std::int8_t>&)>;
 struct CompileOptions {
   Renumbering renumbering = Renumbering::RCM;
-  int simd_width = 1;           // pad batches to a multiple of this (exec::simd_width())
+  int simd_width = 1;           // pad batches to a multiple of this (exec::simd_width()); 1: to an odd count
   bool build_coloring = false;  // only the colored scatter needs it
+  // Store the geometry of elements of the same shape once. On GPUs (a SIMD width) a shape's geometry is its first
+  // element's, which can differ from another's in the last bits; a host shares equal bits only (OpenSees' are kept).
+  bool share_shapes = true;
   // A multi-node run: compile only this piece of the cut (its elements, the equations they touch, renumbered locally;
   // Compiled::subdomain describes the piece). Null: the whole model.
   const Partition* partition = nullptr;

@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -59,7 +60,7 @@ class ReaderFixtures : public ::testing::Test {
 TEST_F(ReaderFixtures, ReadsExplicitSoilColumn) {
   const Model m = read_model(path("explicit.femorax.h5"));
   EXPECT_EQ(m.version.major, 1);
-  EXPECT_EQ(m.version.minor, 21);
+  EXPECT_EQ(m.version.minor, 25);
   EXPECT_EQ(m.ndm, 3);
   EXPECT_EQ(m.model_name, "layered_elastic_soil_column_explicit");
   EXPECT_TRUE(m.warnings.empty());
@@ -273,6 +274,187 @@ TEST_F(ReaderFixtures, ReadsPressureIndependMultiYield) {
   const auto& b = std::get<PressureIndependMultiYieldData>(mb.materials[0].data);
   EXPECT_EQ(b.noYieldSurf, -5);
   EXPECT_EQ(b.pairs.size(), 10u);
+}
+
+// Schema 1.22's PressureDependMultiYield02: its own names, OpenSees' Tcl defaults for the optional items.
+TEST_F(ReaderFixtures, ReadsPressureDependMultiYield02) {
+  const Model m = read_model(path("pdmy02.femorax.h5"));
+  const auto& d = std::get<PressureDependMultiYield02Data>(m.materials[0].data);
+  EXPECT_EQ(d.nd, 3);
+  EXPECT_DOUBLE_EQ(d.rho, 1.9);
+  EXPECT_DOUBLE_EQ(d.refShearModul, 9.0e4);
+  EXPECT_DOUBLE_EQ(d.contrac1, 0.067);
+  EXPECT_DOUBLE_EQ(d.contrac3, 0.23);
+  EXPECT_DOUBLE_EQ(d.dilat1, 0.06);
+  EXPECT_DOUBLE_EQ(d.dilat3, 0.27);
+  EXPECT_DOUBLE_EQ(d.e, 0.77);
+  EXPECT_EQ(d.noYieldSurf, 20);
+  EXPECT_TRUE(has_material_stage(m.materials[0]));
+  EXPECT_STREQ(material_type_name(m.materials[0]), "PressureDependMultiYield02");
+  EXPECT_NO_THROW(check_supported(m, Capabilities{}));
+  Capabilities without;
+  without.pressure_depend_multi_yield02 = false;
+  EXPECT_THROW(check_supported(m, without), UnsupportedComponent);
+  const Model mo = read_model(path("pdmy02_defaults.femorax.h5"));
+  const auto& o = std::get<PressureDependMultiYield02Data>(mo.materials[0].data);
+  EXPECT_EQ(o.noYieldSurf, 20);
+  EXPECT_DOUBLE_EQ(o.contrac2, 5.0);
+  EXPECT_DOUBLE_EQ(o.dilat2, 3.0);
+  EXPECT_DOUBLE_EQ(o.liquefac1, 1.0);
+  EXPECT_DOUBLE_EQ(o.liquefac2, 0.0);
+  EXPECT_DOUBLE_EQ(o.e, 0.6);
+  EXPECT_DOUBLE_EQ(o.cs1, 0.9);
+  EXPECT_DOUBLE_EQ(o.cs2, 0.02);
+  EXPECT_DOUBLE_EQ(o.cs3, 0.7);
+  EXPECT_DOUBLE_EQ(o.pa, 101.0);
+  EXPECT_DOUBLE_EQ(o.c, 0.1);
+  const Model mb = read_model(path("pdmy02_pairs.femorax.h5"));
+  const auto& b = std::get<PressureDependMultiYield02Data>(mb.materials[0].data);
+  EXPECT_EQ(b.noYieldSurf, -5);
+  EXPECT_EQ(b.pairs.size(), 10u);
+}
+
+// Schema 1.23's tetrahedra: the type, the node count, the mass (consistent without `lumped`, as stdBrick) and the nodes in
+// the file's order.
+TEST_F(ReaderFixtures, ReadsTetrahedra) {
+  struct Tetrahedron {
+    const char* file;
+    ElementType type;
+    std::size_t nodes;
+    bool lumped;
+  };
+  for (const Tetrahedron& c :
+       {Tetrahedron{"tet4", ElementType::FourNodeTetrahedron, 4, true}, Tetrahedron{"tet10", ElementType::TenNodeTetrahedron, 10, true},
+        Tetrahedron{"tet10_consistent", ElementType::TenNodeTetrahedron, 10, false}}) {
+    SCOPED_TRACE(c.file);
+    const Model m = read_model(path(std::string(c.file) + ".femorax.h5"));
+    const auto g = std::find_if(m.elements.begin(), m.elements.end(), [](const ElementGroup& e) { return e.id == "tets"; });
+    ASSERT_NE(g, m.elements.end());
+    EXPECT_EQ(g->type, c.type);
+    EXPECT_EQ(g->lumped, c.lumped);
+    EXPECT_DOUBLE_EQ(g->body_force[2], -18.0);
+    ASSERT_EQ(g->tags, std::vector<Tag>{9201});
+    ASSERT_EQ(g->connectivity.size(), c.nodes);
+    for (std::size_t k = 0; k < c.nodes; ++k) EXPECT_EQ(g->connectivity[k], static_cast<Tag>(9201 + k));
+    EXPECT_NO_THROW(check_supported(m, Capabilities{}));
+  }
+}
+
+// Schema 1.24's shells: the section, the section's direction (zeros: the elements' default) and the nodes in the file's order.
+TEST_F(ReaderFixtures, ReadsShells) {
+  struct Shell {
+    const char* file;
+    ElementType type;
+    std::size_t nodes;
+    double axis, Ep_mod;
+  };
+  for (const Shell& c : {Shell{"shell4", ElementType::FourNodeShell, 4, 1.0, 0.35}, Shell{"shell3", ElementType::ThreeNodeShell, 3, 1.0, 0.35},
+                         Shell{"shell_defaults", ElementType::FourNodeShell, 4, 0.0, 1.0}}) {
+    SCOPED_TRACE(c.file);
+    const Model m = read_model(path(std::string(c.file) + ".femorax.h5"));
+    const auto g = std::find_if(m.elements.begin(), m.elements.end(), [](const ElementGroup& e) { return e.id == "shells"; });
+    ASSERT_NE(g, m.elements.end());
+    EXPECT_EQ(g->type, c.type);
+    EXPECT_EQ(g->shell.axis, (std::array<double, 3>{c.axis, c.axis, 0.0}));
+    ASSERT_EQ(g->tags, std::vector<Tag>{9301});
+    ASSERT_EQ(g->connectivity.size(), c.nodes);
+    for (std::size_t k = 0; k < c.nodes; ++k) EXPECT_EQ(g->connectivity[k], static_cast<Tag>(9301 + k));
+    const auto s = std::find_if(m.materials.begin(), m.materials.end(), [&](const NDMaterial& x) { return x.tag == g->material; });
+    ASSERT_NE(s, m.materials.end());
+    const auto& d = std::get<ElasticShellSectionData>(s->data);
+    EXPECT_DOUBLE_EQ(d.E, 3.0e7);
+    EXPECT_DOUBLE_EQ(d.nu, 0.2);
+    EXPECT_DOUBLE_EQ(d.h, 0.3);
+    EXPECT_DOUBLE_EQ(d.rho, 2.5);
+    EXPECT_DOUBLE_EQ(d.Ep_mod, c.Ep_mod);
+    EXPECT_NO_THROW(check_supported(m, Capabilities{}));
+  }
+}
+
+// Schema 1.25's reinforced concrete: each layer's material resolved, the defaults of what the file leaves out.
+TEST_F(ReaderFixtures, ReadsLayeredShells) {
+  for (const bool given : {true, false}) {
+    SCOPED_TRACE(given ? "layered" : "layered_defaults");
+    const Model m = read_model(path(given ? "layered.femorax.h5" : "layered_defaults.femorax.h5"));
+    const auto s = std::find_if(m.materials.begin(), m.materials.end(), [](const NDMaterial& x) { return is_section(x) && x.tag == 71; });
+    ASSERT_NE(s, m.materials.end());
+    const auto& d = std::get<LayeredShellSectionData>(s->data);
+    EXPECT_EQ(d.thickness, (std::vector<double>{0.05, 0.001, 0.1, 0.001, 0.05}));
+    EXPECT_EQ(d.material, (std::vector<std::int32_t>{0, 1, 0, 1, 2}));
+    ASSERT_EQ(d.materials.size(), 3u);
+    const auto& c = std::get<PlasticDamageConcreteData>(d.materials[0]);
+    EXPECT_DOUBLE_EQ(c.E, 3.0e7);
+    EXPECT_DOUBLE_EQ(c.nu, 0.2);
+    EXPECT_DOUBLE_EQ(c.rho, given ? 2.4 : 0.0);
+    EXPECT_DOUBLE_EQ(c.Kc, given ? 0.7 : 2.0 / 3.0);
+    EXPECT_DOUBLE_EQ(c.cdf, given ? 0.1 : 0.0);
+    EXPECT_DOUBLE_EQ(c.lch_ref, given ? 0.2 : 0.0);
+    EXPECT_EQ(c.tension.strain, (std::vector<double>{1.0e-4, 5.0e-4, 3.0e-3}));
+    EXPECT_EQ(c.compression.stress, (std::vector<double>{1.5e4, 3.0e4, 6.0e3}));
+    EXPECT_EQ(c.tension.damage, given ? (std::vector<double>{0.0, 0.7, 0.99}) : std::vector<double>{});
+    const auto& b = std::get<BarLayerData>(d.materials[1]);
+    EXPECT_EQ(b.steel.type, 1);
+    EXPECT_DOUBLE_EQ(b.steel.v[0], 4.0e5);
+    EXPECT_DOUBLE_EQ(b.angle, 90.0);
+    EXPECT_DOUBLE_EQ(b.rho, given ? 7.8 : 0.0);
+    EXPECT_DOUBLE_EQ(std::get<ElasticIsotropicData>(d.materials[2]).E, 3.0e7);
+    EXPECT_NO_THROW(check_supported(m, Capabilities{}));
+  }
+}
+
+TEST_F(ReaderFixtures, ReadsPressureDependMultiYield03) {
+  const Model m = read_model(path("pdmy03.femorax.h5"));
+  const auto& d = std::get<PressureDependMultiYield03Data>(m.materials[0].data);
+  EXPECT_EQ(d.mType, 0);
+  EXPECT_DOUBLE_EQ(d.ca, 0.067);
+  EXPECT_DOUBLE_EQ(d.cd, 16.0);
+  EXPECT_DOUBLE_EQ(d.dc, -0.3);
+  EXPECT_STREQ(material_type_name(m.materials[0]), "PressureDependMultiYield03");
+  EXPECT_NO_THROW(check_supported(m, Capabilities{}));
+  const Model mo = read_model(path("pdmy03_defaults.femorax.h5"));
+  const auto& o = std::get<PressureDependMultiYield03Data>(mo.materials[0].data);
+  EXPECT_EQ(o.noYieldSurf, 20);
+  EXPECT_DOUBLE_EQ(o.liquefac1, 1.0);
+  EXPECT_DOUBLE_EQ(o.liquefac2, 0.0);
+  EXPECT_DOUBLE_EQ(o.pa, 101.0);
+  EXPECT_DOUBLE_EQ(o.c, 1.73);
+  EXPECT_EQ(std::get<PressureDependMultiYield03Data>(read_model(path("pdmy03_direct_shear.femorax.h5")).materials[0].data).mType, 2);
+}
+
+TEST_F(ReaderFixtures, ReadsDruckerPrager) {
+  const Model m = read_model(path("dp.femorax.h5"));
+  const auto& d = std::get<DruckerPragerData>(m.materials[0].data);
+  EXPECT_DOUBLE_EQ(d.k, 27777.78);
+  EXPECT_DOUBLE_EQ(d.G, 9259.26);
+  EXPECT_DOUBLE_EQ(d.sigmaY, 5.0);
+  EXPECT_DOUBLE_EQ(d.rho, 0.398);
+  EXPECT_DOUBLE_EQ(d.theta, 1.0);
+  EXPECT_DOUBLE_EQ(d.density, 1.8);
+  EXPECT_STREQ(material_type_name(m.materials[0]), "DruckerPrager");
+  EXPECT_TRUE(has_material_stage(m.materials[0]));
+  EXPECT_EQ(initial_material_stage(m.materials[0]), 1);
+  EXPECT_NO_THROW(check_supported(m, Capabilities{}));
+  const Model mo = read_model(path("dp_defaults.femorax.h5"));
+  const auto& o = std::get<DruckerPragerData>(mo.materials[0].data);
+  EXPECT_DOUBLE_EQ(o.density, 0.0);
+  EXPECT_DOUBLE_EQ(o.atmPressure, 101.0);
+}
+
+TEST_F(ReaderFixtures, ReadsJ2CyclicBoundingSurfaceAndManzariDafalias) {
+  const Model j = read_model(path("j2cyclic.femorax.h5"));
+  ASSERT_TRUE(std::holds_alternative<J2CyclicBoundingSurfaceData>(j.materials[0].data));
+  EXPECT_STREQ(material_type_name(j.materials[0]), "J2CyclicBoundingSurface");
+  EXPECT_TRUE(has_material_stage(j.materials[0]));
+  EXPECT_EQ(initial_material_stage(j.materials[0]), 1);
+  EXPECT_NO_THROW(check_supported(j, Capabilities{}));
+  const Model m = read_model(path("manzari_dafalias.femorax.h5"));
+  const auto& d = std::get<ManzariDafaliasData>(m.materials[0].data);
+  EXPECT_EQ(d.IntScheme, 1);
+  EXPECT_EQ(d.TanType, 0);
+  EXPECT_DOUBLE_EQ(d.TolF, 1e-7);
+  EXPECT_STREQ(material_type_name(m.materials[0]), "ManzariDafalias");
+  EXPECT_EQ(initial_material_stage(m.materials[0]), 1);
+  EXPECT_NO_THROW(check_supported(m, Capabilities{}));
 }
 
 TEST_F(ReaderFixtures, ReadsMaterialStageActionAndElementResponses) {

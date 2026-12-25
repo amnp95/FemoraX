@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include "../common/synthetic_models.hpp"
+#include "exec/layout.hpp"
 #include "exec/explicit_analysis.hpp"
 
 namespace {
@@ -123,13 +124,17 @@ TEST(MemoryEstimate, WithinTenPercentOfTheAllocatedPeak) {
       {"stdBrick elastic implicit", io::ElementType::StdBrick, false, true, false},
       {"stdBrick PDMY implicit, VTKHDF", io::ElementType::StdBrick, true, true, true},
       {"SSPbrick PDMY explicit, VTKHDF", io::ElementType::SSPbrick, true, false, true},
+      {"FourNodeTetrahedron PDMY explicit, VTKHDF", io::ElementType::FourNodeTetrahedron, true, false, true},
+      {"TenNodeTetrahedron elastic implicit, VTKHDF", io::ElementType::TenNodeTetrahedron, false, true, true},
   };
   const std::string dir = temp_dir();
+  for (const bool alike : {false, true})
   for (const auto& cs : cases) {
-    SCOPED_TRACE(cs.name);
+    SCOPED_TRACE(std::string(cs.name) + (alike ? ", every brick alike" : ", no two bricks alike"));
     femorax::testing::ColumnSpec s;
     s.nx = s.ny = 16;  // large enough that fixed costs (OpenMP's scratch pool, ~0.3 MB) are small
     s.nz = 12;
+    s.distortion = alike ? 0.0 : 0.05;
     s.element = cs.element;
     s.lumped = !cs.implicit || cs.element == io::ElementType::SSPbrick;
     io::Model m = femorax::testing::soil_column(s);
@@ -157,8 +162,8 @@ TEST(MemoryEstimate, WithinTenPercentOfTheAllocatedPeak) {
     const auto rep = exec::run_model(m, o);
     g_track.on = false;
     const double est = static_cast<double>(rep.device_bytes_estimate), peak = static_cast<double>(g_track.peak);
-    std::printf("[ %-36s estimate %9.3f MB, allocated peak %9.3f MB, ratio %.3f ]\n", cs.name, est / 1e6, peak / 1e6,
-                est / peak);
+    std::printf("[ %-36s %-19s estimate %9.3f MB, allocated peak %9.3f MB, ratio %.3f ]\n", cs.name,
+                alike ? "every brick alike" : "no two bricks alike", est / 1e6, peak / 1e6, est / peak);
     if (std::abs(est / peak - 1.0) > 0.02) {
       std::vector<std::pair<std::int64_t, std::string>> top;
       for (const auto& [label, bytes] : g_track.at_peak) top.emplace_back(bytes, label);
@@ -166,7 +171,13 @@ TEST(MemoryEstimate, WithinTenPercentOfTheAllocatedPeak) {
       for (std::size_t i = 0; i < std::min<std::size_t>(top.size(), 12); ++i)
         std::printf("    %-32s %10.3f MB\n", top[i].second.c_str(), top[i].first / 1e6);
     }
-    EXPECT_NEAR(est / peak, 1.0, 0.10);
+    // A host finds out which bricks share their stored geometry when it has formed it (kernels::share_equal_rows): its
+    // estimate counts every brick's, an upper bound. A device's shapes are known before (compile/shapes.hpp).
+    if (alike && !exec::kernels::kDeviceSpace) {
+      EXPECT_GT(est / peak, 0.98);
+    } else {
+      EXPECT_NEAR(est / peak, 1.0, 0.10);
+    }
   }
   Kokkos::Tools::Experimental::set_allocate_data_callback(nullptr);
   Kokkos::Tools::Experimental::set_deallocate_data_callback(nullptr);
