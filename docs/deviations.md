@@ -908,6 +908,19 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   first frequency 0.8 % lower at 12 x 12 quads with explicit stages' values (docs/design.md, "Shells").
 - Test: `ShellsReference.MatchOpenSees`, `Shells.*`, `ShellKernels.*`.
 
+### Layered shell section — the shear correction, the initial stiffness, the bars' mass (2026-12-24)
+- OpenSees: `SRC/material/section/LayeredShellFiberSection.cpp`, `.h`, `SRC/material/nD/PlateRebarMaterial.cpp`, commit 7c26b36
+  (FemoraX: `LayeredShellSection`)
+- Difference: (i) FemoraX multiplies the transverse shear stiffness by 5/6; OpenSees' layered section has the factor in
+  lines that are commented out. (ii) FemoraX's initial stiffness is the untouched section's; OpenSees' `getInitialTangent()`
+  returns the current one. (iii) FemoraX's bars may have a density, and the section has rotary inertia.
+- Why: (i) a section of equal elastic layers must be the elastic section (OpenSees' own `ElasticMembranePlateSection` and
+  `PlateFiber` section have the factor): without it a shell is 20 % too stiff in transverse shear. (ii) damping by the
+  initial stiffness would follow the current one. (iii) as every shell ("Shells" above).
+- Effect on results: thick shells deflect more in shear, by up to 20 % of that part (thin walls: none to speak of). With
+  `Params::shear = 1` the section is OpenSees', bit for bit.
+- Test: `LayeredShellSection.*`.
+
 ### stdBrick — features not ported
 - OpenSees: `SRC/element/brick/Brick.cpp`, commit 955ceb0
 - Difference: no `eleLoad` body-force path (`applyLoad`, `appliedB`: schema v0 has no

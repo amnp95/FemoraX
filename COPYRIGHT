@@ -37,8 +37,10 @@ Elements
   src/physics/elements/ssp_brick.hpp                        SRC/element/UWelements/SSPbrick.cpp
   src/physics/elements/four_node_tetrahedron.hpp            SRC/element/tetrahedron/FourNodeTetrahedron.cpp (commit 7c26b36)
   src/physics/elements/ten_node_tetrahedron.hpp             SRC/element/tetrahedron/TenNodeTetrahedron.cpp (commit 7c26b36)
-  src/physics/elements/four_node_shell.hpp, shell_element.hppSRC/element/shell/ASDShellQ4.cpp (commit 7c26b36)
-  src/physics/elements/three_node_shell.hpp, shell_element.hppSRC/element/shell/ASDShellT3.cpp (commit 7c26b36)
+  src/physics/elements/four_node_shell.hpp,                 SRC/element/shell/ASDShellQ4.cpp (commit 7c26b36)
+  shell_element.hpp
+  src/physics/elements/three_node_shell.hpp,                SRC/element/shell/ASDShellT3.cpp (commit 7c26b36)
+  shell_element.hpp
   src/physics/elements/disp_beam_3d.hpp                     SRC/element/dispBeamColumn/DispBeamColumn3d.cpp
   src/physics/elements/force_beam_3d.hpp                    SRC/element/forceBeamColumn/ForceBeamColumn3d.cpp,
                                                             LobattoBeamIntegration.cpp
@@ -75,6 +77,9 @@ Materials and sections
   src/physics/sections/section_aggregator.hpp               SRC/material/section/SectionAggregator.cpp
   src/physics/sections/parallel_section.hpp                 SRC/material/section/ParallelSection.cpp
   src/physics/sections/elastic_shell_section.hpp            SRC/material/section/ElasticMembranePlateSection.cpp (7c26b36)
+  src/physics/sections/layered_shell_section.hpp            SRC/material/section/LayeredShellFiberSection.cpp,
+                                                            SRC/material/nD/ElasticIsotropicPlateFiber.cpp,
+                                                            PlateRebarMaterial.cpp (commit 7c26b36)
   src/physics/transformations/crd_transf_3d.hpp             SRC/coordTransformation/LinearCrdTransf3d.cpp,
                                                             PDeltaCrdTransf3d.cpp
 

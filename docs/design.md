@@ -4611,6 +4611,21 @@ elements that keep their operators (`PrecomputedElement`, the PML's).
   69.6 -> 64.3), force beams from stored tangents 76.6 -> 74.2. What is left is memory: the force of the larger walls moves 2.8 TB/s, 78 % of
   the card's STREAM triad.
 
+**Step 6, the layered section: the parts (2026-12-24).** (a) the section with elastic and bar layers; (b) the elements with
+sections that have a history: the strain matrices kept per shape in place of the stiffness, the internal modes brought to
+balance in every evaluation from the committed state (a predictor with the committed stiffness, corrected while they are out
+of balance), a tangent stored per element for implicit stages; (c) ASDConcrete3D and its layer (the stress through the
+thickness condensed to zero); (d) the kernels, lanes sharing the layers on GPUs; (e) the model file; (f) a wall under cyclic
+load against OpenSees and a test.
+- *(a) done, as physics (2026-12-24):* `physics/sections/layered_shell_section.hpp`, `LayeredShellSection<NL>` (OpenSees'
+  LayeredShellFiberSection; NL the size class): each layer an elastic plate or bars at an angle with any of the uniaxial
+  materials, chosen at run time as a fiber's. Against OpenSees 7c26b36 (reference driver `layered_shell_section`: five
+  elastic layers, a wall with two unequal meshes of Steel02 bars, bars at 30 and -52.5 degrees; in-plane shear cycles,
+  bending, a random walk of the eight deformations, with commits and thrown-away trials): every resultant and every
+  stiffness entry bit for bit. Against theory: equal elastic layers are ElasticShellSection (the bending less 1 / n^2, one
+  point a layer), bars carry their yield force along their direction, the stiffness is the resultants' derivative. FemoraX's
+  own: the shear correction 5/6, which OpenSees' layered section leaves out (docs/deviations.md, "Shells").
+
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
 **The problem.** An explicit stage steps every element at the smallest stable step of the
