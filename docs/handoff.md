@@ -16,7 +16,11 @@ pushed with the user's yes (d233992, 2026-12-25). Then, both asked for by the us
 export and Tcl (Femora's branch `feat/shells-and-tetrahedra`, from its main 81b081ee), checked end to end by
 `system.femora_shells_and_tetrahedra`, which is skipped until the femora package has them. Neither is merged or pushed: ask.
 Later: `-crackPlanes` and `-eta` if the user wants them, PlasticDamageConcrete in bricks. The full check on b8f38ff (2026-12-25): vista-cpu-debug 667,
-release 672, ubsan 667; the H200's suite 670 on the same sources. Logs: /work/08189/amnp95/femorax_logs/shells_20261224/.
+release 672, ubsan 667; the H200's suite 670 on the same sources. The full check of the damping (52c2b67, 2026-12-25): debug 676,
+release 681, ubsan 676, the H200 679. Both ran in a git worktree without the Femora clone beside it, so CMake had left out, without
+a message, the tests that run Femora's examples (the direct export, the frame matrix, the verification gallery); they passed
+afterwards on 52c2b67, and CMake warns now. In a worktree, link the clone: `ln -s <Femora clone> <worktree>/../Femora`.
+Logs: /work/08189/amnp95/femorax_logs/shells_20261224/.
 For H200 test runs: NVIDIA's sharing service (`nvidia-cuda-mps-control -d`, its two directories set to folders of one's own)
 lets many tests share the card: groups that took minutes take seconds. Never kill a test under it while a kernel runs: every
 later test then hangs until the service is restarted.

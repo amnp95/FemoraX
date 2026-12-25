@@ -350,6 +350,11 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
                   OUTPUT_QUIET ERROR_QUIET)
   if(_femora_rc EQUAL 0)
     set(FEMORAX_HAVE_FEMORA TRUE)
+    if(NOT EXISTS "${PROJECT_SOURCE_DIR}/../Femora/examples")
+      message(WARNING "FemoraX tests: no Femora clone beside the source folder (${PROJECT_SOURCE_DIR}/../Femora): the tests "
+                      "that run its examples are not registered (system.femora_direct_export, "
+                      "system.femora_braced_frame_matrix_vs_opensees, system.femora_verification.*). In a git worktree, link it there.")
+    endif()
   else()
     message(STATUS "FemoraX tests: no femora in ${FEMORAX_VENV_PYTHON}: the system tests that need "
                    "it are not registered (vtkhdf_single_precision, nonlinear, wide_column, femora_example)")
@@ -405,6 +410,8 @@ if(FEMORAX_HAVE_FEMORA AND EXISTS "${PROJECT_SOURCE_DIR}/../Femora/examples/buil
     set(export_timeout 600)
   endif()
   set_tests_properties(system.femora_direct_export PROPERTIES TIMEOUT ${export_timeout} SKIP_RETURN_CODE 77)
+endif()
+if(FEMORAX_HAVE_FEMORA)
   # Femora's shells and tetrahedra: a small house of reinforced concrete walls and a slab, written by Femora and converted from its
   # Tcl, and columns and slabs against theory (tests/system/femora_export/shell_house.py). Skipped while femora has no shells.
   add_test(NAME system.femora_shells_and_tetrahedra
