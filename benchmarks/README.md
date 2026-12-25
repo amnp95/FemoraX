@@ -179,7 +179,7 @@ Current:
   wall of reinforced concrete (eight layers of concrete, four of bars), a step of 1 % from a committed state: before cracking,
   further along it after cracking, and back; one thread per shell (`flat`) or a team per shell whose vector lanes share the
   layers (`team`). Traffic adds the state, committed read and trial written: 10 doubles per layer and point (16 layers, the size
-  class), 8 per point, and the quads' internal modes.
+  class), 8 per point, and the quads' 4 internal modes.
 - `operator_disp_beam/<n>^3/<variant>`, `operator_force_beam/...`: the implicit operator on n^3 beams alone (elastic section;
   the beams of `explicit_force_beams`), their stiffness recomputed at every application or stored.
 - `explicit_force_beams/<n>^3/{disp,force}`: beams alone, n x n vertical cantilevers of n

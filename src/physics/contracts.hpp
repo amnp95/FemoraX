@@ -252,6 +252,22 @@ FEMORAX_HD void section_update(const Inner& ctx, double* work, const typename S:
   S::update(p, committed, trial, e, s, ks);
 }
 
+// What a shell element's search needs of a section, of several evaluations from the same committed state. ks: the stiffness that the
+// section reports (OpenSees': for cracked concrete a secant one), the derivative of its resultants, for Newton steps, or none.
+// again: the trial state is that of an evaluation near this one, from which a section with a search of its own (the strains
+// through its layers' thickness) may start. A section without update_for has one stiffness, both.
+enum class SectionStiffness { None, Derivative, Reported };
+template <class S, SectionStiffness Want, class Inner>
+FEMORAX_HD void section_update_for(const Inner& ctx, double* work, const typename S::Params& p, Strided<const double> committed,
+                                   Strided<double> trial, const double* e, double* s, double (*ks)[S::NSTRAIN], bool again) {
+  if constexpr (requires { S::template update_for<Want>(ctx, p, committed, trial, e, s, ks, work, again); }) {
+    S::template update_for<Want>(ctx, p, committed, trial, e, s, ks, work, again);
+  } else {
+    (void)again;
+    section_update<S>(ctx, work, p, committed, trial, e, s, ks);
+  }
+}
+
 // The same with the step context (docs/design.md, "Uniform damping on beams and braces"): a
 // section whose update takes the step first (the damped-section wrapper) receives it; every other
 // section is called as above. Elements pass the step of their Rayleigh struct.

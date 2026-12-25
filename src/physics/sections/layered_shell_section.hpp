@@ -92,11 +92,12 @@ struct RebarLayer {
   }
 };
 
+template <SectionStiffness Want = SectionStiffness::Reported>
 FEMORAX_HD inline void layer_update(const LayerMaterial& m, const PlasticDamageConcrete::Params* concretes,
                                     Strided<const double> committed, Strided<double> trial, const double eps[5], double sig[5],
-                                    double D[5][5]) {
+                                    double D[5][5], bool again = false) {
   if (static_cast<LayerType>(m.type) == LayerType::Concrete) {
-    PlasticDamageConcrete::update_layer(concretes[m.concrete], committed, trial, eps, sig, D);
+    PlasticDamageConcrete::update_layer<Want>(concretes[m.concrete], committed, trial, eps, sig, D, again);
   } else if (static_cast<LayerType>(m.type) == LayerType::Rebar) {
     double stress, tangent;
     uniaxial_update(m.bar, committed, trial, RebarLayer::strain(m, eps), stress, tangent);
@@ -219,35 +220,43 @@ struct LayeredShellSection {
   }
 
   // setTrialSectionDeformation, getStressResultant and getSectionTangent in one pass over the layers. work: NWORK doubles of
-  // the caller's for the lane layout; unused, and may be null, with plain loops.
-  template <class Inner>
-  FEMORAX_HD static void update(const Inner& ctx, const Params& p, Strided<const double> committed, Strided<double> trial,
-                                const double* e, double* s, double (*ks)[NSTRAIN], double* work) {
-    double sum[NTERM];
-    inner_reduce_n<NTERM>(
+  // the caller's for the lane layout; unused, and may be null, with plain loops. Want and again: contracts.hpp,
+  // section_update_for; ks is left as it is without a stiffness.
+  template <SectionStiffness Want, class Inner>
+  FEMORAX_HD static void update_for(const Inner& ctx, const Params& p, Strided<const double> committed, Strided<double> trial,
+                                    const double* e, double* s, double (*ks)[NSTRAIN], double* work, bool again) {
+    constexpr int NK = Want == SectionStiffness::None ? 0 : NTERM - NSTRAIN;
+    double sum[NK + NSTRAIN];
+    inner_reduce_n<NK + NSTRAIN>(
         ctx, p.numLayers,
         [&](int i, double* t) {
           const double z = p.z[i], w = p.t[i];
           double eps[5], sig[5], D[5][5];
           layer_strain(p, i, e, eps);
-          layer_update(p.materials[p.material[i]], p.concretes, layer(committed, i), layer(trial, i), eps, sig, D);
-          stiffness_terms(p, i, D, t);
+          layer_update<Want>(p.materials[p.material[i]], p.concretes, layer(committed, i), layer(trial, i), eps, sig, D, again);
+          if constexpr (NK > 0) stiffness_terms(p, i, D, t);
           for (int a = 0; a < 3; ++a) {
-            t[55 + a] = sig[a] * w;
-            t[58 + a] = z * sig[a] * w;
+            t[NK + a] = sig[a] * w;
+            t[NK + 3 + a] = z * sig[a] * w;
           }
-          t[61] = p.shear * sig[3] * w;
-          t[62] = p.shear * sig[4] * w;
+          t[NK + 6] = p.shear * sig[3] * w;
+          t[NK + 7] = p.shear * sig[4] * w;
         },
         work, sum);
-    assemble(sum, ks);
+    if constexpr (NK > 0) assemble(sum, ks);
+    else (void)ks;
     for (int a = 0; a < 3; ++a) {
-      s[a] = sum[55 + a];
-      s[3 + a] = -sum[58 + a];
+      s[a] = sum[NK + a];
+      s[3 + a] = -sum[NK + 3 + a];
     }
-    s[6] = sum[61];
-    s[7] = sum[62];
+    s[6] = sum[NK + 6];
+    s[7] = sum[NK + 7];
     for (int k = 0; k < NSTRAIN; ++k) trial[NL * kLayerState + k] = e[k];
+  }
+  template <class Inner>
+  FEMORAX_HD static void update(const Inner& ctx, const Params& p, Strided<const double> committed, Strided<double> trial,
+                                const double* e, double* s, double (*ks)[NSTRAIN], double* work) {
+    update_for<SectionStiffness::Reported>(ctx, p, committed, trial, e, s, ks, work, false);
   }
   FEMORAX_HD static void update(const Params& p, Strided<const double> committed, Strided<double> trial, const double* e,
                                 double* s, double (*ks)[NSTRAIN]) {

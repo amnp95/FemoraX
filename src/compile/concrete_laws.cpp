@@ -223,6 +223,7 @@ HardeningLaw concrete_law(double E, const ConcreteLaw& given, double size, doubl
     out.y[i] = law.points[i].y;
     out.q[i] = law.points[i].q;
   }
+  HardeningLaw::set_slopes(out);
   return out;
 }
 

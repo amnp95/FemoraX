@@ -1709,7 +1709,7 @@ element), and the lanes use it (4 to 6 times faster at 343 beams, 2.4 to 5 at 1,
 beams the flat layout already fills the device and the lanes' repeated element code costs (2 to 4
 times slower at 27,000). The crossover is near 3,000 beams with 32 fibers and 8,000 with 100, so
 Auto takes the lanes for a batch of at most 80 elements per fiber of its size class
-(`kFiberLanesPerFiber`: 2,560 for the class 32, 10,240 for the class 128) on devices with
+(`fiber_lanes_share`: 2,560 for the class 32, 10,240 for the class 128) on devices with
 `simd_width() > 1`.
 What these numbers also say: fiber beams are expensive on the GPU. 8,000 force beams with 100
 fibers take 7.6 ms on the H200 against 2.1 ms on 144 Grace threads (and 1,000 take 1.5 ms with the
@@ -4659,14 +4659,13 @@ load against OpenSees and a test.
   1.0e-9 of the resultants; whole elements over 600 steps of growing cycles (skew and warped quads 6.3e-9 in the force, a skew
   triangle 9.6e-10). Against theory: uniaxial closed forms, the energy of a crack for four element sizes, a cracked patch of
   distorted cells that carries its law's force, a layer that unloads along its committed stiffness.
-  *The two iterations.* (1) The strain through the thickness: from the committed one, the secant stiffness first, then the slope
+  *The two iterations, as first built* (faster ones under (d)). (1) The strain through the thickness: from the committed one, the secant stiffness first, then the slope
   between the last two values, and once the solution is bracketed the regula falsi, started from the end where the crack is
   closed (that side is up to a hundred times stiffer, and the plain rule took up to 40 passes there): 5.4 to 8.3 passes a layer
   on average, 24 at most. (2) The quad's modes: with the secant stiffness that concrete returns a pass gains little (33 to 41
   on average); corrected by what each step did to the residual (Broyden's method) 8 to 12, and as few as before with bars.
   A layer that softens much in one step can be without stress through its thickness at three strains: the driver therefore
-  takes ten commits between two compared steps. What the passes cost is the next thing to optimize (after (d)): a quad's
-  evaluation updates each concrete layer about 45 times.
+  takes ten commits between two compared steps.
 - *(d) done (2026-12-25):* the kernels, in memory (`io::LayeredShellSectionData`; no file can name the section before (e)). The
   registry's `LayeredShellSectionEntry<NL>` for at most 16 and at most 32 layers; `check_supported` refuses more, more than eight
   materials or two concretes, and Uniform damping. A concrete whose fracture energy belongs to a size of element is fitted in the
@@ -4679,8 +4678,48 @@ load against OpenSees and a test.
   into cracking and back): the force in every kernel variant is the elements' own on the host, on CPUs within 2e-16 and with the
   same bits in every layout, on the H200 within 2.2e-9 (quads, whose modes are balanced to 1e-9) and 2.3e-14; the section forces; the
   operator and its diagonal within 3e-15; explicit and Newmark runs within 4e-12 and 5e-15 of host recurrences (H200 the same).
-  *Before any optimization* (`explicit_force_layered_shells`, H200, 8,000 quads or 16,000 triangles of eight concrete and four bar
-  layers, a step of 1 % beyond the committed state, one thread per shell): uncracked 0.83 and 0.84 ms, cracked 30.4 and 3.3 ms.
+- *(d), made faster (2026-12-25).* A cracked quad's evaluation updated each concrete layer about 45 times: some 10 passes over
+  its internal modes, each with 5 to 8 passes over the strain through the layer's thickness, both led by the secant stiffness,
+  which says little about where the balance lies. Now both are Newton's method with the stress's own derivative
+  (`PlasticDamageConcrete::tangent`: how the principal stresses' weights, the two laws and the principal directions change
+  with the strain; checked against differences of the stress). What a section reports to implicit stages and damping stays
+  OpenSees' secant stiffness (`SectionStiffness`, `section_update_for` in `contracts.hpp`: none, the derivative or the reported
+  one, chosen at compile time, so an explicit force forms no stiffness it does not use). A search through the thickness starts
+  from the strain that the last pass over the modes found; the laws keep their slopes; what depends on the committed state
+  alone is formed once a layer.
+  A layer without transverse shear needs no search: its stress through the thickness is zero where the effective stress there
+  is, a closed form (2.1 to 2.6 passes a layer before, 1 now); a search that leaves the range of the strains it started from
+  stops (it once ran to a strain of 1e12 and gave a force that is no number).
+  *What the quad's modes need beyond Newton's method.* Cracking concrete softens, so the modes' stiffness can vanish or turn
+  negative, and a plain Newton step then jumps anywhere: in a benchmark of coarse steps a few of 1,000 quads ran away and set
+  the time of the whole kernel (1.3 s). And where a crack opens on one side of a shell the modes have several balances, stable
+  ones and unstable ones between them. Kept, each found with 2,000 quads taken through random paths far past cracking, in 60
+  steps (3e-5 in strain each) or, for 400 of them, in 600 as an explicit run would:
+  (1) the search only goes downhill: the stiffness is factored as L D U and the sizes of the pivots are used, which is
+  Newton's step where it is positive (`downhill_inverse`).
+  (2) No step strains the shell by more than 0.3 of what it is strained already. (3) After five passes a step that overshoots
+  is taken back to where the residual along it crosses zero. (4) The modes are in balance when the next step would do less than
+  1e-18 of the shell's work, not when each is small against its own terms, which are rounding in a uniform strain.
+  With (3), (4) and a limit on a step's work alone 474 of the 120,000 coarse steps end out of balance and 431 in an unstable one, and of the 240,000 fine
+  ones 19 and 323; with (1) 99 and 62, 89 and 1; with (2) too 9 and 5, and none of the fine ones.
+  Tried and dropped: a line search from the second pass on, which cost the H200 more than the derivative had gained (a second
+  stiffness in the code slowed uncracked shells from 0.69 to 1.73 ms); that limit on a step's work, which (2) replaces.
+  *A quad's own state is 4 values, not 101.* An evaluation starts from where the modes were committed plus what an untouched
+  section's modes would follow (M, kept per shape). It started with the cracked section's M, a 4 x 24 matrix in the state,
+  which costs its reading and writing and is a worse guess where the stiffness is almost gone.
+  `explicit_force_layered_shells` (8,000 quads or 16,000 triangles, then 1,000 and 2,000, of eight concrete and four bar
+  layers, a step of 1 % beyond the committed state), ms, before and after:
+
+  | shells | 72 Grace cores: uncracked | cracked | closing | H200: uncracked | cracked | closing |
+  |---|---|---|---|---|---|---|
+  | 8,000 quads | 3.59 -> 2.45 | 70.2 -> 17.5 | 56.4 -> 15.9 | 0.84 -> 0.58 | 30.4 -> 6.11 | 19.2 -> 4.74 |
+  | 16,000 triangles | 5.60 -> 3.24 | 14.7 -> 10.5 | 13.1 -> 9.24 | 0.85 -> 0.80 | 3.33 -> 2.22 | 3.42 -> 2.05 |
+  | 1,000 quads | 0.47 -> 0.32 | 10.2 -> 2.40 | 7.17 -> 2.01 | 0.65 -> 0.40 | 7.60 -> 1.89 | 5.35 -> 1.58 |
+  | 2,000 triangles | 0.67 -> 0.40 | 1.71 -> 1.26 | 1.58 -> 1.12 | 0.82 -> 0.19 | 2.56 -> 0.53 | 2.37 -> 0.48 |
+
+  On the H200 the layout is the one a run takes: a thread per shell for the large meshes, a team per shell for the small ones.
+  That choice was the beams' rule (80 elements a layer of the size class); measured for shells it is 128 for quads and 512 for
+  triangles (`fiber_lanes_share`), so 2,000 triangles now take the team, 3 to 4 times faster.
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 

@@ -106,7 +106,8 @@ TEST(LayeredShellSection, MatchesOpenSeesAlongDeformationPaths) {
           for (const int x : {6, 7}) damaged = damaged || trial[(k * kLayerState + x) * kStride] != committed[(k * kLayerState + x) * kStride];
       std::swap(committed, trial);
       Sec::recorded_resultant(p, {committed, kStride}, e, s2);
-      for (int i = 0; i < N; ++i) EXPECT_NEAR(s2[i], s[i], 1e-13 * scale[part(i)]) << "step " << row[0] << " s" << i;
+      const double read_back = concrete ? tol : 1e-13;  // the state is the search's last pass, without its next step's part
+      for (int i = 0; i < N; ++i) EXPECT_NEAR(s2[i], s[i], read_back * scale[part(i)]) << "step " << row[0] << " s" << i;
       if (damaged) continue;
       if (concrete) ++undamaged;
       Sec::committed_tangent(p, {committed, kStride}, ks2);

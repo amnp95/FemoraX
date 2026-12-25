@@ -6,8 +6,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
+#include <random>
+#include <vector>
 
 namespace {
 
@@ -150,6 +153,97 @@ TEST(PlasticDamageConcrete, TheFractureEnergyDoesNotDependOnTheElement) {
   }
 }
 
+PlasticDamageConcrete::Params cracking_concrete(double cdf) {
+  C::Params p;
+  p.E = 3.0e7;
+  p.nu = 0.2;
+  p.cdf = cdf;
+  compile::set_concrete_laws(p, {{{1e-4, 5e-4, 3e-3}, {3000.0, 900.0, 30.0}, {0.0, 0.7, 0.99}},
+                                 {{5e-4, 2e-3, 1e-2}, {15000.0, 30000.0, 6000.0}, {0.0, 0.1, 0.8}}, 0.2}, 0.15);
+  return p;
+}
+
+// The derivative that the search through the thickness and the shells' internal modes step with is the stress's, against central
+// differences; where a difference crosses a corner of the law it is not one.
+TEST(PlasticDamageConcrete, TheDerivativeIsTheStresses) {
+  for (const double cdf : {0.0, 1.0}) {
+    const C::Params p = cracking_concrete(cdf);
+    std::mt19937_64 random(7);
+    const auto in = [&] { return 2.0 * static_cast<double>(random() >> 11) / 9007199254740992.0 - 1.0; };
+    std::vector<double> off;
+    int damaged = 0;
+    for (int t = 0; t < 2000; ++t) {
+      double state[C::NSTATE] = {}, next[C::NSTATE], e[6], stress6[6], D[6][6], S[6];
+      const double size = 1e-4 * std::pow(30.0, 0.5 * (1.0 + in()));
+      for (double& x : e) x = size * in();
+      C::update(p, {state, 1}, {next, 1}, e, stress6, D);
+      std::copy(next, next + C::NSTATE, state);
+      for (double& x : e) x += 0.3 * size * in();
+      const auto start = C::start(p, state[6], state[7]);
+      const auto at = [&](const double* x, C::Split& r) {
+        C::hooke(p, x, S);
+        for (int i = 0; i < 6; ++i) S[i] += state[i];
+        C::split(p, S, start, r);
+      };
+      C::Split r, up, down;
+      C::Tangent T;
+      at(e, r);
+      C::tangent(p, r, start, T);
+      damaged += r.dt > 0.01 || r.dc > 0.01 ? 1 : 0;
+      double worst = 0.0, largest = 0.0;
+      for (int k = 0; k < 6; ++k) {
+        const double h = 1e-6 * size, x = e[k];
+        e[k] = x + h;
+        at(e, up);
+        e[k] = x - h;
+        at(e, down);
+        e[k] = x;
+        for (int i = 0; i < 6; ++i) {
+          const double difference = (C::stress(up, i) - C::stress(down, i)) / (2.0 * h);
+          worst = std::max(worst, std::fabs(difference - T(i, k)));
+          largest = std::max(largest, std::fabs(difference));
+        }
+      }
+      off.push_back(worst / largest);
+    }
+    std::sort(off.begin(), off.end());
+    std::printf("  cdf %.0f: %d of 2000 damaged; off by %.1e (median), %.1e (99 %%), %.1e (largest)\n", cdf, damaged, off[1000],
+                off[1979], off[1999]);
+    EXPECT_GT(damaged, 1000);
+    EXPECT_LE(off[1000], 1e-9);
+    EXPECT_LE(off[1979], 1e-7);
+  }
+}
+
+// Every search through the thickness ends without stress there, also in layers that soften so much in a step that the stress
+// comes close to zero, turns away and crosses it much further on.
+TEST(PlasticDamageConcrete, EverySearchThroughTheThicknessEnds) {
+  const C::Params p = cracking_concrete(0.0);
+  std::mt19937_64 random(11);
+  const auto in = [&] { return 2.0 * static_cast<double>(random() >> 11) / 9007199254740992.0 - 1.0; };
+  double worst = 0.0;
+  int jumps = 0;
+  for (int path = 0; path < 3000; ++path) {
+    double state[C::NLAYER] = {}, next[C::NLAYER], direction[5], eps[5], sig[5], D[5][5], stress6[6], T[6][6], other[C::NLAYER];
+    const double top = 1e-3 * std::pow(10.0, in());
+    for (double& x : direction) x = in();
+    for (int k = 1; k <= 60; ++k) {
+      for (int i = 0; i < 5; ++i) eps[i] = top * k / 60.0 * direction[i] * (k > 40 ? (80.0 - k) / 40.0 : 1.0);
+      C::update_layer(p, {state, 1}, {next, 1}, eps, sig, D);
+      const double e[6] = {eps[0], eps[1], next[8], eps[2], eps[4], eps[3]};
+      C::update(p, {state, 1}, {other, 1}, e, stress6, T);
+      double largest = 0.0;
+      for (const double s : stress6) largest = std::max(largest, std::fabs(s));
+      worst = std::max(worst, std::fabs(stress6[2]) / largest);
+      jumps += std::fabs(next[8] - state[8]) > 5.0 * top / 60.0 ? 1 : 0;
+      std::copy(next, next + C::NLAYER, state);
+    }
+  }
+  std::printf("  180000 steps, %d of them jumps: at most %.1e of the largest stress left through the thickness\n", jumps, worst);
+  EXPECT_GT(jumps, 100);
+  EXPECT_LE(worst, 1e-5);
+}
+
 // A layer of a shell is the 3D material at the strain through the thickness that leaves no stress there.
 TEST(PlasticDamageConcrete, LayersHaveNoStressThroughTheThickness) {
   for (const std::string name : {"c30", "soft"}) {
@@ -206,7 +300,7 @@ TEST(PlasticDamageConcrete, LayersHaveNoStressThroughTheThickness) {
     std::printf("  %s: %d steps, layer stresses within %.1e of fc; read back within %.1e, %d unloadings within %.1e\n",
                 name.c_str(), steps, worst, kept, elastic, unloaded);
     EXPECT_GE(elastic, p.cdf > 0.0 ? 0 : 60);
-    EXPECT_LE(kept, 1e-13);
+    EXPECT_LE(kept, 1e-9);  // the step adds what the search's next pass would do to the stresses (kThrough); the state does not
     EXPECT_LE(unloaded, 1e-9);
     EXPECT_GE(steps, 60);
     EXPECT_LE(worst, 1e-8);

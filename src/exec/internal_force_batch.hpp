@@ -357,7 +357,7 @@ struct TypedBatch final : InternalForce::Batch {
   static bool fiber_lanes(const kernels::DevBatch<E>& b, const ForceSettings& s) {
     if (s.fibers == FiberLayout::Flat || (PrecomputedElement<E> && b.geometry.constants.extent(0) == 0)) return false;
     if (s.fibers == FiberLayout::Lanes) return true;
-    return simd_width() > 1 && b.count <= static_cast<Index>(kFiberLanesPerFiber) * E::LANE_ITEMS;
+    return simd_width() > 1 && b.count <= static_cast<Index>(fiber_lanes_share(E::NNODE)) * E::LANE_ITEMS;
   }
 
   // Whether the force kernels are the ones for what the batch keeps: its operators, whenever it has them (kKeptKernels),

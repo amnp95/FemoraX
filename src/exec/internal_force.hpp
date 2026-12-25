@@ -53,14 +53,16 @@ constexpr int team_share(int points, bool history) {
   return points >= 8 ? (history ? 24 : 64) : (history ? 16 : 0);
 }
 enum class MaterialPath { Fused, Compacted };
-// Beams with fiber sections (docs/design.md, "Fiber sections"): Flat is one thread per element;
-// Lanes a team per element with its vector lanes over the fibers; Auto takes Lanes on a device
-// whose threads run in lockstep (simd_width() > 1) for a batch of at most kFiberLanesPerFiber
-// elements per fiber of its size class, where one thread per element leaves most of the device
-// idle, and Flat otherwise (the H200's crossover: about 3,000 elements with 32 fibers, 8,000 with
-// 100; benchmarks/README.md).
+// Beams with fiber sections and shells with layers (docs/design.md, "Fiber sections", "Shells"): Flat is one thread per
+// element; Lanes a team per element with its vector lanes over the fibers or layers; Auto takes Lanes on a device whose
+// threads run in lockstep (simd_width() > 1) for a batch of at most fiber_lanes_share(nodes) elements per fiber or layer of
+// its size class, where one thread per element leaves most of the device idle, and Flat otherwise. The H200's crossovers
+// (benchmarks/README.md):
+// - beams (2 nodes): about 3,000 elements with 32 fibers, 8,000 with 100;
+// - triangles (3): beyond 8,192 with 16 layers, where Lanes is still 8 to 26 % faster; at 2,000 it is 3 to 4 times faster;
+// - quads (4), 16 layers: 1,400 before they crack, 3,500 after.
 enum class FiberLayout { Auto, Flat, Lanes };
-inline constexpr int kFiberLanesPerFiber = 80;
+constexpr int fiber_lanes_share(int nodes) { return nodes == 2 ? 80 : nodes == 3 ? 512 : 128; }
 
 const char* to_string(Layout l);
 const char* to_string(Scatter s);

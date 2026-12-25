@@ -933,6 +933,10 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   the one at the time the factors were set. (iv) The angle between the element's and the section's axes: OpenSees' arc
   cosine gives about 1e-8 where they coincide; FemoraX uses the cosine and sine themselves.
 - Why: (i) the modes' equation is part of the element's equilibrium; without it the result depends on the solver's calls.
+  FemoraX solves it with Newton's method, to 1e-9. Where a crack opens on one side of a shell the equation can have several
+  stable solutions; FemoraX goes downhill from the committed state's, OpenSees from its last call's, so the two can part there
+  (the wall of `system.shell_walls`, 0.32 s). A load step that opens a crack at once can leave a shell unbalanced after 24
+  passes: 9 of 120,000 evaluations with steps of 3e-5 in strain, none of 240,000 with steps of 3e-6 (docs/design.md, "Shells").
 - Effect on results: (i) with bars that yield, up to 1.0e-5 of the largest force (the driver's second element, called in
   Newton's order, 6 iterations a step); with concrete that cracks and crushes up to 7.7e-2 (600 steps of growing cycles, a warped
   quad), and 1.5e-4 for triangles, whose only cause is the stress through the thickness ("PlasticDamageConcrete" below). With
@@ -944,14 +948,15 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
 
 ### PlasticDamageConcrete — the stress through a shell's thickness, laws that outlive their model (2026-12-25)
 - OpenSees: `SRC/material/nD/ASDConcrete3DMaterial.cpp`, `SRC/material/nD/PlateFiberMaterial.cpp`, commit 7c26b36
-- Difference: (i) in a shell FemoraX brings the stress through the thickness to zero in every evaluation, to 1e-11 of the
-  largest effective stress. OpenSees stops after 21 passes with the secant stiffness, wherever it is then; a cracked layer can
-  need more than 1,000. (ii) OpenSees keeps the laws it fits to the elements' sizes under the material's tag for the whole
+- Difference: (i) in a shell FemoraX brings the stress through the thickness to zero in every evaluation: Newton's method with
+  the stress's own derivative, until the next step is below 1e-9 of the largest effective stress's strain; what that step
+  would do is added. OpenSees stops after 21 passes with the secant stiffness, wherever it is then; a cracked layer can need
+  more than 1,000. The stiffness a layer reports (implicit stages, `betaK` damping) is OpenSees' secant one. (ii) OpenSees keeps the laws it fits to the elements' sizes under the material's tag for the whole
   process, and only the first laws a tag had: after `wipe`, a new material with that tag and other laws is fitted from the old
   ones. FemoraX fits a model's own laws.
   (iii) A recorder reads the stress that the step computed; its stiffness for `betaKcomm` is that of a step without
   further damage. (iv) The principal stresses down to rounding (OpenSees: 1e-8 in the model's stress units).
-  (v) Not ported: IMPL-EX, `-crackPlanes`, `-eta`, `-tangent`.
+  (v) Not ported, and refused by the converter: `-implex`, `-crackPlanes`, `-eta`, `-tangent` (all off by default in OpenSees).
 - Why: (i) a layer with stress left through its thickness is no plate, and what is left depends on the solver's calls. (ii) a
   model's result must not depend on the model before it in the same process.
 - Effect on results: (i) OpenSees' layered wall called once a step is off by 1.5 to 2 % of the largest resultant in bending and 4

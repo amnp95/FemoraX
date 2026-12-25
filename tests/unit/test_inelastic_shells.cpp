@@ -377,4 +377,133 @@ TEST(InelasticShells, ACrackedPatchCarriesItsLawsForce) {
   }
 }
 
+// The search for the modes' balance: Newton's step where their stiffness is positive, a step downhill where it is not.
+TEST(InelasticShells, TheSearchForTheModesBalanceLeadsDownhill) {
+  constexpr int n = Quad::NQ;
+  Random random;
+  int positive = 0, turned = 0;
+  for (int sample = 0; sample < 2000; ++sample) {
+    double A[n][n], L[n][n] = {}, D[n], inverse[n][n], r[n];
+    bool all = true;
+    for (int i = 0; i < n; ++i) {
+      L[i][i] = 1.0;
+      for (int j = 0; j < i; ++j) L[i][j] = random();
+      D[i] = (1.5 + random()) * (sample % 2 == 0 || random() > 0.0 ? 1.0 : -1.0);
+      all = all && D[i] > 0.0;
+      r[i] = random();
+    }
+    for (int i = 0; i < n; ++i)
+      for (int j = 0; j < n; ++j) {
+        A[i][j] = 0.0;
+        for (int k = 0; k < n; ++k) A[i][j] += L[i][k] * D[k] * L[j][k];
+      }
+    double K[n][n];
+    std::copy(&A[0][0], &A[0][0] + n * n, &K[0][0]);
+    Quad::downhill_inverse(K, inverse);
+    double slope = 0.0, off = 0.0;
+    for (int i = 0; i < n; ++i)
+      for (int j = 0; j < n; ++j) {
+        slope -= r[i] * inverse[i][j] * r[j];
+        double product = 0.0;
+        for (int k = 0; k < n; ++k) product += A[i][k] * inverse[k][j];
+        off = std::max(off, std::fabs(product - (i == j ? 1.0 : 0.0)));
+      }
+    EXPECT_LT(slope, 0.0);
+    if (all) {
+      EXPECT_LE(off, 1e-12);
+    }
+    ++(all ? positive : turned);
+  }
+  EXPECT_GT(positive, 1000);
+  EXPECT_GT(turned, 800);
+}
+
+// Cracked quads, each pulled, sheared and bent its own way in small steps until its concrete is far past its strength: after
+// every step the modes are in balance, and in a stable one.
+TEST(InelasticShells, TheModesOfCrackedQuadsRestInStableBalances) {
+  constexpr int ND = Quad::NDOF, NL = Quad::NLOCAL, NQ = Quad::NQ;
+  const auto p = plain_concrete<Quad>();
+  std::vector<double> pre(Quad::NPRECOMPUTED), zero(ND, 0.0);
+  Quad::precompute(p, kWarped, {pre.data(), 1});
+  Random random;
+  double worst = 0.0;
+  int softened = 0;
+  for (int quad = 0; quad < 100; ++quad) {
+    State<Quad> state;
+    double to[ND], u[ND], f[ND], R[9], warp, d[NL];
+    for (int i = 0; i < ND; ++i) to[i] = (i % 6 < 3 ? 2e-3 : 4e-3) * random();
+    for (int step = 1; step <= 60; ++step) {
+      for (int i = 0; i < ND; ++i) u[i] = to[i] * step / 60;
+      Quad::compute<false>(p, Rayleigh{}, kWarped, u, zero.data(), state.committed(), state.trial(), f, nullptr);
+      Quad::axes({pre.data(), 1}, R, warp);
+      Quad::to_groups(R, warp, u, d, d + Quad::NGROUP);
+      double q[NQ], r[NQ] = {}, unused[NL] = {}, kqq[NQ][NQ] = {}, fq[NL][NQ] = {}, work = 0.0;
+      Quad::modes_at({pre.data(), 1}, state.trial(), d, q);
+      State<Quad> away = state;
+      for (int g = 0; g < Quad::NGP; ++g) {
+        double e[8], s[8], D[8][8];
+        Quad::strain({pre.data(), 1}, g, d, q, e);
+        section_update_for<Layered, SectionStiffness::Derivative>(SerialInner{}, nullptr, p.mat, away.committed().point(g),
+                                                                  away.trial().point(g), e, s, D, true);
+        Quad::add_force({pre.data(), 1}, g, s, unused, r);
+        Quad::add_mode_forces({pre.data(), 1}, g, D, kqq, fq);
+        for (int i = 0; i < 8; ++i) work += std::fabs(e[i] * s[i]) * pre[Quad::PRE_POINT + g * Quad::NPOINT];
+      }
+      // Gaussian elimination: positive pivots, and the work of the step that is left.
+      double left = 0.0, y[NQ];
+      std::copy(r, r + NQ, y);
+      for (int a = 0; a < NQ; ++a) {
+        EXPECT_GT(kqq[a][a], 0.0) << "quad " << quad << ", step " << step;
+        for (int i = a + 1; i < NQ; ++i) {
+          const double m = kqq[i][a] / kqq[a][a];
+          for (int j = a; j < NQ; ++j) kqq[i][j] -= m * kqq[a][j];
+          y[i] -= m * y[a];
+        }
+        left += y[a] * y[a] / kqq[a][a];
+      }
+      worst = std::max(worst, left / work);
+      state.commit();
+    }
+    double e[8], q[NQ];
+    Quad::modes_at({pre.data(), 1}, state.committed(), d, q);
+    Quad::strain({pre.data(), 1}, 0, d, q, e);
+    softened += std::max(e[0], e[1]) > 6e-4;
+  }
+  std::printf("  the work of the step that is left: %.1e of the shell's; %d quads past the law's softening\n", worst, softened);
+  EXPECT_LE(worst, 1e-17);
+  EXPECT_GT(softened, 20);
+}
+
+// Bending alone, uneven and past cracking: the middle surface is not strained at first, and the modes must still find their way.
+TEST(InelasticShells, TheModesOfABentQuadFollowItsCracks) {
+  const double square[4][3] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}};
+  auto p = plain_concrete<Quad>();
+  p.axis[0] = 1.0;
+  std::vector<double> pre(Quad::NPRECOMPUTED), zero(24, 0.0);
+  Quad::precompute(p, square, {pre.data(), 1});
+  EXPECT_NEAR(pre[Quad::PRE_HALF], 0.1, 0.01);  // three layers, one point each
+  State<Quad> state;
+  double u[24] = {}, f[24];
+  for (int n = 0; n < 4; ++n) u[6 * n + 4] = 8e-3 * square[n][0] * square[n][1];  // a curvature along x, larger at one side
+  Quad::compute<false>(p, Rayleigh{}, square, u, zero.data(), state.committed(), state.trial(), f, nullptr);
+  double d[Quad::NLOCAL], q[4], e[8], s[8], R[9], warp;
+  Quad::axes({pre.data(), 1}, R, warp);
+  Quad::to_groups(R, warp, u, d, d + Quad::NGROUP);
+  Quad::modes_at({pre.data(), 1}, state.trial(), d, q);
+  double r[4] = {};
+  for (int g = 0; g < Quad::NGP; ++g) {
+    double D[8][8], unused[Quad::NLOCAL] = {};
+    State<Quad> away = state;
+    Quad::strain({pre.data(), 1}, g, d, q, e);
+    section_update_for<Layered, SectionStiffness::Derivative>(SerialInner{}, nullptr, p.mat, away.committed().point(g),
+                                                              away.trial().point(g), e, s, D, true);
+    Quad::add_force({pre.data(), 1}, g, s, unused, r);
+  }
+  std::printf("  curvature %.2e, membrane strain %.2e, axial force %.3g, bending moment %.3g; the modes' residual %.1e\n", e[3], e[0],
+              s[0], s[3], max_abs(r, 4));
+  EXPECT_GT(std::fabs(e[3]), 3e-3);
+  EXPECT_GT(std::fabs(e[0]), 1e-5);
+  EXPECT_LE(max_abs(r, 4), 1e-7 * max_abs(s, 3));
+}
+
 }  // namespace
