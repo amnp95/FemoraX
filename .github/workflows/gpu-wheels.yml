@@ -71,11 +71,28 @@ jobs:
           run-id: ${{ steps.key.outputs.run }}
           github-token: ${{ github.token }}
 
+      # The runners have 16 GB, and the assembler takes 7 GB and more for one kernel unit (the concrete shells):
+      # three Blackwell builds of 0.4.0 were stopped for want of memory (exit code 137).
+      - name: Swap space (Linux)
+        if: steps.key.outputs.run == '' && runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          free -g; df -h / /mnt || true
+          dir=$(df --output=avail,target / /mnt | tail -n +2 | sort -rn | awk 'NR == 1 { print $2 }')
+          free=$(df --output=avail -BG "$dir" | tail -1 | tr -dc 0-9)
+          size=$(( free - 10 < 16 ? free - 10 : 16 ))  # the build and its image keep 10 GB of disk
+          if [ "$size" -ge 4 ]; then
+            file="${dir%/}/femorax.swap"
+            sudo fallocate -l "${size}G" "$file" && sudo chmod 600 "$file" && sudo mkswap "$file" && sudo swapon "$file"
+          fi
+          free -g
+
       - name: Build (Linux, manylinux_2_28)
         if: steps.key.outputs.run == '' && runner.os == 'Linux'
         run: |
-          # Three compiler jobs: the largest kernel units take about 4 GB each (16 GB runners).
-          docker run --rm -v "$PWD:/io" -w /io -e JOBS=3 "quay.io/pypa/manylinux_2_28_$(uname -m)" \
+          # Compiler jobs at once: three; two for Blackwell, whose largest kernel units take more memory.
+          docker run --rm -v "$PWD:/io" -w /io -e JOBS=${{ startsWith(matrix.arch, 'BLACKWELL') && 2 || 3 }} \
+            "quay.io/pypa/manylinux_2_28_$(uname -m)" \
             scripts/build_cuda_program.sh ${{ matrix.arch }} ${{ matrix.ptx }} /io/work
 
       - name: MSVC's environment (Windows)
