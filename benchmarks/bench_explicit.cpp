@@ -115,6 +115,7 @@
 #include "physics/elements/std_brick.hpp"
 #include "physics/materials/elastic_isotropic.hpp"
 #include "physics/materials/pressure_depend_multi_yield.hpp"
+#include "../tests/common/beam_models.hpp"
 #include "../tests/common/shell_models.hpp"
 #include "../tests/common/synthetic_models.hpp"
 
@@ -601,9 +602,9 @@ void register_beams(Registry& registry, const Options& options) {
     const bool force = variant % 2 == 1;
     const int fibers = variant < 2 ? 0 : (variant / 2) % 2 == 1 ? 32 : 100;
     n = variant < 2 ? options.side() : variant < 6 ? options.side() / 2 : options.side() / 4;
-    io::Model m;
+    io::NDMaterial section;
     if (fibers == 0) {
-      m.materials.push_back({1, io::ElasticSection3dData{2.0e8, 0.05, 4.0e-4, 4.0e-4, 7.7e7, 8.0e-4}, {}});
+      section = {1, io::ElasticSection3dData{2.0e8, 0.05, 4.0e-4, 4.0e-4, 7.7e7, 8.0e-4}, {}};
     } else {
       // A 0.5 x 0.4 section: a grid of concrete fibers and, in the last eight, steel bars.
       io::FiberSection3dData fs;
@@ -620,35 +621,9 @@ void register_beams(Registry& registry, const Options& options) {
         fs.fibers.insert(fs.fibers.end(), {(k < 4 ? -0.21 : 0.21), -0.16 + 0.32 * (k % 4) / 3.0, 5.0e-4});
         fs.material.push_back(1);
       }
-      m.materials.push_back({1, fs, {}});
+      section = {1, fs, {}};
     }
-    io::ElementGroup g;
-    g.id = "beams";
-    g.type = force ? io::ElementType::ForceBeamColumn : io::ElementType::DispBeamColumn;
-    g.material = 1;
-    g.beam.transf = 1;  // PDelta
-    g.beam.vecxz = {1.0, 0.0, 0.0};
-    g.beam.points = force ? 5 : 3;
-    g.beam.density = 7.8;
-    std::int32_t node = 1, elem = 1;
-    for (int i = 0; i < n; ++i)
-      for (int j = 0; j < n; ++j)
-        for (int k = 0; k <= n; ++k) {
-          m.nodes.tags.push_back(node);
-          m.nodes.ndf.push_back(6);
-          m.nodes.coords.insert(m.nodes.coords.end(), {4.0 * i, 4.0 * j, 1.0 * k});
-          if (k == 0)
-            for (int d = 1; d <= 6; ++d) {
-              m.fix.node.push_back(node);
-              m.fix.dof.push_back(d);
-            }
-          else {
-            g.tags.push_back(elem++);
-            g.connectivity.insert(g.connectivity.end(), {node - 1, node});
-          }
-          ++node;
-        }
-    m.elements.push_back(g);
+    const io::Model m = testing::beam_columns(force ? io::ElementType::ForceBeamColumn : io::ElementType::DispBeamColumn, n, section);
     const auto compiled = std::make_shared<compile::Compiled>(compile::compile_model(m, co));
     auto k = std::make_shared<exec::InternalForce>(*compiled, exec::GeometryCache::Off);
     k->fill(1e-4, 1e-3);

@@ -13,6 +13,7 @@
 #include <utility>
 #include <string>
 
+#include "../tests/common/beam_models.hpp"
 #include "../tests/common/shell_models.hpp"
 #include "../tests/common/synthetic_models.hpp"
 #include "compile/batches.hpp"
@@ -35,6 +36,7 @@ namespace {
 //   operator_tet10/<n>^3/<variant>   or 10-node ones (6 n^3 elements), with stored tangents too
 //   operator_quad/<n>^3/<variant>    the wall of FourNodeShells of explicit_force_shells (n^3 elements),
 //   operator_tri/<n>^3/<variant>     or of ThreeNodeShells (2 n^3)
+//   operator_disp_beam/<n>^3/<variant>, operator_force_beam/...   n^3 beams with an elastic section, alone
 void register_other(Registry& registry, const Options& options, io::ElementType type, const char* prefix) {
   const std::string group = std::string(prefix) + options.column() + "/";
   if (!may_match(group, options.filter, true)) return;  // the model is large
@@ -46,6 +48,8 @@ void register_other(Registry& registry, const Options& options, io::ElementType 
         type, n, n * n, [&](double s, double t) { return std::array<double, 3>{0.3 * n * s, 0.0, 0.3 * n * n * t}; }, options.distortion(),
         section, section);
     testing::fix_nodes(model, 1, n + 1);
+  } else if (io::is_beam(type)) {
+    model = testing::beam_columns(type, options.side(), {1, io::ElasticSection3dData{2.0e8, 0.05, 4.0e-4, 4.0e-4, 7.7e7, 8.0e-4}, {}});
   } else {
     testing::ColumnSpec s;
     s.nx = s.ny = s.nz = options.side();
@@ -97,6 +101,8 @@ void register_operator(Registry& registry, const Options& options) {
   register_other(registry, options, io::ElementType::TenNodeTetrahedron, "operator_tet10/");
   register_other(registry, options, io::ElementType::FourNodeShell, "operator_quad/");
   register_other(registry, options, io::ElementType::ThreeNodeShell, "operator_tri/");
+  register_other(registry, options, io::ElementType::DispBeamColumn, "operator_disp_beam/");
+  register_other(registry, options, io::ElementType::ForceBeamColumn, "operator_force_beam/");
   testing::ColumnSpec s;
   s.nx = s.ny = s.nz = options.side();
   s.distortion = options.distortion();

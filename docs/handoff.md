@@ -9,7 +9,7 @@ yet). Logs: /work/08189/amnp95/femorax_logs/tetrahedra_20261224/.
 The shells FourNodeShell and ThreeNodeShell (OpenSees' ASDShellQ4 and ASDShellT3; plan and names approved by the user,
 2026-12-24; docs/design.md, "Shells"; branch `elem/shells`, on `elem/tetrahedra`): the elements and the elastic section are
 verified as physics (theory and OpenSees 7c26b36) and run in the solver on CPUs and the H200 (static, implicit, explicit
-stages, 2 to 4 processes), built in memory only. Next: their tuning on the H200; the model file's text (schema 1.24, to be
+stages, 2 to 4 processes), tuned there, built in memory only. Next: the model file's text (schema 1.24, to be
 asked), reader, recorders of section forces, converter, a system test against OpenSees; later the layered concrete section and
 Uniform damping. Not merged, not pushed. Logs: /work/08189/amnp95/femorax_logs/shells_20261224/.
 For H200 test runs: NVIDIA's sharing service (`nvidia-cuda-mps-control -d`, its two directories set to folders of one's own)

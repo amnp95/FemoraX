@@ -316,7 +316,7 @@ struct TypedBatch final : InternalForce::Batch {
     const ForceSettings s = choose(settings);  // by the batch's size: the kernel of its full evaluation
     kernels::DevBatch<Elem> lb = b;  // the same device data, launched over the list
     lb.color_elements = list;
-    const bool cached = s.geometry == Geometry::Cached && Elem::GEOMETRY_CACHEABLE;
+    const bool cached = keeps(b, s);
     const Vec none;
     if (s.layout == Layout::Team) {
       if constexpr (PointwiseElement<Elem>) {
@@ -359,11 +359,18 @@ struct TypedBatch final : InternalForce::Batch {
     return simd_width() > 1 && count <= static_cast<Index>(kFiberLanesPerFiber) * E::LANE_ITEMS;
   }
 
+  // Whether the force kernels are the ones for what the batch keeps: its operators, whenever it has them (kKeptKernels),
+  // or its cached geometry, when the settings ask for it (beams have neither).
+  template <class E>
+  static bool keeps(const kernels::DevBatch<E>& b, const ForceSettings& s) {
+    if constexpr (kernels::kKeptKernels<E>) return b.geometry.constants.extent(0) > 0;
+    else return s.geometry == Geometry::Cached && E::GEOMETRY_CACHEABLE;
+  }
+
   template <class E>
   static void run_kernels(const kernels::DevBatch<E>& b, const ForceSettings& s, Out out, const Vec& coords, Index N,
                           const Vec& u, const Vec& v, const Vec& f, const Vec& slots) {
-    // Cached geometry only for elements that have a cache (beams recompute theirs).
-    const bool cached = s.geometry == Geometry::Cached && E::GEOMETRY_CACHEABLE;
+    const bool cached = keeps(b, s);
     auto launch = [&](Index begin, Index end, bool by_color) {
       if constexpr (requires { requires E::LANE_PARALLEL; }) {
         // beams with fiber sections: their own layout choice (ForceSettings::fibers)
@@ -383,7 +390,8 @@ struct TypedBatch final : InternalForce::Batch {
           if (cached) kernels::launch_team<E, true>(b, coords, N, u, v, f, slots, out, begin, end, by_color, ept);
           else kernels::launch_team<E, false>(b, coords, N, u, v, f, slots, out, begin, end, by_color, ept);
         } else {
-          kernels::launch_flat<E, false>(b, coords, N, u, v, f, slots, out, begin, end, by_color);
+          if (cached) kernels::launch_flat<E, true>(b, coords, N, u, v, f, slots, out, begin, end, by_color);
+          else kernels::launch_flat<E, false>(b, coords, N, u, v, f, slots, out, begin, end, by_color);
         }
       }
     };
@@ -462,12 +470,18 @@ struct TypedBatch final : InternalForce::Batch {
       auto launch = [&](Index begin, Index end, bool by_color) {
         // Stored: the operator data of the last store_tangents (elements with NTANGENT).
         const bool use_stored = s.tangent == TangentSource::Stored && t.stored.extent(0) > 0;
-        if (diagonal)
-          kernels::launch_element_operator<Elem, true>(b, coords, N, k, u, x, y, slots, out, begin, end, by_color,
-                                                       unit_dir, t.stored, use_stored);
-        else
-          kernels::launch_element_operator<Elem, false>(b, coords, N, k, u, x, y, slots, out, begin, end, by_color,
-                                                        unit_dir, t.stored, use_stored);
+        auto apply = [&]<bool Kept>() {
+          if (diagonal)
+            kernels::launch_element_operator<Elem, true, Kept>(b, coords, N, k, u, x, y, slots, out, begin, end, by_color,
+                                                               unit_dir, t.stored, use_stored);
+          else
+            kernels::launch_element_operator<Elem, false, Kept>(b, coords, N, k, u, x, y, slots, out, begin, end, by_color,
+                                                                unit_dir, t.stored, use_stored);
+        };
+        if constexpr (kernels::kKeptKernels<Elem>) {
+          if (b.geometry.constants.extent(0) > 0) return apply.template operator()<true>();
+        }
+        apply.template operator()<false>();
       };
       if (s.scatter == Scatter::Colored) {
         for (std::size_t col = 0; col + 1 < b.color_start.size(); ++col)

@@ -271,14 +271,20 @@ void share_equal_rows(DevBatch<Elem>& b) {
   if (different == 0) b.geometry = g;
 }
 
-// The force of one element without a geometry cache: with its precomputed operators when the batch
-// keeps them (PrecomputedElement), otherwise its own compute. A function, not code inside the kernel
+// Whether the kernels that apply what the batch keeps are instantiations of their own, which read no coordinates (and, in
+// the operator, no u): the shells' (H200, 64,000 quads: the force 34.9 -> 30.9 us; 128,000 triangles: an operator application
+// 80 -> 65 us). The PML's kernels look at run time whether the batch keeps its operators: a kernel of its own does less and
+// yet takes longer there (8,000 elements: 150 -> 188 us).
+template <class Elem>
+inline constexpr bool kKeptKernels = PrecomputedElement<Elem> && operator_per_shape<Elem>();
+
+// The force of one element without what kKeptKernels and the geometry cache give. A function, not code inside the kernel
 // lambda: nvcc cannot capture inside if constexpr.
 template <class Elem>
 KOKKOS_INLINE_FUNCTION void flat_force(const DevParams<Elem>& pr, const StepContext& step, const StoredGeometry& geo, Index e,
                                        const double (*xe)[Elem::NDM], const double* ue, const double* ve,
                                        PointArray<const double> sc, PointArray<double> st, double* fe) {
-  if constexpr (PrecomputedElement<Elem>) {
+  if constexpr (PrecomputedElement<Elem> && !kKeptKernels<Elem>) {
     if (geo.constants.extent(0) > 0) {
       Elem::template compute_pre<false>(pr.p, with_step(pr.damp, step), constants_of<Elem>(geo, e), xe, ue, ve, sc, st,
                                         fe, nullptr);
@@ -289,27 +295,26 @@ KOKKOS_INLINE_FUNCTION void flat_force(const DevParams<Elem>& pr, const StepCont
   Elem::template compute<false>(pr.p, with_step(pr.damp, step), xe, ue, ve, sc, st, fe, nullptr);
 }
 
-// The element's own operator (or its diagonal), with its precomputed operators when the batch keeps them.
-template <class Elem>
+// The element's own operator (or its diagonal); Kept: with the operators the batch keeps (kKeptKernels; ue, xel unused).
+template <class Elem, bool Kept>
 KOKKOS_INLINE_FUNCTION void own_operator(const DevParams<Elem>& pr, const StepContext& step,
                                          const OperatorCoefficients& k, const StoredGeometry& geo, Index e,
                                          const double (*xel)[Elem::NDM], const double* ue, const double* xv,
                                          PointArray<const double> sc, PointArray<double> st, bool diagonal,
                                          double* ye) {
   if constexpr (PrecomputedElement<Elem>) {
-    if (geo.constants.extent(0) > 0) {
+    if (Kept || (!kKeptKernels<Elem> && geo.constants.extent(0) > 0)) {
       Elem::operator_apply_pre(pr.p, with_step(pr.damp, step), k, constants_of<Elem>(geo, e), xv, diagonal, ye);
       return;
     }
   }
   (void)geo, (void)e;
-  Elem::operator_apply(pr.p, with_step(pr.damp, step), k, xel, ue, xv, sc, st, diagonal, ye);
+  if constexpr (!Kept) Elem::operator_apply(pr.p, with_step(pr.damp, step), k, xel, ue, xv, sc, st, diagonal, ye);
 }
 
-// The cached-geometry force of one element (compute_with on the cache). A function, not code
-// inside the kernel lambda: nvcc cannot capture inside if constexpr, and elements without a
-// geometry cache (beams) never take this path (the dispatch instantiates Cached only for
-// GEOMETRY_CACHEABLE elements; this keeps the lambda compilable for them).
+// The force of one element from what its batch keeps: compute_with on the cached geometry, or compute_pre with its
+// precomputed operators (kKeptKernels). A function, not code inside the kernel lambda: nvcc cannot capture
+// inside if constexpr. Elements that keep neither (beams) never take this path; this keeps the lambda compilable for them.
 template <class Elem>
 KOKKOS_INLINE_FUNCTION void flat_cached_force(const DevParams<Elem>& pr, const StepContext& step,
                                               const StoredGeometry& geo, Index e, const double* ue, const double* ve,
@@ -318,13 +323,16 @@ KOKKOS_INLINE_FUNCTION void flat_cached_force(const DevParams<Elem>& pr, const S
     typename Elem::Work work;
     Elem::template compute_with<false>(SerialInner{}, cached_geometry<Elem>(geo, e), pr.p,
                                        with_step(pr.damp, step), ue, ve, sc, st, fe, nullptr, work);
+  } else if constexpr (kKeptKernels<Elem>) {
+    Elem::template compute_pre<false>(pr.p, with_step(pr.damp, step), constants_of<Elem>(geo, e), nullptr, ue, ve, sc, st,
+                                      fe, nullptr);
   } else {
     (void)pr, (void)step, (void)geo, (void)e, (void)ue, (void)ve, (void)sc, (void)st;
     for (int k = 0; k < Elem::NDOF; ++k) fe[k] = 0.0;
   }
 }
 
-// One thread per element.
+// One thread per element. Cached: from the cached geometry or the kept operators (kKeptKernels), without the coordinates.
 template <class Elem, bool Cached>
 void launch_flat(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec& u, const Vec& v,
                  const Vec& f, const Vec& slots, Out out, Index begin, Index end, bool by_color) {
@@ -442,7 +450,7 @@ KOKKOS_INLINE_FUNCTION bool element_operator_stored(const DevParams<Elem>& pr, c
 // stored: the element's stored operator data (Elem::NTANGENT doubles per element, element_values),
 // written by launch_element_store_tangent) is applied instead
 // of updating the element's state again.
-template <class Elem, bool Diagonal>
+template <class Elem, bool Diagonal, bool Kept>
 void launch_element_operator(const DevBatch<Elem>& b, const Vec& coords, Index N, const OperatorCoefficients& k,
                              const Vec& u, const Vec& x, const Vec& y, const Vec& slots, Out out, Index begin,
                              Index end, bool by_color, int unit_dir, const Vec& stored = Vec(),
@@ -457,35 +465,37 @@ void launch_element_operator(const DevBatch<Elem>& b, const Vec& coords, Index N
   const Index P = b.padded;
   const std::int64_t base = b.slot_offset;
   const StepContext step = b.step;
-  // The node DOFs as a plain array the device lambda captures by value. nvcc cannot read the
+  // Each DOF's place in its node, as a plain array the device lambda captures by value. nvcc cannot read the
   // element's static NODE_NDF in device code, and std::array's operator[] is a host function
   // there (warning 20013: the kernel body then silently does nothing, found 2026-11-21: the beam
-  // operator returned zero on GPUs).
-  int ndf[NNODE];
-  for (int a = 0; a < NNODE; ++a) ndf[a] = Elem::NODE_NDF[static_cast<std::size_t>(a)];
+  // operator returned zero on GPUs). The gather runs over the element's DOFs, a constant count: over each node's, a
+  // number read at run time, xv lies in the thread's stack (H200, 64,000 FourNodeShells: 54 -> 46 us).
+  int place[NDOF];
+  for (int a = 0, kk = 0; a < NNODE; ++a)
+    for (int d = 0; d < Elem::NODE_NDF[static_cast<std::size_t>(a)]; ++d) place[kk++] = d;
   Kokkos::parallel_for(
       Diagonal ? "element_operator_diagonal_own" : "element_operator_apply_own",
       Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(begin, end), KOKKOS_LAMBDA(const Index i) {
         const Index e = by_color ? colors(i) : i;
         const DevParams<Elem>& pr = params(param(e));
         double ue[NDOF], xv[NDOF], ye[NDOF], xel[NNODE][NDM];
-        for (int a = 0, kk = 0; a < NNODE; ++a)
-          for (int d = 0; d < ndf[a]; ++d, ++kk) {
-            const Index q = eq(value_at(Elem::NDOF, kk, e, P));
-            ue[kk] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(value_at(Elem::NDOF, kk, e, P)) : 0.0);
-            if (unit_dir >= 0) xv[kk] = d == unit_dir ? 1.0 : 0.0;
-            else xv[kk] = q >= 0 ? x(q) : 0.0;
-          }
-        for (int a = 0; a < NNODE; ++a) {
-          const Index n = node(value_at(Elem::NNODE, a, e, P));
-          for (int d = 0; d < NDM; ++d) xel[a][d] = coords(d * N + n);
+        for (int kk = 0; kk < NDOF; ++kk) {
+          const Index q = eq(value_at(Elem::NDOF, kk, e, P));
+          if (!Kept) ue[kk] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(value_at(Elem::NDOF, kk, e, P)) : 0.0);
+          if (unit_dir >= 0) xv[kk] = place[kk] == unit_dir ? 1.0 : 0.0;
+          else xv[kk] = q >= 0 ? x(q) : 0.0;
         }
+        if (!Kept)  // the kept operators need neither u nor the coordinates
+          for (int a = 0; a < NNODE; ++a) {
+            const Index n = node(value_at(Elem::NNODE, a, e, P));
+            for (int d = 0; d < NDM; ++d) xel[a][d] = coords(d * N + n);
+          }
         // nvcc: a device lambda cannot first-capture inside if constexpr, so the stored form is a
         // helper (found on the H200, 2026-11-22: the host compilers accept the direct form).
         const bool done = use_stored && element_operator_stored<Elem>(pr, step, k, xel, stored, e, P, xv, Diagonal, ye);
         if (!done)
-          own_operator<Elem>(pr, step, k, geo, e, xel, ue, xv, state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P),
-                             Diagonal, ye);
+          own_operator<Elem, Kept>(pr, step, k, geo, e, xel, ue, xv, state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P),
+                                   Diagonal, ye);
         for (int kk = 0; kk < NDOF; ++kk)
           emit(out, y, slots, base + value_at<std::int64_t>(Elem::NDOF, kk, e, P), eq(value_at(Elem::NDOF, kk, e, P)), ye[kk]);
       });
@@ -504,18 +514,15 @@ void launch_element_store_tangent(const DevBatch<Elem>& b, const Vec& coords, In
   const auto sc = b.state[b.current], st = b.state[1 - b.current];
   const Index P = b.padded;
   const StepContext step = b.step;
-  int ndf[NNODE];
-  for (int a = 0; a < NNODE; ++a) ndf[a] = Elem::NODE_NDF[static_cast<std::size_t>(a)];
   Kokkos::parallel_for(
       "element_store_tangent_own", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
       KOKKOS_LAMBDA(const Index e) {
         const DevParams<Elem>& pr = params(param(e));
         double ue[NDOF], xel[NNODE][NDM];
-        for (int a = 0, kk = 0; a < NNODE; ++a)
-          for (int d = 0; d < ndf[a]; ++d, ++kk) {
-            const Index q = eq(value_at(Elem::NDOF, kk, e, P));
-            ue[kk] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(value_at(Elem::NDOF, kk, e, P)) : 0.0);
-          }
+        for (int kk = 0; kk < NDOF; ++kk) {
+          const Index q = eq(value_at(Elem::NDOF, kk, e, P));
+          ue[kk] = (q >= 0 ? u(q) : 0.0) - (has_uref ? uref(value_at(Elem::NDOF, kk, e, P)) : 0.0);
+        }
         for (int a = 0; a < NNODE; ++a) {
           const Index n = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < NDM; ++d) xel[a][d] = coords(d * N + n);

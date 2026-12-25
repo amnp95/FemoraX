@@ -4596,6 +4596,20 @@ elements that keep their operators (`PrecomputedElement`, the PML's).
 - *Cost* (`explicit_force_shells/40^3`, `operator_{quad,tri}/40^3`; 72 Grace cores): 64,000 quads 169 us a force
   evaluation (225 when every shell keeps its own stiffness) and 190 us an operator application; 128,000 triangles 221
   (309) and 252 us. For scale, 64,000 displacement beams 104 us.
+- *On the H200*, us, the first version and the tuned one (a wall of n^3 quads or 2 n^3 triangles):
+
+  | | quads, 64,000 | triangles, 128,000 | quads, 262,144 | triangles, 524,288 |
+  |---|---|---|---|---|
+  | force | 34.9 -> 31.2 | 50.6 -> 48.2 | 106 -> 96 | 148 -> 129 |
+  | implicit operator | 54.1 -> 45.9 | 80.4 -> 61.9 | 190 -> 150 | 277 -> 201 |
+
+  For scale, 262,144 elastic SSPbricks: 111 us. Two changes. (i) Kernels of their own for the kept stiffness, which read
+  neither the coordinates nor, in the operator, the displacements (`kKeptKernels`); not for the PML, whose kernel does less
+  that way and takes longer (150 -> 188 us for 8,000 elements), so it keeps the one it had. (ii) The operator of every element that applies
+  its own (beams, braces, shells, PML) gathers over the element's DOFs, a constant count, not over each node's, a number read
+  at run time, which put the values on the thread's stack: 64,000 displacement beams 43.4 -> 37.3 us (from stored tangents
+  69.6 -> 64.3), force beams from stored tangents 76.6 -> 74.2. What is left is memory: the force of the larger walls moves 2.8 TB/s, 78 % of
+  the card's STREAM triad.
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
