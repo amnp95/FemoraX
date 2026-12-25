@@ -405,6 +405,13 @@ if(FEMORAX_HAVE_FEMORA AND EXISTS "${PROJECT_SOURCE_DIR}/../Femora/examples/buil
     set(export_timeout 600)
   endif()
   set_tests_properties(system.femora_direct_export PROPERTIES TIMEOUT ${export_timeout} SKIP_RETURN_CODE 77)
+  # Femora's shells and tetrahedra: a small house of reinforced concrete walls and a slab, written by Femora and converted from its
+  # Tcl, and columns and slabs against theory (tests/system/femora_export/shell_house.py). Skipped while femora has no shells.
+  add_test(NAME system.femora_shells_and_tetrahedra
+           COMMAND ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/tests/system/femora_export/shell_house.py
+                   $<TARGET_FILE:femorax> ${CMAKE_CURRENT_BINARY_DIR}/system_femora_shells)
+  set_tests_properties(system.femora_shells_and_tetrahedra PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77
+                       ENVIRONMENT "OMP_NUM_THREADS=4")
 endif()
 # Femora's verification gallery (examples/verification in the Femora clone): each case writes one model
 # for OpenSees and FemoraX, runs both and checks them against each other and a closed form
