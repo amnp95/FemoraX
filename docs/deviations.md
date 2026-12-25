@@ -951,9 +951,10 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
 - Difference: (i) in a shell FemoraX brings the stress through the thickness to zero in every evaluation: Newton's method with
   the stress's own derivative, until the next step is below 1e-9 of the largest effective stress's strain; what that step
   would do is added. OpenSees stops after 21 passes with the secant stiffness, wherever it is then; a cracked layer can need
-  more than 1,000. The stiffness a layer reports (implicit stages, `betaK` damping) is OpenSees' secant one. (ii) OpenSees keeps the laws it fits to the elements' sizes under the material's tag for the whole
-  process, and only the first laws a tag had: after `wipe`, a new material with that tag and other laws is fitted from the old
-  ones. FemoraX fits a model's own laws.
+  more than 1,000. The stiffness a layer reports (implicit stages, `betaK` damping) is OpenSees' secant one.
+  (ii) OpenSees keeps the laws it fits to the elements' sizes under the material's tag for the whole process, and only the first
+  laws a tag had: after `wipe`, a new material with that tag and other laws is fitted from the old ones. FemoraX fits a model's
+  own laws.
   (iii) A recorder reads the stress that the step computed; its stiffness for `betaKcomm` is that of a step without
   further damage. (iv) The principal stresses down to rounding (OpenSees: 1e-8 in the model's stress units).
   (v) Not ported, and refused by the converter: `-implex`, `-crackPlanes`, `-eta`, `-tangent` (all off by default in OpenSees).

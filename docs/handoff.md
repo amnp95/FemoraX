@@ -13,7 +13,8 @@ layered section (elastic, bar and concrete layers) and the shells that carry it 
 step 6 a to c), run through the kernels on CPUs and the H200, 4 to 5 times faster than as first built for cracked quads (d), in the
 model file (schema 1.25, approved 2026-12-25; e) and compared with OpenSees on two cyclic walls (f). Later: Uniform damping on
 shells, `-crackPlanes` and `-eta` if the user wants them, PlasticDamageConcrete in bricks; Femora's shells (elements, sections,
-meshes, export; not asked for yet). Not merged, not pushed. Logs: /work/08189/amnp95/femorax_logs/shells_20261224/.
+meshes, export; not asked for yet). Not merged, not pushed. The full check on b8f38ff (2026-12-25): vista-cpu-debug 667,
+release 672, ubsan 667; the H200's suite 670 on the same sources. Logs: /work/08189/amnp95/femorax_logs/shells_20261224/.
 For H200 test runs: NVIDIA's sharing service (`nvidia-cuda-mps-control -d`, its two directories set to folders of one's own)
 lets many tests share the card: groups that took minutes take seconds. Never kill a test under it while a kernel runs: every
 later test then hangs until the service is restarted.
