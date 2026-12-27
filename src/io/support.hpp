@@ -15,7 +15,7 @@ struct Capabilities {
                                        ElementType::PML, ElementType::EmbeddedNodeContact,
                                        ElementType::FourNodeTetrahedron, ElementType::TenNodeTetrahedron,
                                        ElementType::FourNodeShell, ElementType::ThreeNodeShell, ElementType::Cable,
-                                       ElementType::Link};
+                                       ElementType::Link, ElementType::NodeContact};
   bool implicit = true;  // Newmark, LoadControl, Newton, ModifiedNewton, load_const (1b)
   // Milestone 2 (schema 0.4), switched on as each part is ported and verified:
   bool pressure_depend_multi_yield = true;

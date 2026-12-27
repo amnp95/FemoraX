@@ -92,6 +92,15 @@ bool pile_spring_requested() {
   return v != nullptr && std::string_view(v) == "1";
 }
 
+// Contacts solved in the step (docs/design.md): a developer switch until the model file names them. FEMORAX_SOLVED_CONTACT=1 takes
+// every EmbeddedNodeContact group so; FEMORAX_CONTACT_SWEEPS (the most a step takes) and FEMORAX_CONTACT_TOLERANCE for studies.
+void solve_contacts_in_step(femorax::io::Model& m, femorax::exec::RunOptions& opt) {
+  if (const char* v = std::getenv("FEMORAX_SOLVED_CONTACT"); v && std::string_view(v) == "1")
+    for (auto& g : m.elements) g.contact.solved = g.type == femorax::io::ElementType::EmbeddedNodeContact;
+  if (const char* v = std::getenv("FEMORAX_CONTACT_SWEEPS"); v && *v) opt.contact_sweeps = std::atoi(v);
+  if (const char* v = std::getenv("FEMORAX_CONTACT_TOLERANCE"); v && *v) opt.contact_tolerance = std::atof(v);
+}
+
 femorax::io::Capabilities build_capabilities() {
   femorax::io::Capabilities caps;
   caps.pile_spring = pile_spring_requested();
@@ -229,6 +238,7 @@ int main(int argc, char* argv[]) {
               const double tol = std::atof(e);
               if (tol > 0.0 && tol < 1.0) a->relaxation_tolerance = tol;
             }
+        solve_contacts_in_step(m, opt);
         // Several processes (docs/design.md, "Multi-node: the plan"): one prints.
         if (first)
           for (const auto& w : m.warnings) std::fprintf(stderr, "warning: %s\n", w.c_str());

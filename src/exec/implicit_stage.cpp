@@ -209,6 +209,7 @@ struct ImplicitStage::Impl {
   RelaxBlocks relax_blocks;  // the tie blocks of relaxation's mass (exec/relax_blocks.hpp)
   ImplicitStage::PieceHooks hooks;  // a multi-node run's piece; empty otherwise
   Progress* progress = nullptr;      // Femora's progress records; none when null
+  SolvedContacts* contacts = nullptr;  // contacts solved in the step; none when null
   std::int64_t n_model = 0;         // the whole model's equations (a piece's own count, n, differs from piece to piece)
   double relax_reference = 0.0;  // the largest unbalanced force at a load step's start so far (relaxation, UnbalanceRatio)
   double relax_reference_sum = 0.0;  // sum |unbalanced| at a load step's start, the largest so far (measurement)
@@ -257,6 +258,8 @@ void ImplicitStage::set_relaxation_reference(RelaxationReference r) {
 }
 
 void ImplicitStage::set_progress(Progress* progress) { impl_->progress = progress; }
+
+void ImplicitStage::set_contacts(SolvedContacts* contacts) { impl_->contacts = contacts; }
 
 void ImplicitStage::set_pieces(PieceHooks hooks) {
   impl_->hooks = std::move(hooks);
@@ -330,6 +333,11 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
                                    "inconsistent with the strain); use Newton or ModifiedNewton. Run this model "
                                    "with the OpenSees backend.");
 
+  SolvedContacts* const contacts = s.contacts && s.contacts->any_active() ? s.contacts : nullptr;
+  if (contacts && !relax)
+    throw io::UnsupportedComponent("unsupported component: contacts solved in the step in stage \"" + an.name + "\": they run in "
+                                   "explicit stages and in gravity and static stages solved by dynamic relaxation, not in "
+                                   "stages solved by Newton's method");
   // Solver: automatic unless the model sets it.
   solvers::SolveOptions so;
   so.relative_tolerance = an.solver_tolerance.value_or(1e-12);
@@ -409,6 +417,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     form_residual(s.b, force.f, s.tmp, !is_static, motions.accel(), motions.dof(), motions.num_active(), s.mr[0],
                   s.mr[1], s.mr[2]);
     force.zero_inactive(s.b);  // staged construction: inactive equations take no load and stay where they are
+    if (contacts) contacts->add_forces(s.b);
   };
   // A failed solve fails the step (OpenSees: the algorithm returns an error, the analysis
   // reverts), so recovery can retry or substep it.
@@ -496,7 +505,8 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     // (each step below is collective): whether any piece has constraint rows, whether any has a block; each piece's
     // blocks are its own (the cutter keeps a tie group in one piece; a group with a shared equation keeps the
     // diagonal), and a piece without a block updates its equations by the diagonal in the blocks' coordinates.
-    const bool rows = global_max(s.c.dofs.num_constrained() > 0 ? 1.0 : 0.0) > 0.0;
+    // The contacts take the diagonal's mass.
+    const bool rows = !contacts && global_max(s.c.dofs.num_constrained() > 0 ? 1.0 : 0.0) > 0.0;
     if (rows) {
       const auto t0 = std::chrono::steady_clock::now();
       relax_op->diagonal(s.relax_d);
@@ -555,6 +565,11 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     // The local damping force -alpha |r| sign(v) points with the unbalanced force in the fastest mode (velocity and force
     // change sign every step there), so it acts as (1 + alpha) times the stiffness: the mass takes that factor too.
     check_diagonal(scale_mass(s.relax_d, s.relax_m, relax_mass_factor * relax_lambda * (1.0 + an.relaxation_damping) / 4.0));
+  };
+  auto contact_mass = [&] {  // after every change of relax_m
+    if (!contacts) return;
+    const auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), s.relax_m);
+    contacts->prepare(s.c, std::vector<double>(h.data(), h.data() + h.extent(0)), nullptr);
   };
   check_diagonal = [&](Index bad) {
     if (global_max(bad >= 0 ? 1.0 : 0.0) > 0.0) {  // every process stops
@@ -637,6 +652,8 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
       // first stall cuts the rest in quarters, a stalled piece is halved, down to 1/256; after two pieces in a row that
       // settle the width doubles, up to a quarter (adaptive load stepping: fine pieces where the load path is hard).
       relax_mass();
+      contact_mass();
+      if (contacts) contacts->commit(u);
       Kokkos::deep_copy(s.relax_u0, u);  // the last committed piece's displacement
       double done = 0.0;                 // the fraction of b0 balanced and committed
       double width = 1.0 / static_cast<double>(std::max(1, an.relaxation_pieces));
@@ -829,6 +846,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
             s.relax_blocks.update(s.b, s.relax_v, u, relax_mass_factor * relax_scale, an.relaxation_damping);
           else
             relax_update(s.b, s.relax_m, s.relax_v, u, 1.0, an.relaxation_damping);
+          if (contacts) contacts->relax(u, s.relax_v);
         }
         if (!ok) break;
         if (diverged) {
@@ -841,6 +859,8 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
           }
           if (!relax_blocks_on)
             scale_mass(s.relax_d, s.relax_m, relax_mass_factor * relax_lambda * (1.0 + an.relaxation_damping) / 4.0);
+          contact_mass();
+          if (contacts) contacts->back();
           Kokkos::deep_copy(u, s.relax_u0);
           continue;
         }
@@ -864,6 +884,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
                         an.name.c_str(), static_cast<long long>(rep.steps + 1), best, done, next);
             std::fflush(stdout);
           }
+          if (contacts) contacts->back();
           if (!have_b0) form_b0();
           Kokkos::deep_copy(u, s.relax_u0);
           width = next;
@@ -871,6 +892,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
           continue;
         }
         ++relax_pieces;
+        if (contacts) contacts->commit(u);
         if (target >= 1.0) break;  // the last piece: committed with the load step
         force.commit_state();
         Kokkos::deep_copy(s.relax_u0, u);
@@ -943,6 +965,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     rep.newton_iterations += iterations;
     if (is_static) last_iter = iterations;  // LoadControl counts the failed attempt's updates too
     if (!ok) {
+      if (contacts) contacts->back();
       if (is_static) Kokkos::deep_copy(u, s.ut);
       else {
         Kokkos::deep_copy(u, s.ut);

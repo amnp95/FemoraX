@@ -53,6 +53,7 @@ add_library(femorax_exec
   implicit_stage.cpp
   recorders.cpp
   relax_blocks.cpp
+  solved_contacts.cpp
   vtkhdf_blocks.cpp
   force_settings.cpp
   internal_force.cpp

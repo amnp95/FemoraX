@@ -32,6 +32,7 @@
 #include "exec/tcl_time.hpp"
 #include "exec/implicit_stage.hpp"
 #include "exec/pml_explicit.hpp"
+#include "exec/solved_contacts.hpp"
 #include "io/h5.hpp"
 #include "io/purpose_stages.hpp"
 
@@ -166,6 +167,7 @@ struct MassBlocks {
   // backends and for small blocks (rigid links, diaphragms): a team a block, one thread a row.
   int lanes = 1;
   IVec row_block;
+  std::vector<double> host_inv;  // the inverses on the host, for the contacts
 };
 
 // The inverse of a symmetric positive definite matrix A (nb x nb, row major) by Cholesky;
@@ -259,6 +261,7 @@ void prepare_mass_blocks(const compile::Compiled& c, MassBlocks& b, double c3, d
   auto h = Kokkos::create_mirror_view(b.inv);
   for (std::size_t i = 0; i < inv.size(); ++i) h(i) = inv[i];
   Kokkos::deep_copy(b.inv, h);
+  b.host_inv = std::move(inv);
 }
 
 // The blocks' kernels: a team of threads per block, its threads splitting the block's rows; each row's sum runs
@@ -719,6 +722,8 @@ std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compil
     if (gmres) bytes += (2 * 30 + 3) * neq * 8;  // GMRES(30): basis V, Z, w, r
   }
   bytes += Recorders::device_bytes_estimate(model, c);
+  // Contacts solved in the step: their terms twice (by contact and by equation) and 29 values each.
+  bytes += static_cast<std::int64_t>(c.contacts.eq.size()) * (9 * 8 + 3 * 4) + static_cast<std::int64_t>(c.contacts.count()) * (29 * 8 + 2 * 4);
   for (const auto& p : model.drm_patterns) {  // host work only: the header and the matching
     const io::DrmFile f = io::read_drm_header(p.path);
     const compile::DrmSetup s = compile::setup_drm(p, f, c);
@@ -742,7 +747,8 @@ void check_pieces(const io::Model& model, const RunOptions& opt) {
   if (opt.local_time_stepping) refuse("local time stepping");
   for (const auto& g : model.elements)
     if (g.type == io::ElementType::PileSpring) refuse("FemoraX's pile spring (a developer option)");
-    else if (g.type == io::ElementType::EmbeddedNodeContact) refuse("EmbeddedNodeContact elements");
+    else if (g.type == io::ElementType::EmbeddedNodeContact || g.type == io::ElementType::NodeContact)
+      refuse(std::string(io::to_string(g.type)) + " elements");
 }
 
 namespace {
@@ -993,6 +999,9 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     }
   }
 
+  SolvedContacts contacts(c.contacts);
+  contacts.set_sweeps(opt.contact_tolerance, opt.contact_sweeps);
+  std::vector<std::int8_t> contact_active = c.contacts.active;
   double time = 0.0;  // the domain time
   std::unique_ptr<ImplicitStage> implicit;  // created at the first implicit stage
   ImplicitStage::RelaxationReference relaxation_reference;  // kept when the stage object is made again
@@ -1037,6 +1046,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
       if (pieces) implicit->set_pieces(implicit_hooks);
       implicit->set_relaxation_reference(relaxation_reference);
       implicit->set_progress(&progress);
+      implicit->set_contacts(&contacts);
     }
     StageReport st;
     st.name = an->name;
@@ -1319,6 +1329,15 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     const CVec ed_skip = pml.correct_skip(blocks.in_block);
     if (ed) prepare_mass_blocks(c, blocks, 0.0, 0.0, an->name);
     else prepare_mass_blocks(c, blocks, c3, c2, an->name);
+    if (contacts.any_active()) {
+      if (!ed || lts)
+        throw io::UnsupportedComponent("unsupported component: contacts solved in the step in stage \"" + an->name +
+                                       "\": explicit stages take them with ExplicitDifference, without local time stepping");
+      contacts.withdraw(a);  // an explicit stage before this one, with its own step
+      contacts.prepare(c, c.lumped_mass, blocks.count > 0 ? &blocks.host_inv : nullptr);
+      contacts.clear_summary();
+      contacts.resume(u, v_elem, a, dt, dt);
+    }
     const double t0 = now();
     std::int64_t k = 0;
     const double final_time = an->final_time ? as_tcl_time(*an->final_time) : 0.0;
@@ -1458,6 +1477,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
                    motions.num_active(), v_elem, a, v_rec, dt, n, ed_skip);
         ed_block(blocks, force.f, eq_dof, motions.accel(), motions.dof(), motions.num_active(), v_elem, a, v_rec,
                  dt);
+        contacts.solve(u, v_elem, a, &v_rec, dt, dt);
       } else {
         motions.evaluate(time);  // loads at t(n)
         cd_garbage_velocity(v_elem, um, c2, n);
@@ -1505,6 +1525,8 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
           const double was = dt;
           dt = (purpose->final_time - time) / static_cast<double>(left);
           pml.set_dt(dt, m);
+          contacts.withdraw(a);
+          contacts.resume(u, v_elem, a, dt, 0.5 * (was + dt));
           n_steps = k + left;
           st.dt_changes += 1;
           st.min_dt = std::min(st.min_dt > 0.0 ? st.min_dt : was, dt);
@@ -1546,6 +1568,15 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
       throw io::ModelError("stage \"" + an->name + "\": displacements are not finite at the end of the stage");
     st.steps = k;
     st.seconds = now() - t0;
+    if (contacts.any_active()) {
+      const auto cs = contacts.summary();
+      st.contacts = std::count(contact_active.begin(), contact_active.end(), std::int8_t{1});
+      st.contacts_closed = cs.closed, st.contacts_sliding = cs.sliding;
+      st.contact_overlap = cs.overlap;
+      st.contact_impact_loss = -cs.impact, st.contact_friction_loss = -cs.friction;
+      st.contact_sweeps = cs.sweeps, st.contact_most_sweeps = cs.most_sweeps, st.contact_unfinished = cs.unfinished;
+      st.contact_forces = contacts.forces();
+    }
     rep.stages.push_back(st);
     progress.end(time, Fields()
                            .field("method", "explicit")
@@ -1572,6 +1603,12 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
         progress.line("femorax: stage %s: the step was shortened %lld times as the stable step fell, to %.6g at the "
                     "least (the safety factor %.3g kept)\n",
                     st.name.c_str(), static_cast<long long>(st.dt_changes), st.min_dt, purpose ? purpose->safety : 1.0);
+      if (st.contacts > 0)
+        progress.line("femorax: stage %s: %lld contacts, %lld closed and %lld of them sliding at the end; largest overlap %.3g; "
+                      "energy taken by impacts %.4g, by sliding %.4g; %.1f sweeps a step (at most %lld), %lld steps not converged\n",
+                      st.name.c_str(), static_cast<long long>(st.contacts), static_cast<long long>(st.contacts_closed),
+                      static_cast<long long>(st.contacts_sliding), st.contact_overlap, st.contact_impact_loss, st.contact_friction_loss,
+                      st.contact_sweeps, static_cast<long long>(st.contact_most_sweeps), static_cast<long long>(st.contact_unfinished));
       if (lts)
         std::printf("femorax: stage %s: local time stepping, %d levels: %lld fine equations take %d substeps, "
                     "%lld elements evaluated in each substep, estimated gain over a global step %.2fx\n",
@@ -1609,6 +1646,9 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
       const auto action = static_cast<std::int32_t>(at - c.action_process_step.begin());
       const std::vector<std::int8_t> old_eq = c.equation_active;
       batch_active = compile::batch_activity_after(c, batch_active, action);
+      contact_active = compile::contact_activity_after(c, contact_active, action);
+      contacts.withdraw(a);
+      contacts.set_activity(contact_active, u);
       compile::assemble_masses(model, c, batch_active, combine_activity);
       if (pieces) sum_piece_masses(c);  // every holder's mass on the shared equations
       force.set_batch_activity(batch_active);

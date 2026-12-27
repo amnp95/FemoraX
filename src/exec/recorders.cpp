@@ -103,7 +103,7 @@ io::VtkhdfMesh build_mesh(const io::Model& m, const Selection& sel, std::vector<
     for (const auto& g : m.elements) {
       const int nn = io::node_count(g);
       // An element type without a VTK cell (EmbeddedNodeContact) is not in the file, as in OpenSees.
-      if (g.type == io::ElementType::EmbeddedNodeContact) continue;
+      if (g.type == io::ElementType::EmbeddedNodeContact || g.type == io::ElementType::NodeContact) continue;
       for (std::size_t e = 0; e < g.tags.size(); ++e) all[g.tags[e]] = {g.connectivity.data() + e * nn, nn, g.type};
     }
   std::vector<io::Tag> ele_tags;

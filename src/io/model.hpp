@@ -256,7 +256,7 @@ int initial_material_stage(const NDMaterial& m);
 
 // ---------------------------------------------------------------------------
 enum class ElementType { StdBrick, SSPbrick, DispBeamColumn, ForceBeamColumn, TrussSection, PileSpring, PML, EmbeddedNodeContact,
-                         FourNodeTetrahedron, TenNodeTetrahedron, FourNodeShell, ThreeNodeShell, Cable, Link };
+                         FourNodeTetrahedron, TenNodeTetrahedron, FourNodeShell, ThreeNodeShell, Cable, Link, NodeContact };
 // The pile-soil spring (docs/design.md, "Embedded piles"): made by the compile step's setup, in memory only.
 inline constexpr int kPileSpringNodes = 16;     // pile nodes of the spring element's smallest size class
 inline constexpr int kPileSpringMaxNodes = 64;  // and of its largest (classes 16, 32, 64)
@@ -346,6 +346,11 @@ struct ElementGroup {
     int int_type = 0;  // 0 implicit, 1 IMPL-EX
     std::vector<std::array<double, 3>> orients;
     std::vector<std::int32_t> orient_of;
+    // Contacts solved in the step (docs/design.md, "Contacts solved in the step"): no penalty, Kn and Kt unused. `solved`: an
+    // EmbeddedNodeContact group's; a NodeContact always is one: two nodes, the normal from the first to the second, and the
+    // gap between them (one value, one per element, or none: 0).
+    bool solved = false;
+    std::vector<double> gaps;
   } contact;
   // Cable (docs/design.md, "Cables, links and yielding steel"): a straight bar that moves and turns without limit and, without
   // `compression`, carries tension only. `EA` of the cable without tension, `rho` its mass per length, `tension` what it

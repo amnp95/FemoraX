@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "compile/contacts.hpp"
 #include "compile/dof_numbering.hpp"
 #include "compile/registry.hpp"
 #include "compile/renumber.hpp"
@@ -113,6 +114,7 @@ struct Compiled {
   // ([num_equations] each): a load on a fixed DOF dropped, one on a constrained DOF on its
   // retained equations with the constraint's weights (T^T P, OpenSees' Transformation handler).
   std::vector<std::vector<double>> plain_loads;
+  Contacts contacts;           // solved in the step, not in a batch
   double cable_tension = 0.0;  // the largest tension of a cable in the model's own geometry
   // Element loads (schema 1.11): the Plain pattern (index into model.plain_patterns) of each
   // load-factor slot of the step context (StepContext::load), in pattern order.
@@ -199,6 +201,7 @@ void assemble_masses(const io::Model& model, Compiled& c, const std::vector<std:
 
 // The batch activity after action number `action` (an ordinal into Compiled::action_process_step).
 std::vector<std::int8_t> batch_activity_after(const Compiled& c, std::vector<std::int8_t> active, std::int32_t action);
+std::vector<std::int8_t> contact_activity_after(const Compiled& c, std::vector<std::int8_t> active, std::int32_t action);
 
 // Bytes the device needs for the compiled model and an explicit stage: coordinates, maps,
 // parameters, state, colorings, and the u, v, a, f, mass and external-force vectors.

@@ -42,6 +42,7 @@ const char* to_string(ElementType t) {
     case ElementType::ThreeNodeShell: return "ThreeNodeShell";
     case ElementType::Cable: return "Cable";
     case ElementType::Link: return "Link";
+    case ElementType::NodeContact: return "NodeContact";
   }
   return "?";
 }
@@ -98,7 +99,8 @@ int node_count(ElementType t) {
     case ElementType::ForceBeamColumn:
     case ElementType::TrussSection:
     case ElementType::Cable:
-    case ElementType::Link: return 2;
+    case ElementType::Link:
+    case ElementType::NodeContact: return 2;
     case ElementType::PileSpring: return 2 * kPileSpringNodes;
     case ElementType::EmbeddedNodeContact: return 5;
     case ElementType::FourNodeTetrahedron:

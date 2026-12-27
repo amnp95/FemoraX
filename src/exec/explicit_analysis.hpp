@@ -60,6 +60,9 @@ struct RunOptions {
   bool pile_spring = false;
   compile::LtsOptions lts{};
   double lts_nu = 0.05;
+  // Contacts solved in the step (exec/solved_contacts.hpp): when the sweeps of a step stop.
+  double contact_tolerance = 1e-4;
+  int contact_sweeps = 50;
 };
 
 struct StageReport {
@@ -72,6 +75,13 @@ struct StageReport {
   // step (0 when it never changed).
   std::int64_t dt_changes = 0;
   double min_dt = 0;
+  // Contacts solved in the step (docs/design.md): how many act, and at the stage's end how many are closed and slide; the largest
+  // overlap at a step's end, the energy they took from the model in impacts and in sliding, the sweeps a step takes (the mean
+  // and the most) and the steps that ended before the sweeps had converged.
+  std::int64_t contacts = 0, contacts_closed = 0, contacts_sliding = 0;
+  double contact_overlap = 0, contact_impact_loss = 0, contact_friction_loss = 0, contact_sweeps = 0;
+  std::int64_t contact_most_sweeps = 0, contact_unfinished = 0;
+  std::vector<double> contact_forces;  // [3 x contacts], at the stage's end: normal and two tangents
   double cable_step_ratio = 0;  // explicit stages with tension-only cables: the step over the cables' own stable step
   double seconds = 0;  // wall time of the time loop (device work included)
   // Implicit stages: Newton iterations and Krylov iterations in total, and the solver.

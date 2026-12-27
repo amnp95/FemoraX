@@ -353,6 +353,11 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
         opt.partition->piece_of_element[static_cast<std::size_t>(ge)] != opt.piece)
       continue;  // another piece's element
     const auto& g = m.elements[where[ge].first];
+    if (solved_in_step(g)) {
+      const auto e = static_cast<std::size_t>(where[ge].second);
+      add_contact(c.contacts, g, e, signature_of(g.tags[e]), n, internal_of_tag, c.coords);
+      continue;
+    }
     const auto& mat = m.materials[material_of(g)];
     const std::int32_t ur = uniform_region(g.tags[where[ge].second]);
     const int pair =
@@ -549,10 +554,12 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
   }
   // The batches active at the start: a batch whose first action activates it starts inactive.
   c.batch_active.assign(c.batches.size(), 1);
-  for (std::size_t i = 0; i < c.batches.size(); ++i) {
-    const auto& sig = c.signatures[static_cast<std::size_t>(c.batches[i].signature)];
-    if (!sig.empty() && c.action_activates[static_cast<std::size_t>(sig.front())]) c.batch_active[i] = 0;
-  }
+  auto starts_active = [&](std::int32_t signature) -> std::int8_t {
+    const auto& sig = c.signatures[static_cast<std::size_t>(signature)];
+    return !sig.empty() && c.action_activates[static_cast<std::size_t>(sig.front())] ? 0 : 1;
+  };
+  for (std::size_t i = 0; i < c.batches.size(); ++i) c.batch_active[i] = starts_active(c.batches[i].signature);
+  for (const auto s : c.contacts.signature) c.contacts.active.push_back(starts_active(s));
   assemble_masses(m, c, c.batch_active, opt.combine_activity);
   return c;
 }
@@ -850,12 +857,20 @@ void assemble_masses(const io::Model& m, Compiled& c, const std::vector<std::int
   }
 }
 
+namespace {
+void switch_activity(const Compiled& c, std::int32_t signature, std::int32_t action, std::int8_t& active) {
+  const auto& sig = c.signatures[static_cast<std::size_t>(signature)];
+  if (std::find(sig.begin(), sig.end(), action) != sig.end()) active = c.action_activates[static_cast<std::size_t>(action)];
+}
+}  // namespace
+
 std::vector<std::int8_t> batch_activity_after(const Compiled& c, std::vector<std::int8_t> active, std::int32_t action) {
-  for (std::size_t i = 0; i < c.batches.size(); ++i) {
-    const auto& sig = c.signatures[static_cast<std::size_t>(c.batches[i].signature)];
-    if (std::find(sig.begin(), sig.end(), action) != sig.end())
-      active[i] = c.action_activates[static_cast<std::size_t>(action)];
-  }
+  for (std::size_t i = 0; i < c.batches.size(); ++i) switch_activity(c, c.batches[i].signature, action, active[i]);
+  return active;
+}
+
+std::vector<std::int8_t> contact_activity_after(const Compiled& c, std::vector<std::int8_t> active, std::int32_t action) {
+  for (std::size_t i = 0; i < active.size(); ++i) switch_activity(c, c.contacts.signature[i], action, active[i]);
   return active;
 }
 

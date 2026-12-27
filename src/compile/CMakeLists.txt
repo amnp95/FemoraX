@@ -6,6 +6,7 @@ add_library(femorax_compile
   batches.cpp
   shapes.cpp
   concrete_laws.cpp
+  contacts.cpp
   lts_levels.cpp
   linear_constraints.cpp
   pile_interface.cpp

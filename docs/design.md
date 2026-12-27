@@ -4894,6 +4894,44 @@ Of 120,000 steps of 3e-5 in strain along straight paths far past cracking the se
 Tried and dropped: a looser balance (the force's error follows it), saving a pass where the next one's result can be told ahead (large steps only), an
 order of the shared values chosen at run time (64 -> 153 us).
 
+## Contacts solved in the step (plan approved by the user, 2026-12-27)
+
+**Why.** Gaps, stops, pounding decks, foundations that slide and lift off: with springs their stiffness shortens the explicit
+step, overlaps, and rattles (docs/todo.md 25). The user's condition: "explicit without reducing the time step".
+
+**Method.** Explicit difference moves the nodes with x = v(n-1/2) + dtv a. The motion x0 without contact forces comes first; then
+the forces F for which the end of the step keeps the contact law, x = x0 + dtv M^-1 H^T F: no overlap at u(n+1), no sliding below
+mu times the pressure (Coulomb). The forward increment Lagrange multiplier method (Carpenter, Taylor and Katona 1991; with friction
+Dureisseix, Larousse, Gravouil and Di Stasio 2024, "CD-Lagrange"). No stiffness, so nothing to choose and no smaller step. FemoraX's
+own; OpenSees has only springs in explicit steps.
+
+**Code.** `physics/interfaces/contact_law.hpp` (the projection on the friction cone), `compile/contacts` (each contact as the motion
+of its two sides, w = H u, in equations: a node of a rigid floor goes through its constraint rows), `exec/solved_contacts` (the
+solve; owned by the run, so stages hand their forces on). A contact is not a batch of elements: a model without contacts runs
+the same kernels.
+- *Sweeps.* Contacts that share nodes are found together: every contact corrects its force from the motion that the last sweep
+  left, then every equation adds the corrections in a fixed order (the same bits whatever the threads). The correction is the error
+  over the sum of |H M^-1 H^T| along the contact's row, which cannot overshoot. A step starts from the last step's forces.
+- *After an impact* a contact starts from nothing: the force that stopped its nodes in one step is far above the one that
+  follows, and friction beside it was driven into the wall.
+- *Overlap* that the sweeps leave is taken back over some steps. Sliding that they leave is not: pulled back to a remembered
+  place, a block at a wall made friction and wall push against each other harder with every sweep (tried, dropped).
+- *A rigid floor* takes the forces through the inverse of its exact mass block.
+- *Stages.* When the step changes, the stage ends or contacts are activated, the last solve is taken out of the accelerations
+  and made again. A contact activated later takes its gap from the place its nodes then have.
+
+**In memory:** `io::ElementType::NodeContact` (two nodes, a normal, a gap, mu) and `ElementGroup::Contact::solved` for the groups of
+`EmbeddedNodeContact` (Kn, Kt unused). The model file is unchanged until its text is approved.
+
+**Limits.** ExplicitDifference and dynamic relaxation; CentralDifference, Newton's method, local time stepping and several processes
+are refused with a message. Contact directions stay those of the undeformed model (small sliding).
+
+**Against exact answers** (`test_solved_contacts`, step 1): a bar pressed against a stop gives the wave's force within 1.7 % and none
+after it; a bar bounces off a stop with 99.0 % of its energy at 50 elements and 99.7 % at 200 (what a node loses when it stops
+within one step); two equal bars exchange their speeds within 0.3 %; a block sticks at 0.99 of the friction limit without
+moving, slides within 2e-4 of the exact distance and comes to rest within 1e-3 of it; a rigid floor hit off its centre takes the
+impulse of rigid bodies to rounding. What the contacts report as lost is what the model loses, to rounding.
+
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
 **The problem.** An explicit stage steps every element at the smallest stable step of the
