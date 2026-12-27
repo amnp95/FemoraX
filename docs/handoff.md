@@ -6,7 +6,8 @@ The safe parts of what a suspension bridge needs, explicit without a smaller ste
 run through the kernels, are optimized and can be named in a model file (schema 1.26, approved by the user; docs/design.md, "Cables, links
 and yielding steel"). Femora's side is on its local branch `feat/cables-links-steel` (worktree `build/femora-cables`): `element.beam.cable`,
 `element.special.link`, `nd.plastic_steel`, `uniaxial.elastic_pp`. It writes model file 1.26, so Femora's main needs a femorax release that
-reads it: both go out together. Waiting for the user's decision: gaps and stops, viscous dampers, bolts that break. Logs:
+reads it: both go out together. The full check on 94209bd (2026-12-27): vista-cpu-release 720, debug 705, ubsan 705, the H200 708, all
+passed; the parallel tests of cables, shells, walls and tetrahedra on 2 and 3 processes; Femora's suite 1,618 passed. Waiting for the user's decision: gaps and stops, viscous dampers, bolts that break. Logs:
 /work/08189/amnp95/femorax_logs/cable_link_steel_20261227/.
 
 ## Release 0.4.0: prepared 2026-12-25, not tagged
