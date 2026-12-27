@@ -85,6 +85,7 @@ add_executable(femorax_unit_tests
   unit/test_parallel_section.cpp
   unit/test_truss_section_3d.cpp
   unit/test_cable_3d.cpp
+  unit/test_link_3d.cpp
   unit/test_plastic_steel.cpp
   unit/test_pml_3d.cpp
   unit/test_embedded_node_contact.cpp

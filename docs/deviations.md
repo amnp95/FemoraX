@@ -1017,6 +1017,17 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   own stable step, within 9 % over 50,000 at a tenth, and gains without end at a third.
 - Test: `Cable3d.*`.
 
+### Link (Link3d) — end forces in equilibrium for any axes (2026-12-27)
+- OpenSees: `SRC/element/twoNodeLink/TwoNodeLink.cpp`, `SRC/element/zeroLength/ZeroLength.cpp`, commit 7c26b36
+- Difference: (i) the springs sit at one point between the nodes, `position` of the way from node i to node j, and each node moves
+  it as a rigid arm. OpenSees has a distance for each transverse direction (`-shearDist`), measured along the local x axis, and no
+  arms across it. (ii) No P-Delta moments (`-pDelta`), no Rayleigh damping (`-doRayleigh`) and no mass (`-mass`) in the link.
+- Why: (i) OpenSees' end moments balance the end forces only when the local x axis lies along the nodes. (ii) left out until a
+  model needs them; masses are the nodes'.
+- Effect on results: none where OpenSees' form is right (the local x axis along the nodes, or nodes at one place): forces within
+  1.9e-15, tangents within 1.4e-15 through 120 steps with springs that slip and yield.
+- Test: `Link3d.*`.
+
 ### stdBrick — features not ported
 - OpenSees: `SRC/element/brick/Brick.cpp`, commit 955ceb0
 - Difference: no `eleLoad` body-force path (`applyLoad`, `appliedB`: schema v0 has no
