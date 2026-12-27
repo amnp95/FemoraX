@@ -528,6 +528,53 @@ def m_contact(version=None, attrs=None, ndf=3, orient=None, flat=False):
     return m
 
 
+def m_node_contact(version=None, changes=None, ndf=(3, 3, 3), ends=None, process=None):
+    """An element group "stops" of type NodeContact (schema 1.27): elements 9701 and 9702 on new nodes 9701, 9702 and 9703 in a
+    line along x, 0.02 and 0.03 apart, mu 0.4. `changes`: attributes and datasets of the group to replace (None removes one);
+    `ends`: the nodes' x; `process`: a change of the file after it."""
+    def m(f):
+        x = np.array([[v, 0.0, 0.0] for v in (ends or (0.0, 0.02, 0.05))])
+        nodes = f["nodes"]
+        replace(nodes, "tags", np.concatenate([nodes["tags"][...], np.arange(9701, 9704, dtype=np.int32)]))
+        replace(nodes, "coords", np.concatenate([nodes["coords"][...], x + np.array([120.0, 0.0, 0.0])]))
+        replace(nodes, "ndf", np.concatenate([nodes["ndf"][...], np.array(ndf, dtype=np.int32)]))
+        g = f["elements"].create_group("stops")
+        g.attrs["type"] = "NodeContact"
+        g.attrs["mu"] = np.float64(0.4)
+        g.create_dataset("tags", data=np.array([9701, 9702], dtype=np.int32))
+        g.create_dataset("connectivity", data=np.array([[9701, 9702], [9702, 9703]], dtype=np.int32))
+        g.create_dataset("normals", data=np.array([[2.0, 0.0, 0.0], [3.0, 0.0, 4.0]]))
+        g.create_dataset("gaps", data=np.array([0.01, 0.0]))
+        for k, v in (changes or {}).items():
+            where = g if k in ("tags", "connectivity", "normals", "gaps") else g.attrs
+            if k in where:
+                del where[k]
+            if v is not None and where is g:
+                g.create_dataset(k, data=v)
+            elif v is not None:
+                g.attrs[k] = v
+        if process is not None:
+            process(f)
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+
+    return m
+
+
+def only_step(kind, **attrs):
+    """The process is one purpose step of `kind` (schema 1.17)."""
+    def m(f):
+        p = f["process"]
+        for k in list(p):
+            del p[k]
+        s = p.create_group("000001")
+        s.attrs["kind"] = kind
+        for k, v in attrs.items():
+            s.attrs[k] = v
+
+    return m
+
+
 def m_truss_mixed_ndf(f):
     """A truss from a soil node (3 DOFs) to a beam node (6 DOFs)."""
     m_beam()(f)
@@ -1415,7 +1462,7 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 27)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 28)),
     # schema 1.9: the nodes of a Rayleigh region
     ("rayleigh_nodes", "explicit", "valid", "", m_rayleigh_nodes()),
     ("rayleigh_nodes_in_1_8_file", "explicit", "invalid", "was added in schema 1.9", m_rayleigh_nodes(version=[1, 8])),
@@ -2178,6 +2225,45 @@ LINE_CASES = [
      m_steel(more=lambda f: next(g for g in f["elements"].values() if g.attrs["type"] == "stdBrick").attrs.__setitem__("material", np.int32(86)))),
 ]
 
+# Schema 1.27: the element type NodeContact, EmbeddedNodeContact solved in the step.
+SOLVED = {"solved": np.uint8(1)}
+CONTACT_CASES = [
+    ("node_contact", "explicit", "valid", "", m_node_contact()),
+    ("node_contact_defaults", "explicit", "valid", "", m_node_contact(changes=dict(mu=None, gaps=None), ndf=(6, 3, 4))),
+    ("node_contact_gravity", "explicit", "valid", "", m_node_contact(process=only_step("gravity"))),
+    ("node_contact_static_relaxation", "explicit", "valid", "",
+     m_node_contact(process=only_step("static", steps=np.int32(2), solution="relaxation"))),
+    ("node_contact_static_newton", "explicit", "unsupported", "a static step solved by Newton",
+     m_node_contact(process=only_step("static", steps=np.int32(2)))),
+    ("node_contact_implicit_step", "explicit", "unsupported", "an implicit dynamic step",
+     m_node_contact(process=only_step("dynamic", final_time=np.float64(1.0), scheme="implicit", dt=np.float64(0.01)))),
+    ("node_contact_newmark", "implicit", "unsupported", "contacts solved in the step", m_node_contact()),
+    ("node_contact_central_difference", "explicit", "unsupported", "an explicit stage with CentralDifference",
+     m_node_contact(process=lambda f: explicit_step(f).attrs.__setitem__("integrator", "CentralDifference"))),
+    ("node_contact_in_1_26_file", "explicit", "invalid", "NodeContact\") was added in schema 1.27", m_node_contact(version=[1, 26])),
+    ("node_contact_mu", "explicit", "invalid", "'mu' must be finite and >= 0", m_node_contact(changes=dict(mu=np.float64(-0.1)))),
+    ("node_contact_no_normals", "explicit", "invalid", "normals", m_node_contact(changes=dict(normals=None))),
+    ("node_contact_normals_rows", "explicit", "invalid", "normals must have one row per element",
+     m_node_contact(changes=dict(normals=np.array([[1.0, 0.0, 0.0]])))),
+    ("node_contact_zero_normal", "explicit", "invalid", "normals: element 9702 has a zero normal",
+     m_node_contact(changes=dict(normals=np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 0.0]])))),
+    ("node_contact_gaps_rows", "explicit", "invalid", "gaps must have one value per element", m_node_contact(changes=dict(gaps=np.zeros(1)))),
+    ("node_contact_negative_gap", "explicit", "invalid", "a gap must be finite and >= 0",
+     m_node_contact(changes=dict(gaps=np.array([0.0, -1.0e-3])))),
+    ("node_contact_behind", "explicit", "invalid", "element 9702: its second node lies",
+     m_node_contact(changes=dict(gaps=None, normals=np.array([[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]])))),
+    ("node_contact_ndf_2", "explicit", "invalid", "needs 3 DOFs at node 9703", m_node_contact(ndf=(3, 3, 2))),
+    ("node_contact_one_node_twice", "explicit", "invalid", "uses a node more than once",
+     m_node_contact(changes=dict(connectivity=np.array([[9701, 9701], [9702, 9703]], dtype=np.int32)))),
+    ("node_contact_stiffness", "explicit", "invalid", "Kn", m_node_contact(changes=dict(Kn=np.float64(1.0e4)))),
+    ("contact_solved", "explicit", "valid", "", m_contact(attrs={**SOLVED, "Kn": None, "Kt": None})),
+    ("contact_solved_with_springs", "explicit", "valid", "", m_contact(attrs={**SOLVED, "int_type": np.int32(1)})),
+    ("contact_solved_0", "implicit", "valid", "", m_contact(attrs={"solved": np.uint8(0)})),
+    ("contact_solved_0_no_Kn", "explicit", "invalid", "Kn", m_contact(attrs={"solved": np.uint8(0), "Kn": None})),
+    ("contact_solved_in_1_26_file", "explicit", "invalid", "was added in schema 1.27", m_contact(version=[1, 26], attrs=SOLVED)),
+    ("contact_solved_newmark", "implicit", "unsupported", "contacts solved in the step", m_contact(attrs=SOLVED)),
+]
+
 
 def main() -> int:
     if len(sys.argv) != 2:
@@ -2188,7 +2274,7 @@ def main() -> int:
     rows = []
     write_drm_file(out / "drm_fixture.h5drm")
     write_drm_file(out / "drm_fixture_no_box.h5drm", box=False)
-    for name, base, expect, text, mutate in CASES + SOIL_CASES + MATERIAL_1_22_CASES + TETRAHEDRON_CASES + SHELL_CASES + LAYERED_CASES + LINE_CASES + RECOVERY_CASES + DRM_CASES + UNIFORM_CASES:
+    for name, base, expect, text, mutate in CASES + SOIL_CASES + MATERIAL_1_22_CASES + TETRAHEDRON_CASES + SHELL_CASES + LAYERED_CASES + LINE_CASES + CONTACT_CASES + RECOVERY_CASES + DRM_CASES + UNIFORM_CASES:
         path = out / f"{name}.femorax.h5"
         if base is None:
             path.write_text("this is not an HDF5 file\n")

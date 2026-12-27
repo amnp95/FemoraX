@@ -62,7 +62,7 @@ struct RunOptions {
   double lts_nu = 0.05;
   // Contacts solved in the step (exec/solved_contacts.hpp): when the sweeps of a step stop.
   double contact_tolerance = 1e-4;
-  int contact_sweeps = 50;
+  int contact_sweeps = 200;
   int contact_way = 0;  // SolvedContacts::Way
 };
 

@@ -60,7 +60,7 @@ class ReaderFixtures : public ::testing::Test {
 TEST_F(ReaderFixtures, ReadsExplicitSoilColumn) {
   const Model m = read_model(path("explicit.femorax.h5"));
   EXPECT_EQ(m.version.major, 1);
-  EXPECT_EQ(m.version.minor, 26);
+  EXPECT_EQ(m.version.minor, 27);
   EXPECT_EQ(m.ndm, 3);
   EXPECT_EQ(m.model_name, "layered_elastic_soil_column_explicit");
   EXPECT_TRUE(m.warnings.empty());
@@ -447,6 +447,27 @@ TEST_F(ReaderFixtures, ReadsCablesAndLinks) {
     EXPECT_DOUBLE_EQ(p.rho, given ? 7.85 : 0.0);
     EXPECT_NO_THROW(check_supported(s, Capabilities{}));
   }
+}
+
+// Schema 1.27: gaps and stops between nodes, embedded nodes' contacts without springs.
+TEST_F(ReaderFixtures, ReadsContactsSolvedInTheStep) {
+  const auto group = [](const Model& m, const char* id) { return *std::find_if(m.elements.begin(), m.elements.end(), [&](const ElementGroup& g) { return g.id == id; }); };
+  for (const bool given : {true, false}) {
+    SCOPED_TRACE(given ? "as given" : "defaults");
+    const Model m = read_model(path(given ? "node_contact.femorax.h5" : "node_contact_defaults.femorax.h5"));
+    const auto g = group(m, "stops");
+    EXPECT_EQ(g.type, ElementType::NodeContact);
+    EXPECT_TRUE(solved_in_step(g));
+    EXPECT_EQ(g.connectivity, (std::vector<Tag>{9701, 9702, 9702, 9703}));
+    EXPECT_DOUBLE_EQ(g.contact.mu, given ? 0.4 : 0.0);
+    EXPECT_EQ(g.contact.gaps, given ? (std::vector<double>{0.01, 0.0}) : std::vector<double>{});
+    ASSERT_EQ(g.contact.orient_of, (std::vector<std::int32_t>{0, 1}));
+    EXPECT_EQ(g.contact.orients[0], (std::array<double, 3>{1.0, 0.0, 0.0}));
+    EXPECT_EQ(g.contact.orients[1], (std::array<double, 3>{0.6, 0.0, 0.8}));
+    EXPECT_NO_THROW(check_supported(m, Capabilities{}));
+  }
+  EXPECT_TRUE(solved_in_step(group(read_model(path("contact_solved.femorax.h5")), "contact")));
+  EXPECT_FALSE(solved_in_step(group(read_model(path("contact_solved_0.femorax.h5")), "contact")));
 }
 
 TEST_F(ReaderFixtures, ReadsPressureDependMultiYield03) {

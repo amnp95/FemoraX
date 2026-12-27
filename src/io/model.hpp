@@ -24,7 +24,7 @@ struct SchemaVersion {
 // with a minor version up to this one, and the 0.x files (up to 0.7) except their H5DRM
 // patterns: 1.0 changed what an H5DRM pattern means (the DRM file is read in its own frame,
 // with no flip of z; schema/v0/README.md).
-inline constexpr SchemaVersion reader_schema_version{1, 26};
+inline constexpr SchemaVersion reader_schema_version{1, 27};
 inline constexpr int last_v0_minor = 7;
 
 // Femora's own identifiers, kept for messages only (never used to resolve references).
@@ -282,6 +282,8 @@ int node_count(ElementType t);
 struct ElementGroup;
 // The nodes of each element of a group: node_count(type), or a pile spring's class.
 int node_count(const ElementGroup& g);
+// Whether a group's contacts are solved in the step, and so are not a batch of elements.
+bool solved_in_step(const ElementGroup& g);
 
 struct ElementGroup {
   std::string id;                       // group name in /elements
@@ -346,9 +348,10 @@ struct ElementGroup {
     int int_type = 0;  // 0 implicit, 1 IMPL-EX
     std::vector<std::array<double, 3>> orients;
     std::vector<std::int32_t> orient_of;
-    // Contacts solved in the step (docs/design.md, "Contacts solved in the step"): no penalty, Kn and Kt unused. `solved`: an
-    // EmbeddedNodeContact group's; a NodeContact always is one: two nodes, the normal from the first to the second, and the
-    // gap between them (one value, one per element, or none: 0).
+    // Contacts solved in the step (schema 1.27; docs/design.md, "Contacts solved in the step"): no penalty, Kn, Kt and int_type
+    // unused. `solved`: an EmbeddedNodeContact group's; a NodeContact always is one: two nodes with 3 or more DOFs, the normal
+    // from the first to the second, and how far they can close before they touch (one gap per element; none: the nodes'
+    // distance along the normal).
     bool solved = false;
     std::vector<double> gaps;
   } contact;

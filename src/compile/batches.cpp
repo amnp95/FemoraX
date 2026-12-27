@@ -353,7 +353,7 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
         opt.partition->piece_of_element[static_cast<std::size_t>(ge)] != opt.piece)
       continue;  // another piece's element
     const auto& g = m.elements[where[ge].first];
-    if (solved_in_step(g)) {
+    if (io::solved_in_step(g)) {
       const auto e = static_cast<std::size_t>(where[ge].second);
       add_contact(c.contacts, g, e, signature_of(g.tags[e]), n, internal_of_tag, c.coords);
       continue;

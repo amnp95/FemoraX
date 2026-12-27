@@ -1344,6 +1344,8 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
         els = [(e, c, n) for (e, c, k, n) in m["contacts"] if k == key]
         attrs = {"type": "EmbeddedNodeContact", "Kn": w.f64(kn), "Kt": w.f64(kt), "mu": w.f64(mu),
                  "int_type": w.i32(int_type)}
+        if m.get("solved_contacts"):  # schema 1.27: without the springs
+            attrs["solved"] = w.u8(1)
         groups[f"contact{ci:06d}"] = w.node(attrs=attrs, data={"tags": w.i32([e for e, _c, _n in els]),
                                                               "connectivity": w.i32([c for _e, c, _n in els]),
                                                               "orient": w.f64([list(n) for _e, _c, n in els])})
@@ -1562,6 +1564,8 @@ def main() -> int:
                          "recording that region's elements; default: one whole-model file with every response")
     ap.add_argument("--uniform-fit", default=None, choices=("femorax", "opensees"),
                     help="the fit of every Uniform damping region (FemoraX's default: femorax)")
+    ap.add_argument("--solved-contacts", action="store_true",
+                    help="solve the EmbeddedNodeContact elements inside each explicit step, without their springs (schema 1.27)")
     ap.add_argument("--uniform-skip-truss", action="store_true",
                     help="leave trussSection elements out of every Uniform damping region, as OpenSees does "
                          "(its TrussSection takes no damping; FemoraX damps braces: docs/deviations.md)")
@@ -1593,6 +1597,7 @@ def main() -> int:
             rigid_pile_ties(model)
         model["uniform_fit"] = o.uniform_fit
         model["uniform_skip_truss"] = o.uniform_skip_truss
+        model["solved_contacts"] = o.solved_contacts
         write_model(model, o.out, femorax_vtkhdf=o.recorder, explicit_dt=o.explicit,
                     recorder_dt=o.recorder_dt, responses=o.responses, activate_after=o.activate_after)
     except Unsupported as e:

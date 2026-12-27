@@ -82,6 +82,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.24 | shells: the element types `FourNodeShell` and `ThreeNodeShell` (section 3.4.6), the section type `ElasticMembranePlate` (section 3.3.1), the VTKHDF response `shellForce8` (section 3.10) |
 | 1.25 | reinforced concrete shells: the section type `LayeredShell` (section 3.3.1) and the nD material types `PlasticDamageConcrete` and `SmearedRebar` of its layers (section 3.3) |
 | 1.26 | cables, links and steel plates that yield: the element types `Cable` (section 3.4.7) and `Link` (section 3.4.8), the nD material type `PlasticSteel` of a `LayeredShell`'s layers (section 3.3); `force3D` and `localForce3D` of cables and links (section 3.10) |
+| 1.27 | gaps, stops and friction solved inside each explicit step: the element type `NodeContact` (section 3.4.9), the attribute `solved` of `EmbeddedNodeContact` groups (section 3.4.5) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -549,14 +550,15 @@ separation) between an embedded node and the host tetrahedron it lies in.
 | attr `Kn`, `Kt` | float64 > 0 | the normal and tangential penalty stiffness (force per length) |
 | attr `mu` | float64 >= 0 | the friction coefficient |
 | attr `int_type` | int32 *(optional, default 0)* | `0` implicit, `1` IMPL-EX |
+| attr `solved` | uint8 *(optional, default 0; 1.27)* | `0`: the springs `Kn` and `Kt`; `1`: the contact forces are solved inside each step (section 3.4.9), and `Kn`, `Kt` and `int_type` are not needed |
 | `tags` | `[M]` int32 | element tags |
 | `connectivity` | `[M, 5]` int32 | the embedded node, then the four corners of its host tetrahedron; every node with `ndf` = 3 |
 | `orient` | `[M, 3]` float64 *(optional)* | each element's contact normal, pointing from the host towards the embedded node; default global x; normalized by the reader |
 
 The group has no material attribute. Invalid (exit 4): `Kn` or `Kt` not positive, `mu` negative, a zero normal, a
 degenerate tetrahedron. Unsupported (exit 3): nodes with other than 3 DOFs. A build refuses what it cannot run,
-with a message (today: several processes). VTKHDF recorders leave these elements out of their cells, as OpenSees'
-recorder does.
+with a message (today: several processes; with `solved`, the stages of section 3.4.9 too). VTKHDF recorders leave
+these elements out of their cells, as OpenSees' recorder does.
 
 ### 3.4.6 `FourNodeShell` and `ThreeNodeShell` groups *(1.24)*
 
@@ -606,6 +608,27 @@ OpenSees' `element twoNodeLink`: springs between two nodes, which may be at one 
 | `connectivity` | `[M, 2]` int64 | nodes i and j; every node of one group has the same `ndf`, 3 or 6. With 3, a displacement spring must lie along the line between the nodes, unless they are at one place |
 
 A link has no mass and no damping of its own.
+
+### 3.4.9 `NodeContact` groups *(1.27)*
+
+A gap or a stop between two nodes, with friction. It has no stiffness: each step finds the forces that keep the nodes from
+overlapping and, while they touch, hold them against sliding with at most `mu` times the pressure, so it does not shorten an
+explicit step. OpenSees has no counterpart.
+
+| Item | Shape, type | Meaning |
+|---|---|---|
+| attr `type` | string | `"NodeContact"` |
+| attr `mu` | float64 *(optional, default 0)* | the friction coefficient, >= 0 |
+| `tags` | `[M]` int64 | element tags |
+| `connectivity` | `[M, 2]` int64 | the first and the second node, each with 3 or more DOFs (the contact acts on the first three) |
+| `normals` | `[M, 3]` float64 | the contact direction, from the first node to the second; normalized by the reader |
+| `gaps` | `[M]` float64 *(optional)* | how far the nodes can close along the normal before they touch, >= 0; absent: their distance along it |
+
+Invalid (exit 4): a negative `mu` or gap, a zero normal, a second node behind the first one along the normal when `gaps` is absent.
+Contacts solved in the step (these and `EmbeddedNodeContact` with `solved`) run in `gravity` steps, static ones solved by relaxation
+and explicit ones with ExplicitDifference; implicit stages, static ones solved by Newton and CentralDifference are unsupported
+(exit 3), and a run on several processes is refused. An impact takes a little energy out of the motion, which the run's summary
+reports. VTKHDF recorders leave these elements out of their cells.
 
 ### 3.5 `/mass` *(optional)*
 

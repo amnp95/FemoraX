@@ -11,10 +11,6 @@
 
 namespace femorax::compile {
 
-bool solved_in_step(const io::ElementGroup& g) {
-  return g.type == io::ElementType::NodeContact || (g.type == io::ElementType::EmbeddedNodeContact && g.contact.solved);
-}
-
 void add_contact(Contacts& c, const io::ElementGroup& g, std::size_t e, std::int32_t signature, const DofNumbering& n,
                  const std::unordered_map<io::Tag, std::int32_t>& internal_of_tag, const std::vector<double>& coords) {
   const auto N = static_cast<std::size_t>(n.num_nodes());
@@ -38,17 +34,16 @@ void add_contact(Contacts& c, const io::ElementGroup& g, std::size_t e, std::int
     if (n.ndf[static_cast<std::size_t>(node[a])] < 3) throw io::ModelError(where + ": its nodes need three displacements");
   }
   double side[5] = {-1.0, 1.0, 0.0, 0.0, 0.0};
-  double gap = 0.0;
   if (g.type == io::ElementType::EmbeddedNodeContact) {
     double shape[4];
     if (!EmbeddedNodeContact::shape_functions(xe, shape)) throw io::ModelError(where + ": a degenerate host tetrahedron");
     side[0] = 1.0;
     for (int k = 0; k < 4; ++k) side[k + 1] = -shape[k];
-    for (std::size_t a = 0; a < nn; ++a)
-      for (std::size_t k = 0; k < 3; ++k) gap += side[a] * normal[k] * xe[a][k];
-  } else if (!g.contact.gaps.empty()) {
-    gap = g.contact.gaps[g.contact.gaps.size() == 1 ? 0 : e];
   }
+  double gap = 0.0;
+  for (std::size_t a = 0; a < nn; ++a)
+    for (std::size_t k = 0; k < 3; ++k) gap += side[a] * normal[k] * xe[a][k];
+  if (!g.contact.gaps.empty()) gap = g.contact.gaps.at(e);
   if (!(gap >= -1e-9 * std::max(1.0, std::abs(xe[0][0]) + std::abs(xe[0][1]) + std::abs(xe[0][2]))) || !std::isfinite(gap))
     throw io::ModelError(where + ": its sides overlap by " + std::to_string(-gap) + " in the model's own geometry");
 

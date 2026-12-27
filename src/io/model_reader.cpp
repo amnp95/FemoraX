@@ -128,6 +128,10 @@ std::array<double, 9> link_axes(const ElementGroup& g) {
   return T;
 }
 
+bool solved_in_step(const ElementGroup& g) {
+  return g.type == ElementType::NodeContact || (g.type == ElementType::EmbeddedNodeContact && g.contact.solved);
+}
+
 int node_count(const ElementGroup& g) { return g.type == ElementType::PileSpring ? 2 * g.pile_class : node_count(g.type); }
 
 const char* to_string(Integrator i) {
@@ -345,6 +349,14 @@ void require_1_25(const Model& m, const std::string& what) {
 void require_1_26(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 26)) {
     invalid(what + " was added in schema 1.26, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
+// An item schema 1.27 added (the element type NodeContact, contacts solved in the step).
+void require_1_27(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 27)) {
+    invalid(what + " was added in schema 1.27, but the file declares " + std::to_string(m.version.major) + "." +
             std::to_string(m.version.minor));
   }
 }
@@ -1399,46 +1411,66 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
     else if (type == "trussSection") eg.type = ElementType::TrussSection;
     else if (type == "PML") eg.type = ElementType::PML;
     else if (type == "EmbeddedNodeContact") eg.type = ElementType::EmbeddedNodeContact;
+    else if (type == "NodeContact") eg.type = ElementType::NodeContact;
     else if (type == "Cable") eg.type = ElementType::Cable;
     else if (type == "Link") eg.type = ElementType::Link;
     else unsupported("element type " + quoted(type) + " in " + g.path(),
                      "stdBrick, SSPbrick, FourNodeTetrahedron, TenNodeTetrahedron, FourNodeShell, ThreeNodeShell, "
-                     "dispBeamColumn, forceBeamColumn, trussSection, PML, EmbeddedNodeContact, Cable, Link");
+                     "dispBeamColumn, forceBeamColumn, trussSection, PML, EmbeddedNodeContact, NodeContact, Cable, Link");
     if (is_tetrahedron(eg.type)) require_1_23(m, g.path() + " (type " + quoted(type) + ")");
     if (is_shell(eg.type)) require_1_24(m, g.path() + " (type " + quoted(type) + ")");
 
-    if (eg.type == ElementType::EmbeddedNodeContact) {
+    if (eg.type == ElementType::EmbeddedNodeContact || eg.type == ElementType::NodeContact) {
       // OpenSees' `element EmbeddedNodeContact tag Cnode R1 R2 R3 R4 Kn Kt mu <-orient x y z> <-intType t>`
-      // (pull request #1828; schema 1.21).
-      require_1_21(m, g.path() + " (type \"EmbeddedNodeContact\")");
-      if (block) unsupported(g.path() + " (EmbeddedNodeContact) read in blocks (--distributed)", "one process per model file");
+      // (pull request #1828; schema 1.21); without springs when `solved` (1.27). NodeContact (1.27): a gap or a stop between
+      // two nodes, always solved.
+      const bool pair = eg.type == ElementType::NodeContact;
+      (pair ? require_1_27 : require_1_21)(m, g.path() + " (type " + quoted(type) + ")");
+      if (block) unsupported(g.path() + " (" + type + ") read in blocks (--distributed)", "one process per model file");
       auto& ct = eg.contact;
-      ct.Kn = g.attr_double("Kn");
-      ct.Kt = g.attr_double("Kt");
-      ct.mu = g.attr_double("mu");
-      if (!(std::isfinite(ct.Kn) && ct.Kn > 0.0)) invalid(g.attr_item("Kn") + " must be finite and > 0");
-      if (!(std::isfinite(ct.Kt) && ct.Kt > 0.0)) invalid(g.attr_item("Kt") + " must be finite and > 0");
+      if (!pair) {
+        if (g.has_attr("solved")) require_1_27(m, g.attr_item("solved"));
+        ct.solved = g.opt_attr_bool("solved").value_or(false);
+        const auto stiffness = [&](const char* name) {
+          if (ct.solved && !g.has_attr(name)) return 0.0;
+          const double k = g.attr_double(name);
+          if (!(std::isfinite(k) && k > 0.0)) invalid(g.attr_item(name) + " must be finite and > 0");
+          return k;
+        };
+        ct.Kn = stiffness("Kn");
+        ct.Kt = stiffness("Kt");
+        ct.int_type = g.opt_attr_int("int_type").value_or(0);
+        if (ct.int_type != 0 && ct.int_type != 1) invalid(g.attr_item("int_type") + " must be 0 (implicit) or 1 (IMPL-EX)");
+      }
+      ct.mu = pair ? g.opt_attr_double("mu").value_or(0.0) : g.attr_double("mu");
       if (!(std::isfinite(ct.mu) && ct.mu >= 0.0)) invalid(g.attr_item("mu") + " must be finite and >= 0");
-      ct.int_type = g.opt_attr_int("int_type").value_or(0);
-      if (ct.int_type != 0 && ct.int_type != 1) invalid(g.attr_item("int_type") + " must be 0 (implicit) or 1 (IMPL-EX)");
       auto tags = g.dataset_tags("tags");
-      auto conn = g.dataset_tags("connectivity", 5);
+      auto conn = g.dataset_tags("connectivity", pair ? 2 : 5);
       if (conn.rows() != tags.rows()) invalid(g.path() + ": tags and connectivity must have the same number of rows");
       const std::size_t rows = static_cast<std::size_t>(tags.rows());
       // Each element's normal, normalized as OpenSees' command does (x / |x|); equal normals share an index.
+      const char* const normals = pair ? "normals" : "orient";
       std::vector<double> orient(3 * rows, 0.0);
       for (std::size_t e = 0; e < rows; ++e) orient[3 * e] = 1.0;
-      if (const auto o = g.opt_dataset_double("orient", 3)) {
-        if (static_cast<std::size_t>(o->rows()) != rows) invalid(g.path() + "/orient must have one row per element");
-        require_finite(o->data, g.path() + "/orient");
+      const auto o = pair ? std::optional(g.dataset_double(normals, 3)) : g.opt_dataset_double(normals, 3);
+      if (o) {
+        if (static_cast<std::size_t>(o->rows()) != rows) invalid(g.path() + "/" + normals + " must have one row per element");
+        require_finite(o->data, g.path() + "/" + normals);
         orient = o->data;
+      }
+      if (const auto gaps = pair ? g.opt_dataset_double("gaps") : std::nullopt) {
+        if (gaps->data.size() != rows) invalid(g.path() + "/gaps must have one value per element");
+        for (std::size_t e = 0; e < rows; ++e)
+          if (!(std::isfinite(gaps->data[e]) && gaps->data[e] >= 0.0))
+            invalid(g.path() + "/gaps: element " + std::to_string(tags.data[e]) + ": a gap must be finite and >= 0");
+        ct.gaps = gaps->data;
       }
       std::map<std::array<double, 3>, std::int32_t> index_of;
       ct.orient_of.resize(rows);
       for (std::size_t e = 0; e < rows; ++e) {
         const double x = orient[3 * e], y = orient[3 * e + 1], z = orient[3 * e + 2];
         const double norm = std::sqrt(x * x + y * y + z * z);
-        if (norm < 1.0e-12) invalid(g.path() + "/orient: element " + std::to_string(tags.data[e]) + " has a zero normal");
+        if (norm < 1.0e-12) invalid(g.path() + "/" + normals + ": element " + std::to_string(tags.data[e]) + " has a zero normal");
         const std::array<double, 3> n{x / norm, y / norm, z / norm};
         const auto [it, fresh] = index_of.emplace(n, static_cast<std::int32_t>(ct.orients.size()));
         if (fresh) ct.orients.push_back(n);
@@ -1651,11 +1683,12 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
   }
   els.finish();
   if (m.elements.empty()) invalid("/elements: the model has no element groups");
-  // Cable, Link and EmbeddedNodeContact groups carry all their data themselves: their material is one without data, added here
-  // (after the largest material tag). The contacts' host tetrahedra are checked too (degenerate ones are invalid, OpenSees'
-  // relative test on det J).
+  // Cable, Link, EmbeddedNodeContact and NodeContact groups carry all their data themselves: their material is one without data,
+  // added here (after the largest material tag). The contacts' geometry is checked too: host tetrahedra (degenerate ones are
+  // invalid, OpenSees' relative test on det J), pairs whose gap is the nodes' distance.
   const auto own_data = [](const ElementGroup& g) {
-    return g.type == ElementType::Cable || g.type == ElementType::Link || g.type == ElementType::EmbeddedNodeContact;
+    return g.type == ElementType::Cable || g.type == ElementType::Link || g.type == ElementType::EmbeddedNodeContact ||
+           g.type == ElementType::NodeContact;
   };
   if (std::any_of(m.elements.begin(), m.elements.end(), own_data)) {
     std::unordered_map<Tag, std::size_t> row_of;
@@ -1668,6 +1701,21 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
     ++none_tag;
     for (auto& g : m.elements) {
       if (own_data(g)) g.material = none_tag;
+      if (g.type == ElementType::NodeContact && g.contact.gaps.empty() && ndm == 3) {
+        for (std::size_t e = 0; e < g.size(); ++e) {
+          const auto a = row_of.find(g.connectivity[2 * e]), b = row_of.find(g.connectivity[2 * e + 1]);
+          if (a == row_of.end() || b == row_of.end()) continue;  // reported by the element checks
+          double gap = 0.0, scale = 1.0;
+          for (std::size_t j = 0; j < 3; ++j) {
+            const double xa = m.nodes.coords[3 * a->second + j], xb = m.nodes.coords[3 * b->second + j];
+            gap += g.contact.orients[static_cast<std::size_t>(g.contact.orient_of[e])][j] * (xb - xa);
+            scale = std::max({scale, std::abs(xa), std::abs(xb)});
+          }
+          if (gap < -1e-9 * scale)
+            invalid("/elements/" + g.id + ": element " + std::to_string(g.tags[e]) + ": its second node lies " + std::to_string(-gap) +
+                    " behind the first one along the normal; the normal goes from the first node to the second, or give 'gaps'");
+        }
+      }
       if (g.type != ElementType::EmbeddedNodeContact) continue;
       for (std::size_t e = 0; e < g.size(); ++e) {
         double x[5][3] = {};
@@ -2665,6 +2713,7 @@ void validate(Model& m, bool whole = true) {
           unsupported(where + ": element " + std::to_string(tag) + " (EmbeddedNodeContact) at node " + std::to_string(node) +
                           " with ndf " + std::to_string(ndf),
                       "EmbeddedNodeContact with 3-DOF nodes");
+        if (g.type == ElementType::NodeContact && ndf >= need_ndf) continue;  // its displacements only
         if (ndf >= 0 && ndf != need_ndf) {
           invalid(where + ": element " + std::to_string(tag) + " (" + to_string(g.type) + ") needs " +
                   std::to_string(need_ndf) + " DOFs at node " + std::to_string(node) + ", which has ndf " +

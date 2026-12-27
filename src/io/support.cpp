@@ -77,6 +77,19 @@ void check_links(const Model& m, const ElementGroup& g) {
     }
   }
 }
+
+// What a step is, when contacts solved in the step (docs/design.md) cannot run in it; null when they can.
+const char* without_solved_contacts(const ProcessStep& s) {
+  if (const auto* p = std::get_if<StaticStep>(&s.step))
+    return p->solution == StaticSolution::Krylov ? "a static step solved by Newton" : nullptr;
+  if (const auto* d = std::get_if<DynamicStep>(&s.step))
+    return d->scheme == DynamicScheme::Implicit ? "an implicit dynamic step" : nullptr;
+  const auto* a = std::get_if<AnalysisStep>(&s.step);
+  if (!a || a->integrator == Integrator::ExplicitDifference) return nullptr;
+  if (a->integrator == Integrator::CentralDifference) return "an explicit stage with CentralDifference";
+  if (a->integrator == Integrator::LoadControl) return a->solution == StaticSolution::Relaxation ? nullptr : "a static stage solved by Newton";
+  return "an implicit stage";
+}
 }  // namespace
 
 void check_supported(const Model& m, const Capabilities& caps) {
@@ -377,8 +390,12 @@ void check_supported(const Model& m, const Capabilities& caps) {
   // Explicit stages use every element's lumped mass, also where the model asks for a consistent one (the run lumps
   // it for those stages: docs/design.md, "Structures: mass and damping standard"; OpenSees would solve with the
   // consistent mass, docs/deviations.md).
+  const bool contacts = std::any_of(m.elements.begin(), m.elements.end(), [](const ElementGroup& g) { return solved_in_step(g); });
   for (const auto& s : m.process) {
     const std::string where = "/process/" + s.id;
+    if (const char* stage = contacts ? without_solved_contacts(s) : nullptr)
+      unsupported("contacts solved in the step (NodeContact, or EmbeddedNodeContact with 'solved') in " + where + ", " + stage +
+                  ": they run in gravity steps, static ones solved by relaxation and explicit ones with ExplicitDifference");
     // The purpose stages (schema 1.17): gravity and static run as static stages, dynamic as an explicit or implicit
     // one (io/purpose_stages.hpp).
     if ((std::holds_alternative<GravityStep>(s.step) || std::holds_alternative<StaticStep>(s.step)) && !caps.implicit)

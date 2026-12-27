@@ -1345,6 +1345,17 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   the explicit results within 7e-4. Without damping the motion dies out (30,000 steps: 5e-8 of the peak at 15 s).
 - Test: `system.pml_vs_stored_opensees` (explicit against the stored wide box; 12,000 steps without damping).
 
+### EmbeddedNodeContact, NodeContact — contacts solved in the step, without springs (2026-12-27; schema 1.27)
+- OpenSees: contact in explicit steps has a penalty stiffness (EmbeddedNodeContact of pull request #1828, ZeroLengthContactASDimplex and
+  others); it has no counterpart to NodeContact there.
+- Difference: with `solved` = 1 an EmbeddedNodeContact, and every NodeContact, has no stiffness: each explicit step finds the forces that
+  keep the sides from overlapping and hold them against sliding with at most mu times the pressure (forward increment Lagrange
+  multipliers). `solved` = 0, the default, keeps OpenSees' springs.
+- Why: the springs set the step (4 to 8 times smaller in Femora's foundations), overlap, and need a stiffness to be chosen.
+- Effect on results: Femora's block and foundations within 1.1e-3 of the springs' slide; an impact takes the energy of the nodes that
+  stop (1 % in a bar of 50 elements, 0.3 % in one of 200), which the summary reports. Only ExplicitDifference and dynamic relaxation.
+- Test: `test_solved_contacts` (closed forms), `system.contacts`; docs/design.md, "Contacts solved in the step".
+
 ### EmbeddedNodeContact — IMPL-EX's correction in the update, the gap from activation, the stable step (2026-12-19; schema 1.21)
 - OpenSees: the user's pull request #1828 (amnp95/OpenSees, branch EmbeddedNodeContact, 326aaf6:
   `SRC/element/CEqElement/EmbeddedNodeContact.cpp`), the 3D form with 3-DOF nodes. Ported in

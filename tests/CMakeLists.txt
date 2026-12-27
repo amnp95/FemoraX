@@ -604,6 +604,10 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_cable_link
                    ${femorax_cable_args})
   set_tests_properties(system.cable_link PROPERTIES PROCESSORS 8)
+  # Contacts solved in the step (schema 1.27) through a model file, against closed forms: blocks that slide, stop and stand.
+  add_test(NAME system.contacts
+           COMMAND ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/tests/system/contacts/contacts_check.py
+                   $<TARGET_FILE:femorax> ${CMAKE_CURRENT_BINARY_DIR}/system_contacts)
   # Their layered section of concrete and bars (schema 1.25): two walls under a cyclic push, implicit and explicit, against a
   # stored run of OpenSees 7c26b36 (tests/system/shells/wall_check.sh): 4.7e-7 of the peak on CPUs. The implicit run has 75,000
   # small linear solves: on GPUs only the first push, 0.1 s of 0.4. Not in Debug builds, where it would take half an hour; the

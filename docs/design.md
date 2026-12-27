@@ -4920,8 +4920,12 @@ the same kernels.
 - *Stages.* When the step changes, the stage ends or contacts are activated, the last solve is taken out of the accelerations
   and made again. A contact activated later takes its gap from the place its nodes then have.
 
-**In memory:** `io::ElementType::NodeContact` (two nodes, a normal, a gap, mu) and `ElementGroup::Contact::solved` for the groups of
-`EmbeddedNodeContact` (Kn, Kt unused). The model file is unchanged until its text is approved.
+**In the model file** (step 6; schema 1.27, approved by the user 2026-12-27 with the text as proposed; `schema/v0/README.md` 3.4.5, 3.4.9): the
+element groups `NodeContact` (two nodes, `normals`, optional `gaps` and `mu`; without `gaps` a contact closes after the nodes' distance along
+the normal) and the attribute `solved` of `EmbeddedNodeContact` (Kn, Kt, int_type not needed). The reader (1.0 to 1.26 still read), 25
+fixtures; the converter's `--solved-contacts`. `system.contacts` (`tests/system/contacts/`): blocks that slide, stop at a wall and stand,
+through a file: a sliding block follows (P - mu W) t^2 / (2 m) within 1e-5 m of 7.1 mm when it is a hundred times as stiff as concrete;
+an elastic one swings while it slides and is 6.1e-5 m ahead, whatever the step.
 
 **Limits.** ExplicitDifference and dynamic relaxation; CentralDifference, Newton's method, local time stepping and several processes
 are refused with a message. Contact directions stay those of the undeformed model (small sliding).
@@ -4939,7 +4943,7 @@ and springs, forth and back, goes (P - mu V) / k in one load step or four; a blo
 not come to rest with 0.3. The explicit stage takes the contacts' forces over: nothing moves when it starts (2e-9 of the deformation).
 
 **How many sweeps** (step 2). A step stops when no contact changes the motion by more than 1e-4 of the largest motion a contact force
-makes (at most 50 sweeps; the summary counts the steps that ended before). Femora's block at 150 kN (45 contacts) and its excavated
+makes (at most 200 sweeps; the summary counts the steps that ended before). Femora's block at 150 kN (45 contacts) and its excavated
 foundation (85), the error of the displacements over their peak against steps solved to 1e-12 (5,000 sweeps at most):
 
 | sweeps a step | 1 | 2 | 3 | 5 | 20 | tolerance 1e-3 | 1e-4 (5.0 and 4.0 sweeps) | 1e-6 (23 and 27) |
@@ -4948,6 +4952,8 @@ foundation (85), the error of the displacements over their peak against steps so
 | foundation | 0.14 | 0.12 | 2.3e-3 | 1.4e-3 | 7.0e-4 | 1.7e-3 | 1.2e-3 | 2.9e-4 |
 
 One or two sweeps are not a cheaper answer: the forces that are left wrong put energy in (3.4 kJ in the block with one).
+The limit was 50 at first: under strong shaking (below) 6,655 and 8,828 of some 80,000 steps ended there, with 200 208 and 324, for 6 to 7 %
+more time.
 
 **Speed** (`solved_contacts/<m>^2`, a solve of five sweeps, us):
 
@@ -4973,6 +4979,25 @@ Grace threads 1,681 contacts take 96 us so and 240 with all of them. Every way g
 - *The step* is the bricks' own, 1.0e-4 s: 5 times the springs' in the block, 4 to 8 times in the four cases.
 So springs with `int_type` 0 give one answer as well: the scatter of docs/todo.md 25 was IMPL-EX's. What the solve gains is the step
 and no stiffness to choose.
+
+**Long runs** (Femora's block, nothing damped, 20 s of a sine on its top and 60 s left alone, 795,000 steps; 60 and 150 kN at 2 Hz, 220 at 3 Hz,
+150 at 7 Hz; at most 50 sweeps): once the load is gone the motion only decays. In the three strong cases impacts take 14 to 36 kJ and friction
+257 to 1,165. At 60 kN, where hardly anything slides (friction takes 1.6e-3 kJ), the pressures put energy in, as much as the tolerance
+allows: 3.1e-4, 4.8e-5 and 1.9e-6 kJ with 1e-4, 1e-5 and 1e-6.
+
+**Shaking far beyond the friction limit** has no single answer to compute, with springs or without: the block slides back and forth and rocks,
+and where it stops each time depends on the last details. Its top under 150 kN at 2 Hz and 220 kN at 3 Hz for 8 s, the largest displacement
+in mm (steps of 0.9, 0.7 and 0.5 of the stable one; springs 0.9 and 0.45):
+
+| | contacts solved in the step | springs, `int_type` 0 |
+|---|---|---|
+| 150 kN, no damping | 24.4, 22.4, 23.9 | 47.1, 32.8 |
+| 150 kN, 5 % Uniform damping in the bricks | 64.4, 64.7, 64.3 | 93.3, 84.9 |
+| 220 kN, no damping | 35.8, 35.2, 41.5 | 40.9, 42.5 |
+| 220 kN, 5 % damping | 64.4, 54.0, 62.9 | 88.3, 86.2 |
+
+Both methods agree over the first second (within 1 % at 150 kN), and that damping lets the block slide further. For such a case run several
+steps or records and give the range.
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 

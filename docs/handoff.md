@@ -1,5 +1,14 @@
 # Handoff: where FemoraX stands (updated 2026-12-27)
 
+## Contacts solved in the step (plan approved by the user, 2026-12-27; branch `contact/solved-in-step`, not pushed)
+
+Gaps, stops and friction without springs, explicit without a smaller step (docs/design.md, "Contacts solved in the step"). Steps 1 to 6 of the
+plan are done: the solve, many contacts and their speed, gravity, Femora's foundations, schema 1.27 (approved by the user). Next: Femora's
+side (step 7: its docs pages are shown to the user before any push), then the speed test and the full check (step 8). Later, each with the
+user's yes: dampers, bolts that break, soil that separates from a pile and slips along it, several processes. The branch also has a fix for
+memory that released 0.4.0 reads out of bounds on CPUs with shells (3d84228): ask before pushing it. Logs:
+/work/08189/amnp95/femorax_logs/solved_contacts_20261227/.
+
 ## Cables, links and yielding steel plates (asked by the user, 2026-12-27; branch `elem/cable-link-steel`, not pushed)
 
 The safe parts of what a suspension bridge needs, explicit without a smaller step: Cable, Link and PlasticSteel are built, verified,

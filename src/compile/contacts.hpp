@@ -27,10 +27,7 @@ struct Contacts {
   std::int32_t count() const { return static_cast<std::int32_t>(tag.size()); }
 };
 
-// Whether a group's contacts are solved in the step (and so are not a batch).
-bool solved_in_step(const io::ElementGroup& g);
-
-// Adds element e of group g. coords: [3 N] structure of arrays.
+// Adds element e of group g (io::solved_in_step). coords: [3 N] structure of arrays.
 void add_contact(Contacts& c, const io::ElementGroup& g, std::size_t e, std::int32_t signature, const DofNumbering& n,
                  const std::unordered_map<io::Tag, std::int32_t>& internal_of_tag, const std::vector<double>& coords);
 
