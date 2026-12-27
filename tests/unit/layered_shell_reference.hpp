@@ -30,7 +30,7 @@ typename LayeredShellSection<NL>::Params layered_section(const ReferenceFile& re
     set_bar_angle(to, v[4]);
     to.bar.type = static_cast<int>(v[5]);
     for (int k = 0; k < kUniaxialMaxParam; ++k) to.bar.v[k] = v[6 + k];
-    to.fy = v[6], to.Hiso = v[7], to.Hkin = v[8];  // steel
+    if (to.type == static_cast<int>(LayerType::Steel)) set_steel(to, PlasticSteel::make(v[1], v[2], v[3], v[6], v[7], v[8]));
   }
   if (ref.header.count("concrete") != 0) p.concretes[0] = reference_concrete(ref.values("concrete"), ref.values("size").at(0));
   std::vector<double> t;
@@ -40,6 +40,7 @@ typename LayeredShellSection<NL>::Params layered_section(const ReferenceFile& re
   }
   LayeredShellSection<NL>::set_layers(p, static_cast<int>(t.size()), t.data());
   p.shear = 1.0;  // OpenSees' layered section has no shear correction
+  LayeredShellSection<NL>::finish(p);
   return p;
 }
 

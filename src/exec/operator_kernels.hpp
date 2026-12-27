@@ -126,7 +126,7 @@ void launch_operator(const DevBatch<Elem>& b, const DevTangents<Elem>& t, const 
         };
         // Committed tangent (betaKcomm): from the point's committed state.
         auto committed_at = [&](int gp, double (*D)[NS]) {
-          Mat::committed_tangent(pr.p.mat, state_of<Elem>(sc, e, P).point(gp), D);
+          Mat::committed_tangent(pr.p.mat, state_of<Elem>(sc, e, P, false).point(gp), D);
         };
         // Cached is a template constant (plain if: nvcc cannot capture inside if constexpr).
         // Only the source in use is built (a recomputed source may compute element constants).
@@ -206,7 +206,7 @@ void launch_drm_forces(const DevBatch<Elem>& b, const DevTangents<Elem>& t, cons
             for (int c = 0; c < NS; ++c) D[a][c] = tc((static_cast<std::int64_t>(pi) * NS + a) * NS + c);
         };
         auto committed_at = [&](int gp, double (*D)[NS]) {
-          Mat::committed_tangent(pr.p.mat, state_of<Elem>(sc, e, P).point(gp), D);
+          Mat::committed_tangent(pr.p.mat, state_of<Elem>(sc, e, P, false).point(gp), D);
         };
         const Rayleigh none{};
         const OperatorCoefficients K{1.0, 0.0, 0.0}, M{0.0, 0.0, 1.0};
@@ -290,10 +290,10 @@ void launch_drm_forces_compute(const DevBatch<Elem>& b, const Vec& coords, Index
           }
         }
         double fx[NDOF], fb[NDOF];
-        Elem::template compute<false>(pz, with_step(pr.damp, step), xe, ue_x, ve_x, state_of<Elem>(sc, i, 2 * n),
-                                      state_of<Elem>(st, i, 2 * n), fx, nullptr);
+        Elem::template compute<false>(pz, with_step(pr.damp, step), xe, ue_x, ve_x, state_of<Elem>(sc, i, 2 * n, false),
+                                      state_of<Elem>(st, i, 2 * n, false), fx, nullptr);
         Elem::template compute<false>(pz, with_step(pr.damp, step), xe, ue_b, ve_b,
-                                      state_of<Elem>(sc, n + i, 2 * n), state_of<Elem>(st, n + i, 2 * n), fb,
+                                      state_of<Elem>(sc, n + i, 2 * n, false), state_of<Elem>(st, n + i, 2 * n, false), fb,
                                       nullptr);
         double Me[NDOF * NDOF];
         Elem::mass(pz, xe, Me);
@@ -347,7 +347,7 @@ void launch_store_tangents(const DevBatch<Elem>& b, const DevTangents<Elem>& t, 
           if (Cached) Elem::point_load_geometry(gp, cache_of<Elem>(geo, e).point(gp), s);
           else Elem::point_geometry(xl, gp, s);
           double D[NS][NS];
-          material_tangent<Elem>(step, pr.p, s, ue, state_of<Elem>(sc, e, P).point(gp), state_of<Elem>(st, e, P).point(gp),
+          material_tangent<Elem>(step, pr.p, s, ue, state_of<Elem>(sc, e, P, false).point(gp), state_of<Elem>(st, e, P, false).point(gp),
                                  D);
           Storage<Elem>::store(D, out.point(gp));
         }

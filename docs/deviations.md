@@ -932,16 +932,17 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   the one at the time the factors were set. (iv) The angle between the element's and the section's axes: OpenSees' arc
   cosine gives about 1e-8 where they coincide; FemoraX uses the cosine and sine themselves.
 - Why: (i) the modes' equation is part of the element's equilibrium; without it the result depends on the solver's calls.
-  FemoraX solves it with Newton's method, to 1e-9. Where a crack opens on one side of a shell the equation can have several
+  FemoraX solves it with Newton's method, to 3e-10 (1e-9 until 2026-12-27). Where a crack opens on one side of a shell the equation can have several
   stable solutions; FemoraX goes downhill from the committed state's, OpenSees from its last call's, so the two can part there
   (the wall of `system.shell_walls`, 0.32 s). A load step that opens a crack at once can leave a shell unbalanced after 24
   passes: 9 of 120,000 evaluations with steps of 3e-5 in strain, none of 240,000 with steps of 3e-6 (docs/design.md, "Shells").
+  Since the search starts from where the last step led (2026-12-27) none does on such paths, where the code before it left 8.
 - Effect on results: (i) with bars that yield, up to 1.0e-5 of the largest force (the driver's second element, called in
   Newton's order, 6 iterations a step); with concrete that cracks and crushes up to 7.7e-2 (600 steps of growing cycles, a warped
   quad), and 1.5e-4 for triangles, whose only cause is the stress through the thickness ("PlasticDamageConcrete" below). With
   the calls in an order that keeps the residual, repeated 12 times (bars) or 200 times (concrete, whose stiffness is the secant
   one), OpenSees converges to FemoraX's values within 1.8e-15 and 6.3e-9.
-- Tolerance: with bars, quads 1e-11 (force) and 1e-10 (tangent, resultants), the modes' balance of 1e-9; triangles 1e-13 and
+- Tolerance: with bars, quads 1e-11 (force) and 1e-10 (tangent, resultants), the modes' balance of 3e-10; triangles 1e-13 and
   1e-12. With concrete, quads 3e-8 and triangles 3e-9.
 - Test: `InelasticShells.*`.
 
@@ -995,8 +996,8 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   happened. (iv) Newton's method.
 - Effect on results: (iii) ASDShellQ4 with yielding steel layers, whose internal modes make several trials a step: the force off by
   up to 2.7e-3 of the largest over 60 steps, the moments at the points by 6.5e-2; with OpenSees' trials started from the
-  committed state (the driver's `Steel`) the two agree within 3.2e-14 when FemoraX's modes are balanced to 1e-13, 1.9e-10 as they
-  are (1e-9). (iv) up to 3e-4 of a tangent entry; FemoraX's equals a derivative taken with 60 digits in all 15 of its own.
+  committed state (the driver's `Steel`) the two agree within 3.2e-14 when FemoraX's modes are balanced to 1e-13, 2.1e-11 as they
+  are (3e-10). (iv) up to 3e-4 of a tangent entry; FemoraX's equals a derivative taken with 60 digits in all 15 of its own.
 - Test: `PlasticSteel.*`, `LayeredShellSection.MatchesOpenSeesAlongDeformationPaths`,
   `InelasticShells.FollowOpenSeesThroughYieldingSteelPlates`.
 

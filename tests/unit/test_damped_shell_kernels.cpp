@@ -59,11 +59,16 @@ Vector section_forces(exec::InternalForce& force, const Model& m) {
 
 TEST(DampedShellKernels, ForceFollowsTheElementsInEveryVariant) {
   const bool gpu = simd_width() > 1;
-  for (const Case& which : cases()) {
-    SCOPED_TRACE(which.name());
+  // Layered shells with stiffness damping run a kernel of their own (test_layered_shell_kernels).
+  for (int k = 0; k < 2 * static_cast<int>(cases().size()); ++k) {
+    const Case which = cases()[static_cast<std::size_t>(k / 2)];
+    const bool stiffness_damping = k % 2 == 1;
+    const std::string name = which.name() + (stiffness_damping ? ", stiffness damping" : "");
+    SCOPED_TRACE(name);
     Model bare = which.model(), m = damped(bare);
     const auto plain = compiled(bare);
-    damp(m, 0.4, 1e-3, 5e-4, 2e-4);
+    if (stiffness_damping) damp(m, 0.4, 1e-3, 5e-4, 2e-4);
+    else damp(m, 0.4, 0.0, 0.0, 0.0);
     const auto c = compiled(m, true);
     ASSERT_EQ(c.batches.size(), which.layered ? 4u : 2u);
     double worst = 0.0, layouts = 0.0, damping = 0.0, still = 0.0;
@@ -103,7 +108,7 @@ TEST(DampedShellKernels, ForceFollowsTheElementsInEveryVariant) {
       EXPECT_LE(difference(section_forces(force, m), section_forces(undamped, bare)), gpu ? 1e-8 : 0.0);
     }
     std::printf("[ %s: the kernels within %.1e of the elements' own forces, the layouts within %.1e of each other; static steps "
-                "within %.1e of the undamped model, the damping up to %.2f of the force ]\n", which.name().c_str(), worst, layouts, still,
+                "within %.1e of the undamped model, the damping up to %.2f of the force ]\n", name.c_str(), worst, layouts, still,
                 damping);
     EXPECT_LE(worst, gpu ? 1e-8 : 1e-12);
     EXPECT_LE(layouts, gpu ? 1e-8 : 0.0);

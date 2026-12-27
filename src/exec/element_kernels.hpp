@@ -66,6 +66,9 @@ struct DevBatch {
   // without state.
   Vec state[2];
   int current = 0;
+  bool by_point = false;  // the buffers' order (state_of)
+  bool stiffness_damping = false;  // a parameter set has a stiffness-proportional damping factor
+  bool lanes_pay = true;           // no parameter set's section says otherwise (LayeredShellSection::lanes_pay)
   // Staged construction (docs/design.md, "Activation and deactivation"): a batch activated after the start reads its
   // displacements relative to those at its activation, NDOF values an element; empty otherwise.
   Vec u_ref;
@@ -81,6 +84,18 @@ KOKKOS_INLINE_FUNCTION Rayleigh with_step(const Rayleigh& d, const StepContext& 
   Rayleigh r = d;
   r.step = step;
   return r;
+}
+
+// The kernels that work on what a layered shell keeps leave the stiffness-proportional damping out: its code took more than
+// half of the thread's stack and, H200, half of the time of 64,000 elastic steel quads (133 -> 64 us). A batch that has it, in
+// implicit stages (explicit ones refuse it on members and shells), runs the kernel that forms the operators itself
+// (TypedBatch::keeps).
+template <class Elem>
+inline constexpr bool kMassDampingOnly = PrecomputedElement<Elem> && requires { requires Elem::LANE_PARALLEL; };
+template <class Elem>
+KOKKOS_INLINE_FUNCTION auto kept_damping(const Rayleigh& d, const StepContext& step) {
+  if constexpr (kMassDampingOnly<Elem>) return MassDamping{d.alphaM, step};
+  else return with_step(d, step);
 }
 
 // Whether the element has an element-level stiffness term (physics/contracts.hpp).
@@ -107,30 +122,31 @@ KOKKOS_INLINE_FUNCTION PointArray<const double> cache_of(const StoredGeometry& g
   return element_points<Elem::NGP, Elem::NGEOM>(static_cast<const double*>(g.points.data()), g.row(e), g.rows);
 }
 
-// Element e's points in a state buffer. Two layouts (memory contract, rule 1: the launch layer
-// picks the stride, physics code is the same):
-// - the order of layout.hpp: neighbouring threads, one per element or point, read neighbouring memory;
-// - on devices, for elements whose sections run their fibers on vector lanes (LANE_PARALLEL), each point's
-//   state contiguous, value[(e * NGP + gp) * POINT_STATE + k]: a team works on one element, and
-//   its lanes then read neighbouring fibers' state (the structure of arrays put every value of
-//   every fiber nPoints doubles apart: one cache line and page per value).
-// Devices only: on CPU backends (one thread per element, no lanes) the contiguous layout was
-// measured faster for some sections and slower for others (72 Grace threads, 8,000 displacement
-// beams: 32 fibers 357 -> 154 us, 100 fibers 856 -> 1,290 us; force beams and 1,000 beams within
-// 10 %), so they keep the structure of arrays until that is understood.
-
 template <class Elem>
 inline constexpr int kPointState = point_state_size<Elem>();
 
+// Element e's points in a state buffer. Two orders (memory contract, rule 1: the launch layer picks the strides, physics code
+// is the same):
+// - the order of layout.hpp: neighbouring threads, one per element or point, read neighbouring memory;
+// - by_point, on devices, for elements whose sections run their fibers or layers on vector lanes (LANE_PARALLEL): each
+//   point's state in one piece, value[(e * NGP + gp) * POINT_STATE + k]: a team works on one element, and its lanes then
+//   read neighbouring fibers' state (in the other order every value of every fiber has a cache line of its own).
+// A batch's buffers have the order of its force kernel's layout (DevBatch::by_point, order_state), so that kernel passes a
+// constant. H200, 64,000 shells of 8 yielding steel layers, a thread each: by point 1,941 us (quads) and, 128,000 triangles,
+// 840 us; in the other order 1,278 and 327. On CPU backends (one thread per element, no lanes) by point was faster for some
+// fiber sections and slower for others (72 Grace threads, 8,000 displacement beams: 32 fibers 357 -> 154 us, 100 fibers
+// 856 -> 1,290 us; force beams and 1,000 beams within 10 %): they have the first order only.
 template <class Elem>
-KOKKOS_INLINE_FUNCTION PointArray<double> state_of(const Vec& s, Index e, Index padded) {
-  if constexpr (kDeviceSpace && requires { requires Elem::LANE_PARALLEL; }) {
-    (void)padded;
+inline constexpr bool kTwoOrders = kDeviceSpace && kPointState<Elem> > 0 && requires { requires Elem::LANE_PARALLEL; };
+
+template <class Elem>
+KOKKOS_INLINE_FUNCTION PointArray<double> state_of(const Vec& s, Index e, Index padded, bool by_point) {
+  if constexpr (kTwoOrders<Elem>) {
     constexpr int ps = kPointState<Elem>;
-    return {s.data() + static_cast<std::ptrdiff_t>(e) * Elem::NGP * ps, 1, ps};
-  } else {
-    return element_points<Elem::NGP, kPointState<Elem>>(s.data(), e, padded);
+    if (by_point) return {s.data() + static_cast<std::ptrdiff_t>(e) * Elem::NGP * ps, 1, ps};
   }
+  (void)by_point;
+  return element_points<Elem::NGP, kPointState<Elem>>(s.data(), e, padded);
 }
 
 // The doubles an element keeps in StoredGeometry::constants.
@@ -140,9 +156,20 @@ inline constexpr int kConstants = [] {
   else if constexpr (kHasTerm<Elem>) return Elem::NCONST;
   else return 0;
 }();
+// Row r of the constants. On devices a layered shell's lie in one piece: where shells share a row, a warp's threads read it
+// from 1 cache line for 16 values, not from 16 (H200, 64,000 elastic steel quads 247 -> 133 us). Where every shell has a shape
+// of its own that order is no loss for quads (481 -> 371) and costs triangles 16 % (199 -> 232, 128,000 of them). A choice at
+// run time costs more than it gains.
+template <class Elem>
+KOKKOS_INLINE_FUNCTION Strided<double> constants_row(const StoredGeometry& g, Index r) {
+  if constexpr (kDeviceSpace && kMassDampingOnly<Elem>)
+    return {g.constants.data() + static_cast<std::ptrdiff_t>(r) * kConstants<Elem>, 1};
+  else
+    return element_values<kConstants<Elem>>(g.constants.data(), r, g.rows);
+}
 template <class Elem>
 KOKKOS_INLINE_FUNCTION Strided<const double> constants_of(const StoredGeometry& g, Index e) {
-  return element_values<kConstants<Elem>>(static_cast<const double*>(g.constants.data()), g.row(e), g.rows);
+  return constants_row<Elem>(g, g.row(e));
 }
 
 // The element's cached geometry source: the geometry cache and the element constants.
@@ -212,7 +239,7 @@ void fill_geometry(const DevBatch<Elem>& b, const Vec& coords, Index N, const Ko
           for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = coords(d * N + n);
         }
         store_geometry<Elem>(params(param(e)), xe, element_points<Elem::NGP, kGeometry<Elem>>(g.points.data(), row, g.rows),
-                             element_values<kConstants<Elem>>(g.constants.data(), row, g.rows));
+                             constants_row<Elem>(g, row));
       });
 }
 
@@ -224,7 +251,7 @@ template <class Elem>
 KOKKOS_INLINE_FUNCTION double& stored_value(const StoredGeometry& g, Index row, int i) {
   constexpr int NG = kGeometry<Elem>;
   if (i < NG * Elem::NGP) return element_points<Elem::NGP, NG>(g.points.data(), row, g.rows).point(i / NG)[i % NG];
-  return element_values<kConstants<Elem>>(g.constants.data(), row, g.rows)[i - NG * Elem::NGP];
+  return constants_row<Elem>(g, row)[i - NG * Elem::NGP];
 }
 
 // Hosts: b.geometry, filled with a row per element, cut to its different rows when they are few. Elements share a row
@@ -331,7 +358,7 @@ KOKKOS_INLINE_FUNCTION void flat_cached_force(const DevParams<Elem>& pr, const S
     Elem::template compute_with<false>(SerialInner{}, cached_geometry<Elem>(geo, e), pr.p,
                                        with_step(pr.damp, step), ue, ve, sc, st, fe, nullptr, work);
   } else if constexpr (kKeptKernels<Elem>) {
-    Elem::template compute_pre<false>(pr.p, with_step(pr.damp, step), constants_of<Elem>(geo, e), nullptr, ue, ve, sc, st,
+    Elem::template compute_pre<false>(pr.p, kept_damping<Elem>(pr.damp, step), constants_of<Elem>(geo, e), nullptr, ue, ve, sc, st,
                                       fe, nullptr);
   } else {
     (void)pr, (void)step, (void)geo, (void)e, (void)ue, (void)ve, (void)sc, (void)st;
@@ -365,15 +392,14 @@ void launch_flat(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
         }
         const DevParams<Elem>& pr = params(param(e));
         if (Cached) {  // a constant (template argument); nvcc cannot capture inside if constexpr
-          flat_cached_force<Elem>(pr, step, geo, e, ue, ve, state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P),
-                                  fe);
+          flat_cached_force<Elem>(pr, step, geo, e, ue, ve, state_of<Elem>(sc, e, P, false), state_of<Elem>(st, e, P, false), fe);
         } else {
           double xe[NNODE][NDM];
           for (int a = 0; a < NNODE; ++a) {
             const Index n = node(value_at(Elem::NNODE, a, e, P));
             for (int d = 0; d < NDM; ++d) xe[a][d] = coords(d * N + n);
           }
-          flat_force<Elem>(pr, step, geo, e, xe, ue, ve, state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P), fe);
+          flat_force<Elem>(pr, step, geo, e, xe, ue, ve, state_of<Elem>(sc, e, P, false), state_of<Elem>(st, e, P, false), fe);
         }
         for (int k = 0; k < NDOF; ++k)
           emit(out, f, slots, base + value_at<std::int64_t>(Elem::NDOF, k, e, P), eq(value_at(Elem::NDOF, k, e, P)), fe[k]);
@@ -386,7 +412,7 @@ KOKKOS_INLINE_FUNCTION void lanes_force(const Inner& ctx, double* work, const De
                                         const StoredGeometry& geo, Index e, const double (*xe)[Elem::NDM], const double* ue,
                                         const double* ve, PointArray<const double> sc, PointArray<double> st, double* fe) {
   if constexpr (PrecomputedElement<Elem>) {
-    Elem::template compute_lanes<false>(ctx, work, pr.p, with_step(pr.damp, step), constants_of<Elem>(geo, e), ue, ve, sc, st, fe,
+    Elem::template compute_lanes<false>(ctx, work, pr.p, kept_damping<Elem>(pr.damp, step), constants_of<Elem>(geo, e), ue, ve, sc, st, fe,
                                         nullptr);
     (void)xe;
   } else {
@@ -440,8 +466,8 @@ void launch_lanes(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec
             const Index nd = node(value_at(Elem::NNODE, a, e, P));
             for (int d = 0; d < NDM; ++d) xe[a][d] = coords(d * N + nd);
           }
-        lanes_force<Elem>(ctx, buf.data(), params(param(e)), step, geo, e, xe, ue, ve, state_of<Elem>(sc, e, P),
-                          state_of<Elem>(st, e, P), fe);
+        lanes_force<Elem>(ctx, buf.data(), params(param(e)), step, geo, e, xe, ue, ve, state_of<Elem>(sc, e, P, true),
+                          state_of<Elem>(st, e, P, true), fe);
         Kokkos::single(Kokkos::PerThread(m), [&]() {
           for (int k = 0; k < NDOF; ++k)
             emit(out, f, slots, base + value_at<std::int64_t>(Elem::NDOF, k, e, P), eq(value_at(Elem::NDOF, k, e, P)), fe[k]);
@@ -499,6 +525,7 @@ void launch_element_operator(const DevBatch<Elem>& b, const Vec& coords, Index N
   const auto params = b.params;
   const auto geo = b.geometry;  // precomputed operators (PrecomputedElement), when kept
   const auto sc = b.state[b.current], st = b.state[1 - b.current];
+  const bool by_point = b.by_point;
   const Index P = b.padded;
   const std::int64_t base = b.slot_offset;
   const StepContext step = b.step;
@@ -532,7 +559,7 @@ void launch_element_operator(const DevBatch<Elem>& b, const Vec& coords, Index N
         const bool done =
             use_stored && element_operator_stored<Elem, Kept>(pr, step, k, geo, xel, stored, e, P, xv, Diagonal, ye);
         if (!done)
-          own_operator<Elem, Kept>(pr, step, k, geo, e, xel, ue, xv, state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P),
+          own_operator<Elem, Kept>(pr, step, k, geo, e, xel, ue, xv, state_of<Elem>(sc, e, P, by_point), state_of<Elem>(st, e, P, by_point),
                                    Diagonal, ye);
         for (int kk = 0; kk < NDOF; ++kk)
           emit(out, y, slots, base + value_at<std::int64_t>(Elem::NDOF, kk, e, P), eq(value_at(Elem::NDOF, kk, e, P)), ye[kk]);
@@ -567,6 +594,7 @@ void launch_element_store_tangent(const DevBatch<Elem>& b, const Vec& coords, In
   const bool has_uref = uref.extent(0) > 0;
   const auto params = b.params;
   const auto sc = b.state[b.current], st = b.state[1 - b.current];
+  const bool by_point = b.by_point;
   const Index P = b.padded;
   const StepContext step = b.step;
   const auto geo = b.geometry;
@@ -583,7 +611,7 @@ void launch_element_store_tangent(const DevBatch<Elem>& b, const Vec& coords, In
           const Index n = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < NDM; ++d) xel[a][d] = coords(d * N + n);
         }
-        store_own_tangent<Elem, Kept>(pr, step, geo, e, xel, ue, state_of<Elem>(sc, e, P), state_of<Elem>(st, e, P),
+        store_own_tangent<Elem, Kept>(pr, step, geo, e, xel, ue, state_of<Elem>(sc, e, P, by_point), state_of<Elem>(st, e, P, by_point),
                                       element_values<Elem::NTANGENT>(stored.data(), e, P));
       });
 }
@@ -673,8 +701,8 @@ void launch_team(const DevBatch<Elem>& b, const Vec& coords, Index N, const Vec&
           if (pr.damp.betaKinit != 0.0) Elem::Material::initial_tangent(pr.p.mat, D0);
           typename Elem::PointResult r;
           double dd[NSTRESS][NSTRESS];
-          Elem::point_update_shape(pr.p, with_step(pr.damp, step), s, ue, ve, state_of<Elem>(sc, e, P).point(gp),
-                                   state_of<Elem>(st, e, P).point(gp), D0, r, dd);
+          Elem::point_update_shape(pr.p, with_step(pr.damp, step), s, ue, ve, state_of<Elem>(sc, e, P, false).point(gp),
+                                   state_of<Elem>(st, e, P, false).point(gp), D0, r, dd);
           // The shape again from the cache: a material with history needs every register during its update.
           if (Cached && kDeviceSpace && Elem::Material::NSTATE > 0)
             Elem::point_load_geometry(gp, cache_of<Elem>(geo, e).point(gp), r.s);
@@ -819,6 +847,7 @@ double min_critical_dt(const DevBatch<Elem>& b, const Vec& coords, Index N, Expl
   const Vec share = b.nodal_share;
   const auto params = b.params;
   const auto sc = b.state[b.current];
+  const bool by_point = b.by_point;
   const Index P = b.padded;
   double result = 0.0;
   Kokkos::parallel_reduce(
@@ -826,7 +855,7 @@ double min_critical_dt(const DevBatch<Elem>& b, const Vec& coords, Index N, Expl
       KOKKOS_LAMBDA(const Index e, double& m) {
         const DevParams<Elem>& pr = params(param(e));
         if (chosen) {
-          const double bound = element_dt_bound<Elem>(pr, scheme, ref, state_of<Elem>(sc, e, P), e, P);
+          const double bound = element_dt_bound<Elem>(pr, scheme, ref, state_of<Elem>(sc, e, P, by_point), e, P);
           if (bound < from || !(bound < below)) return;
         }
         double xe[Elem::NNODE][Elem::NDM];
@@ -834,7 +863,7 @@ double min_critical_dt(const DevBatch<Elem>& b, const Vec& coords, Index N, Expl
           const Index n = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = coords(d * N + n);
         }
-        const double dt = element_dt<Elem>(pr, scheme, xe, state_of<Elem>(sc, e, P), share, eq, e, P);
+        const double dt = element_dt<Elem>(pr, scheme, xe, state_of<Elem>(sc, e, P, by_point), share, eq, e, P);
         if (dt < m) m = dt;
       },
       Kokkos::Min<double>(result));
@@ -849,6 +878,7 @@ void element_critical_dts(const DevBatch<Elem>& b, const Vec& coords, Index N, E
   const Vec share = b.nodal_share;
   const auto params = b.params;
   const auto sc = b.state[b.current];
+  const bool by_point = b.by_point;
   const Index P = b.padded;
   Kokkos::parallel_for(
       "element_critical_dts", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
@@ -859,7 +889,7 @@ void element_critical_dts(const DevBatch<Elem>& b, const Vec& coords, Index N, E
           for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = coords(d * N + n);
         }
         const DevParams<Elem>& pr = params(param(e));
-        out(e) = element_dt<Elem>(pr, scheme, xe, state_of<Elem>(sc, e, P), share, eq, e, P);
+        out(e) = element_dt<Elem>(pr, scheme, xe, state_of<Elem>(sc, e, P, by_point), share, eq, e, P);
       });
 }
 
@@ -870,6 +900,7 @@ void reference_omega_sq(const DevBatch<Elem>& b, const Vec& coords, Index N, con
   const auto node = b.node, param = b.param;
   const auto params = b.params;
   const auto sc = b.state[b.current];
+  const bool by_point = b.by_point;
   const Index P = b.padded;
   Kokkos::parallel_for(
       "element_reference_omega_sq", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
@@ -879,7 +910,7 @@ void reference_omega_sq(const DevBatch<Elem>& b, const Vec& coords, Index N, con
           const Index n = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < Elem::NDM; ++d) xe[a][d] = coords(d * N + n);
         }
-        Elem::max_omega_sq_reference(params(param(e)).p, xe, state_of<Elem>(sc, e, P),
+        Elem::max_omega_sq_reference(params(param(e)).p, xe, state_of<Elem>(sc, e, P, by_point),
                                      element_values<Elem::NSTABILITY_REFERENCE>(ref.data(), e, P));
       });
 }
@@ -892,12 +923,13 @@ double min_critical_dt_bound(const DevBatch<Elem>& b, const Vec& ref, ExplicitSc
   const auto param = b.param;
   const auto params = b.params;
   const auto sc = b.state[b.current];
+  const bool by_point = b.by_point;
   const Index P = b.padded;
   double result = 0.0;
   Kokkos::parallel_reduce(
       "element_critical_dt_bound", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
       KOKKOS_LAMBDA(const Index e, double& m) {
-        const double dt = element_dt_bound<Elem>(params(param(e)), scheme, ref, state_of<Elem>(sc, e, P), e, P);
+        const double dt = element_dt_bound<Elem>(params(param(e)), scheme, ref, state_of<Elem>(sc, e, P, by_point), e, P);
         if (dt < m) m = dt;
       },
       Kokkos::Min<double>(result));
@@ -938,19 +970,43 @@ void init_state(DevBatch<Elem>& b) {
       const auto params = b.params;
       const auto param = b.param;
       const auto s0 = b.state[0], s1 = b.state[1];
+      const bool by_point = b.by_point;
       const Index P = b.padded;
       Kokkos::parallel_for(
           "material_initial_state", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
           KOKKOS_LAMBDA(const Index e) {
             const auto& p = params(param(e)).p.mat;
             for (int gp = 0; gp < Elem::NGP; ++gp) {
-              Mat::initial_state(p, state_of<Elem>(s0, e, P).point(gp));
-              Mat::initial_state(p, state_of<Elem>(s1, e, P).point(gp));
+              Mat::initial_state(p, state_of<Elem>(s0, e, P, by_point).point(gp));
+              Mat::initial_state(p, state_of<Elem>(s1, e, P, by_point).point(gp));
             }
           });
     }
   } else {
     (void)b;
+  }
+}
+
+// The batch's history in the order its next force kernel reads (state_of): moved when that changes, which only settings that
+// name a layout do (a batch starts in the order of the layout it chooses).
+template <class Elem>
+void order_state(DevBatch<Elem>& b, bool by_point) {
+  if constexpr (kTwoOrders<Elem>) {
+    if (b.by_point == by_point) return;
+    const Index P = b.padded;
+    for (Vec& s : b.state) {
+      const Vec from = s, to(Kokkos::view_alloc(Kokkos::WithoutInitializing, "material_state"), from.extent(0));
+      Kokkos::parallel_for(
+          "material_state_order", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, P), KOKKOS_LAMBDA(const Index e) {
+            const auto x = state_of<Elem>(from, e, P, !by_point), y = state_of<Elem>(to, e, P, by_point);
+            for (int gp = 0; gp < Elem::NGP; ++gp)
+              for (int k = 0; k < kPointState<Elem>; ++k) y.point(gp)[k] = x.point(gp)[k];
+          });
+      s = to;
+    }
+    b.by_point = by_point;
+  } else {
+    (void)b, (void)by_point;
   }
 }
 
@@ -1000,6 +1056,7 @@ void launch_element_output(const DevBatch<Elem>& b, int which, const Kokkos::Vie
   const bool has_uref = uref.extent(0) > 0;
   const auto params = b.params;
   const auto sc = b.state[b.current];
+  const bool by_point = b.by_point;
   const Index P = b.padded;
   Kokkos::parallel_for(
       "element_output", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(elems.extent(0))),
@@ -1022,7 +1079,7 @@ void launch_element_output(const DevBatch<Elem>& b, int which, const Kokkos::Vie
           Elem::point_geometry(xl, gp, s);
           double eps[NS];
           Elem::point_strain(s, ue, eps);
-          recorded_value<Mat>(which, p.mat, state_of<Elem>(sc, e, P).point(gp), eps, vals[gp]);
+          recorded_value<Mat>(which, p.mat, state_of<Elem>(sc, e, P, by_point).point(gp), eps, vals[gp]);
         }
         double avg[NS];
         if (which == 0) Elem::average_stress(vals, avg);
@@ -1069,6 +1126,7 @@ void launch_output(const DevBatch<Elem>& b, const Values& values, const Kokkos::
   const bool has_uref = uref.extent(0) > 0;
   const auto params = b.params;
   const auto sc = b.state[b.current];
+  const bool by_point = b.by_point;
   const Index P = b.padded;
   const StepContext step = b.step;  // the load factors of element loads
   Kokkos::parallel_for(
@@ -1084,7 +1142,7 @@ void launch_output(const DevBatch<Elem>& b, const Values& values, const Kokkos::
           const Index n = node(value_at(Elem::NNODE, a, e, P));
           for (int d = 0; d < NDM; ++d) xel[a][d] = coords(d * N + n);
         }
-        values(params(param(e)).p, xel, ue, state_of<Elem>(sc, e, P), step, vals);
+        values(params(param(e)).p, xel, ue, state_of<Elem>(sc, e, P, by_point), step, vals);
         for (int c = 0; c < W; ++c) out(offset + static_cast<std::int64_t>(rows(i)) * W + c) = vals[c];
       });
 }

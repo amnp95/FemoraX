@@ -84,6 +84,13 @@ struct Rayleigh {
   double betaKcomm = 0.0;
   StepContext step{};
 };
+// The same without the stiffness-proportional part, whose factors are constants here: an element whose compute functions take
+// any of the two leaves that part's code out of the kernels that have no use for it.
+struct MassDamping {
+  double alphaM = 0.0;
+  static constexpr double betaK = 0.0, betaKinit = 0.0, betaKcomm = 0.0;
+  StepContext step{};
+};
 
 namespace detail {
 
@@ -253,7 +260,8 @@ FEMORAX_HD void section_update(const Inner& ctx, double* work, const typename S:
 }
 
 // What a shell element's search needs of a section, of several evaluations from the same committed state. ks: the stiffness that the
-// section reports (OpenSees': for cracked concrete a secant one), the derivative of its resultants, for Newton steps, or none.
+// section reports (OpenSees': for cracked concrete a secant one), the derivative of its membrane forces by the membrane strains
+// (the first 3 x 3 values; the others are left as they are), for Newton steps on the element's membrane modes, or none.
 // again: the trial state is that of an evaluation near this one, from which a section with a search of its own (the strains
 // through its layers' thickness) may start. A section without update_for has one stiffness, both.
 enum class SectionStiffness { None, Derivative, Reported };

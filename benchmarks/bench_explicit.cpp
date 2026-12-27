@@ -801,6 +801,18 @@ void register_layered_shells(Registry& registry, const Options& options) {
   for (const int n : {options.side() / 2, options.side() / 4})
     for (const auto& [type, steel] : {std::pair{io::ElementType::FourNodeShell, false}, std::pair{io::ElementType::ThreeNodeShell, false},
                                       std::pair{io::ElementType::FourNodeShell, true}, std::pair{io::ElementType::ThreeNodeShell, true}}) {
+      const std::string shape = "explicit_force_layered_shells/" + std::to_string(n) + "^3/" +
+                                (type == io::ElementType::FourNodeShell ? "quad_" : "tri_");
+      struct Case {
+        const char* name;
+        double committed, step;
+      };
+      const std::vector<Case> cases =
+          steel ? std::vector<Case>{{"steel_elastic", 5e-5, 5.05e-5}, {"steel_yielding", 1e-3, 1.01e-3}, {"steel_unloading", 1e-3, 0.95e-3}}
+                : std::vector<Case>{{"uncracked", 1e-5, 1.01e-5}, {"cracked", 1e-4, 1.01e-4}, {"unloading", 1e-4, 0.99e-4}};
+      const auto wanted = [&](const Case& c, bool uniform) {
+        return may_match(shape + c.name + (uniform ? "_uniform" : "") + "_", options.filter);
+      };
       io::Model m = testing::shell_surface(
           type, n, n * n, [&](double s, double t) { return std::array<double, 3>{0.3 * n * s, 0.0, 0.3 * n * n * t}; },
           options.distortion(), {}, {});
@@ -810,7 +822,7 @@ void register_layered_shells(Registry& registry, const Options& options) {
       co.renumbering = compile::Renumbering::RCM;
       co.simd_width = simd_width();
       for (const bool uniform : {false, true}) {
-        if (steel && uniform) continue;
+        if ((steel && uniform) || std::none_of(cases.begin(), cases.end(), [&](const Case& c) { return wanted(c, uniform); })) continue;
         if (uniform) damp_uniformly(m);
         const auto compiled = std::make_shared<compile::Compiled>(compile::compile_model(m, co));
         const std::int64_t neq = compiled->dofs.num_equations, nn = io::node_count(type), ndof = 6 * nn;
@@ -821,19 +833,15 @@ void register_layered_shells(Registry& registry, const Options& options) {
           for (std::size_t q = 0; q < h.extent(0); ++q) h(q) = amplitude * std::sin(0.37 * static_cast<double>(q));
           Kokkos::deep_copy(k.u, h);
         };
-        struct Case {
-          const char* name;
-          double committed, step;
-        };
-        const std::vector<Case> cases =
-            steel ? std::vector<Case>{{"steel_elastic", 5e-5, 5.05e-5}, {"steel_yielding", 1e-3, 1.01e-3}, {"steel_unloading", 1e-3, 0.95e-3}}
-                  : std::vector<Case>{{"uncracked", 1e-5, 1.01e-5}, {"cracked", 1e-4, 1.01e-4}, {"unloading", 1e-4, 0.99e-4}};
         for (const Case& state : cases) {
+          if (!wanted(state, uniform)) continue;
           auto k = std::make_shared<exec::InternalForce>(*compiled, exec::GeometryCache::On);
           const auto v = k->resolve(exec::default_force_settings());
+          // The last step before the timed one is as long and goes the same way, as in a run.
+          const double before = 2.0 * state.committed - state.step;
           for (int i = 1; i <= 10; ++i) {
             if (uniform) k->step = StepContext{1e-5 * i, 1e-5, 1};
-            displace(*k, 0.1 * i * state.committed);
+            displace(*k, i < 10 ? before * i / 9.0 : state.committed);
             k->compute(v);
             k->commit_state();
           }
@@ -844,8 +852,7 @@ void register_layered_shells(Registry& registry, const Options& options) {
           for (const auto fibers : {exec::FiberLayout::Flat, exec::FiberLayout::Lanes}) {
             exec::ForceSettings s = v;
             s.fibers = fibers;
-            registry.add({.name = "explicit_force_layered_shells/" + std::to_string(n) + "^3/" + (nn == 4 ? "quad_" : "tri_") + state.name +
-                                  (uniform ? "_uniform" : "") + (fibers == exec::FiberLayout::Flat ? "_flat" : "_team"),
+            registry.add({.name = shape + state.name + (uniform ? "_uniform" : "") + (fibers == exec::FiberLayout::Flat ? "_flat" : "_team"),
                           .unit = "call",
                           .bytes = bytes,
                           .items = nel,

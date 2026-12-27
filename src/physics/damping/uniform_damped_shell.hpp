@@ -88,6 +88,16 @@ struct UniformDampedShellSection {
                                 double* s, double (*ks)[NSTRAIN]) {
     Sec::update(p.mat, committed, trial, e, s, ks);
   }
+  FEMORAX_HD static bool untouched(const Params& p, Strided<const double> committed, Strided<double> trial, const double* e,
+                                   double* s)
+    requires requires { Sec::untouched(p.mat, committed, trial, e, s); }
+  {
+    return Sec::untouched(p.mat, committed, trial, e, s);
+  }
+  static bool lanes_pay(const Params& p) {
+    if constexpr (requires { Sec::lanes_pay(p.mat); }) return Sec::lanes_pay(p.mat);
+    else return true;
+  }
   FEMORAX_HD static void initial_tangent(const Params& p, double (*ks)[NSTRAIN]) { Sec::initial_tangent(p.mat, ks); }
   FEMORAX_HD static void committed_tangent(const Params& p, Strided<const double> committed, double (*ks)[NSTRAIN]) {
     Sec::committed_tangent(p.mat, committed, ks);

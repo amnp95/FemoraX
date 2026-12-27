@@ -48,66 +48,71 @@ std::vector<Panel> panels() {
   return out;
 }
 
+// Shells with stiffness damping run a kernel of their own (element_kernels.hpp, kMassDampingOnly). Without it the layouts take turns
+// between two commits, each time from the history the last one left, whose order in memory follows the layout.
 TEST(LayeredShellKernels, ForceAndSectionForcesFollowTheElements) {
   const bool gpu = simd_width() > 1;
-  for (const auto& which_panel : panels()) {
-    SCOPED_TRACE(which_panel.name());
-    Model m = which_panel.model();
-    damp(m, 0.4, 1e-3, 5e-4, 2e-4);
-    const auto c = compiled(m, true);
-    ASSERT_EQ(c.batches.size(), 2u);
-    double worst = 0.0, layouts = 0.0, softened = 0.0;
-    for (const auto cache : {exec::GeometryCache::On, exec::GeometryCache::Off}) {
-      exec::InternalForce force(c, cache);
-      Host host_model(c), fresh(c);
-      const auto v = wave(host_model.equations(), 1e-2, 0.59);
-      Kokkos::deep_copy(force.v, device(v));
-      for (const double amplitude : kPath) {
-        const auto u = displacement(host_model.equations(), amplitude);
-        const auto want = host_model.force(u, v);
-        Kokkos::deep_copy(force.u, device(u));
-        Vector base[2];  // gather and colored add the same terms in different (fixed) orders
-        for (auto s : exec::all_variants(force))
-          for (const auto fibers : {exec::FiberLayout::Flat, exec::FiberLayout::Lanes}) {
-            s.fibers = fibers;
-            force.compute(s);
-            const auto f = host(force.f);
-            worst = std::max(worst, difference(f, want));
-            if (!s.deterministic()) continue;
-            auto& first = base[s.scatter == exec::Scatter::Colored];
-            if (first.empty()) first = f;
-            layouts = std::max(layouts, difference(f, first));
-          }
-        softened = std::max(softened, difference(host_model.force(u, v, false), fresh.force(u, v, false)));
-        force.commit_state();
-        host_model.commit();
-      }
-      // The recorder's section forces, of the committed state.
-      std::vector<io::Tag> tags;
-      for (const auto& g : m.elements) tags.insert(tags.end(), g.tags.begin(), g.tags.end());
-      const exec::Vec out("out", tags.size() * 8);
-      force.element_output(force.select_elements(tags), 4, out, 0);
-      Vector rows(tags.size() * 8, 0.0);
-      const auto u = displacement(host_model.equations(), kPath[std::size(kPath) - 1]);
-      host_model.each([&](const auto& el) {
-        using E = typename std::decay_t<decltype(el)>::Type;
-        if constexpr (E::NNODE > 2) {
-          double ue[E::NDOF], s[E::NGP][8];
-          el.gather(u, ue);
-          E::section_forces(el.p, el.xe, ue, el.committed, s);
-          const auto row = static_cast<std::size_t>(std::find(tags.begin(), tags.end(), el.b.tag[el.e]) - tags.begin());
-          for (std::size_t i = 0; i < 8; ++i)
-            for (int g = 0; g < E::NGP; ++g) rows[8 * row + i] += s[g][i] / E::NGP;
+  for (const bool stiffness_damping : {false, true})
+    for (const auto& which_panel : panels()) {
+      const std::string name = which_panel.name() + (stiffness_damping ? ", stiffness damping" : "");
+      SCOPED_TRACE(name);
+      Model m = which_panel.model();
+      if (stiffness_damping) damp(m, 0.4, 1e-3, 5e-4, 2e-4);
+      else damp(m, 0.4, 0.0, 0.0, 0.0);
+      const auto c = compiled(m, true);
+      ASSERT_EQ(c.batches.size(), 2u);
+      double worst = 0.0, layouts = 0.0, softened = 0.0;
+      for (const auto cache : {exec::GeometryCache::On, exec::GeometryCache::Off}) {
+        exec::InternalForce force(c, cache);
+        Host host_model(c), fresh(c);
+        const auto v = wave(host_model.equations(), 1e-2, 0.59);
+        Kokkos::deep_copy(force.v, device(v));
+        for (const double amplitude : kPath) {
+          const auto u = displacement(host_model.equations(), amplitude);
+          const auto want = host_model.force(u, v);
+          Kokkos::deep_copy(force.u, device(u));
+          Vector base[2];  // gather and colored add the same terms in different (fixed) orders
+          for (auto s : exec::all_variants(force))
+            for (const auto fibers : {exec::FiberLayout::Flat, exec::FiberLayout::Lanes}) {
+              s.fibers = fibers;
+              force.compute(s);
+              const auto f = host(force.f);
+              worst = std::max(worst, difference(f, want));
+              if (!s.deterministic()) continue;
+              auto& first = base[s.scatter == exec::Scatter::Colored];
+              if (first.empty()) first = f;
+              layouts = std::max(layouts, difference(f, first));
+            }
+          softened = std::max(softened, difference(host_model.force(u, v, false), fresh.force(u, v, false)));
+          force.commit_state();
+          host_model.commit();
         }
-      });
-      EXPECT_LE(difference(host(out), rows), gpu ? 1e-8 : 1e-13);
+        // The recorder's section forces, of the committed state.
+        std::vector<io::Tag> tags;
+        for (const auto& g : m.elements) tags.insert(tags.end(), g.tags.begin(), g.tags.end());
+        const exec::Vec out("out", tags.size() * 8);
+        force.element_output(force.select_elements(tags), 4, out, 0);
+        Vector rows(tags.size() * 8, 0.0);
+        const auto u = displacement(host_model.equations(), kPath[std::size(kPath) - 1]);
+        host_model.each([&](const auto& el) {
+          using E = typename std::decay_t<decltype(el)>::Type;
+          if constexpr (E::NNODE > 2) {
+            double ue[E::NDOF], s[E::NGP][8];
+            el.gather(u, ue);
+            E::section_forces(el.p, el.xe, ue, el.committed, s);
+            const auto row = static_cast<std::size_t>(std::find(tags.begin(), tags.end(), el.b.tag[el.e]) - tags.begin());
+            for (std::size_t i = 0; i < 8; ++i)
+              for (int g = 0; g < E::NGP; ++g) rows[8 * row + i] += s[g][i] / E::NGP;
+          }
+        });
+        EXPECT_LE(difference(host(out), rows), gpu ? 1e-8 : 1e-13);
+      }
+      std::printf("[ %s: the kernels within %.1e of the elements' own forces, the layouts within %.1e of each other; the "
+                  "committed steps change the force by %.2f of its peak ]\n", name.c_str(), worst, layouts, softened);
+      EXPECT_LE(worst, gpu ? 1e-8 : 1e-12);
+      EXPECT_LE(layouts, gpu ? 1e-8 : 0.0);
+      EXPECT_GT(softened, 0.05);
     }
-    std::printf("[ %s: the kernels within %.1e of the elements' own forces, the layouts within %.1e of each other; the "
-                "committed steps change the force by %.2f of its peak ]\n", which_panel.name().c_str(), worst, layouts, softened);
-    EXPECT_LE(worst, gpu ? 1e-8 : 1e-12);
-    EXPECT_LE(layouts, gpu ? 1e-8 : 0.0);
-    EXPECT_GT(softened, 0.05);
-  }
 }
 
 TEST(LayeredShellKernels, OperatorAppliesTheStoredStiffnesses) {

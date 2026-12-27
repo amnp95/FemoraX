@@ -22,7 +22,7 @@ namespace {
 using namespace femorax;
 using Steel = PlasticSteel;
 
-Steel::Params steel(double Hiso = 8.0e5, double Hkin = 2.5e6) { return {2.0e8, 0.3, 7.85, 2.48e5, Hiso, Hkin}; }
+Steel::Params steel(double Hiso = 8.0e5, double Hkin = 2.5e6) { return Steel::make(2.0e8, 0.3, 7.85, 2.48e5, Hiso, Hkin); }
 
 struct Point {
   explicit Point(const Steel::Params& q) : p(q) {}
@@ -107,7 +107,7 @@ TEST(PlasticSteel, EveryPlasticStepEndsOnTheSurfaceAndTakesWork) {
       for (const double s : x.sig) ASSERT_TRUE(std::isfinite(s));
       const double off = surface(x.p, x.b, x.sig);
       EXPECT_LE(off, 1e-13 + 1e-16 * x.p.E * step / x.p.fy * 40);
-      if (x.b[6] != 0.0) {
+      if (x.b[6] > 0.0) {
         ++plastic;
         EXPECT_GE(off, -1e-13 - 1e-16 * x.p.E * step / x.p.fy * 40);
         EXPECT_GT(x.b[5], x.a[5]);
@@ -192,8 +192,8 @@ TEST(PlasticSteel, TheUnitsDoNotMatter) {
     for (std::size_t i = 0; i < 5; ++i) e[i] = sum[i] += 1.5e-3 * normal(gen);
   std::vector<double> want;
   for (const double unit : {1.0, 1e3, 1e-3, 1e-6, 0.145038}) {  // kPa, Pa, MPa, GPa, psi
-    Point x{steel()};
-    x.p.E *= unit, x.p.fy *= unit, x.p.Hiso *= unit, x.p.Hkin *= unit;
+    const Steel::Params kpa = steel();
+    Point x{Steel::make(kpa.E * unit, kpa.nu, kpa.rho, kpa.fy * unit, kpa.Hiso * unit, kpa.Hkin * unit)};
     std::vector<double> got;
     for (const auto& e : paths) {
       x.at(e.data());

@@ -59,10 +59,11 @@ enum class MaterialPath { Fused, Compacted };
 // its size class, where one thread per element leaves most of the device idle, and Flat otherwise. The H200's crossovers
 // (benchmarks/README.md):
 // - beams (2 nodes): about 3,000 elements with 32 fibers, 8,000 with 100;
-// - triangles (3): beyond 8,192 with 16 layers, where Lanes is still 8 to 26 % faster; at 2,000 it is 3 to 4 times faster;
-// - quads (4), 16 layers: 1,400 before they crack, 3,500 after.
+// - triangles (3), 16 layers: about 9,000 once they crack; at 2,000 Lanes is 4 times faster;
+// - quads (4), 16 layers: 3,500 before they crack, 7,000 after; at 1,000 Lanes is 3 to 6 times faster.
+// A section may say that its lanes never pay (lanes_pay: shells of elastic and steel plates only).
 enum class FiberLayout { Auto, Flat, Lanes };
-constexpr int fiber_lanes_share(int nodes) { return nodes == 2 ? 80 : nodes == 3 ? 512 : 128; }
+constexpr int fiber_lanes_share(int nodes) { return nodes == 2 ? 80 : nodes == 3 ? 512 : 256; }
 
 const char* to_string(Layout l);
 const char* to_string(Scatter s);

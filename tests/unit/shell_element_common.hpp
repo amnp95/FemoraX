@@ -69,6 +69,7 @@ typename LayeredShellSection<NL>::Params wall_with_bars(double hardening) {
   const int material[6] = {0, 1, 0, 0, 2, 0};
   LayeredShellSection<NL>::set_layers(p, 6, t);
   std::copy(material, material + 6, p.material);
+  LayeredShellSection<NL>::finish(p);
   return p;
 }
 

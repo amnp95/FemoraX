@@ -121,8 +121,8 @@ void launch_predict(const DevBatch<Elem>& b, const DevCompact<Elem>& d, const Ve
         Elem::point_strain(s, ue, eps);
         const Strided<double> o = element_points<NGP, R::NSTATE>(res.data(), e, P).point(gp);
         for (int a = 0; a < NS; ++a) o[R::R_STRAIN + a] = eps[a];
-        const bool plastic = Mat::predict(SerialInner{}, params(param(e)).p.mat, state_of<Elem>(sc, e, P).point(gp),
-                                          state_of<Elem>(st, e, P).point(gp), eps, sig, D);
+        const bool plastic = Mat::predict(SerialInner{}, params(param(e)).p.mat, state_of<Elem>(sc, e, P, false).point(gp),
+                                          state_of<Elem>(st, e, P, false).point(gp), eps, sig, D);
         flag(i) = plastic ? 1 : 0;
         if (!plastic) {
           for (int a = 0; a < NS; ++a) o[R::R_STRESS + a] = sig[a];
@@ -171,8 +171,8 @@ void launch_correct(const DevBatch<Elem>& b, const DevCompact<Elem>& d, Index co
         const Strided<double> o = element_points<NGP, R::NSTATE>(res.data(), e, P).point(gp);
         double eps[NS], sig[NS], D[NS][NS];
         for (int a = 0; a < NS; ++a) eps[a] = o[R::R_STRAIN + a];
-        Mat::correct(SerialInner{}, params(param(e)).p.mat, state_of<Elem>(sc, e, P).point(gp),
-                     state_of<Elem>(st, e, P).point(gp), eps, sig, D);
+        Mat::correct(SerialInner{}, params(param(e)).p.mat, state_of<Elem>(sc, e, P, false).point(gp),
+                     state_of<Elem>(st, e, P, false).point(gp), eps, sig, D);
         for (int a = 0; a < NS; ++a) o[R::R_STRESS + a] = sig[a];
         for (int a = 0; a < NS; ++a)
           for (int c = 0; c < NS; ++c) o[R::R_TANGENT + NS * a + c] = D[a][c];

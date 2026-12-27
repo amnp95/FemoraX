@@ -42,13 +42,17 @@ static_assert(kLayerState >= PlasticDamageConcrete::NLAYER && kLayerState >= Pla
 struct LayerMaterial {
   int type = 0;               // LayerType
   double rho = 0.0;
-  double E = 0.0, nu = 0.0;   // Elastic, Steel
+  double E = 0.0, nu = 0.0;   // Elastic, Concrete
   double c = 1.0, s = 0.0;    // Rebar: the bars' direction from the section's x axis towards its y axis
   UniaxialParams bar;         // Rebar
   int concrete = 0;           // Concrete: its place among the section's concretes
-  double fy = 0.0, Hiso = 0.0, Hkin = 0.0;  // Steel
-  FEMORAX_HD PlasticSteel::Params steel() const { return {E, nu, rho, fy, Hiso, Hkin}; }
+  PlasticSteel::Params steel;  // Steel (its E, nu and rho are the layer's too: set_steel)
 };
+FEMORAX_HD inline void set_steel(LayerMaterial& m, const PlasticSteel::Params& steel) {
+  m.type = static_cast<int>(LayerType::Steel);
+  m.E = steel.E, m.nu = steel.nu, m.rho = steel.rho;
+  m.steel = steel;
+}
 
 // The bars' direction from an angle in degrees, 0 and 90 exact as in OpenSees.
 FEMORAX_HD inline void set_bar_angle(LayerMaterial& m, double degrees) {
@@ -108,7 +112,7 @@ FEMORAX_HD inline void layer_update(const LayerMaterial& m, const PlasticDamageC
     RebarLayer::stress(m, stress, sig);
     RebarLayer::tangent(m, tangent, D);
   } else if (static_cast<LayerType>(m.type) == LayerType::Steel) {
-    PlasticSteel::update_layer<Want>(m.steel(), committed, trial, eps, sig, D);
+    PlasticSteel::update_layer<Want>(m.steel, committed, trial, eps, sig, D);
   } else {
     ElasticLayer::tangent(m, D);
     ElasticLayer::stress(D, eps, sig);
@@ -126,7 +130,7 @@ FEMORAX_HD inline void layer_committed_stress(const LayerMaterial& m, const Plas
   if (static_cast<LayerType>(m.type) == LayerType::Concrete)
     PlasticDamageConcrete::committed_layer(concretes[m.concrete], committed, eps, sig, D);
   else if (static_cast<LayerType>(m.type) == LayerType::Steel)
-    PlasticSteel::committed_layer(m.steel(), committed, eps, sig, D);
+    PlasticSteel::committed_layer(m.steel, committed, eps, sig, D);
   else layer_update(m, concretes, committed, Strided<double>{scratch, 1}, eps, sig, D);
 }
 FEMORAX_HD inline void layer_committed_tangent(const LayerMaterial& m, const PlasticDamageConcrete::Params* concretes,
@@ -138,7 +142,7 @@ FEMORAX_HD inline void layer_committed_tangent(const LayerMaterial& m, const Pla
     RebarLayer::tangent(m, uniaxial_committed_tangent(m.bar, committed), D);
   } else if (static_cast<LayerType>(m.type) == LayerType::Steel) {
     double sig[5];
-    PlasticSteel::committed_layer(m.steel(), committed, eps, sig, D);
+    PlasticSteel::committed_layer(m.steel, committed, eps, sig, D);
   } else {
     ElasticLayer::tangent(m, D);
   }
@@ -149,10 +153,11 @@ struct LayeredShellSection {
   static constexpr MaterialKind KIND = MaterialKind::ShellSection;
   static constexpr int NSTRAIN = 8;
   static constexpr int MAX_LAYERS = NL, MAX_FIBERS = NL;  // MAX_FIBERS: what the launch layer's lanes share
-  static constexpr int NSTATE = NL * kLayerState + NSTRAIN;
+  // The layers' states, the section's deformations, and whether the point has ever left the elastic range of a section of plates.
+  static constexpr int AT_STRAIN = NL * kLayerState, TOUCHED = AT_STRAIN + NSTRAIN, NSTATE = TOUCHED + 1;
   // The terms a layer adds: its stiffness over the thickness (S0), z times the rows or columns of the membrane (S1), z^2 times
-  // the membrane block (S2), and the eight resultants.
-  static constexpr int NTERM = 25 + 21 + 9 + 8;
+  // the membrane block (S2), and the eight resultants. The derivative by the membrane strains takes 15 of S0 and 9 of S1.
+  static constexpr int NTERM = 25 + 21 + 9 + 8, NTERM_MEMBRANE = 9;
   static constexpr int NWORK = NTERM * NL;
   static constexpr TangentSymmetry TANGENT = TangentSymmetry::General;  // a concrete's secant stiffness is not symmetric
   static constexpr bool CONSTANT_TANGENT = false;
@@ -166,6 +171,12 @@ struct LayeredShellSection {
     int material[NL] = {};
     LayerMaterial materials[kLayerMaterials] = {};
     PlasticDamageConcrete::Params concretes[kLayerConcretes] = {};
+    // Sections of elastic and steel plates only (finish): the untouched section's stiffness, C00, C01 and G of the layers summed
+    // over the thickness times z^0, z^1 and z^2, and that of the transverse shears; and the layers that yield first.
+    int plates = 0, checks = 0;
+    int check[2 * kLayerMaterials] = {};
+    double plate[3][3] = {}, plate_shear = 0.0;
+    double mass = 0.0, inertia = 0.0;  // per area (finish)
   };
 
   // The layers from their thicknesses, bottom to top, with OpenSees' operations.
@@ -180,6 +191,61 @@ struct LayeredShellSection {
       at = at + thickness[i];
       p.t[i] = 0.5 * h * (2.0 * thickness[i] / h);
     }
+  }
+
+  // What the update takes from the other parameters, once they are all set. An untouched steel's stress
+  // is linear over the thickness and its yield function convex: of the layers of one steel the lowest or the highest yields first.
+  FEMORAX_HD static void finish(Params& p) {
+    p.plates = 1, p.checks = 0, p.plate_shear = p.mass = p.inertia = 0.0;
+    for (int k = 0; k < 9; ++k) p.plate[k / 3][k % 3] = 0.0;
+    for (int i = 0; i < p.numLayers; ++i) {
+      const LayerMaterial& m = p.materials[p.material[i]];
+      const auto type = static_cast<LayerType>(m.type);
+      if (type != LayerType::Elastic && type != LayerType::Steel) p.plates = 0;
+      double D[5][5], w = p.t[i];
+      p.mass += m.rho * w;
+      p.inertia += m.rho * w * (p.z[i] * p.z[i] + w * w / 12.0);
+      layer_initial_tangent(m, D);
+      p.plate_shear += p.shear * p.shear * D[3][3] * w;
+      for (int k = 0; k < 3; ++k, w *= p.z[i]) {
+        p.plate[k][0] += D[0][0] * w;
+        p.plate[k][1] += D[0][1] * w;
+        p.plate[k][2] += D[2][2] * w;
+      }
+      if (type != LayerType::Steel) continue;
+      bool lowest = true, highest = true;
+      for (int j = 0; j < i; ++j) lowest = lowest && p.material[j] != p.material[i];
+      for (int j = i + 1; j < p.numLayers; ++j) highest = highest && p.material[j] != p.material[i];
+      if (lowest || highest) p.check[p.checks++] = i;
+    }
+  }
+
+  // Whether a small batch gains from lanes that share the layers (exec, FiberLayout). Not one of plates: elastic, a thread
+  // needs no layer at all, and 1,000 quads that yield (H200) take 0.35 ms with a thread each and 0.27 with 32 lanes each.
+  static bool lanes_pay(const Params& p) { return p.plates == 0; }
+
+  // Whether the point has always been elastic and stays so at the deformations e, a section of plates. The resultants are then
+  // the untouched section's, and the trial state its zeros.
+  FEMORAX_HD static bool untouched(const Params& p, Strided<const double> committed, Strided<double> trial, const double* e,
+                                   double* s) {
+    if (p.plates == 0 || committed[TOUCHED] != 0.0) return false;
+    for (int k = 0; k < p.checks; ++k) {
+      double eps[5];
+      layer_strain(p, p.check[k], e, eps);
+      if (!PlasticSteel::stays_elastic(p.materials[p.material[p.check[k]]].steel, eps)) return false;
+    }
+    if (trial[TOUCHED] != 0.0)
+      for (int k = 0; k < NSTATE; ++k) trial[k] = 0.0;
+    const auto& a = p.plate;
+    s[0] = a[0][0] * e[0] + a[0][1] * e[1] - a[1][0] * e[3] - a[1][1] * e[4];
+    s[1] = a[0][1] * e[0] + a[0][0] * e[1] - a[1][1] * e[3] - a[1][0] * e[4];
+    s[2] = a[0][2] * e[2] - a[1][2] * e[5];
+    s[3] = a[2][0] * e[3] + a[2][1] * e[4] - a[1][0] * e[0] - a[1][1] * e[1];
+    s[4] = a[2][1] * e[3] + a[2][0] * e[4] - a[1][1] * e[0] - a[1][0] * e[1];
+    s[5] = a[2][2] * e[5] - a[1][2] * e[2];
+    s[6] = p.plate_shear * e[6];
+    s[7] = p.plate_shear * e[7];
+    return true;
   }
 
   FEMORAX_HD static Strided<const double> layer(Strided<const double> s, int i) {
@@ -236,7 +302,7 @@ struct LayeredShellSection {
   template <SectionStiffness Want, class Inner>
   FEMORAX_HD static void update_for(const Inner& ctx, const Params& p, Strided<const double> committed, Strided<double> trial,
                                     const double* e, double* s, double (*ks)[NSTRAIN], double* work, bool again) {
-    constexpr int NK = Want == SectionStiffness::None ? 0 : NTERM - NSTRAIN;
+    constexpr int NK = Want == SectionStiffness::None ? 0 : Want == SectionStiffness::Derivative ? NTERM_MEMBRANE : NTERM - NSTRAIN;
     double sum[NK + NSTRAIN];
     inner_reduce_n<NK + NSTRAIN>(
         ctx, p.numLayers,
@@ -245,7 +311,9 @@ struct LayeredShellSection {
           double eps[5], sig[5], D[5][5];
           layer_strain(p, i, e, eps);
           layer_update<Want>(p.materials[p.material[i]], p.concretes, layer(committed, i), layer(trial, i), eps, sig, D, again);
-          if constexpr (NK > 0) stiffness_terms(p, i, D, t);
+          if constexpr (Want == SectionStiffness::Derivative)
+            for (int k = 0; k < NK; ++k) t[k] = D[k / 3][k % 3] * w;
+          else if constexpr (NK > 0) stiffness_terms(p, i, D, t);
           for (int a = 0; a < 3; ++a) {
             t[NK + a] = sig[a] * w;
             t[NK + 3 + a] = z * sig[a] * w;
@@ -254,7 +322,9 @@ struct LayeredShellSection {
           t[NK + 7] = p.shear * sig[4] * w;
         },
         work, sum);
-    if constexpr (NK > 0) assemble(sum, ks);
+    if constexpr (Want == SectionStiffness::Derivative)
+      for (int k = 0; k < NK; ++k) ks[k / 3][k % 3] = sum[k];
+    else if constexpr (NK > 0) assemble(sum, ks);
     else (void)ks;
     for (int a = 0; a < 3; ++a) {
       s[a] = sum[NK + a];
@@ -262,7 +332,8 @@ struct LayeredShellSection {
     }
     s[6] = sum[NK + 6];
     s[7] = sum[NK + 7];
-    for (int k = 0; k < NSTRAIN; ++k) trial[NL * kLayerState + k] = e[k];
+    for (int k = 0; k < NSTRAIN; ++k) trial[AT_STRAIN + k] = e[k];
+    trial[TOUCHED] = 1.0;
   }
   template <class Inner>
   FEMORAX_HD static void update(const Inner& ctx, const Params& p, Strided<const double> committed, Strided<double> trial,
@@ -289,7 +360,7 @@ struct LayeredShellSection {
   }
   FEMORAX_HD static void committed_tangent(const Params& p, Strided<const double> committed, double (*ks)[NSTRAIN]) {
     double sum[NTERM] = {}, D[5][5], e[NSTRAIN], eps[5];
-    for (int k = 0; k < NSTRAIN; ++k) e[k] = committed[NL * kLayerState + k];
+    for (int k = 0; k < NSTRAIN; ++k) e[k] = committed[AT_STRAIN + k];
     for (int i = 0; i < p.numLayers; ++i) {
       layer_strain(p, i, e, eps);
       layer_committed_tangent(p.materials[p.material[i]], p.concretes, layer(committed, i), eps, D);
@@ -317,17 +388,8 @@ struct LayeredShellSection {
     for (int k = 0; k < NSTATE; ++k) state[k] = 0.0;
   }
 
-  FEMORAX_HD static double mass_per_area(const Params& p) {
-    double m = 0.0;
-    for (int i = 0; i < p.numLayers; ++i) m += p.materials[p.material[i]].rho * p.t[i];
-    return m;
-  }
-  FEMORAX_HD static double rotary_inertia(const Params& p) {
-    double m = 0.0;
-    for (int i = 0; i < p.numLayers; ++i)
-      m += p.materials[p.material[i]].rho * p.t[i] * (p.z[i] * p.z[i] + p.t[i] * p.t[i] / 12.0);
-    return m;
-  }
+  FEMORAX_HD static double mass_per_area(const Params& p) { return p.mass; }
+  FEMORAX_HD static double rotary_inertia(const Params& p) { return p.inertia; }
 };
 
 static_assert(ShellSection<LayeredShellSection<32>>);

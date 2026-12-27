@@ -8,10 +8,11 @@
 //
 // The quad's four internal membrane modes q must leave the section's forces in balance, r(d, q) = sum Bq^T s dA = 0. OpenSees
 // moves them once per call from where the last call left them, so its result depends on the solver's path. Here every
-// evaluation starts from the committed state, at q = q0 + M d (d the element's DOFs, M how the modes of the untouched section
-// follow them), and takes Newton steps with the derivative of the section's resultants until the next one would do less than
-// kBalance^2 of the shell's work (r to about kBalance), at most kPasses evaluations. The next step is still added to the force,
-// so what is left of r enters it to second order. OpenSees converges to the same q when it is called repeatedly.
+// evaluation starts from the committed state, at q = q0 + dq0 + M d (d the element's DOFs, M how the modes of the untouched section
+// follow them, dq0 how q0 moved in the last step: a guess, which saves a yielding or cracking shell one of 3 passes in an
+// explicit run's small steps), and takes Newton steps with the derivative of the section's resultants until the next one would do less than
+// kBalance^2 of the shell's work (r to about kBalance), at most kPasses evaluations. What that step does to the membrane forces
+// is still added to them. OpenSees converges to the same q when it is called repeatedly.
 //
 // Where a crack opens on one side of the element the modes can be in balance at several q. Those where their stiffness is
 // negative are not stable, and a search that takes them now and then makes the force jump: it only goes downhill
@@ -21,7 +22,7 @@
 // The stiffness (implicit stages, stiffness damping) is made of what the sections report, OpenSees' secant stiffness for
 // concrete, whose derivative is not positive once it softens.
 //
-// State: the section's at every point; for elements with internal modes also q0, one value at each point.
+// State: the section's at every point; for elements with internal modes also q0 and dq0, spread over the points.
 //
 // FemoraX's own (docs/deviations.md, "Shells"): the above; the drilling stiffness and T3's shear factor come from the
 // untouched section (OpenSees' intent; its layered section returns the current stiffness as the initial one).
@@ -29,6 +30,7 @@
 #include <cmath>
 #include <type_traits>
 
+#include "physics/common/inner.hpp"
 #include "physics/common/small_dense.hpp"
 #include "physics/common/strided.hpp"
 #include "physics/common/sym_eigen.hpp"
@@ -52,7 +54,7 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
   static constexpr int NMODE = Shape::NMODE;
   static constexpr int NQ = NMODE > 0 ? NMODE : 1;  // array sizes
   static constexpr int NLOCAL = 2 * NGROUP;         // the element's DOFs in its own axes: the membrane group, then the bending one
-  static constexpr double kBalance = 1e-9;
+  static constexpr double kBalance = 3e-10;
   static constexpr int kPasses = 24, kFree = 5, kCuts = 4;
   static constexpr double kCut = 0.9, kStretch = 0.3;
 
@@ -69,8 +71,8 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
   // M, NMODE rows; the damping's arms.
   static constexpr int PRE_MODES = PRE_POINT + NGP * NPOINT, PRE_ARMS = PRE_MODES + NMODE * NLOCAL, NPRECOMPUTED = PRE_ARMS + NARM;
 
-  // The element's own state: q0, spread over the points, then the filters of Uniform damping.
-  static constexpr int EXTRA = (NMODE + NGP - 1) / NGP;
+  // The element's own state: q0, then dq0, spread over the points; then the filters of Uniform damping.
+  static constexpr int EXTRA = (2 * NMODE + NGP - 1) / NGP;
   static constexpr int AT_DAMPING = Sec::NSTATE + EXTRA, POINT_STATE = AT_DAMPING + Base::DAMPING_STATE;
   static constexpr int NSTATE = NGP * POINT_STATE;
   template <class T>
@@ -121,37 +123,46 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
     store_arms(xe, pre, PRE_ARMS);
   }
 
-  // The section's deformations at point g: B d + Bq q.
-  FEMORAX_HD static void strain(Strided<const double> pre, int g, const double d[NLOCAL], const double q[NQ], double e[8]) {
+  // The section's deformations at point g: B d, and what the modes q add to them, Bq q (membrane strains). Unrolled: a GPU's
+  // thread then asks for many values of B before it waits for one.
+  FEMORAX_HD static void node_strain(Strided<const double> pre, int g, const double d[NLOCAL], double e[8]) {
     const int at = PRE_POINT + g * NPOINT;
+    unrolled_for<8>([&](int i) {
+      const int row = at + (i < 3 ? AT_BM + i * NGROUP : i < 6 ? AT_BB + (i - 3) * NGROUP : AT_BS + (i - 6) * NGROUP);
+      const double* x = i < 3 ? d : d + NGROUP;
+      e[i] = 0.0;
+      unrolled_for<NGROUP>([&](int k) { e[i] += pre[row + k] * x[k]; });
+    });
+  }
+  FEMORAX_HD static void mode_strain(Strided<const double> pre, int g, const double q[NQ], double e[3]) {
+    const int at = PRE_POINT + g * NPOINT + AT_BQ;
     for (int i = 0; i < 3; ++i) {
-      e[i] = e[3 + i] = 0.0;
-      for (int k = 0; k < NGROUP; ++k) {
-        e[i] += pre[at + AT_BM + i * NGROUP + k] * d[k];
-        e[3 + i] += pre[at + AT_BB + i * NGROUP + k] * d[NGROUP + k];
-      }
-      for (int k = 0; k < NMODE; ++k) e[i] += pre[at + AT_BQ + i * NMODE + k] * q[k];
-    }
-    for (int i = 0; i < 2; ++i) {
-      e[6 + i] = 0.0;
-      for (int k = 0; k < NGROUP; ++k) e[6 + i] += pre[at + AT_BS + i * NGROUP + k] * d[NGROUP + k];
+      e[i] = 0.0;
+      for (int k = 0; k < NMODE; ++k) e[i] += pre[at + i * NMODE + k] * q[k];
     }
   }
+  FEMORAX_HD static void strain(Strided<const double> pre, int g, const double d[NLOCAL], const double q[NQ], double e[8]) {
+    double m[3];
+    node_strain(pre, g, d, e);
+    mode_strain(pre, g, q, m);
+    for (int i = 0; i < 3; ++i) e[i] += m[i];
+  }
   // f += dA B^T s, and r += dA Bq^T s.
-  FEMORAX_HD static void add_force(Strided<const double> pre, int g, const double s[8], double f[NLOCAL], double r[NQ]) {
+  FEMORAX_HD static void add_node_force(Strided<const double> pre, int g, const double s[8], double f[NLOCAL]) {
     const int at = PRE_POINT + g * NPOINT;
     const double dA = pre[at];
+    unrolled_for<8>([&](int i) {
+      const int row = at + (i < 3 ? AT_BM + i * NGROUP : i < 6 ? AT_BB + (i - 3) * NGROUP : AT_BS + (i - 6) * NGROUP);
+      double* y = i < 3 ? f : f + NGROUP;
+      const double n = s[i] * dA;
+      unrolled_for<NGROUP>([&](int k) { y[k] += pre[row + k] * n; });
+    });
+  }
+  FEMORAX_HD static void add_mode_force(Strided<const double> pre, int g, const double s[8], double r[NQ]) {
+    const int at = PRE_POINT + g * NPOINT;
     for (int i = 0; i < 3; ++i) {
-      const double n = s[i] * dA, m = s[3 + i] * dA;
-      for (int k = 0; k < NGROUP; ++k) {
-        f[k] += pre[at + AT_BM + i * NGROUP + k] * n;
-        f[NGROUP + k] += pre[at + AT_BB + i * NGROUP + k] * m;
-      }
+      const double n = s[i] * pre[at];
       for (int k = 0; k < NMODE; ++k) r[k] += pre[at + AT_BQ + i * NMODE + k] * n;
-    }
-    for (int i = 0; i < 2; ++i) {
-      const double v = s[6 + i] * dA;
-      for (int k = 0; k < NGROUP; ++k) f[NGROUP + k] += pre[at + AT_BS + i * NGROUP + k] * v;
     }
   }
   // The modes' stiffnesses at point g: kqq += dA Bq^T D Bq, kqd += dA Bq^T D B.
@@ -177,19 +188,17 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
       }
     }
   }
-  // What the modes do to the forces at point g: kqq += dA Bq^T D Bq, fq += dA B^T D Bq.
-  FEMORAX_HD static void add_mode_forces(Strided<const double> pre, int g, const double (*D)[8], double (&kqq)[NQ][NQ],
-                                         double (&fq)[NLOCAL][NQ]) {
-    const int at = PRE_POINT + g * NPOINT;
-    for (int a = 0; a < NMODE; ++a) {
-      double s[8], f[NLOCAL] = {}, r[NQ] = {};
-      for (int i = 0; i < 8; ++i) {
-        s[i] = 0.0;
-        for (int j = 0; j < 3; ++j) s[i] += D[i][j] * pre[at + AT_BQ + j * NMODE + a];
-      }
-      add_force(pre, g, s, f, r);
-      for (int b = 0; b < NMODE; ++b) kqq[b][a] += r[b];
-      for (int k = 0; k < NLOCAL; ++k) fq[k][a] += f[k];
+  // kqq += dA Bq^T k Bq, k the first three rows of the derivative by the membrane strains.
+  FEMORAX_HD static void add_mode_stiffness(Strided<const double> pre, int g, const double (*k)[3], double (&kqq)[NQ][NQ]) {
+    const int at = PRE_POINT + g * NPOINT + AT_BQ;
+    const double dA = pre[PRE_POINT + g * NPOINT];
+    double B[3][NQ];
+    for (int i = 0; i < 3; ++i)
+      for (int a = 0; a < NMODE; ++a) B[i][a] = pre[at + i * NMODE + a];
+    for (int b = 0; b < NMODE; ++b) {
+      double n[3];
+      for (int i = 0; i < 3; ++i) n[i] = dA * (k[i][0] * B[0][b] + k[i][1] * B[1][b] + k[i][2] * B[2][b]);
+      for (int a = 0; a < NMODE; ++a) kqq[a][b] += B[0][a] * n[0] + B[1][a] * n[1] + B[2][a] * n[2];
     }
   }
   // M = -kqq^-1 kqd. Modes without stiffness stay where they are.
@@ -255,6 +264,88 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
     }
   }
 
+  // Whether point g of a section that knows an untouched state (LayeredShellSection::untouched) stays in it: then s are its
+  // resultants and its trial state is written.
+  FEMORAX_HD static bool untouched(const Params& p, const PointArray<const double>& committed, const PointArray<double>& trial,
+                                   int g, const double e[8], double s[8]) {
+    if constexpr (requires { Sec::untouched(p.mat, committed.point(g), trial.point(g), e, s); }) {
+      return Sec::untouched(p.mat, committed.point(g), trial.point(g), e, s);
+    } else {
+      (void)p, (void)committed, (void)trial, (void)g, (void)e, (void)s;
+      return false;
+    }
+  }
+
+  // The modes brought to balance: from q to where the sections' resultants s, at the deformations e + Bq q, do no work on them.
+  // dq: the last step, which the membrane forces contain to first order but the sections' trial states do not.
+  template <class Inner>
+  FEMORAX_HD static void balance(const Inner& ctx, double* work, const Params& p, Strided<const double> pre, const double (*e)[8],
+                                 const PointArray<const double>& committed, const PointArray<double>& trial, double q[NQ],
+                                 double dq[NQ], double (*s)[8]) {
+    double from[NQ] = {}, slope = 0.0, part = 1.0, kqq[NQ][NQ], k[NGP][3][3];
+    int cuts = 0;
+    for (int pass = 1;; ++pass) {
+      double r[NQ] = {}, work_done = 0.0, strained = 0.0;
+      for (int a = 0; a < NQ; ++a)
+        for (int b = 0; b < NQ; ++b) kqq[a][b] = 0.0;
+      for (int g = 0; g < NGP; ++g) {
+        double at[8], ks[8][8];
+        mode_strain(pre, g, q, at);
+        for (int i = 0; i < 8; ++i) at[i] = i < 3 ? e[g][i] + at[i] : e[g][i];
+        section_update_for<Sec, SectionStiffness::Derivative>(ctx, work, p.mat, committed.point(g), trial.point(g), at, s[g], ks,
+                                                              pass > 1);
+        for (int i = 0; i < 9; ++i) k[g][i / 3][i % 3] = ks[i / 3][i % 3];
+        add_mode_force(pre, g, s[g], r);
+        add_mode_stiffness(pre, g, k[g], kqq);
+        for (int i = 0; i < 8; ++i) work_done += std::fabs(at[i] * s[g][i]) * pre[PRE_POINT + g * NPOINT];
+        for (int i = 0; i < 3; ++i) strained += std::fabs(at[i]) + pre[PRE_HALF] * std::fabs(at[3 + i]);
+        strained += std::fabs(at[6]) + std::fabs(at[7]);
+      }
+      // Plain Newton steps settle nearly every shell, also across a closing crack. One that they do not settle takes back
+      // each further step that overshoots (the residual's part along it has turned and is not smaller) to where the line
+      // between its ends crosses zero.
+      if (pass > kFree && pass < kPasses && cuts < kCuts) {
+        double along = 0.0;
+        for (int a = 0; a < NMODE; ++a) along += dq[a] * r[a];
+        if (!(along <= -kCut * slope)) {
+          const double t = along > 0.0 ? slope / (slope - along) : 0.0;
+          part *= t > 0.1 ? t : 0.1;
+          ++cuts;
+          for (int a = 0; a < NMODE; ++a) q[a] = from[a] + part * dq[a];
+          continue;
+        }
+      }
+      double inverse[NQ][NQ];
+      downhill_inverse(kqq, inverse);
+      slope = 0.0;
+      for (int a = 0; a < NMODE; ++a) {
+        dq[a] = 0.0;
+        for (int b = 0; b < NMODE; ++b) dq[a] -= inverse[a][b] * r[b];
+        slope += dq[a] * r[a];
+      }
+      const bool balanced = std::fabs(slope) <= kBalance * kBalance * work_done;
+      if (!balanced && pass == kPasses) {
+        for (int a = 0; a < NMODE; ++a) dq[a] = 0.0;
+        return;
+      }
+      double added = 0.0;
+      for (int g = 0; g < NGP; ++g) {
+        double step[3];
+        mode_strain(pre, g, dq, step);
+        for (int i = 0; i < 3; ++i) added += std::fabs(step[i]);
+        if (balanced)
+          for (int i = 0; i < 3; ++i) s[g][i] += k[g][i][0] * step[0] + k[g][i][1] * step[1] + k[g][i][2] * step[2];
+      }
+      if (balanced) return;
+      // No more of the step than kStretch allows.
+      const double take = added > kStretch * strained ? kStretch * strained / added : 1.0;
+      slope *= take;
+      part = 1.0;
+      cuts = 0;
+      for (int a = 0; a < NMODE; ++a) from[a] = q[a], dq[a] *= take, q[a] += dq[a];
+    }
+  }
+
   // One state determination: from the committed state to d (the element's DOFs in its axes), its trial state and force f in
   // those axes without the drilling part. With Keep, D (NGP matrices) and Md get the stiffnesses that the sections report there
   // and their condensation. work: the section's lane work memory (may be null).
@@ -263,102 +354,61 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
                                   const double d[NLOCAL], const PointArray<const double>& committed,
                                   const PointArray<double>& trial, double f[NLOCAL], double (*D)[8][8], double (*Md)[NLOCAL]) {
     constexpr auto kReported = SectionStiffness::Reported;
-    double e[8], s[8];
+    for (int k = 0; k < NLOCAL; ++k) f[k] = 0.0;
     if constexpr (NMODE > 0) {
-      double q[NQ], dq[NQ] = {}, from[NQ] = {}, slope = 0.0, part = 1.0;
-      int cuts = 0;
+      double e[NGP][8], s[NGP][8];
+      for (int g = 0; g < NGP; ++g) node_strain(pre, g, d, e[g]);
+      double q[NQ], at[8];
+      const auto strain_at = [&](int g) {
+        mode_strain(pre, g, q, at);
+        for (int i = 0; i < 8; ++i) at[i] = i < 3 ? e[g][i] + at[i] : e[g][i];
+      };
       modes_at(pre, committed, d, q);
-      double kqq[NQ][NQ], fq[NLOCAL][NQ], ks[8][8];  // fq: what the modes do to f
-      for (int pass = 1;; ++pass) {
-        double r[NQ] = {}, work_done = 0.0, strained = 0.0;
-        for (int k = 0; k < NLOCAL; ++k) {
-          f[k] = 0.0;
-          for (int a = 0; a < NQ; ++a) fq[k][a] = 0.0;
-        }
-        for (int a = 0; a < NQ; ++a)
-          for (int b = 0; b < NQ; ++b) kqq[a][b] = 0.0;
-        for (int g = 0; g < NGP; ++g) {
-          strain(pre, g, d, q, e);
-          section_update_for<Sec, SectionStiffness::Derivative>(ctx, work, p.mat, committed.point(g), trial.point(g), e, s, ks,
-                                                                pass > 1);
-          add_force(pre, g, s, f, r);
-          for (int i = 0; i < 8; ++i) work_done += std::fabs(e[i] * s[i]) * pre[PRE_POINT + g * NPOINT];
-          for (int i = 0; i < 3; ++i) strained += std::fabs(e[i]) + pre[PRE_HALF] * std::fabs(e[3 + i]);
-          strained += std::fabs(e[6]) + std::fabs(e[7]);
-          add_mode_forces(pre, g, ks, kqq, fq);
-        }
-        // Plain Newton steps settle nearly every shell, also across a closing crack. One that they do not settle takes back
-        // each further step that overshoots (the residual's part along it has turned and is not smaller) to where the line
-        // between its ends crosses zero.
-        if (pass > kFree && pass < kPasses && cuts < kCuts) {
-          double along = 0.0;
-          for (int a = 0; a < NMODE; ++a) along += dq[a] * r[a];
-          if (!(along <= -kCut * slope)) {
-            const double t = along > 0.0 ? slope / (slope - along) : 0.0;
-            part *= t > 0.1 ? t : 0.1;
-            ++cuts;
-            for (int a = 0; a < NMODE; ++a) q[a] = from[a] + part * dq[a];
-            continue;
-          }
-        }
-        double inverse[NQ][NQ];
-        downhill_inverse(kqq, inverse);
-        slope = 0.0;
+      for (int a = 0; a < NMODE; ++a) q[a] += own(committed, NMODE + a);
+      // Where no point has ever left the elastic range the modes are in balance already (dq0 is zero).
+      bool whole = !Keep;
+      for (int g = 0; g < NGP && whole; ++g) {
+        strain_at(g);
+        whole = untouched(p, committed, trial, g, at, s[g]);
+      }
+      if (whole) {
         for (int a = 0; a < NMODE; ++a) {
-          dq[a] = 0.0;
-          for (int b = 0; b < NMODE; ++b) dq[a] -= inverse[a][b] * r[b];
-          slope += dq[a] * r[a];
+          own(trial, a) = own(committed, a);
+          own(trial, NMODE + a) = 0.0;
         }
-        const bool balanced = std::fabs(slope) <= kBalance * kBalance * work_done;
-        // How much of the step is taken: none after the last pass, and no more than kStretch allows.
-        double added = 0.0;
-        for (int g = 0; g < NGP; ++g)
-          for (int i = 0; i < 3; ++i) {
-            double de = 0.0;
-            for (int a = 0; a < NMODE; ++a) de += pre[PRE_POINT + g * NPOINT + AT_BQ + i * NMODE + a] * dq[a];
-            added += std::fabs(de);
+      } else {
+        double dq[NQ] = {};
+        balance(ctx, work, p, pre, e, committed, trial, q, dq, s);
+        if constexpr (Keep) {  // at the same strains, so the same trial state
+          double unused[8];
+          for (int g = 0; g < NGP; ++g) {
+            strain_at(g);
+            section_update_for<Sec, kReported>(ctx, work, p.mat, committed.point(g), trial.point(g), at, unused, D[g], true);
           }
-        double take = added > kStretch * strained ? kStretch * strained / added : 1.0;
-        if (pass == kPasses && !balanced) take = 0.0;
-        slope *= take;
-        for (int a = 0; a < NMODE; ++a) dq[a] *= take;
-        part = 1.0;
-        cuts = 0;
-        if (balanced || pass == kPasses) {
+          double Mk[NQ][NLOCAL];
+          modes_of(pre, [&](int g) { return D[g]; }, Mk);
           for (int a = 0; a < NMODE; ++a)
-            for (int k = 0; k < NLOCAL; ++k) f[k] += fq[k][a] * dq[a];
-          break;
+            for (int k = 0; k < NLOCAL; ++k) Md[a][k] = Mk[a][k];
         }
-        for (int a = 0; a < NMODE; ++a) from[a] = q[a], q[a] += dq[a];
-      }
-      if constexpr (Keep) {  // at the same strains, so the same trial state
-        for (int g = 0; g < NGP; ++g) {
-          strain(pre, g, d, q, e);
-          section_update_for<Sec, kReported>(ctx, work, p.mat, committed.point(g), trial.point(g), e, s, D[g], true);
+        for (int a = 0; a < NMODE; ++a) {
+          double q0 = q[a] + dq[a];
+          for (int k = 0; k < NLOCAL; ++k) q0 -= pre[PRE_MODES + a * NLOCAL + k] * d[k];
+          own(trial, a) = q0;
+          own(trial, NMODE + a) = q0 - own(committed, a);
         }
-        double Mk[NQ][NLOCAL];
-        modes_of(pre, [&](int g) { return D[g]; }, Mk);
-        for (int a = 0; a < NMODE; ++a)
-          for (int k = 0; k < NLOCAL; ++k) Md[a][k] = Mk[a][k];
       }
-      for (int a = 0; a < NMODE; ++a) {
-        double q0 = q[a] + dq[a];
-        for (int k = 0; k < NLOCAL; ++k) q0 -= pre[PRE_MODES + a * NLOCAL + k] * d[k];
-        own(trial, a) = q0;
-      }
+      for (int g = 0; g < NGP; ++g) add_node_force(pre, g, s[g], f);
     } else {
-      const double q[NQ] = {};
-      double r[NQ];
-      for (int k = 0; k < NLOCAL; ++k) f[k] = 0.0;
       for (int g = 0; g < NGP; ++g) {
-        strain(pre, g, d, q, e);
+        double e[8], s[8];
+        node_strain(pre, g, d, e);
         if constexpr (Keep) {
           section_update_for<Sec, kReported>(ctx, work, p.mat, committed.point(g), trial.point(g), e, s, D[g], false);
-        } else {
+        } else if (!untouched(p, committed, trial, g, e, s)) {
           double ks[8][8];
           section_update_for<Sec, SectionStiffness::None>(ctx, work, p.mat, committed.point(g), trial.point(g), e, s, ks, false);
         }
-        add_force(pre, g, s, f, r);
+        add_node_force(pre, g, s, f);
       }
     }
     (void)D, (void)Md;
@@ -381,7 +431,8 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
         for (int j = 0; j < 8; ++j) s[i] += D(g, i, j) * e[j];
         s[i] *= factor;
       }
-      add_force(pre, g, s, f, r);
+      add_node_force(pre, g, s, f);
+      add_mode_force(pre, g, s, r);
     }
     for (int a = 0; a < NMODE; ++a)
       for (int k = 0; k < NLOCAL; ++k) f[k] += M[a][k] * r[a];
@@ -490,8 +541,9 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
   }
 
   // getResistingForce() plus getRayleighDampingForces(), and with WantK getTangentStiff(). The lanes share the section's layers.
-  template <bool WantK, class Inner>
-  FEMORAX_HD static void compute_lanes(const Inner& ctx, double* work, const Params& p, const Rayleigh& damp,
+  // Damping: Rayleigh or MassDamping.
+  template <bool WantK, class Inner, class Damping>
+  FEMORAX_HD static void compute_lanes(const Inner& ctx, double* work, const Params& p, const Damping& damp,
                                        Strided<const double> pre, const double* ue, const double* ve,
                                        const PointArray<const double>& committed, const PointArray<double>& trial, double* fe,
                                        double (*Ke)[NDOF]) {
@@ -558,8 +610,8 @@ struct InelasticShellElement : ShellBase<Shape_, Sec> {
     if (damp.alphaM != 0.0) add_mass(p, pre, damp.alphaM, ve, fe);
     (void)Ke;
   }
-  template <bool WantK>
-  FEMORAX_HD static void compute_pre(const Params& p, const Rayleigh& damp, Strided<const double> pre, const double (*)[NDM],
+  template <bool WantK, class Damping>
+  FEMORAX_HD static void compute_pre(const Params& p, const Damping& damp, Strided<const double> pre, const double (*)[NDM],
                                      const double* ue, const double* ve, PointArray<const double> committed,
                                      PointArray<double> trial, double* fe, double (*Ke)[NDOF]) {
     compute_lanes<WantK>(SerialInner{}, nullptr, p, damp, pre, ue, ve, committed, trial, fe, Ke);

@@ -692,9 +692,7 @@ typename LayeredShellSection<NL>::Params layered_shell_params(const io::NDMateri
       to.bar.type = b->steel.type;
       for (int j = 0; j < kUniaxialMaxParam; ++j) to.bar.v[j] = b->steel.v[static_cast<std::size_t>(j)];
     } else if (const auto* s = std::get_if<io::PlasticSteelData>(&d.materials[k])) {
-      to.type = static_cast<int>(LayerType::Steel);
-      to.E = s->E, to.nu = s->nu, to.rho = s->rho;
-      to.fy = s->fy, to.Hiso = s->Hiso, to.Hkin = s->Hkin;
+      set_steel(to, PlasticSteel::make(s->E, s->nu, s->rho, s->fy, s->Hiso, s->Hkin));
     } else {
       const auto& c = std::get<io::PlasticDamageConcreteData>(d.materials[k]);
       to.type = static_cast<int>(LayerType::Concrete);
@@ -708,6 +706,7 @@ typename LayeredShellSection<NL>::Params layered_shell_params(const io::NDMateri
   }
   LayeredShellSection<NL>::set_layers(p, static_cast<int>(d.thickness.size()), d.thickness.data());
   for (std::size_t i = 0; i < d.material.size(); ++i) p.material[i] = d.material[i];
+  LayeredShellSection<NL>::finish(p);
   return p;
 }
 template <int NL>

@@ -58,8 +58,8 @@ TEST(LayeredShellSection, MatchesOpenSeesAlongDeformationPaths) {
       const auto lv = ref.values("layers");
       double h = 0.0;
       for (std::size_t i = 1; i < lv.size(); i += 2) h += lv[i];
-      scale[0] = scale[2] = p.materials[0].fy * h;
-      scale[1] = p.materials[0].fy * h * h;
+      scale[0] = scale[2] = p.materials[0].steel.fy * h;
+      scale[1] = p.materials[0].steel.fy * h * h;
     }
     const auto part = [](int i) { return i < 3 ? 0 : i < 6 ? 1 : 2; };
     for (const auto& row : ref.rows)
@@ -115,7 +115,7 @@ TEST(LayeredShellSection, MatchesOpenSeesAlongDeformationPaths) {
       bool damaged = false;
       for (int k = 0; k < p.numLayers; ++k)
         if (static_cast<LayerType>(p.materials[p.material[k]].type) == LayerType::Steel)
-          damaged = damaged || trial[(k * kLayerState + 6) * kStride] != 0.0;
+          damaged = damaged || trial[(k * kLayerState + 6) * kStride] > 0.0;
         else if (static_cast<LayerType>(p.materials[p.material[k]].type) == LayerType::Concrete)
           for (const int x : {6, 7}) damaged = damaged || trial[(k * kLayerState + x) * kStride] != committed[(k * kLayerState + x) * kStride];
       std::swap(committed, trial);
@@ -147,6 +147,7 @@ TEST(LayeredShellSection, ElasticLayersAreTheElasticSection) {
     p.materials[0] = elastic_layer(plate.E, plate.nu, plate.rho);
     const std::vector<double> t(static_cast<std::size_t>(n), plate.h / n);
     Sec::set_layers(p, n, t.data());
+    Sec::finish(p);
     Sec::initial_tangent(p, ks);
     for (int i = 0; i < N; ++i)
       for (int j = 0; j < N; ++j) {

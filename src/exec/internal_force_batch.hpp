@@ -170,7 +170,10 @@ struct TypedBatch final : InternalForce::Batch {
     std::vector<kernels::DevParams<Elem>>& ps = host_params;
     for (const auto& p : hb.params) {
       ps.push_back({p.template params<Elem>(), p.damping});
+      if (p.damping.betaK != 0.0 || p.damping.betaKinit != 0.0 || p.damping.betaKcomm != 0.0) b.stiffness_damping = true;
       param_material.push_back(p.material);
+      if constexpr (requires { Elem::Material::lanes_pay(ps.back().p.mat); })
+        b.lanes_pay = b.lanes_pay && Elem::Material::lanes_pay(ps.back().p.mat);
     }
     b.params = upload("batch_params", ps);
     {
@@ -234,6 +237,7 @@ struct TypedBatch final : InternalForce::Batch {
       if constexpr (!kernels::kDeviceSpace && (!PrecomputedElement<Elem> || operator_per_shape<Elem>()))
         if (hb.share_shapes) kernels::share_equal_rows<Elem>(b);
     }
+    kernels::order_state<Elem>(b, by_lanes(b, ForceSettings{}));
   }
 
   // Changed parameter sets to the device; the stable step's reference values were formed with the old ones.
@@ -307,6 +311,7 @@ struct TypedBatch final : InternalForce::Batch {
     if constexpr (kCompact) {
       if (s.material == MaterialPath::Compacted) return run_compacted(s, out, coords, N, u, v, f, slots);
     }
+    kernels::order_state<Elem>(b, by_lanes(b, s));
     run_kernels(b, s, out, coords, N, u, v, f, slots);
     return 0;
   }
@@ -315,6 +320,7 @@ struct TypedBatch final : InternalForce::Batch {
                 const Kokkos::View<Index*, Space>& list, Index n) override {
     if (n <= 0) return;
     const ForceSettings s = choose(settings);  // by the batch's size: the kernel of its full evaluation
+    kernels::order_state<Elem>(b, by_lanes(b, s));
     kernels::DevBatch<Elem> lb = b;  // the same device data, launched over the list
     lb.color_elements = list;
     const bool cached = keeps(b, s);
@@ -328,7 +334,7 @@ struct TypedBatch final : InternalForce::Batch {
       }
     }
     if constexpr (requires { requires Elem::LANE_PARALLEL; }) {
-      if (fiber_lanes<Elem>(b, s)) {
+      if (by_lanes(b, s)) {
         kernels::launch_lanes<Elem>(lb, coords, N, u, v, none, slots, Out::Slots, 0, n, true, simd_width());
         return;
       }
@@ -353,19 +359,26 @@ struct TypedBatch final : InternalForce::Batch {
   }
 
   // Whether a batch of beams with fiber sections, or of shells with layers, runs the lane layout (ForceSettings::fibers; a
-  // precomputed element's lanes read the operators its batch keeps).
+  // precomputed element's lanes work on what its batch keeps).
   template <class E>
-  static bool fiber_lanes(const kernels::DevBatch<E>& b, const ForceSettings& s) {
-    if (s.fibers == FiberLayout::Flat || (PrecomputedElement<E> && b.geometry.constants.extent(0) == 0)) return false;
-    if (s.fibers == FiberLayout::Lanes) return true;
-    return simd_width() > 1 && b.count <= static_cast<Index>(fiber_lanes_share(E::NNODE)) * E::LANE_ITEMS;
+  static bool by_lanes(const kernels::DevBatch<E>& b, const ForceSettings& s) {
+    if constexpr (requires { requires E::LANE_PARALLEL; }) {
+      if (s.fibers == FiberLayout::Flat || (PrecomputedElement<E> && !keeps(b, s))) return false;
+      if (s.fibers == FiberLayout::Lanes) return true;
+      return simd_width() > 1 && b.lanes_pay && b.count <= static_cast<Index>(fiber_lanes_share(E::NNODE)) * E::LANE_ITEMS;
+    } else {
+      (void)b, (void)s;
+      return false;
+    }
   }
 
-  // Whether the force kernels are the ones for what the batch keeps: its operators, whenever it has them (kKeptKernels),
-  // or its cached geometry, when the settings ask for it (beams have neither).
+  // Whether the force kernels are the ones for what the batch keeps: its operators, whenever it has them (kKeptKernels) and
+  // no damping that those kernels leave out (kMassDampingOnly), or its cached geometry, when the settings ask for it (beams
+  // have neither).
   template <class E>
   static bool keeps(const kernels::DevBatch<E>& b, const ForceSettings& s) {
-    if constexpr (kernels::kKeptKernels<E>) return b.geometry.constants.extent(0) > 0;
+    if constexpr (kernels::kKeptKernels<E>)
+      return b.geometry.constants.extent(0) > 0 && !(kernels::kMassDampingOnly<E> && b.stiffness_damping);
     else return s.geometry == Geometry::Cached && E::GEOMETRY_CACHEABLE;
   }
 
@@ -376,7 +389,7 @@ struct TypedBatch final : InternalForce::Batch {
     auto launch = [&](Index begin, Index end, bool by_color) {
       if constexpr (requires { requires E::LANE_PARALLEL; }) {
         // Their own layout choice (ForceSettings::fibers); else one thread per element.
-        if (fiber_lanes<E>(b, s)) {
+        if (by_lanes(b, s)) {
           kernels::launch_lanes<E>(b, coords, N, u, v, f, slots, out, begin, end, by_color, simd_width());
           return;
         }
@@ -567,11 +580,12 @@ struct TypedBatch final : InternalForce::Batch {
     if constexpr (kChecks) {
       const auto s = committed ? b.state[b.current] : b.state[1 - b.current];
       const Index P = b.padded, none = std::numeric_limits<Index>::max();
+      const bool by_point = b.by_point;
       Index first = none;
       Kokkos::parallel_reduce(
           "element_convergence", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
           KOKKOS_LAMBDA(const Index e, Index& m) {
-            if (!Elem::converged(kernels::state_of<Elem>(s, e, P)) && e < m) m = e;
+            if (!Elem::converged(kernels::state_of<Elem>(s, e, P, by_point)) && e < m) m = e;
           },
           Kokkos::Min<Index>(first));
       return first == none ? -1 : first;
@@ -591,6 +605,7 @@ struct TypedBatch final : InternalForce::Batch {
       if (!any || b.count == 0) return r;
       const auto used = upload("strength_material", uses);  // between stages, not in the time loop
       const auto s = b.state[b.current];
+      const bool by_point = b.by_point;
       const auto params = b.params;
       const auto param = b.param;
       const Index P = b.padded;
@@ -605,7 +620,7 @@ struct TypedBatch final : InternalForce::Batch {
           "strength_outside", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
           KOKKOS_LAMBDA(const Index e, std::int64_t& n) {
             if (!used(param(e))) return;
-            const auto pts = kernels::state_of<Elem>(s, e, P);
+            const auto pts = kernels::state_of<Elem>(s, e, P, by_point);
             for (int gp = 0; gp < Elem::NGP; ++gp)
               if (Mat::strength_ratio(params(param(e)).p.mat, pts.point(gp)) > kOutside) ++n;
           },
@@ -615,7 +630,7 @@ struct TypedBatch final : InternalForce::Batch {
           "strength_ratio", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, b.count),
           KOKKOS_LAMBDA(const Index e, double& m) {
             if (!used(param(e))) return;
-            const auto pts = kernels::state_of<Elem>(s, e, P);
+            const auto pts = kernels::state_of<Elem>(s, e, P, by_point);
             for (int gp = 0; gp < Elem::NGP; ++gp) {
               const double x = Mat::strength_ratio(params(param(e)).p.mat, pts.point(gp));
               if (x > m) m = x;

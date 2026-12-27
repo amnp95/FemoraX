@@ -174,7 +174,7 @@ TEST(InelasticShells, FollowOpenSeesThroughYieldingCycles) {
   Worst q, t;
   EXPECT_EQ(follow_opensees<Quad>("LayeredShellQ4", q), 4);
   EXPECT_EQ(follow_opensees<Tri>("LayeredShellT3", t), 2);
-  // The triangle has no internal modes: rounding. The quad's are balanced to kBalance (1e-9): what is left enters the resultants
+  // The triangle has no internal modes: rounding. The quad's are balanced to kBalance (3e-10): what is left enters the resultants
   // to first order and the force to second order. With kBalance = 1e-13 the force is OpenSees' within 1.8e-15.
   const auto check = [](const Worst& w, double force, double rest) {
     std::printf("  force %.1e, tangent %.1e, damping force %.1e; membrane forces %.1e, moments %.1e, shears %.1e; OpenSees in "
@@ -334,6 +334,7 @@ typename E::Params plain_concrete() {
   p.mat.materials[0].type = static_cast<int>(LayerType::Concrete);
   const double t[3] = {0.07, 0.06, 0.07};
   Layered::set_layers(p.mat, 3, t);
+  Layered::finish(p.mat);
   return p;
 }
 
@@ -406,16 +407,17 @@ TEST(InelasticShells, TheModesOfCrackedQuadsRestInStableBalances) {
       Quad::compute<false>(p, Rayleigh{}, kWarped, u, zero.data(), state.committed(), state.trial(), f, nullptr);
       Quad::axes({pre.data(), 1}, R, warp);
       Quad::to_groups(R, warp, u, d, d + Quad::NGROUP);
-      double q[NQ], r[NQ] = {}, unused[NL] = {}, kqq[NQ][NQ] = {}, fq[NL][NQ] = {}, work = 0.0;
+      double q[NQ], r[NQ] = {}, kqq[NQ][NQ] = {}, work = 0.0;
       Quad::modes_at({pre.data(), 1}, state.trial(), d, q);
       State<Quad> away = state;
       for (int g = 0; g < Quad::NGP; ++g) {
-        double e[8], s[8], D[8][8];
+        double e[8], s[8], D[8][8], k[3][3];
         Quad::strain({pre.data(), 1}, g, d, q, e);
         section_update_for<Layered, SectionStiffness::Derivative>(SerialInner{}, nullptr, p.mat, away.committed().point(g),
                                                                   away.trial().point(g), e, s, D, true);
-        Quad::add_force({pre.data(), 1}, g, s, unused, r);
-        Quad::add_mode_forces({pre.data(), 1}, g, D, kqq, fq);
+        for (int i = 0; i < 9; ++i) k[i / 3][i % 3] = D[i / 3][i % 3];
+        Quad::add_mode_force({pre.data(), 1}, g, s, r);
+        Quad::add_mode_stiffness({pre.data(), 1}, g, k, kqq);
         for (int i = 0; i < 8; ++i) work += std::fabs(e[i] * s[i]) * pre[Quad::PRE_POINT + g * Quad::NPOINT];
       }
       // Gaussian elimination: positive pivots, and the work of the step that is left.
@@ -461,12 +463,12 @@ TEST(InelasticShells, TheModesOfABentQuadFollowItsCracks) {
   Quad::modes_at({pre.data(), 1}, state.trial(), d, q);
   double r[4] = {};
   for (int g = 0; g < Quad::NGP; ++g) {
-    double D[8][8], unused[Quad::NLOCAL] = {};
+    double D[8][8];
     State<Quad> away = state;
     Quad::strain({pre.data(), 1}, g, d, q, e);
     section_update_for<Layered, SectionStiffness::Derivative>(SerialInner{}, nullptr, p.mat, away.committed().point(g),
                                                               away.trial().point(g), e, s, D, true);
-    Quad::add_force({pre.data(), 1}, g, s, unused, r);
+    Quad::add_mode_force({pre.data(), 1}, g, s, r);
   }
   std::printf("  curvature %.2e, membrane strain %.2e, axial force %.3g, bending moment %.3g; the modes' residual %.1e\n", e[3], e[0],
               s[0], s[3], max_abs(r, 4));

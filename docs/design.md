@@ -538,7 +538,9 @@ Rules every kernel follows, so the same physics code is fast on every backend. T
    ms), and the distances are constants, so an address is one base and a number in the instruction
    (64,000 elements: PDMY 739 -> 651 us in stdBrick, 182 -> 152 in SSPbrick). The blocks' size does not
    matter (32 to 4,096 within 4 %); with the same order and distances read at run time the kernels
-   were slower than before.
+   were slower than before. A team that shares one element's fibers or layers reads each point's state in one piece
+   instead (`kernels::state_of`, `by_point`); a batch's buffers have the order of the layout it runs in, and are
+   moved when settings name the other one (2026-12-27).
 3. **Inner loops through our own helpers.** Work inside an element or point that can use
    several threads (node-pair tangent blocks, yield surfaces, fibers, network neurons) is
    written with `inner_for(ctx, n, f)` and `inner_reduce(ctx, n, f)`
@@ -4719,7 +4721,8 @@ load against OpenSees and a test.
 
   On the H200 the layout is the one a run takes: a thread per shell for the large meshes, a team per shell for the small ones.
   That choice was the beams' rule (80 elements a layer of the size class); measured for shells it is 128 for quads and 512 for
-  triangles (`fiber_lanes_share`), so 2,000 triangles now take the team, 3 to 4 times faster.
+  triangles (`fiber_lanes_share`), so 2,000 triangles now take the team, 3 to 4 times faster. (256 for quads since 2026-12-27, when
+  these kernels became faster once more: "Cables, links and yielding steel", "Speed".)
 - *(e) done (2026-12-25, schema 1.25 approved by the user with the text as proposed):* the section type `LayeredShell` and the
   layer materials `PlasticDamageConcrete` and `SmearedRebar` (`schema/v0/README.md` 3.3 to 3.3.3); the reader (1.0 to 1.24 still
   read), 28 fixtures; files read in blocks; the converter reads `nDMaterial ASDConcrete3D` (laws by points or from `-fc` and
@@ -4827,7 +4830,7 @@ steps. (iii) Cables that carry the loads in the model's geometry leave an unbala
 force takes the applied loads too, or the cables' tension when there are none.
 
 **Verification** (`test_cable_3d`, `test_link_3d`, `test_plastic_steel`, `test_cable_link_kernels`, `test_layered_shell_kernels`):
-- Against OpenSees 7c26b36: cables 6.9e-14, links 1.9e-15, layered steel sections 3.5e-15, triangles of steel plates 1.1e-14 and quads 1.9e-10
+- Against OpenSees 7c26b36: cables 6.9e-14, links 1.9e-15, layered steel sections 3.5e-15, triangles of steel plates 1.1e-14 and quads 2.1e-11
   in the force (docs/deviations.md: two flaws of `J2PlateFibre`).
 - Through the kernels: nets of cables, some slack, and of links that slip and yield, on 3- and 6-DOF nodes: the force within 2e-16 of the
   elements' own in every kernel variant, the operator within 4e-16; explicit and Newmark runs within 1e-11 and 4e-14 of host recurrences;
@@ -4835,6 +4838,49 @@ force takes the applied loads too, or the cables' tension when there are none.
 - Against theory: a cable of 40 pieces, let go from the straight line between its ends, settles within 5.4 mm of the elastic catenary (sag 17.6 m;
   20 pieces 21.6 mm: second order); a block sliding on friction; a suspension bridge of 200 m whose dead load is in balance stays where
   it is under gravity, and its first antisymmetric mode has 0.24455 Hz where the theory of a cable that does not stretch gives 0.24461.
+
+**Speed** (asked by the user, 2026-12-27: "optimize the elements or material you added aggressively"; each change measured alone).
+One force evaluation, us, before and after:
+
+| | H200 | 72 Grace cores |
+|---|---|---|
+| 64,000 cables, 3 and 6 DOFs a node | 13.7, 16.1 | 43.5, 56.3 |
+| 64,000 links, 3 springs | 19.0 -> 15.6 | 58.6 -> 43.4 |
+| 64,000 links, 6 springs | 43.2 -> 20.4 | 121.7 -> 65.0 |
+| 64,000 steel quads (8 layers), elastic | 981 -> 78 | 2,805 -> 381 |
+| the same, yielding | 2,860 -> 760 | 16,805 -> 8,362 |
+| the same, unloading | 983 -> 242 | 2,804 -> 1,444 |
+| 128,000 steel triangles, elastic | 873 -> 96 | 1,827 -> 438 |
+| the same, yielding | 831 -> 335 | 5,405 -> 4,848 |
+| the same, unloading | 881 -> 240 | 1,732 -> 1,117 |
+| 1,000 steel quads, elastic / yielding / unloading | 40 / 271 / 136 -> 26 / 261 / 74 | 63 / 292 / 62 -> 26 / 157 / 41 |
+
+- *Cables* cost little more than their launches (1,000 of them 11.5 us).
+- *Links* turn the nodes' relative motion into the local axes and the springs' force and moment back, in place of a 6 x 12 matrix; only
+  the five laws that a link takes are in the kernel, and an elastic spring keeps no state.
+- *A steel plate that has never yielded* needs no layer: its stress is linear over the thickness, so the lowest or the highest layer yields
+  first; those are checked, and the resultants come from the section's stiffness (`LayeredShellSection::untouched`).
+- *Steel's history* is written when it changes only (state value 6 counts its plastic steps), and the return to the yield surface makes one
+  division a pass.
+- *The quad's internal modes start from where the last step led* (`dq0` in the state): 2.0 passes a plastic step, not 3; with concrete 1 to
+  30 % fewer. The balance is three times tighter for it (kBalance 3e-10, no more passes). Their search takes the derivative of the three
+  membrane forces only, 9 values a point, not 24.
+- *Two memory orders on a GPU* (memory contract, rule 2). Shells and fiber beams kept each point's state in one piece, which suits a team
+  sharing an element and not a thread per element: 1,941 -> 1,278 us for yielding quads, 840 -> 327 for triangles. Fiber beams with a thread each
+  gained too: 1,000 of 100 fibers 698 -> 444 us (displacement beams) and 3,126 -> 2,765 (force beams).
+- *What shells of one shape share* lies in one piece: a warp reads it from a sixteenth of the cache lines (elastic quads 247 -> 133 us).
+- *Stiffness damping has a kernel of its own* (`kMassDampingOnly`): explicit stages refuse it on shells, yet its code took half of the thread's
+  stack and half of the time of elastic quads (133 -> 64 us). Implicit stages that have it form the shells' operators again in every force
+  evaluation.
+- *The layout*: steel plates always run a thread per shell; concrete quads take the team up to 256 a layer of the size class (128 before).
+
+Layered concrete gained with them (us; a team per shell for the small meshes, a thread for the large): 1,000 quads uncracked, cracked and closing
+404 -> 139, 1,831 -> 831, 1,479 -> 672 on the H200 and 314 -> 291, 2,274 -> 1,978, 1,812 -> 1,619 on the CPU; 8,000 quads 648 -> 463, 6,616 -> 5,227,
+4,523 -> 4,438 and, on the CPU, 2,377 -> 2,196, 16,450 -> 15,830 and 13,578 -> 14,274 (5 % longer); triangles within 7 % everywhere. Every other
+element keeps its time (within 2 % on the H200).
+Of 120,000 steps of 3e-5 in strain along straight paths far past cracking the search left 8 out of balance before, none now.
+Tried and dropped: a looser balance (the force's error follows it), saving a pass where the next one's result can be told ahead (large steps only), an
+order of the shared values chosen at run time (64 -> 153 us).
 
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
