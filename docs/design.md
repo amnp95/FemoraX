@@ -4971,6 +4971,18 @@ twice and copies them one by one (48 us a sweep, 16 of them work); the two maxim
 cache line of its own (in one place 25,921 contacts wait for each other: 485 us). Hosts take a thread for every 512 equations: on 72
 Grace threads 1,681 contacts take 96 us so and 240 with all of them. Every way gives the same bits on a host.
 
+*Models without solved contacts* (step 8; the program before this work, 3029a48, against 4010fe1; the median of five runs on the H200 and three
+on 72 Grace cores, the explicit stage in s): the same output values bit for bit, in the same time.
+
+| model | H200, before / after | 72 cores, before / after |
+|---|---|---|
+| a million plastic SSPbricks | 1.640 / 1.640 | |
+| 64,000 plastic SSPbricks | 0.155 / 0.156 | 2.93 / 2.92 (two runs, one) |
+| the thesis's five-story building on soil with PML | 15.44 / 15.50 | |
+| walls and slabs on soil | 1.598 / 1.566 | |
+| a cable bridge, stays, links | 3.718 / 3.720 | 8.03 / 8.06 |
+| Femora's block on contact springs | 1.346 / 1.352 | 3.49 / 3.47 |
+
 **Femora's foundations** (step 4; `EmbeddedNodeContact` solved in the step against the same elements as springs with `int_type` 0):
 - *The block at 80 kN* (nothing slides): 0.212 mm, OpenSees 0.213.
 - *At 150 kN* (it slides): 131.12 to 131.16 mm at 0.98 s for 13 steps from 0.95 to 0.10 of the stable one; the springs 131.18.

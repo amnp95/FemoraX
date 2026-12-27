@@ -2,12 +2,17 @@
 
 ## Contacts solved in the step (plan approved by the user, 2026-12-27; branch `contact/solved-in-step`, not pushed)
 
-Gaps, stops and friction without springs, explicit without a smaller step (docs/design.md, "Contacts solved in the step"). Steps 1 to 6 of the
-plan are done: the solve, many contacts and their speed, gravity, Femora's foundations, schema 1.27 (approved by the user). Next: Femora's
-side (step 7: its docs pages are shown to the user before any push), then the speed test and the full check (step 8). Later, each with the
-user's yes: dampers, bolts that break, soil that separates from a pile and slips along it, several processes. The branch also has a fix for
-memory that released 0.4.0 reads out of bounds on CPUs with shells (3d84228): ask before pushing it. Logs:
-/work/08189/amnp95/femorax_logs/solved_contacts_20261227/.
+Gaps, stops and friction without springs, explicit without a smaller step (docs/design.md, "Contacts solved in the step"): the solve, many
+contacts and their speed, gravity, Femora's foundations, schema 1.27 (approved by the user), long runs, the speed of models without
+contacts (unchanged, the same bits). Femora's side is on its local branch `feat/contacts-solved` (on top of `feat/cables-links-steel`, worktree
+`build/femora-cables`): `element.special.node_contact`, `solved=True` on contact `node_interface` and `embedded_node_contact`; its suite 1,635
+passed. The changed pages (Interfaces, Mesh Parts, Release Notes) are in the private docs preview for the user's review. It writes model file
+1.27, so Femora's main needs a femorax release that reads it: both go out together.
+The full check on 4010fe1 (2026-12-27): vista-cpu-release 735, debug 720, ubsan 720, the H200 723, the parallel tests 28, all
+passed.
+To ask the user: pushing either branch; the fix for memory that released 0.4.0 reads out of bounds on CPUs with shells (3d84228, on this
+branch); whether `solved` becomes Femora's default. Later, each with the user's yes: dampers, bolts that break, soil that separates from a
+pile and slips along it, several processes. Logs: /work/08189/amnp95/femorax_logs/solved_contacts_20261227/.
 
 ## Cables, links and yielding steel plates (asked by the user, 2026-12-27; branch `elem/cable-link-steel`, not pushed)
 
