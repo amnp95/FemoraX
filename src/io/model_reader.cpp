@@ -339,6 +339,14 @@ void require_1_25(const Model& m, const std::string& what) {
   }
 }
 
+// An item schema 1.26 added (the element types Cable and Link, the material PlasticSteel of a layered shell's plates).
+void require_1_26(const Model& m, const std::string& what) {
+  if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 26)) {
+    invalid(what + " was added in schema 1.26, but the file declares " + std::to_string(m.version.major) + "." +
+            std::to_string(m.version.minor));
+  }
+}
+
 // An item schema 1.19 added (a purpose static step's tolerance).
 void require_1_19(const Model& m, const std::string& what) {
   if (m.version.major < 1 || (m.version.major == 1 && m.version.minor < 19)) {
@@ -839,6 +847,24 @@ BarLayerData read_smeared_rebar(Group& g, const Model& m) {
   return d;
 }
 
+// nDMaterial J2PlateFibre, for the plates of layered shells (schema 1.26).
+PlasticSteelData read_plastic_steel(Group& g) {
+  PlasticSteelData d;
+  d.E = finite_attr(g, "E");
+  d.nu = finite_attr(g, "nu");
+  d.fy = finite_attr(g, "fy");
+  d.Hiso = finite_attr_or(g, "Hiso", 0.0);
+  d.Hkin = finite_attr_or(g, "Hkin", 0.0);
+  d.rho = finite_attr_or(g, "rho", 0.0);
+  require(d.E > 0.0, g, "E", "must be positive");
+  require(d.nu >= 0.0 && d.nu < 0.5, g, "nu", "must be in [0, 0.5)");
+  require(d.fy > 0.0, g, "fy", "must be positive");
+  require(d.Hiso >= 0.0, g, "Hiso", "must not be negative");
+  require(d.Hkin >= 0.0, g, "Hkin", "must not be negative");
+  require(d.rho >= 0.0, g, "rho", "must not be negative");
+  return d;
+}
+
 void read_uniaxial_materials(Group& mats, Model& m) {
   auto uni = mats.optional_group("uniaxial");
   if (!uni) return;
@@ -1031,11 +1057,12 @@ void read_materials(Group& root, Model& m) {
     } else if (type == "ManzariDafalias") {
       require_1_22(m, g.path() + " (type \"ManzariDafalias\")");
       mat.data = read_manzari_dafalias(g);
-    } else if (type == "PlasticDamageConcrete" || type == "SmearedRebar") {
-      require_1_25(m, g.path() + " (type " + quoted(type) + ")");
+    } else if (type == "PlasticDamageConcrete" || type == "SmearedRebar" || type == "PlasticSteel") {
+      (type == "PlasticSteel" ? require_1_26 : require_1_25)(m, g.path() + " (type " + quoted(type) + ")");
       LayerMaterial layer;
       layer.tag = mat.tag;
       if (type == "SmearedRebar") layer.data = read_smeared_rebar(g, m);
+      else if (type == "PlasticSteel") layer.data = read_plastic_steel(g);
       else layer.data = read_plastic_damage_concrete(g);
       layer.meta = read_meta(g);
       g.finish();
@@ -1045,7 +1072,7 @@ void read_materials(Group& root, Model& m) {
       unsupported("nD material type " + quoted(type) + " in " + g.path(),
                   "ElasticIsotropic, PressureDependMultiYield, PressureIndependMultiYield, DruckerPrager, "
                   "J2CyclicBoundingSurface, PressureDependMultiYield02, PressureDependMultiYield03, ManzariDafalias, "
-                  "PlasticDamageConcrete, SmearedRebar");
+                  "PlasticDamageConcrete, SmearedRebar, PlasticSteel");
     }
     mat.meta = read_meta(g);
     g.finish();
@@ -1083,7 +1110,7 @@ LayeredShellSectionData read_layered_shell(Group& g, const Model& m) {
     const auto* elastic = std::get_if<ElasticIsotropicData>(&it->data);
     if (!elastic)
       unsupported(g.item("materials") + " names material " + std::to_string(t) + " (" + material_type_name(*it) + ")",
-                  "ElasticIsotropic, PlasticDamageConcrete and SmearedRebar as layers");
+                  "ElasticIsotropic, PlasticDamageConcrete, SmearedRebar and PlasticSteel as layers");
     d.materials.emplace_back(*elastic);
   }
   return d;
@@ -1317,6 +1344,40 @@ void read_transformations(Group& root, Model& m,
   ts->finish();
 }
 
+// A Cable group's own data (schema 1.26); io::check_supported checks the values.
+void read_cable(Group& g, ElementGroup::Cable& c) {
+  c.EA = finite_attr(g, "EA");
+  c.rho = finite_attr(g, "rho");
+  c.compression = g.opt_attr_bool("compression").value_or(false);
+  if (const auto t = g.opt_dataset_double("tension")) {
+    require_finite(t->data, g.item("tension"));
+    if (t->data.empty()) invalid(g.item("tension") + " must have one value, or one per element");
+    c.tension = t->data;
+  }
+}
+
+// `element twoNodeLink tag i j -mat m1 .. -dir d1 .. <-orient x1 x2 x3 yp1 yp2 yp3>` (schema 1.26); io::check_supported checks
+// the values.
+void read_link(Group& g, const Model& m, ElementGroup::Link& l) {
+  for (const auto d : g.dataset_int("directions").data) l.directions.push_back(d - 1);
+  const auto laws = g.dataset_int("materials").data;
+  if (l.directions.empty()) invalid(g.item("directions") + " must name at least one direction");
+  if (laws.size() != l.directions.size()) invalid(g.item("materials") + " must have one value per value of 'directions'");
+  for (const auto t : laws) {
+    const auto it = std::find_if(m.uniaxial.begin(), m.uniaxial.end(), [&](const UniaxialMaterial& u) { return u.tag == t; });
+    if (it == m.uniaxial.end())
+      invalid(g.item("materials") + " names uniaxial material " + std::to_string(t) + ", which /materials/uniaxial does not have");
+    l.laws.push_back(it->data);
+  }
+  for (const char* k : {"x", "yp"}) {
+    if (!g.has_attr(k)) continue;
+    const auto a = g.attr_double_array(k, 3);
+    require_finite(a, g.attr_item(k));
+    (k[0] == 'x' ? l.x : l.y) = std::array<double, 3>{a[0], a[1], a[2]};
+  }
+  l.position = finite_attr_or(g, "position", 0.5);
+}
+
 void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGroup::Beam>& transformations,
                    const Block* block = nullptr) {
   Group els = root.group("elements");
@@ -1336,9 +1397,11 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
     else if (type == "trussSection") eg.type = ElementType::TrussSection;
     else if (type == "PML") eg.type = ElementType::PML;
     else if (type == "EmbeddedNodeContact") eg.type = ElementType::EmbeddedNodeContact;
+    else if (type == "Cable") eg.type = ElementType::Cable;
+    else if (type == "Link") eg.type = ElementType::Link;
     else unsupported("element type " + quoted(type) + " in " + g.path(),
                      "stdBrick, SSPbrick, FourNodeTetrahedron, TenNodeTetrahedron, FourNodeShell, ThreeNodeShell, "
-                     "dispBeamColumn, forceBeamColumn, trussSection, PML, EmbeddedNodeContact");
+                     "dispBeamColumn, forceBeamColumn, trussSection, PML, EmbeddedNodeContact, Cable, Link");
     if (is_tetrahedron(eg.type)) require_1_23(m, g.path() + " (type " + quoted(type) + ")");
     if (is_shell(eg.type)) require_1_24(m, g.path() + " (type " + quoted(type) + ")");
 
@@ -1440,6 +1503,30 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
       if (conn.rows() != tags.rows()) invalid(g.path() + ": tags and connectivity must have the same number of rows");
       eg.tags = std::move(tags.data);
       eg.connectivity = std::move(conn.data);
+      eg.meta = read_meta(g);
+      g.finish();
+      if (block) block->out->element_begin.push_back(0), block->out->elements.push_back(static_cast<std::int64_t>(eg.size()));
+      m.elements.push_back(std::move(eg));
+      continue;
+    }
+
+    if (eg.type == ElementType::Cable || eg.type == ElementType::Link) {
+      require_1_26(m, g.path() + " (type " + quoted(type) + ")");
+      if (eg.type == ElementType::Cable) read_cable(g, eg.cable);
+      else read_link(g, m, eg.link);
+      auto tags = g.dataset_tags("tags");
+      auto conn = g.dataset_tags("connectivity", 2);
+      if (conn.rows() != tags.rows()) invalid(g.path() + ": tags and connectivity must have the same number of rows");
+      eg.tags = std::move(tags.data);
+      eg.connectivity = std::move(conn.data);
+      if (eg.cable.tension.size() > 1 && eg.cable.tension.size() != eg.size())
+        invalid(g.item("tension") + " must have one value, or one per element");
+      // The DOFs of the group's nodes: the first node's; the element checks require as many of the others.
+      if (!eg.connectivity.empty()) {
+        const auto it = std::find(m.nodes.tags.begin(), m.nodes.tags.end(), eg.connectivity[0]);
+        if (it != m.nodes.tags.end())
+          eg.cable.node_ndf = eg.link.node_ndf = m.nodes.ndf[static_cast<std::size_t>(it - m.nodes.tags.begin())];
+      }
       eg.meta = read_meta(g);
       g.finish();
       if (block) block->out->element_begin.push_back(0), block->out->elements.push_back(static_cast<std::int64_t>(eg.size()));
@@ -1562,21 +1649,24 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
   }
   els.finish();
   if (m.elements.empty()) invalid("/elements: the model has no element groups");
-  // EmbeddedNodeContact groups: their host tetrahedra (degenerate ones are invalid, OpenSees' relative test on
-  // det J) and their material, a material without data added here (after the largest material tag).
-  bool contact = false;
-  for (const auto& g : m.elements) contact |= g.type == ElementType::EmbeddedNodeContact;
-  if (contact) {
+  // Cable, Link and EmbeddedNodeContact groups carry all their data themselves: their material is one without data, added here
+  // (after the largest material tag). The contacts' host tetrahedra are checked too (degenerate ones are invalid, OpenSees'
+  // relative test on det J).
+  const auto own_data = [](const ElementGroup& g) {
+    return g.type == ElementType::Cable || g.type == ElementType::Link || g.type == ElementType::EmbeddedNodeContact;
+  };
+  if (std::any_of(m.elements.begin(), m.elements.end(), own_data)) {
     std::unordered_map<Tag, std::size_t> row_of;
     for (std::size_t i = 0; i < m.nodes.size(); ++i) row_of.emplace(m.nodes.tags[i], i);
     const std::size_t ndm = m.nodes.size() > 0 ? m.nodes.coords.size() / m.nodes.size() : 3;
     std::int32_t none_tag = 0;
     for (const auto& mt : m.materials)
       if (!is_section(mt)) none_tag = std::max(none_tag, mt.tag);
+    for (const auto& layer : m.layer_materials) none_tag = std::max(none_tag, layer.tag);
     ++none_tag;
     for (auto& g : m.elements) {
+      if (own_data(g)) g.material = none_tag;
       if (g.type != ElementType::EmbeddedNodeContact) continue;
-      g.material = none_tag;
       for (std::size_t e = 0; e < g.size(); ++e) {
         double x[5][3] = {};
         bool known = true;
@@ -2510,7 +2600,9 @@ void check_group_materials(const Model& m) {
       for (const auto& layer : m.layer_materials)
         if (layer.tag == g.material)
           unsupported("/elements/" + g.id + " (" + to_string(g.type) + ") with material " + std::to_string(g.material) + " (" +
-                          (std::holds_alternative<BarLayerData>(layer.data) ? "SmearedRebar" : "PlasticDamageConcrete") + ")",
+                          (std::holds_alternative<BarLayerData>(layer.data)       ? "SmearedRebar"
+                           : std::holds_alternative<PlasticSteelData>(layer.data) ? "PlasticSteel"
+                                                                                  : "PlasticDamageConcrete") + ")",
                       "this material in the layers of a LayeredShell section");
     if (!(section ? sections : materials).count(g.material))
       invalid("/elements/" + g.id + (section ? ": section " : ": material ") + std::to_string(g.material) + " does not exist");
@@ -2553,6 +2645,8 @@ void validate(Model& m, bool whole = true) {
   for (const auto& g : m.elements) {
     const std::string where = "/elements/" + g.id;
     const int need_ndf = g.type == ElementType::TrussSection ? g.truss.node_ndf
+                         : g.type == ElementType::Cable      ? g.cable.node_ndf
+                         : g.type == ElementType::Link       ? g.link.node_ndf
                          : g.type == ElementType::PML        ? 9
                          : uses_section(g.type)              ? 6
                                                              : 3;
@@ -3004,7 +3098,9 @@ void check_shells(const Model& m, const ElementGroup& g, const std::unordered_ma
 
 void check_element_geometry(const Model& m) {
   if (std::none_of(m.elements.begin(), m.elements.end(),
-                   [](const ElementGroup& g) { return is_beam(g.type) || is_tetrahedron(g.type) || is_shell(g.type); }))
+                   [](const ElementGroup& g) {
+                     return is_beam(g.type) || g.type == ElementType::Cable || is_tetrahedron(g.type) || is_shell(g.type);
+                   }))
     return;
   std::unordered_map<Tag, std::size_t> row;
   row.reserve(m.nodes.size());
@@ -3022,6 +3118,15 @@ void check_element_geometry(const Model& m) {
     }
     if (g.type == ElementType::FourNodeShell) check_shells<FourNodeShellShape>(m, g, row);
     if (g.type == ElementType::ThreeNodeShell) check_shells<ThreeNodeShellShape>(m, g, row);
+    if (g.type == ElementType::Cable)
+      for (std::size_t e = 0; e < g.size(); ++e) {
+        const auto ri = row.find(g.connectivity[2 * e]), rj = row.find(g.connectivity[2 * e + 1]);
+        if (ri == row.end() || rj == row.end()) continue;
+        const double *xi = &m.nodes.coords[3 * ri->second], *xj = &m.nodes.coords[3 * rj->second];
+        if (std::equal(xi, xi + 3, xj))
+          invalid("/elements/" + g.id + ": Cable element " + std::to_string(g.tags[e]) + " has no length: its nodes " +
+                  std::to_string(ri->first) + " and " + std::to_string(rj->first) + " lie at one place");
+      }
     if (!is_beam(g.type)) continue;
     CrdTransf3dParams p{};
     for (std::size_t d = 0; d < 3; ++d) {

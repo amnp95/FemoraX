@@ -26,6 +26,7 @@ constexpr const char* kOpenSeesHint = " Run this model with the OpenSees backend
 void check_cables(const ElementGroup& g) {
   const std::string where = "cable group " + g.id;
   const auto& c = g.cable;
+  if (c.node_ndf != 3 && c.node_ndf != 6) throw ModelError(where + ": its nodes must have 3 or 6 DOFs");
   if (!(c.EA > 0.0) || !std::isfinite(c.EA)) throw ModelError(where + ": EA must be positive");
   // The stable step takes the cable's own mass; without it a node that other elements give mass would look fixed to it.
   if (!(c.rho > 0.0) || !std::isfinite(c.rho)) throw ModelError(where + ": rho, the mass per length, must be positive");
@@ -40,6 +41,7 @@ void check_cables(const ElementGroup& g) {
 void check_links(const Model& m, const ElementGroup& g) {
   const std::string where = "link group " + g.id;
   const auto& l = g.link;
+  if (l.node_ndf != 3 && l.node_ndf != 6) throw ModelError(where + ": its nodes must have 3 or 6 DOFs");
   const auto T = link_axes(g);
   if (l.directions.empty() || l.directions.size() != l.laws.size()) throw ModelError(where + ": one law per direction");
   if (!(l.position >= 0.0 && l.position <= 1.0)) throw ModelError(where + ": position must be between 0 and 1");

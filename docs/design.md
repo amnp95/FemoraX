@@ -4818,10 +4818,15 @@ the rest's, the run stops and says which link it is and how much softer it must 
 without, so the step at the safety factor 0.9 is the rest's own. A detailed step (its dt given) is checked against the limit of both together. A
 model of links and masses alone takes the links' limit.
 
-**In the solver** (in memory, no file can name them yet): `io::ElementType::Cable`, `Link`, `io::PlasticSteelData`; one parameter set for each
-different tension of a group; nodes with 3 or 6 DOFs. A node between cables alone has no rotational stiffness: use 3 DOFs, or hold its
+**In the solver** (`io::ElementType::Cable`, `Link`, `io::PlasticSteelData`): one parameter set for each different tension of a group; nodes with 3 or 6 DOFs. A node between cables alone has no rotational stiffness: use 3 DOFs, or hold its
 rotations. Refused with a message: Rayleigh stiffness damping on cables in explicit stages (as on beams; a link has no damping of its own),
 Uniform damping on both, local time stepping.
+
+**In the model file** (schema 1.26, approved by the user 2026-12-27 with the text as proposed; `schema/v0/README.md` 3.3, 3.4.7, 3.4.8, 3.10): the
+element groups `Cable` and `Link`, the layer material `PlasticSteel`, the end forces of both elements in `force3D` and `localForce3D`; the reader
+(1.0 to 1.25 still read; files read in blocks), 42 fixtures. The converter reads `corotTruss` with an Elastic or elastic-perfectly-plastic law
+inside `InitStrainMaterial` or `InitStressMaterial`, `twoNodeLink` and `J2PlateFibre`. OpenSees refers a stressed bar's strain to its stressed
+length, so its stiffness is EA + T0 and the converter takes T0 off.
 
 **Gravity by dynamic relaxation with cables.** Three changes, only for models with cables. (i) A cable's stiffness turns with it, so the
 pseudo mass is scaled with km in every direction (`OperatorCoefficients::stiffest`): stable wherever it goes, loose cables included. (ii) That
@@ -4838,6 +4843,13 @@ force takes the applied loads too, or the cables' tension when there are none.
 - Against theory: a cable of 40 pieces, let go from the straight line between its ends, settles within 5.4 mm of the elastic catenary (sag 17.6 m;
   20 pieces 21.6 mm: second order); a block sliding on friction; a suspension bridge of 200 m whose dead load is in balance stays where
   it is under gravity, and its first antisymmetric mode has 0.24455 Hz where the theory of a cable that does not stretch gives 0.24461.
+
+- Whole models: `system.cable_link` (`tests/system/cable_link/`): a panel of yielding steel plates held by four stays, a block of 40 t on dampers
+  and bearings, a cable bridge whose hangers go slack and tight, loaded, then shaken for 1 s. Against a stored run of OpenSees 7c26b36 (Newmark):
+  panel, block and links within 2.2e-13 of their peaks, the bridge and the cables' tension within 3.6e-10; the H200 the same. Explicit against Newmark
+  with a fine step: 1e-3. A net that flaps harder is not a test: with loads half as large again OpenSees' own runs with two equation solvers end
+  1e-4 of the peak apart. `parallel.cable_link_{2,3}`: on two and three
+  processes, the file read whole or in blocks, within 2.4e-14 of one process.
 
 **Speed** (asked by the user, 2026-12-27: "optimize the elements or material you added aggressively"; each change measured alone).
 One force evaluation, us, before and after:

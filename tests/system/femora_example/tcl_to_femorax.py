@@ -29,6 +29,7 @@ several partitions are kept once (their coordinates must agree). Recognised:
           [-rho rho] [-Kc Kc] [-cdf cdf] [-autoRegularization lch_ref]   (schema 1.25: PlasticDamageConcrete; the laws of
           -fc and -ft as OpenSees makes them, in N and mm; -implex, -crackPlanes, -eta and -tangent are refused)
   nDMaterial PlateRebar tag uniTag angle                             (schema 1.25: SmearedRebar)
+  nDMaterial J2PlateFibre tag E nu sigmaY Hiso Hkin [rho [sigmaYn]]  (schema 1.26: PlasticSteel; sigmaYn = sigmaY only)
   section Elastic tag E A Iz Iy G J                                  (schema 1.1)
   uniaxialMaterial Elastic tag E [eta [Eneg]] | Steel01 tag fy E0 b [a1 a2 a3 a4]
                    | Concrete02 tag fc epsc0 fcu epscu [rat ft Ets]   (schema 1.4)
@@ -40,6 +41,11 @@ several partitions are kept once (their coordinates must agree). Recognised:
   geomTransf Linear|PDelta|Corotational tag vx vy vz [-jntOffset dXi dYi dZi dXj dYj dZj]
   element dispBeamColumn tag i j nIP secTag transfTag [-mass m] [-cMass]
   element trussSection tag i j secTag [-rho rho] [-cMass flag] [-doRayleigh flag]  (schema 1.7)
+  element corotTruss tag i j A matTag -rho rho [-cMass 0] [-doRayleigh flag]  (schema 1.26: Cable; its material Elastic
+          with Eneg = E (carries compression) or 0 (tension only), or uniaxialMaterial InitStressMaterial tag other sig0, or
+          InitStrainMaterial tag other eps0, of one: the tension sig0 A, or E eps0 A (negative: a cable that hangs loose). OpenSees refers EA to the stressed length: the Cable's EA is E A less the tension)
+  element twoNodeLink tag i j -mat m1 .. -dir d1 .. [-orient [x1 x2 x3] y1 y2 y3] [-shearDist s s]  (schema 1.26: Link;
+          one group per materials, directions, axes and position; -pDelta, -doRayleigh and -mass are refused)
   element PML tag n1 .. n8 matTag thick Box|General p1 .. p6 [-Newmark g b e k]
         [-alphabeta a0 b0 | -m m -R R [-Cp Cp]]                                  (schema 1.20)
   element nonlinearBeamColumn|forceBeamColumn tag i j nIP secTag transfTag [-mass m]
@@ -485,6 +491,62 @@ def uniaxial_material(tok: list[str]) -> dict:
     raise Unsupported(" ".join(tok))
 
 
+def cable_material(tag: int, uniaxial: dict[int, dict], initial: dict[int, tuple[int, str, float]]) -> tuple[float, float, bool]:
+    """The modulus, the stress in the model's geometry and whether it carries compression, of a corotTruss' material."""
+    base, kind, value = initial.get(tag, (tag, "stress", 0.0))
+    p = uniaxial.get(base, {})
+    if p.get("type") != "Elastic" or p.get("eta", 0.0) != 0.0 or p.get("Eneg", p["E"]) not in (p["E"], 0.0):
+        raise Unsupported(f"element corotTruss with material {tag}: Elastic with the same modulus in compression or none, or an "
+                          "InitStressMaterial or InitStrainMaterial of one")
+    return p["E"], value * (p["E"] if kind == "strain" else 1.0), p.get("Eneg", p["E"]) != 0.0
+
+
+def corot_truss(tok: list[str], uniaxial: dict, initial: dict, line: str) -> tuple:
+    """element corotTruss tag i j A matTag options -> (tag, nodes, tension, (EA, rho, compression), whether Rayleigh damping
+    acts on it)."""
+    options = dict(zip(tok[7::2], tok[8::2]))
+    if len(tok) < 7 or len(tok) % 2 == 0 or set(options) - {"-rho", "-cMass", "-doRayleigh"} or int(options.get("-cMass", 0)):
+        raise Unsupported(line + " (FemoraX: element corotTruss tag i j A matTag -rho rho [-cMass 0] [-doRayleigh flag])")
+    area = float(tok[5])
+    modulus, sig0, compression = cable_material(int(tok[6]), uniaxial, initial)
+    tension = sig0 * area
+    return (int(tok[2]), [int(tok[3]), int(tok[4])], tension,
+            (modulus * area - tension, float(options.get("-rho", 0.0)), compression), bool(int(options.get("-doRayleigh", 0))))
+
+
+def two_node_link(tok: list[str], nodes: dict, line: str) -> tuple:
+    """element twoNodeLink tag i j -mat .. -dir .. options -> (tag, nodes, (directions, materials, x, yp, position))."""
+    def is_number(t):
+        return re.fullmatch(r"[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?", t) is not None
+
+    options, k = {}, 5
+    while k < len(tok):
+        name, k = tok[k], k + 1
+        options[name] = []
+        while k < len(tok) and is_number(tok[k]):
+            options[name].append(tok[k])
+            k += 1
+    mats, dirs = options.pop("-mat", []), options.pop("-dir", None) or options.pop("-dof", [])
+    orient, share = options.pop("-orient", []), options.pop("-shearDist", ["0.5", "0.5"])
+    if options or not mats or len(dirs) != len(mats) or len(orient) not in (0, 3, 6) or len(share) != 2 or share[0] != share[1]:
+        raise Unsupported(line + " (FemoraX: element twoNodeLink tag i j -mat .. -dir .. [-orient ..] [-shearDist s s])")
+    i, j = int(tok[3]), int(tok[4])
+    # OpenSees' default axes: x along the nodes, y towards global Y unless x lies along it.
+    x = [b - a for a, b in zip(nodes[i], nodes[j])]
+    y = [0.0, 1.0, 0.0]
+    if x[0] == 0.0 and x[2] == 0.0 and x[1] != 0.0:
+        y = [-1.0 if x[1] > 0.0 else 1.0, 0.0, 0.0]
+    if orient:
+        y = [float(t) for t in orient[-3:]]
+    if len(orient) == 6:
+        x = [float(t) for t in orient[:3]]
+    if not any(x):
+        raise Unsupported(line + ": -orient must give the local x axis of a link between nodes at one place")
+    size = math.sqrt(sum(a * a for a in x))
+    return (int(tok[2]), [i, j], (tuple(int(d) for d in dirs), tuple(int(t) for t in mats), tuple(a / size for a in x), tuple(y),
+                                  float(share[0])))
+
+
 def convert(tcl: Path, separate_recorders: bool = False) -> dict:
     lines, fiber_sections = take_fiber_sections(logical_lines(tcl.read_text(encoding="utf-8")))
     composite_sections = {}
@@ -503,6 +565,9 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
     shells: list[tuple[int, list[int], tuple]] = []  # tag, nodes, (type, section, -local or ())
     shell_sections: dict[int, tuple] = {}
     layered_sections: dict[int, tuple] = {}
+    initial: dict[int, tuple[int, str, float]] = {}  # InitStressMaterial, InitStrainMaterial: its material, "stress" or "strain", the value
+    cables: list[tuple] = []  # corot_truss
+    links: list[tuple] = []   # two_node_link
     contacts: list[tuple[int, list[int], tuple, tuple]] = []  # tag, nodes, (Kn, Kt, mu, intType), normal
     masses: list[tuple[int, int, float]] = []       # (node, dof 1-based, value)
     elements: list[tuple[int, list[int], int, tuple[float, float, float]]] = []
@@ -558,7 +623,7 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
         head = tok[0]
         if (head == "element" and len(tok) > 2 and any(k == "analysis" for k, _a, _d in process)
                 and tok[1] in ("stdBrick", *TETRAHEDRA, *SHELLS, "dispBeamColumn", "nonlinearBeamColumn", "forceBeamColumn", "trussSection",
-                               "PML")):
+                               "PML", "corotTruss", "twoNodeLink")):
             staged.append(("activate", int(tok[2]), len(process)))
         if head == "remove" and len(tok) == 3 and tok[1] == "element":
             staged.append(("deactivate", int(tok[2]), len(process)))
@@ -578,6 +643,11 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
                 materials[int(tok[2])] = plastic_damage_concrete(tok, s)
             elif tok[1] == "PlateRebar" and len(tok) == 5:
                 materials[int(tok[2])] = {"type": "SmearedRebar", "uniaxial": int(tok[3]), "angle": float(tok[4])}
+            elif tok[1] == "J2PlateFibre" and len(tok) in (8, 9, 10):
+                if len(tok) == 10 and abs(float(tok[9])) != abs(float(tok[5])):
+                    raise Unsupported(s + " (FemoraX: one yield stress in tension and compression)")
+                materials[int(tok[2])] = {"type": "PlasticSteel", "E": float(tok[3]), "nu": float(tok[4]), "fy": abs(float(tok[5])),
+                                          "Hiso": float(tok[6]), "Hkin": float(tok[7]), "rho": float(tok[8]) if len(tok) > 8 else 0.0}
             elif tok[1] == "ElasticIsotropic" and len(tok) == 6:
                 materials[int(tok[2])] = {"type": "ElasticIsotropic", "E": float(tok[3]), "nu": float(tok[4]),
                                           "rho": float(tok[5])}
@@ -590,6 +660,8 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
             if nodes.setdefault(int(tok[1]), x) != x:
                 raise Unsupported(f"node {tok[1]} appears with different coordinates")
             node_ndf[int(tok[1])] = int(tok[6])
+        elif head == "uniaxialMaterial" and tok[1] in ("InitStressMaterial", "InitStress", "InitStrainMaterial", "InitStrain") and len(tok) == 5:
+            initial[int(tok[2])] = (int(tok[3]), "stress" if "Stress" in tok[1] else "strain", float(tok[4]))
         elif head == "uniaxialMaterial":
             uniaxial[int(tok[2])] = uniaxial_material(tok)
         elif head == "section" and tok[1] == "Aggregator":
@@ -689,6 +761,10 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
                 raise Unsupported(s + " (FemoraX: -local is the only option)")
             shells.append((int(tok[2]), [int(x) for x in tok[3:3 + nn]],
                            (kind, int(tok[3 + nn]), tuple(float(x) for x in rest[1:]))))
+        elif head == "element" and tok[1] == "corotTruss":
+            cables.append(corot_truss(tok, uniaxial, initial, s))
+        elif head == "element" and tok[1] == "twoNodeLink":
+            links.append(two_node_link(tok, nodes, s))
         elif head == "element" and tok[1] == "trussSection":
             # element trussSection tag i j secTag [-rho rho] [-cMass flag] [-doRayleigh flag] (schema 1.7)
             if len(tok) < 6:
@@ -1040,7 +1116,7 @@ def convert(tcl: Path, separate_recorders: bool = False) -> dict:
         steps.append((kind, {}, {"elements": w.i32(tags)}))
         process[pos:pos] = steps
     return dict(materials=materials, nodes=[(t, *x) for t, x in nodes.items()], node_ndf=node_ndf, sections=sections, fiber_sections=fiber_sections, composite_sections=composite_sections, uniaxial=uniaxial,
-                transfs=transfs, beams=beams, trusses=trusses, pmls=pmls, shells=shells, shell_sections=shell_sections, layered_sections=layered_sections, contacts=contacts, masses=masses, elements=elements, ties=ties,
+                transfs=transfs, beams=beams, trusses=trusses, pmls=pmls, shells=shells, shell_sections=shell_sections, layered_sections=layered_sections, cables=cables, links=links, contacts=contacts, masses=masses, elements=elements, ties=ties,
                 rigid_links=rigid_links, diaphragms=diaphragms, embedded=embedded,
                 fixes=fixes, node_fixes=node_fixes, regions=regions, node_only_regions=node_only_regions, global_rayleigh=global_rayleigh, simple_series=simple_series, plain_patterns=plain_patterns, uniform_defs=uniform_defs, uniform_regions=uniform_regions, series=series, pattern=pattern, drm=drm, recorder=recorder, vtk_recorders=vtk_recorders,
                 node_recorders=node_recorders, process=process, pile_faces=pile_faces)
@@ -1127,7 +1203,10 @@ def uniform_group(m: dict) -> dict:
     # one more tag than the frame has elements); FemoraX's reader refuses them.
     existing = ({e[0] for e in m["elements"]} | {b[0] for b in m["beams"]} | {t[0] for t in m["trusses"]} |
                 {p[0] for p in m.get("pmls", [])} | {q[0] for q in m["shells"]})
+    # Cables and links: OpenSees' corotTruss and twoNodeLink have no Uniform damping either.
+    lines = {c[0] for c in m["cables"]} | {k[0] for k in m["links"]}
     for k, (els, tag) in enumerate(m["uniform_regions"]):
+        els = [e for e in els if e not in lines]
         missing = [e for e in els if e not in existing]
         if missing:
             print(f"tcl_to_femorax: region -damp {tag}: {len(missing)} element tags that do not exist are dropped "
@@ -1154,7 +1233,7 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
             mats[str(tag)] = w.node(attrs={"type": "ElasticIsotropic", "E": w.f64(p["E"]), "nu": w.f64(p["nu"]),
                                            "rho": w.f64(p["rho"])})
             continue
-        if p.get("type") in ("PlasticDamageConcrete", "SmearedRebar"):
+        if p.get("type") in ("PlasticDamageConcrete", "SmearedRebar", "PlasticSteel"):
             mats[str(tag)] = w.node(attrs={k: v if k == "type" else w.i32(v) if k == "uniaxial" else w.f64(v)
                                            for k, v in p.items() if not isinstance(v, list)},
                                     data={k: w.f64(v) for k, v in p.items() if isinstance(v, list)})
@@ -1222,6 +1301,20 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
             attrs["do_rayleigh"] = w.u8(True)
         groups[f"truss{ti:06d}"] = w.node(attrs=attrs, data={"tags": w.i32([e for e, _ in els]),
                                                             "connectivity": w.i32([c for _, c in els])})
+    # Cables (schema 1.26): one group per (EA, rho, compression, the nodes' DOFs), each with its tension.
+    for ci, key in enumerate(sorted({c[3] + (ndf_of[c[1][0]],) for c in m["cables"]})):
+        els = [c for c in m["cables"] if c[3] + (ndf_of[c[1][0]],) == key]
+        groups[f"cable{ci:06d}"] = w.node(
+            attrs={"type": "Cable", "EA": w.f64(key[0]), "rho": w.f64(key[1]), "compression": w.u8(key[2])},
+            data={"tags": w.i32([c[0] for c in els]), "connectivity": w.i32([c[1] for c in els]), "tension": w.f64([c[2] for c in els])})
+    # Links (schema 1.26): one group per (directions, materials, x, yp, position, the nodes' DOFs).
+    for li, key in enumerate(sorted({k[2] + (ndf_of[k[1][0]],) for k in m["links"]})):
+        els = [k for k in m["links"] if k[2] + (ndf_of[k[1][0]],) == key]
+        dirs, laws, x, yp, position, _ndf = key
+        groups[f"link{li:06d}"] = w.node(
+            attrs={"type": "Link", "x": w.f64(x), "yp": w.f64(yp), "position": w.f64(position)},
+            data={"directions": w.i32(dirs), "materials": w.i32(laws), "tags": w.i32([k[0] for k in els]),
+                  "connectivity": w.i32([k[1] for k in els])})
     # Shells (schema 1.24): one group per (type, section, -local).
     for si, key in enumerate(sorted({k for (_e, _c, k) in m["shells"]})):
         kind, sec, local = key
@@ -1284,8 +1377,9 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
                                       data={"materials": w.i32(p["materials"]), "responses": w.i32(p["responses"])})
         else:
             sections[str(t)] = w.node(attrs={"type": "Parallel"}, data={"sections": w.i32(p["sections"])})
+    # An Elastic material without a modulus in compression is a cable's alone (schema 1.26 has it in the Cable group).
     uniaxial = {str(t): w.node(attrs={k: (v if k == "type" else w.f64(v)) for k, v in p.items()})
-                for t, p in sorted(m["uniaxial"].items())}
+                for t, p in sorted(m["uniaxial"].items()) if not (m["cables"] and p.get("Eneg") == 0.0)}
     transfs = {str(t): w.node(attrs={k: (v if k == "type" else w.f64(v)) for k, v in p.items()})
                for t, p in sorted(m["transfs"].items())}
     if m["recorder"] is not None:
@@ -1309,7 +1403,7 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
         return out
 
     all_elements = sorted([e[0] for e in m["elements"]] + [b[0] for b in m["beams"]] + [t[0] for t in m["trusses"]] +
-                          [p[0] for p in m.get("pmls", [])] + [q[0] for q in m["shells"]])
+                          [p[0] for p in m.get("pmls", [])] + [q[0] for q in m["shells"]] + [c[0] for c in m["cables"] if c[4]])
     region_nodes = dict(m["node_only_regions"])  # region index -> its nodes (-nodeOnly; the global command: every node)
     for ray in m["global_rayleigh"]:
         region_nodes[len(m["regions"])] = sorted(n[0] for n in m["nodes"])
@@ -1317,7 +1411,13 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
     # OpenSees ignores a region's element tags that do not exist (Femora's ghost-node cells, which own the
     # floor-mass nodes, have tags but no element); FemoraX's reader refuses them.
     existing = set(all_elements)
+    # Links, and cables without -doRayleigh, are not damped, only the masses on their nodes.
+    undamped = {e[0]: e[1] for e in m["links"] + [c for c in m["cables"] if not c[4]]}
     for k, (els, ray) in enumerate(m["regions"]):
+        if any(e in undamped for e in els):
+            region_nodes[k] = sorted(set(region_nodes.get(k, [])) | {n for e in els if e in undamped for n in undamped[e]})
+            els = [e for e in els if e not in undamped]
+            m["regions"][k] = (els, ray)
         missing = [e for e in els if e not in existing]
         if missing:
             print(f"tcl_to_femorax: Rayleigh region {k}: {len(missing)} element tags that do not exist are dropped "
@@ -1389,7 +1489,8 @@ def write_model(m: dict, path: Path, femorax_vtkhdf: str = "femorax.vtkhdf", exp
     # A recorder region's element tags that do not exist are dropped, as OpenSees ignores them (Femora's building
     # region names five more than the frame has).
     existing_tags = ({e[0] for e in m["elements"]} | {b[0] for b in m["beams"]} | {t[0] for t in m["trusses"]} |
-                     {p[0] for p in m.get("pmls", [])} | {q[0] for q in m["shells"]})
+                     {p[0] for p in m.get("pmls", [])} | {q[0] for q in m["shells"]} | {c[0] for c in m["cables"]} |
+                     {k[0] for k in m["links"]})
     for r in m.get("vtk_recorders", []):
         if r["elements"]:
             missing = [e for e in r["elements"] if e not in existing_tags]

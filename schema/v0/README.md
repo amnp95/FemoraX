@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.25
+# FemoraX model file, schema version 1.26
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04; 1.18 approved 2026-12-11; 1.19 approved 2026-12-18; 1.20 and 1.21 approved 2026-12-19; 1.22 approved 2026-12-23; 1.23 and 1.24 approved 2026-12-24; 1.25 approved 2026-12-25**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04; 1.18 approved 2026-12-11; 1.19 approved 2026-12-18; 1.20 and 1.21 approved 2026-12-19; 1.22 approved 2026-12-23; 1.23 and 1.24 approved 2026-12-24; 1.25 approved 2026-12-25; 1.26 approved 2026-12-27**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column
@@ -81,6 +81,7 @@ Reference versions: Femora `79bd4f6`, OpenSees `955ceb0` (`docs/dependencies.md`
 | 1.23 | the element types `FourNodeTetrahedron` and `TenNodeTetrahedron` (section 3.4) |
 | 1.24 | shells: the element types `FourNodeShell` and `ThreeNodeShell` (section 3.4.6), the section type `ElasticMembranePlate` (section 3.3.1), the VTKHDF response `shellForce8` (section 3.10) |
 | 1.25 | reinforced concrete shells: the section type `LayeredShell` (section 3.3.1) and the nD material types `PlasticDamageConcrete` and `SmearedRebar` of its layers (section 3.3) |
+| 1.26 | cables, links and steel plates that yield: the element types `Cable` (section 3.4.7) and `Link` (section 3.4.8), the nD material type `PlasticSteel` of a `LayeredShell`'s layers (section 3.3); `force3D` and `localForce3D` of cables and links (section 3.10) |
 | 1.2 | constraints: optional `/constraints/mp/rigid_link`, `/constraints/mp/rigid_diaphragm/<index>` and `/constraints/mp/embedded_node` (section 3.6) |
 | 0.3 | analysis: `analysis_type` `"Static"` with the `LoadControl` integrator (`load_increment`, optional `num_iter`, `min_increment`, `max_increment`); `algorithm` `"ModifiedNewton"` (optional `modified_newton_initial`, `modified_newton_factor_once`); optional FemoraX solver attributes `solver_tolerance`, `solver_max_iterations`, `preconditioner` |
 
@@ -175,7 +176,7 @@ element groups reference). `femora_name` metadata may hold Femora's `user_name`.
 
 | Attribute | Type | Meaning |
 |---|---|---|
-| `type` | string | `"ElasticIsotropic"`, `"PressureDependMultiYield"` *(since 0.4)*, `"PressureIndependMultiYield"` *(since 0.4)*, `"DruckerPrager"`, `"J2CyclicBoundingSurface"`, `"PressureDependMultiYield02"`, `"PressureDependMultiYield03"` or `"ManzariDafalias"` *(since 1.22)*, `"PlasticDamageConcrete"` or `"SmearedRebar"` *(since 1.25, for the layers of a `LayeredShell` section only)* |
+| `type` | string | `"ElasticIsotropic"`, `"PressureDependMultiYield"` *(since 0.4)*, `"PressureIndependMultiYield"` *(since 0.4)*, `"DruckerPrager"`, `"J2CyclicBoundingSurface"`, `"PressureDependMultiYield02"`, `"PressureDependMultiYield03"` or `"ManzariDafalias"` *(since 1.22)*, `"PlasticDamageConcrete"` or `"SmearedRebar"` *(since 1.25, for the layers of a `LayeredShell` section only)*, `"PlasticSteel"` *(since 1.26, for those layers only)* |
 | `E`, `nu`, `rho` | float64 | `nDMaterial ElasticIsotropic <tag> E nu rho` |
 
 **PressureDependMultiYield** *(since 0.4)*: `nDMaterial PressureDependMultiYield <tag> nd rho
@@ -309,7 +310,16 @@ angle`. The layer's thickness is the bars' area per width.
 | attr `angle` | float64 | the bars' direction in degrees from the section's x axis |
 | attr `rho` | float64 *(optional)* | the steel's mass per volume, >= 0 (0; OpenSees has none) |
 
-A `PlasticDamageConcrete` or a `SmearedRebar` as the material of a solid element is unsupported.
+**PlasticSteel** *(since 1.26, for the layers of a `LayeredShell` section only)*: `nDMaterial J2PlateFibre <tag> E nu sigmaY Hiso Hkin`: steel that yields (von Mises).
+
+| attr | type | meaning |
+|---|---|---|
+| `E`, `nu` | float64 | elastic constants, `E` > 0, 0 <= `nu` < 0.5 |
+| `fy` | float64 | yield stress, > 0 |
+| `Hiso`, `Hkin` | float64 *(optional, default 0)* | isotropic and kinematic hardening moduli, >= 0 |
+| `rho` | float64 *(optional, default 0)* | density, >= 0 |
+
+A `PlasticDamageConcrete`, a `SmearedRebar` or a `PlasticSteel` as the material of a solid element is unsupported.
 
 ### 3.3.1 `/sections/<tag>` *(optional, 1.1)*
 
@@ -337,7 +347,7 @@ A **layered shell section** *(1.25)*: `section LayeredShell <tag> n mat1 h1 ... 
 |---|---|---|
 | attr `type` | string | `"LayeredShell"` |
 | `thickness` | `[N]` float64 | the layers' thicknesses from the bottom face to the top one (along the shell's normal); each positive |
-| `materials` | `[N]` int32 | each layer's material: a tag of `/materials/nd` of type `ElasticIsotropic`, `PlasticDamageConcrete` or `SmearedRebar` |
+| `materials` | `[N]` int32 | each layer's material: a tag of `/materials/nd` of type `ElasticIsotropic`, `PlasticDamageConcrete`, `SmearedRebar` or, since 1.26, `PlasticSteel` |
 
 The mass comes from the layers' `rho`. Unsupported (exit 3): a layer of another material; more than 32 layers, 8 different
 materials or 2 different concretes in one section.
@@ -564,6 +574,38 @@ Shells for walls, slabs, mats and linings: OpenSees' `element ASDShellQ4 <tag> i
 The mass comes from the section's `rho` and `h`, with the section's rotary inertia, which OpenSees' shells leave out
 (docs/deviations.md, "Shells"). Invalid (exit 4): a shell without a positive area at every integration point (nodes not in
 order around it, or on a line), a zero `local_axis`, a shell that lies across its `local_axis`.
+
+### 3.4.7 `Cable` groups *(1.26)*
+
+A straight piece of cable between two nodes that moves and turns without limit and carries tension only. OpenSees' `element corotTruss`
+is the same bar with a stiffness of `EA` + `tension` (its tension and "tension only" come from its material).
+
+| Item | Shape, type | Meaning |
+|---|---|---|
+| attr `type` | string | `"Cable"` |
+| attr `EA` | float64 | axial stiffness of the unstressed cable, > 0 |
+| attr `rho` | float64 | mass per length, > 0, on the translations |
+| attr `compression` | uint8 *(optional, default 0)* | 1: carries compression too (a rocker link) |
+| `tension` | `[1]` or `[M]` float64 *(optional, default 0)* | the force in the model's own geometry, one for the group or one per element. A piece of unstretched length L between nodes at the distance d has EA (d / L - 1): negative when it hangs loose. EA + tension must be > 0 |
+| `tags` | `[M]` int64 | element tags |
+| `connectivity` | `[M, 2]` int64 | nodes i and j, at different places; every node of one group has the same `ndf`, 3 or 6 |
+
+### 3.4.8 `Link` groups *(1.26)*
+
+OpenSees' `element twoNodeLink`: springs between two nodes, which may be at one place: bearings that slide, dampers that yield, ties.
+
+| Item | Shape, type | Meaning |
+|---|---|---|
+| attr `type` | string | `"Link"` |
+| `directions` | `[S]` int32 | the springs' local directions, each at most once: 1, 2, 3 displacement along the local x, y, z; 4, 5, 6 rotation about them (6-DOF nodes only) |
+| `materials` | `[S]` int32 | each spring's law: a tag of `/materials/uniaxial` of type `Elastic`, `ElasticPP`, `Steel01`, `Steel02` or `Hardening`, in force and displacement (moment and rotation) |
+| attr `x` | `[3]` float64 *(optional, default 1 0 0)* | the local x axis |
+| attr `yp` | `[3]` float64 *(optional, default 0 1 0)* | a vector in the local x-y plane, not parallel to `x` |
+| attr `position` | float64 *(optional, default 0.5)* | where the springs act, as a share of the way from node i to node j, 0 to 1 |
+| `tags` | `[M]` int64 | element tags |
+| `connectivity` | `[M, 2]` int64 | nodes i and j; every node of one group has the same `ndf`, 3 or 6. With 3, a displacement spring must lie along the line between the nodes, unless they are at one place |
+
+A link has no mass and no damping of its own.
 
 ### 3.5 `/mass` *(optional)*
 
@@ -860,7 +902,8 @@ then node j, each `Fx Fy Fz Mx My Mz` (OpenSees' `force`: the resisting force, w
 and inertia forces). `localForce3D`: the same in the member's local axes, each end
 `N Vy Vz T My Mz` (OpenSees' `localForce`). A `trussSection` element fills the three forces of
 each end and leaves the moments zero, on 3-DOF and 6-DOF nodes alike (its local force: `-P` and
-`P` in the first slot of each end). Written as `CellData/force3D` and `CellData/localForce3D`,
+`P` in the first slot of each end). Cables and links *(1.26)*: as for the other members, 12 values per
+element (nodes with 3 DOFs: the moments zero). Written as `CellData/force3D` and `CellData/localForce3D`,
 `[steps * elements, 12]`. An element type without the response has zeros: solid elements in
 `force3D` / `localForce3D`, members in `stress3D6` / `strain3D6`.
 

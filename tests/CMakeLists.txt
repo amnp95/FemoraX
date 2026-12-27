@@ -591,6 +591,18 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
   add_test(NAME system.damped_shells
            COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/shells/uniform_check.sh
                    $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_damped_shells 1e-10)
+  # Cables, links and yielding steel plates (schema 1.26), static then shaken, against stored runs of OpenSees 7c26b36, and
+  # explicit against implicit (tests/system/cable_link/cable_link_check.sh): 3.6e-10 of the peak. On GPUs its first 0.41 s.
+  if(femorax_device_build)
+    set(femorax_cable_args 1e-9 0.41)
+  else()
+    set(femorax_cable_args 1e-9)
+  endif()
+  add_test(NAME system.cable_link
+           COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/cable_link/cable_link_check.sh
+                   $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_cable_link
+                   ${femorax_cable_args})
+  set_tests_properties(system.cable_link PROPERTIES PROCESSORS 8)
   # Their layered section of concrete and bars (schema 1.25): two walls under a cyclic push, implicit and explicit, against a
   # stored run of OpenSees 7c26b36 (tests/system/shells/wall_check.sh): 4.7e-7 of the peak on CPUs. The implicit run has 75,000
   # small linear solves: on GPUs only the first push, 0.1 s of 0.4. Not in Debug builds, where it would take half an hour; the
@@ -747,6 +759,11 @@ if(FEMORAX_ENABLE_MPI)
                        ${CMAKE_CURRENT_BINARY_DIR}/parallel_shell_walls_${np} --mpiexec ${MPIEXEC_EXECUTABLE}
                        --processes ${np} --explicit 2.0e-5 --walls)
       set_tests_properties(parallel.shell_walls_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_PROC_BIND=false")
+      add_test(NAME parallel.cable_link_${np}
+               COMMAND ${FEMORAX_VENV_PYTHON} ${PROJECT_SOURCE_DIR}/tests/system/shells/pieces.py $<TARGET_FILE:femorax>
+                       ${CMAKE_CURRENT_BINARY_DIR}/parallel_cable_link_${np} --mpiexec ${MPIEXEC_EXECUTABLE}
+                       --processes ${np} --explicit 2.0e-5 --cables)
+      set_tests_properties(parallel.cable_link_${np} PROPERTIES PROCESSORS ${np} TIMEOUT 300 ENVIRONMENT "OMP_PROC_BIND=false")
     endforeach()
   endif()
   # The references the reader checks in a whole model (nodes, elements, DOFs), checked by the distributed setup.

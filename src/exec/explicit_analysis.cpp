@@ -1275,9 +1275,10 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
       if (opt.verbose) std::printf("femorax: warning: %s\n", msg);
     }
     st.min_critical_dt = st.critical_dt;
-    // Cables that go slack and tight again (cable_3d.hpp).
+    // Cables that go slack and tight again (cable_3d.hpp); asked of every process: a piece may hold none.
     bool slackens = false;
     for (const auto& g : model.elements) slackens |= g.type == io::ElementType::Cable && !g.cable.compression;
+    if (pieces) slackens = comm.max(slackens ? 1.0 : 0.0) > 0.0;
     if (slackens) {
       const double cable_dt = global_min(force.min_critical_dt(scheme, InternalForce::Batches::Cables));
       st.cable_step_ratio = an->dt / cable_dt;

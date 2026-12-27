@@ -60,7 +60,7 @@ class ReaderFixtures : public ::testing::Test {
 TEST_F(ReaderFixtures, ReadsExplicitSoilColumn) {
   const Model m = read_model(path("explicit.femorax.h5"));
   EXPECT_EQ(m.version.major, 1);
-  EXPECT_EQ(m.version.minor, 25);
+  EXPECT_EQ(m.version.minor, 26);
   EXPECT_EQ(m.ndm, 3);
   EXPECT_EQ(m.model_name, "layered_elastic_soil_column_explicit");
   EXPECT_TRUE(m.warnings.empty());
@@ -399,6 +399,53 @@ TEST_F(ReaderFixtures, ReadsLayeredShells) {
     EXPECT_DOUBLE_EQ(b.rho, given ? 7.8 : 0.0);
     EXPECT_DOUBLE_EQ(std::get<ElasticIsotropicData>(d.materials[2]).E, 3.0e7);
     EXPECT_NO_THROW(check_supported(m, Capabilities{}));
+  }
+}
+
+// Schema 1.26: cables, links with their laws resolved, plates of steel.
+TEST_F(ReaderFixtures, ReadsCablesAndLinks) {
+  const auto lines = [](const Model& m) { return *std::find_if(m.elements.begin(), m.elements.end(), [](const ElementGroup& g) { return g.id == "lines"; }); };
+  for (const bool given : {true, false}) {
+    SCOPED_TRACE(given ? "as given" : "defaults");
+    const Model m = read_model(path(given ? "cable.femorax.h5" : "cable_defaults.femorax.h5"));
+    const auto g = lines(m);
+    EXPECT_EQ(g.type, ElementType::Cable);
+    EXPECT_EQ(g.tags, (std::vector<Tag>{9401, 9402}));
+    EXPECT_EQ(g.connectivity, (std::vector<Tag>{9401, 9402, 9402, 9403}));
+    EXPECT_DOUBLE_EQ(g.cable.EA, 2.0e5);
+    EXPECT_DOUBLE_EQ(g.cable.rho, 0.08);
+    EXPECT_EQ(g.cable.compression, given);
+    EXPECT_EQ(g.cable.tension, given ? (std::vector<double>{500.0, -20.0}) : std::vector<double>{});
+    EXPECT_EQ(g.cable.node_ndf, given ? 6 : 3);
+    EXPECT_NO_THROW(check_supported(m, Capabilities{}));
+
+    const Model k = read_model(path(given ? "link.femorax.h5" : "link_defaults.femorax.h5"));
+    const auto l = lines(k);
+    EXPECT_EQ(l.type, ElementType::Link);
+    EXPECT_EQ(l.link.directions, (std::vector<std::int32_t>{0, 2, 5}));  // counted from 0 in memory
+    ASSERT_EQ(l.link.laws.size(), 3u);
+    EXPECT_EQ(l.link.laws[0].type, 5);  // ElasticPP
+    EXPECT_DOUBLE_EQ(l.link.laws[1].v[0], 1.0e4);
+    EXPECT_EQ(l.link.laws[2].type, 0);  // Elastic
+    EXPECT_DOUBLE_EQ(l.link.laws[2].v[0], 5.0e3);
+    EXPECT_EQ(l.link.x, given ? (std::array<double, 3>{0.0, 0.0, 2.0}) : (std::array<double, 3>{1.0, 0.0, 0.0}));
+    EXPECT_EQ(l.link.y, given ? (std::array<double, 3>{1.0, 0.0, 1.0}) : (std::array<double, 3>{0.0, 1.0, 0.0}));
+    EXPECT_DOUBLE_EQ(l.link.position, given ? 0.25 : 0.5);
+    EXPECT_NO_THROW(check_supported(k, Capabilities{}));
+
+    const Model s = read_model(path(given ? "steel_plates.femorax.h5" : "steel_plates_defaults.femorax.h5"));
+    const auto sec = std::find_if(s.materials.begin(), s.materials.end(), [](const NDMaterial& x) { return is_section(x) && x.tag == 71; });
+    ASSERT_NE(sec, s.materials.end());
+    const auto& d = std::get<LayeredShellSectionData>(sec->data);
+    EXPECT_EQ(d.material, (std::vector<std::int32_t>{0, 1, 2, 1, 0}));
+    const auto& p = std::get<PlasticSteelData>(d.materials[0]);
+    EXPECT_DOUBLE_EQ(p.E, 2.0e8);
+    EXPECT_DOUBLE_EQ(p.nu, 0.3);
+    EXPECT_DOUBLE_EQ(p.fy, 2.5e5);
+    EXPECT_DOUBLE_EQ(p.Hiso, given ? 1.0e6 : 0.0);
+    EXPECT_DOUBLE_EQ(p.Hkin, given ? 2.0e6 : 0.0);
+    EXPECT_DOUBLE_EQ(p.rho, given ? 7.85 : 0.0);
+    EXPECT_NO_THROW(check_supported(s, Capabilities{}));
   }
 }
 

@@ -3,9 +3,10 @@
 ## Cables, links and yielding steel plates (asked by the user, 2026-12-27; branch `elem/cable-link-steel`, not pushed)
 
 The safe parts of what a suspension bridge needs, explicit without a smaller step: Cable, Link and PlasticSteel are built, verified,
-run through the kernels and are optimized (docs/design.md, "Cables, links and yielding steel"), in memory only. Next: schema 1.26 (the text
-asked first), then the reader, fixtures, the writer, the converter (`corotTruss`, `twoNodeLink`, `J2PlateFibre`), Femora's side, system
-tests, the full check. Waiting for the user's decision: gaps and stops, viscous dampers, bolts that break. Logs:
+run through the kernels, are optimized and can be named in a model file (schema 1.26, approved by the user; docs/design.md, "Cables, links
+and yielding steel"). Femora's side is on its local branch `feat/cables-links-steel` (worktree `build/femora-cables`): `element.beam.cable`,
+`element.special.link`, `nd.plastic_steel`, `uniaxial.elastic_pp`. It writes model file 1.26, so Femora's main needs a femorax release that
+reads it: both go out together. Waiting for the user's decision: gaps and stops, viscous dampers, bolts that break. Logs:
 /work/08189/amnp95/femorax_logs/cable_link_steel_20261227/.
 
 ## Release 0.4.0: prepared 2026-12-25, not tagged

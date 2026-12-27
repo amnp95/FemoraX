@@ -660,10 +660,13 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
     const int nn = io::node_count(eg);
     if (member[g]) {
       const auto& src = mb.elements[g];
+      const bool own_tension = src.cable.tension.size() > 1;  // one value per cable, not one for the group
+      if (own_tension) eg.cable.tension.clear();
       for (std::size_t m = 0; m < mem.size(); ++m) {
         if (mem[m].first != g || structure_piece[member_unit[m]] != R) continue;
         const std::size_t e = mem[m].second;
         eg.tags.push_back(src.tags[e]);
+        if (own_tension) eg.cable.tension.push_back(src.cable.tension[e]);
         eg.connectivity.insert(eg.connectivity.end(), src.connectivity.begin() + static_cast<std::ptrdiff_t>(e * static_cast<std::size_t>(nn)),
                                src.connectivity.begin() + static_cast<std::ptrdiff_t>((e + 1) * static_cast<std::size_t>(nn)));
       }

@@ -380,6 +380,69 @@ def m_shells(nn=4, version=None, attrs=None, section=None, order=None, corners=N
     return m
 
 
+def m_two_nodes(kind, version=None, changes=None, coords=None, ndf=(6, 6, 6), law=None, responses=None):
+    """An element group "lines" (schema 1.26) of type `kind`, "Cable" or "Link": elements 9401 and 9402 on new nodes 9401, 9402
+    and 9403. The links' laws are the uniaxial materials 91 (ElasticPP) and 92 (Elastic). `changes`: attributes and datasets of
+    the group to replace (None removes one); `coords`, `ndf`: the nodes'; `law`: another uniaxial group 91; `responses`: a VTKHDF
+    recorder's."""
+    def m(f):
+        x = np.array(coords if coords is not None else [[0, 0, 0], [3, 0, 4], [6, 0, 8]], dtype=float)
+        nodes = f["nodes"]
+        replace(nodes, "tags", np.concatenate([nodes["tags"][...], np.arange(9401, 9404, dtype=np.int32)]))
+        replace(nodes, "coords", np.concatenate([nodes["coords"][...], x + np.array([90.0, 0.0, 0.0])]))
+        replace(nodes, "ndf", np.concatenate([nodes["ndf"][...], np.array(ndf, dtype=np.int32)]))
+        g = f["elements"].create_group("lines")
+        g.attrs["type"] = kind
+        g.create_dataset("tags", data=np.array([9401, 9402], dtype=np.int32))
+        g.create_dataset("connectivity", data=np.array([[9401, 9402], [9402, 9403]], dtype=np.int32))
+        if kind == "Cable":
+            g.attrs["EA"], g.attrs["rho"], g.attrs["compression"] = np.float64(2.0e5), np.float64(0.08), np.uint8(1)
+            g.create_dataset("tension", data=np.array([500.0, -20.0]))
+        else:
+            uni = f["materials"].require_group("uniaxial")
+            for tag, data in ((91, law or {"type": "ElasticPP", "E": 1.0e4, "epsyP": 1.0e-3}), (92, {"type": "Elastic", "E": 5.0e3})):
+                u = uni.create_group(str(tag))
+                for k, v in data.items():
+                    u.attrs[k] = v if isinstance(v, str) else np.float64(v)
+            g.create_dataset("directions", data=np.array([1, 3, 6], dtype=np.int32))
+            g.create_dataset("materials", data=np.array([91, 91, 92], dtype=np.int32))
+            g.attrs["x"], g.attrs["yp"] = np.array([0.0, 0.0, 2.0]), np.array([1.0, 0.0, 1.0])
+            g.attrs["position"] = np.float64(0.25)
+        for k, v in (changes or {}).items():
+            data = k in g or k in ("tension", "tags", "connectivity", "directions", "materials")
+            where = g if data else g.attrs
+            if k in where:
+                del where[k]
+            if v is not None and data:
+                g.create_dataset(k, data=v)
+            elif v is not None:
+                g.attrs[k] = v
+        if responses is not None:
+            m_responses(responses)(f)
+        if version is not None:
+            f.attrs["schema_version"] = np.array(version, dtype=np.int32)
+
+    return m
+
+
+def m_steel(version=None, steel=None, more=None, tag=86):
+    """The shells of m_layered with layers of PlasticSteel `tag` (schema 1.26), concrete and bars between them. `steel`: changes of
+    the material's attributes (None removes one); `more`: a further change of the file."""
+    def add(f):
+        s = f["materials"]["nd"].create_group(str(tag))
+        s.attrs["type"] = "PlasticSteel"
+        for k, v in dict(E=2.0e8, nu=0.3, fy=2.5e5, Hiso=1.0e6, Hkin=2.0e6, rho=7.85).items():
+            s.attrs[k] = np.float64(v)
+        for k, v in (steel or {}).items():
+            del s.attrs[k]
+            if v is not None:
+                s.attrs[k] = np.float64(v)
+        if more is not None:
+            more(f)
+
+    return m_layered(version=version, section=dict(materials=np.array([tag, 82, 81, 82, tag], dtype=np.int32)), more=add)
+
+
 def m_layered(version=None, concrete=None, rebar=None, section=None, more=None):
     """The shells of m_shells with a LayeredShell section 71 (schema 1.25): concrete 81, bars 82 (of Steel01 83) at 90
     degrees, an elastic layer 84. `concrete`, `rebar`, `section`: changes of their attributes and datasets (None removes
@@ -1352,7 +1415,7 @@ CASES = [
     ("not_hdf5", None, "invalid", "as an HDF5 file", None),
     ("no_version", "explicit", "invalid", "missing / attribute 'schema_version'", m_no_version),
     ("major_version", "explicit", "invalid", "this reader reads 1.x files", m_version(2, 0)),
-    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 26)),
+    ("newer_minor", "explicit", "invalid", "newer than this reader", m_version(1, 27)),
     # schema 1.9: the nodes of a Rayleigh region
     ("rayleigh_nodes", "explicit", "valid", "", m_rayleigh_nodes()),
     ("rayleigh_nodes_in_1_8_file", "explicit", "invalid", "was added in schema 1.9", m_rayleigh_nodes(version=[1, 8])),
@@ -2027,7 +2090,7 @@ LAYERED_CASES = [
      m_layered(section=dict(thickness=np.array([0.1, 0.0, 0.1, 0.1, 0.1])))),
     ("layered_no_material", "explicit", "invalid", "names material 99, which /materials/nd does not have",
      m_layered(section=dict(materials=np.array([81, 82, 99, 82, 81], dtype=np.int32)))),
-    ("layered_soil_layer", "explicit", "unsupported", "ElasticIsotropic, PlasticDamageConcrete and SmearedRebar as layers",
+    ("layered_soil_layer", "explicit", "unsupported", "ElasticIsotropic, PlasticDamageConcrete, SmearedRebar and PlasticSteel as layers",
      m_layered(section=dict(materials=np.array([81, 82, 85, 82, 81], dtype=np.int32)),
                more=lambda f: f["materials"]["nd"].create_group("85").attrs.update({"type": "J2CyclicBoundingSurface", **J2C}))),
     ("layered_33_layers", "explicit", "unsupported", "33 layers",
@@ -2056,6 +2119,65 @@ LAYERED_CASES = [
     ("rebar_rho", "explicit", "invalid", "must be finite and >= 0", m_layered(rebar=dict(rho=np.float64(-1.0)))),
 ]
 
+# Schema 1.26: the element types Cable and Link, the material PlasticSteel of a layered shell's plates.
+LINE_CASES = [
+    ("cable", "explicit", "valid", "", m_two_nodes("Cable")),
+    ("cable_defaults", "implicit", "valid", "", m_two_nodes("Cable", changes=dict(compression=None, tension=None), ndf=(3, 3, 3))),
+    ("cable_one_tension", "explicit", "valid", "", m_two_nodes("Cable", changes=dict(tension=np.array([300.0])))),
+    ("cable_forces", "explicit", "valid", "", m_two_nodes("Cable", responses="disp force3D localForce3D")),
+    ("cable_in_1_25_file", "explicit", "invalid", "Cable\") was added in schema 1.26", m_two_nodes("Cable", version=[1, 25])),
+    ("cable_no_EA", "explicit", "invalid", "attribute 'EA'", m_two_nodes("Cable", changes=dict(EA=None))),
+    ("cable_EA", "explicit", "invalid", "EA must be positive", m_two_nodes("Cable", changes=dict(EA=np.float64(0.0)))),
+    ("cable_rho", "explicit", "invalid", "rho, the mass per length, must be positive", m_two_nodes("Cable", changes=dict(rho=np.float64(0.0)))),
+    ("cable_tension_lengths", "explicit", "invalid", "one value, or one per element", m_two_nodes("Cable", changes=dict(tension=np.ones(3)))),
+    ("cable_no_tensions", "explicit", "invalid", "one value, or one per element", m_two_nodes("Cable", changes=dict(tension=np.zeros(0)))),
+    ("cable_tension_nan", "explicit", "invalid", "tension", m_two_nodes("Cable", changes=dict(tension=np.array([1.0, np.nan])))),
+    ("cable_too_loose", "explicit", "invalid", "EA + tension must be positive", m_two_nodes("Cable", changes=dict(tension=np.array([-2.0e5])))),
+    ("cable_no_length", "explicit", "invalid", "Cable element 9402 has no length",
+     m_two_nodes("Cable", coords=[[0, 0, 0], [3, 0, 4], [3, 0, 4]])),
+    ("cable_mixed_ndf", "explicit", "invalid", "needs 6 DOFs at node 9403", m_two_nodes("Cable", ndf=(6, 6, 3))),
+    ("cable_ndf_4", "explicit", "invalid", "its nodes must have 3 or 6 DOFs", m_two_nodes("Cable", ndf=(4, 4, 4))),
+    ("cable_unknown_attribute", "explicit", "invalid", "section", m_two_nodes("Cable", changes=dict(section=np.int32(1)))),
+    ("cable_missing_node", "explicit", "invalid", "node 9999 does not exist",
+     m_two_nodes("Cable", changes=dict(connectivity=np.array([[9401, 9402], [9402, 9999]], dtype=np.int32)))),
+    ("link", "explicit", "valid", "", m_two_nodes("Link")),
+    ("link_defaults", "implicit", "valid", "", m_two_nodes("Link", changes=dict(x=None, yp=None, position=None))),
+    ("link_one_place", "explicit", "valid", "",
+     m_two_nodes("Link", coords=[[0, 0, 0]] * 3, ndf=(3, 3, 3), changes=dict(directions=np.array([1, 2, 3], dtype=np.int32)))),
+    ("link_in_1_25_file", "explicit", "invalid", "Link\") was added in schema 1.26", m_two_nodes("Link", version=[1, 25])),
+    ("link_no_directions", "explicit", "invalid", "at least one direction",
+     m_two_nodes("Link", changes=dict(directions=np.zeros(0, np.int32), materials=np.zeros(0, np.int32)))),
+    ("link_lengths", "explicit", "invalid", "one value per value of 'directions'",
+     m_two_nodes("Link", changes=dict(materials=np.array([91, 92], dtype=np.int32)))),
+    ("link_direction_twice", "explicit", "invalid", "direction 3 is given twice",
+     m_two_nodes("Link", changes=dict(directions=np.array([1, 3, 3], dtype=np.int32)))),
+    ("link_direction_0", "explicit", "invalid", "direction 0 is given twice or is not one",
+     m_two_nodes("Link", changes=dict(directions=np.array([0, 3, 6], dtype=np.int32)))),
+    ("link_rotation_ndf_3", "explicit", "invalid", "direction 6 is given twice or is not one", m_two_nodes("Link", ndf=(3, 3, 3))),
+    ("link_across_ndf_3", "explicit", "invalid", "has a spring across the line between its nodes",
+     m_two_nodes("Link", ndf=(3, 3, 3), changes=dict(directions=np.array([1, 2, 3], dtype=np.int32)))),
+    ("link_no_material", "explicit", "invalid", "names uniaxial material 99",
+     m_two_nodes("Link", changes=dict(materials=np.array([91, 99, 92], dtype=np.int32)))),
+    ("link_opens_and_closes", "explicit", "unsupported", "not Elastic, ElasticPP, Steel01, Steel02 or Hardening",
+     m_two_nodes("Link", law={"type": "ENT", "E": 1.0e4})),
+    ("link_axes_parallel", "explicit", "invalid", "axes x and y are zero or parallel",
+     m_two_nodes("Link", changes=dict(yp=np.array([0.0, 0.0, -1.0])))),
+    ("link_position", "explicit", "invalid", "position must be between 0 and 1", m_two_nodes("Link", changes=dict(position=np.float64(1.5)))),
+    ("steel_plates", "explicit", "valid", "", m_steel()),
+    # The steel's tag is the first after the solids' materials: a group without a material must not take it.
+    ("steel_plates_and_cable", "explicit", "valid", "", lambda f: (m_steel(tag=85)(f), m_two_nodes("Cable")(f))),
+    ("steel_plates_defaults", "explicit", "valid", "", m_steel(steel=dict(Hiso=None, Hkin=None, rho=None))),
+    ("steel_plates_in_1_25_file", "explicit", "invalid", "PlasticSteel\") was added in schema 1.26", m_steel(version=[1, 25])),
+    ("steel_plates_E", "explicit", "invalid", "must be positive", m_steel(steel=dict(E=0.0))),
+    ("steel_plates_nu", "explicit", "invalid", "must be in [0, 0.5)", m_steel(steel=dict(nu=0.5))),
+    ("steel_plates_fy", "explicit", "invalid", "must be positive", m_steel(steel=dict(fy=0.0))),
+    ("steel_plates_Hiso", "explicit", "invalid", "must not be negative", m_steel(steel=dict(Hiso=-1.0))),
+    ("steel_plates_Hkin", "explicit", "invalid", "must not be negative", m_steel(steel=dict(Hkin=-1.0))),
+    ("steel_plates_rho", "explicit", "invalid", "must not be negative", m_steel(steel=dict(rho=-1.0))),
+    ("steel_in_brick", "explicit", "unsupported", "PlasticSteel)",
+     m_steel(more=lambda f: next(g for g in f["elements"].values() if g.attrs["type"] == "stdBrick").attrs.__setitem__("material", np.int32(86)))),
+]
+
 
 def main() -> int:
     if len(sys.argv) != 2:
@@ -2066,7 +2188,7 @@ def main() -> int:
     rows = []
     write_drm_file(out / "drm_fixture.h5drm")
     write_drm_file(out / "drm_fixture_no_box.h5drm", box=False)
-    for name, base, expect, text, mutate in CASES + SOIL_CASES + MATERIAL_1_22_CASES + TETRAHEDRON_CASES + SHELL_CASES + LAYERED_CASES + RECOVERY_CASES + DRM_CASES + UNIFORM_CASES:
+    for name, base, expect, text, mutate in CASES + SOIL_CASES + MATERIAL_1_22_CASES + TETRAHEDRON_CASES + SHELL_CASES + LAYERED_CASES + LINE_CASES + RECOVERY_CASES + DRM_CASES + UNIFORM_CASES:
         path = out / f"{name}.femorax.h5"
         if base is None:
             path.write_text("this is not an HDF5 file\n")
