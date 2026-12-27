@@ -97,6 +97,7 @@ int main(int argc, char** argv) {
   cases.back().first.name += "_once";
   for (const auto& [sec, calls] : cases) {
     for (const auto& [pname, make] : paths) {
+      if (sec.name == "steel_both" && pname != "bending") continue;
       Stack stack(sec);
       LayeredShellFiberSection section(1, stack.size(), stack.thickness.data(), stack.of_layer.data());
       std::vector<std::string> cols = {"step"};
@@ -120,7 +121,9 @@ int main(int argc, char** argv) {
       section.setTrialSectionDeformation(e);
       section.commitState();
       record(-1.0, e, e, section.getSectionTangent());
-      const Path path = make();
+      Path path = make();
+      for (E8& one : path)
+        for (std::size_t i = 3; i < 6; ++i) one[i] *= sec.curvature;
       for (std::size_t k = 0; k < path.size(); ++k) {
         if (k % 7 == 6) {  // a trial that is thrown away
           for (std::size_t i = 0; i < 8; ++i) e(static_cast<int>(i)) = scale[i] * (-1.7 * path[k][i] + 0.3);

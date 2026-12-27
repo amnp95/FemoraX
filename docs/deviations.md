@@ -982,6 +982,24 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   section 5e-9 (resultants) and 2e-8 (stiffness).
 - Test: `PlasticDamageConcrete.*`, `LayeredShellSection.MatchesOpenSeesAlongDeformationPaths`, `InelasticShells.*`.
 
+### PlasticSteel — one unknown, no units, no stale hardening, the derivative as tangent (2026-12-27)
+- OpenSees: `SRC/material/nD/J2PlateFibre.cpp`, commit 7c26b36
+- Difference: (i) the return to the yield surface solves one equation for the plastic multiplier (Simo & Taylor 1986); OpenSees
+  solves six for the stresses and it. (ii) Tolerances relative to the yield stress; OpenSees' are 1e-14 and 2e-14 in the model's
+  stress units, which stresses in kPa or Pa cannot meet, so it always makes all 25 passes. (iii) Every evaluation starts from the
+  committed state. OpenSees keeps the hardening variable `alphan1` of an earlier trial that yielded when a later trial of the
+  same step is elastic (`getStress` resets the plastic strains only), and commits it. (iv) The tangent is the stress's derivative.
+  OpenSees' lacks a factor `1 - (2/3) Hiso dg` in one term, which matters only when both hardenings are there. (v) Not ported:
+  the other yield stress in compression (`sigmaYn`).
+- Why: (i) speed. (iii) a result must not depend on the path of the iterations: isotropic hardening from motions that never
+  happened. (iv) Newton's method.
+- Effect on results: (iii) ASDShellQ4 with yielding steel layers, whose internal modes make several trials a step: the force off by
+  up to 2.7e-3 of the largest over 60 steps, the moments at the points by 6.5e-2; with OpenSees' trials started from the
+  committed state (the driver's `Steel`) the two agree within 3.2e-14 when FemoraX's modes are balanced to 1e-13, 1.9e-10 as they
+  are (1e-9). (iv) up to 3e-4 of a tangent entry; FemoraX's equals a derivative taken with 60 digits in all 15 of its own.
+- Test: `PlasticSteel.*`, `LayeredShellSection.MatchesOpenSeesAlongDeformationPaths`,
+  `InelasticShells.FollowOpenSeesThroughYieldingSteelPlates`.
+
 ### stdBrick — features not ported
 - OpenSees: `SRC/element/brick/Brick.cpp`, commit 955ceb0
 - Difference: no `eleLoad` body-force path (`applyLoad`, `appliedB`: schema v0 has no

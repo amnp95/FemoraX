@@ -30,6 +30,7 @@ typename LayeredShellSection<NL>::Params layered_section(const ReferenceFile& re
     set_bar_angle(to, v[4]);
     to.bar.type = static_cast<int>(v[5]);
     for (int k = 0; k < kUniaxialMaxParam; ++k) to.bar.v[k] = v[6 + k];
+    to.fy = v[6], to.Hiso = v[7], to.Hkin = v[8];  // steel
   }
   if (ref.header.count("concrete") != 0) p.concretes[0] = reference_concrete(ref.values("concrete"), ref.values("size").at(0));
   std::vector<double> t;

@@ -95,12 +95,14 @@ struct Worst {
 };
 
 template <class E>
-int follow_opensees(const std::string& element, Worst& worst, bool concrete = false) {
+int follow_opensees(const std::string& element, Worst& worst, const std::string& kind = "bars") {
+  const bool concrete = kind == "concrete";
   constexpr int ND = E::NDOF;
   int files = 0;
   for (const auto& path : reference_files("element", element + "_")) {
     const std::string name = path.filename().string();
-    if (name.find("_path.txt") == std::string::npos || (name.find("concrete") != std::string::npos) != concrete) continue;
+    const std::string its = name.find("_concrete_") != std::string::npos ? "concrete" : name.find("_steel_") != std::string::npos ? "steel" : "bars";
+    if (name.find("_path.txt") == std::string::npos || its != kind) continue;
     ++files;
     SCOPED_TRACE(name);
     const ReferenceFile ref = read_reference(path);
@@ -185,12 +187,29 @@ TEST(InelasticShells, FollowOpenSeesThroughYieldingCycles) {
   check(t, 1e-13, 1e-12);
 }
 
+// Steel plates whose whole thickness yields, against OpenSees' J2PlateFibre layers with its hardening variable corrected (the
+// driver; with OpenSees' own the quads' forces are 2.7e-3 apart). What the balance kBalance leaves moves softer modes further
+// than with bars: with kBalance = 1e-13 the quads' force is OpenSees' within 3.2e-14.
+TEST(InelasticShells, FollowOpenSeesThroughYieldingSteelPlates) {
+  Worst q, t;
+  EXPECT_EQ(follow_opensees<Quad>("LayeredShellQ4", q, "steel"), 2);
+  EXPECT_EQ(follow_opensees<Tri>("LayeredShellT3", t, "steel"), 1);
+  for (const Worst& w : {q, t})
+    std::printf("  force %.1e, tangent %.1e, damping force %.1e; membrane forces %.1e, moments %.1e, shears %.1e; OpenSees in "
+                "Newton's call order %.1e\n",
+                w.force, w.tangent, w.damping, w.membrane, w.moment, w.shear, w.newton);
+  for (const double off : {q.force, q.tangent, q.damping}) EXPECT_LE(off, 1e-9);
+  for (const double off : {q.membrane, q.moment, q.shear}) EXPECT_LE(off, 3e-8);
+  for (const double off : {t.force, t.tangent, t.damping, t.membrane, t.moment}) EXPECT_LE(off, 1e-12);
+  EXPECT_LE(t.shear, 3e-11);  // small beside the yield stress whose rounding it carries
+}
+
 // The quad's modes: OpenSees needs hundreds of calls to balance them with the secant stiffness; its layers' stress through the
 // thickness and FemoraX's kThrough set what is left.
 TEST(InelasticShells, FollowOpenSeesThroughCrackingAndCrushing) {
   Worst q, t;
-  EXPECT_EQ(follow_opensees<Quad>("LayeredShellQ4", q, true), 2);
-  EXPECT_EQ(follow_opensees<Tri>("LayeredShellT3", t, true), 1);
+  EXPECT_EQ(follow_opensees<Quad>("LayeredShellQ4", q, "concrete"), 2);
+  EXPECT_EQ(follow_opensees<Tri>("LayeredShellT3", t, "concrete"), 1);
   for (const Worst& w : {q, t})
     std::printf("  force %.1e, tangent %.1e, damping force %.1e; membrane forces %.1e, moments %.1e, shears %.1e; OpenSees in "
                 "Newton's call order %.1e\n",

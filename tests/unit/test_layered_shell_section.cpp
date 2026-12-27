@@ -28,7 +28,7 @@ double sign(int i) { return i >= 3 && i < 6 ? -1.0 : 1.0; }
 
 TEST(LayeredShellSection, MatchesOpenSeesAlongDeformationPaths) {
   const auto files = reference_files("section", "LayeredShell_");
-  ASSERT_EQ(files.size(), 12u) << "reference data missing in " << reference_data_dir() << "; see tests/reference/README.md";
+  ASSERT_EQ(files.size(), 16u) << "reference data missing in " << reference_data_dir() << "; see tests/reference/README.md";
   bool yielded = false, cracked = false;
   int undamaged = 0;
   for (const auto& path : files) {
@@ -39,7 +39,10 @@ TEST(LayeredShellSection, MatchesOpenSeesAlongDeformationPaths) {
     // Elastic layers and bars: rounding. Concrete: the stress left through the thickness (PlasticDamageConcrete::kThrough;
     // with 1e-14 in its place 1.6e-11 and 4.9e-11 are left).
     const bool concrete = ref.header.count("concrete") != 0;
-    const double tol = concrete ? 5e-9 : 1e-14, tol_k = concrete ? 2e-8 : 1e-14;
+    const bool steel = ref.header.at("case").rfind("steel", 0) == 0;
+    // With both hardenings OpenSees' steel tangent lacks a factor 1 - (2/3) Hiso dg in one term; ours is the derivative
+    // (PlasticSteel.TheTangentIsTheDerivativeAndNeverStifferThanElastic).
+    const double tol = concrete ? 5e-9 : steel ? 1e-13 : 1e-14, tol_k = concrete ? 2e-8 : ref.header.at("case") == "steel_both" ? 1e-3 : steel ? 1e-12 : 1e-14;
     double worst_s = 0.0, worst_k = 0.0;
     // OpenSees' bars have no density.
     EXPECT_NEAR(Sec::mass_per_area(p), ref.values("rho")[0], 1e-14 * ref.values("rho")[0]);
@@ -48,8 +51,16 @@ TEST(LayeredShellSection, MatchesOpenSeesAlongDeformationPaths) {
     constexpr int kStride = 3;
     std::vector<double> a(static_cast<std::size_t>(Sec::NSTATE) * kStride, 0.0), b(a), work(Sec::NWORK);
     double *committed = a.data(), *trial = b.data();
-    // Membrane forces, moments and shears each against their own largest value.
+    // Membrane forces, moments and shears each against their own largest value; steel layers that cancel one another leave the
+    // rounding of their yield forces.
     double scale[3] = {}, k_scale[3] = {};
+    if (steel) {
+      const auto lv = ref.values("layers");
+      double h = 0.0;
+      for (std::size_t i = 1; i < lv.size(); i += 2) h += lv[i];
+      scale[0] = scale[2] = p.materials[0].fy * h;
+      scale[1] = p.materials[0].fy * h * h;
+    }
     const auto part = [](int i) { return i < 3 ? 0 : i < 6 ? 1 : 2; };
     for (const auto& row : ref.rows)
       for (int i = 0; i < N; ++i) {
@@ -99,10 +110,13 @@ TEST(LayeredShellSection, MatchesOpenSeesAlongDeformationPaths) {
         }
       }
       // The recorded resultants of the new state are those just computed, and so is its tangent, unless a concrete layer was
-      // damaged in the step: its stiffness is then that of a step that does not load it further.
+      // damaged in the step (its stiffness is then that of a step that does not load it further) or a steel one yielded (its
+      // stiffness is then that of an infinitely small step).
       bool damaged = false;
       for (int k = 0; k < p.numLayers; ++k)
-        if (static_cast<LayerType>(p.materials[p.material[k]].type) == LayerType::Concrete)
+        if (static_cast<LayerType>(p.materials[p.material[k]].type) == LayerType::Steel)
+          damaged = damaged || trial[(k * kLayerState + 6) * kStride] != 0.0;
+        else if (static_cast<LayerType>(p.materials[p.material[k]].type) == LayerType::Concrete)
           for (const int x : {6, 7}) damaged = damaged || trial[(k * kLayerState + x) * kStride] != committed[(k * kLayerState + x) * kStride];
       std::swap(committed, trial);
       Sec::recorded_resultant(p, {committed, kStride}, e, s2);

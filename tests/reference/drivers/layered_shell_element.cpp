@@ -111,7 +111,7 @@ int write_element(const std::string& out, const std::string& element, int ngp, c
   std::unique_ptr<Response> stresses(e[0]->setResponse(argv, 1, stream));
 
   refdrv::Lcg rng(20261225);
-  const Field membrane = smooth(g, {3e-3, -4e-3, 8e-3}, {0, 0, 0}), bending = smooth(g, {0, 0, 0}, {0.06, -0.04, 0.05});
+  const Field membrane = smooth(g, {3e-3, -4e-3, 8e-3}, {0, 0, 0}), bending = smooth(g, {0, 0, 0}, {0.06 * sec.curvature, -0.04 * sec.curvature, 0.05 * sec.curvature});
   Field irregular(static_cast<std::size_t>(nd));
   for (int i = 0; i < nd; ++i) irregular[static_cast<std::size_t>(i)] = (i % 6 < 3 ? 1.5e-3 : 5e-3) * rng.symmetric();
   const int parts = has_concrete(sec) ? 10 : 1, repeats = has_concrete(sec) ? 200 : 12;
@@ -185,7 +185,7 @@ int main(int argc, char** argv) {
   int files = 0;
   const std::vector<Sec> all = sections();
   for (const Sec& s : all) {
-    if (s.name == "elastic") continue;
+    if (s.name == "elastic" || s.name == "steel_both") continue;
     for (const Geometry& g : kQuads)
       files += write_element<Q4Probe>(out, "LayeredShellQ4", 4, g, s, [](int tag, int n, SectionForceDeformation& sec, const Vector& a) {
         return new Q4Probe(tag, n + 1, n + 2, n + 3, n + 4, &sec, a);

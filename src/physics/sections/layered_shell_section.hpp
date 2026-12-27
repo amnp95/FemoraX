@@ -1,7 +1,8 @@
 #pragma once
 
 // LayeredShellSection: a shell section made of layers through its thickness, each of an elastic plate, of concrete that cracks
-// and crushes, or of smeared reinforcement bars (a reinforced-concrete wall or slab: cover, bars, core, bars, cover).
+// and crushes, of smeared reinforcement bars (a reinforced-concrete wall or slab: cover, bars, core, bars, cover), or of steel
+// that yields (materials/plastic_steel.hpp: a steel plate, cut into layers so that it can yield in bending).
 //
 // Port of OpenSees SRC/material/section/LayeredShellFiberSection.cpp (`section LayeredShell tag n mat1 h1 ...`; Yuli Huang,
 // Xinzheng Lu) with SRC/material/nD/ElasticIsotropicPlateFiber.cpp, PlateRebarMaterial.cpp (`nDMaterial PlateRebar tag mat
@@ -26,24 +27,27 @@
 #include "physics/contracts.hpp"
 #include "physics/macros.hpp"
 #include "physics/materials/plastic_damage_concrete.hpp"
+#include "physics/materials/plastic_steel.hpp"
 #include "physics/materials/uniaxial/uniaxial.hpp"
 
 namespace femorax {
 
-enum class LayerType : int { Elastic = 0, Rebar = 1, Concrete = 2 };
+enum class LayerType : int { Elastic = 0, Rebar = 1, Concrete = 2, Steel = 3 };
 
 inline constexpr int kLayerMaterials = 8;  // parameter sets per section
 inline constexpr int kLayerConcretes = 2;  // of them concretes
 inline constexpr int kLayerState = kUniaxialState;
-static_assert(kLayerState >= PlasticDamageConcrete::NLAYER);
+static_assert(kLayerState >= PlasticDamageConcrete::NLAYER && kLayerState >= PlasticSteel::NLAYER);
 
 struct LayerMaterial {
   int type = 0;               // LayerType
   double rho = 0.0;
-  double E = 0.0, nu = 0.0;   // Elastic
+  double E = 0.0, nu = 0.0;   // Elastic, Steel
   double c = 1.0, s = 0.0;    // Rebar: the bars' direction from the section's x axis towards its y axis
   UniaxialParams bar;         // Rebar
   int concrete = 0;           // Concrete: its place among the section's concretes
+  double fy = 0.0, Hiso = 0.0, Hkin = 0.0;  // Steel
+  FEMORAX_HD PlasticSteel::Params steel() const { return {E, nu, rho, fy, Hiso, Hkin}; }
 };
 
 // The bars' direction from an angle in degrees, 0 and 90 exact as in OpenSees.
@@ -103,12 +107,14 @@ FEMORAX_HD inline void layer_update(const LayerMaterial& m, const PlasticDamageC
     uniaxial_update(m.bar, committed, trial, RebarLayer::strain(m, eps), stress, tangent);
     RebarLayer::stress(m, stress, sig);
     RebarLayer::tangent(m, tangent, D);
+  } else if (static_cast<LayerType>(m.type) == LayerType::Steel) {
+    PlasticSteel::update_layer<Want>(m.steel(), committed, trial, eps, sig, D);
   } else {
     ElasticLayer::tangent(m, D);
     ElasticLayer::stress(D, eps, sig);
   }
 }
-// A concrete's E, nu and rho are the layer's too: untouched, it is an elastic plate.
+// A concrete's and a steel's E, nu and rho are the layer's too: untouched, it is an elastic plate.
 FEMORAX_HD inline void layer_initial_tangent(const LayerMaterial& m, double D[5][5]) {
   if (static_cast<LayerType>(m.type) == LayerType::Rebar) RebarLayer::tangent(m, uniaxial_initial_tangent(m.bar), D);
   else ElasticLayer::tangent(m, D);
@@ -119,6 +125,8 @@ FEMORAX_HD inline void layer_committed_stress(const LayerMaterial& m, const Plas
   double D[5][5], scratch[kLayerState];
   if (static_cast<LayerType>(m.type) == LayerType::Concrete)
     PlasticDamageConcrete::committed_layer(concretes[m.concrete], committed, eps, sig, D);
+  else if (static_cast<LayerType>(m.type) == LayerType::Steel)
+    PlasticSteel::committed_layer(m.steel(), committed, eps, sig, D);
   else layer_update(m, concretes, committed, Strided<double>{scratch, 1}, eps, sig, D);
 }
 FEMORAX_HD inline void layer_committed_tangent(const LayerMaterial& m, const PlasticDamageConcrete::Params* concretes,
@@ -128,6 +136,9 @@ FEMORAX_HD inline void layer_committed_tangent(const LayerMaterial& m, const Pla
     PlasticDamageConcrete::committed_layer(concretes[m.concrete], committed, eps, sig, D);
   } else if (static_cast<LayerType>(m.type) == LayerType::Rebar) {
     RebarLayer::tangent(m, uniaxial_committed_tangent(m.bar, committed), D);
+  } else if (static_cast<LayerType>(m.type) == LayerType::Steel) {
+    double sig[5];
+    PlasticSteel::committed_layer(m.steel(), committed, eps, sig, D);
   } else {
     ElasticLayer::tangent(m, D);
   }
