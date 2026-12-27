@@ -4932,6 +4932,48 @@ within one step); two equal bars exchange their speeds within 0.3 %; a block sti
 moving, slides within 2e-4 of the exact distance and comes to rest within 1e-3 of it; a rigid floor hit off its centre takes the
 impulse of rigid bodies to rounding. What the contacts report as lost is what the model loses, to rounding.
 
+**Gravity** (step 3). Dynamic relaxation makes the same solve with its own mass and a pseudo step of 1. Friction there holds a contact at
+the place of the last commit, not at its last pseudo step, so the answer does not depend on the pseudo motion's path. Tests: a bar
+that nothing holds comes down a gap onto another one, both within 1e-10 of the exact displacements; a node pushed against friction
+and springs, forth and back, goes (P - mu V) / k in one load step or four; a block of bricks on a slope is held with mu 0.5 and does
+not come to rest with 0.3. The explicit stage takes the contacts' forces over: nothing moves when it starts (2e-9 of the deformation).
+
+**How many sweeps** (step 2). A step stops when no contact changes the motion by more than 1e-4 of the largest motion a contact force
+makes (at most 50 sweeps; the summary counts the steps that ended before). Femora's block at 150 kN (45 contacts) and its excavated
+foundation (85), the error of the displacements over their peak against steps solved to 1e-12 (5,000 sweeps at most):
+
+| sweeps a step | 1 | 2 | 3 | 5 | 20 | tolerance 1e-3 | 1e-4 (5.0 and 4.0 sweeps) | 1e-6 (23 and 27) |
+|---|---|---|---|---|---|---|---|---|
+| block | 0.75 | 1.3e-2 | 2.7e-3 | 2.2e-3 | 1.4e-5 | 1.1e-3 | 3.7e-5 | 3.0e-6 |
+| foundation | 0.14 | 0.12 | 2.3e-3 | 1.4e-3 | 7.0e-4 | 1.7e-3 | 1.2e-3 | 2.9e-4 |
+
+One or two sweeps are not a cheaper answer: the forces that are left wrong put energy in (3.4 kJ in the block with one).
+
+**Speed** (`solved_contacts/<m>^2`, a solve of five sweeps, us):
+
+| contacts | H200, one team in one launch | H200, two launches a sweep | first version (three launches and a wait a sweep) |
+|---|---|---|---|
+| 49 | 22 | 44 | 56 |
+| 625 | 63 | 62 | |
+| 1,681 | 306 | 95 | 172 |
+| 25,921 | 4,210 | 154 | 187 |
+
+Up to 512 contacts one team of 1,024 threads takes the whole solve in one launch. More take a launch a part, and the host waits
+for none of them: the device keeps the last sweep that was needed and the later ones do nothing, and the host asks after as many
+sweeps as the last solve took. What cost most was found with the profiler: a Kokkos reduction with two results waits for the device
+twice and copies them one by one (48 us a sweep, 16 of them work); the two maxima are now raised by atomics in 32 places, each in a
+cache line of its own (in one place 25,921 contacts wait for each other: 485 us). Hosts take a thread for every 512 equations: on 72
+Grace threads 1,681 contacts take 96 us so and 240 with all of them. Every way gives the same bits on a host.
+
+**Femora's foundations** (step 4; `EmbeddedNodeContact` solved in the step against the same elements as springs with `int_type` 0):
+- *The block at 80 kN* (nothing slides): 0.212 mm, OpenSees 0.213.
+- *At 150 kN* (it slides): 131.12 to 131.16 mm at 0.98 s for 13 steps from 0.95 to 0.10 of the stable one; the springs 131.18.
+- *The four cases of the foundation example* (7,808 bricks, 25 or 85 contacts): the slide within 1.1e-3 of the springs' over the
+  whole run, and within 7.9e-4 when the step is halved.
+- *The step* is the bricks' own, 1.0e-4 s: 5 times the springs' in the block, 4 to 8 times in the four cases.
+So springs with `int_type` 0 give one answer as well: the scatter of docs/todo.md 25 was IMPL-EX's. What the solve gains is the step
+and no stiffness to choose.
+
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
 **The problem.** An explicit stage steps every element at the smallest stable step of the

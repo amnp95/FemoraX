@@ -1001,6 +1001,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
 
   SolvedContacts contacts(c.contacts);
   contacts.set_sweeps(opt.contact_tolerance, opt.contact_sweeps);
+  contacts.set_way(static_cast<SolvedContacts::Way>(opt.contact_way));
   std::vector<std::int8_t> contact_active = c.contacts.active;
   double time = 0.0;  // the domain time
   std::unique_ptr<ImplicitStage> implicit;  // created at the first implicit stage
@@ -1069,6 +1070,16 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     st.relaxation_mass_factor = ir.relaxation_mass_factor;
     st.relaxation_probes = ir.relaxation_probes;
     st.relaxation_unstable = ir.relaxation_unstable;
+    if (contacts.any_active()) {
+      const auto cs = contacts.summary();
+      st.contacts = std::count(contact_active.begin(), contact_active.end(), std::int8_t{1});
+      st.contacts_closed = cs.closed, st.contacts_sliding = cs.sliding;
+      st.contact_forces = contacts.forces();
+      if (opt.verbose)
+        progress.line("femorax: stage %s: %lld contacts, %lld closed and %lld of them at the friction limit at the end\n", st.name.c_str(),
+                      static_cast<long long>(st.contacts), static_cast<long long>(st.contacts_closed),
+                      static_cast<long long>(st.contacts_sliding));
+    }
     if (!finite())
       throw io::ModelError("stage \"" + an->name + "\": displacements are not finite at the end of the stage");
     rep.stages.push_back(st);

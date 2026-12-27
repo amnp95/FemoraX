@@ -4,8 +4,11 @@
 //   - a block that friction holds, one that slides, across the axes of the contact too, and one that slides to rest;
 //   - a rigid floor hit off its centre: the impulse of rigid bodies;
 //   - the energy: what the contacts take out is what the model loses, step by step, and the time step is the bars' own;
-//   - a contact that starts to act in a later stage; explicit stages one after the other; what is refused.
+//   - a contact that starts to act in a later stage; explicit stages one after the other; what is refused;
+//   - gravity and static loads by dynamic relaxation: weight carried over a gap that closes, a push against friction and a
+//     spring, forth and back, a block on a slope that friction holds or not; nothing moves when the explicit stage starts.
 
+#include "exec/runtime.hpp"
 #include "exec/solved_contacts.hpp"
 #include "shell_kernel_common.hpp"
 
@@ -103,7 +106,7 @@ struct Result {
   }
 };
 
-Result run_all(Model m, double tolerance = 1e-12, int sweeps = 2000) {
+Result run_all(Model m, double tolerance = 1e-12, int sweeps = 2000, exec::SolvedContacts::Way way = exec::SolvedContacts::Way::Auto) {
   io::NodeRecorder nr;
   nr.file = temp_file("contact.txt"), nr.response = io::NodeResponse::Disp, nr.time = true, nr.precision = 17;
   nr.nodes = m.nodes.tags;
@@ -111,7 +114,7 @@ Result run_all(Model m, double tolerance = 1e-12, int sweeps = 2000) {
   m.recorders.push_back({"disp", nr, {}});
   m.process.insert(m.process.begin(), {"recorder", "", io::RecorderStep{"disp"}});
   exec::RunOptions o;
-  o.verbose = false, o.contact_tolerance = tolerance, o.contact_sweeps = sweeps;
+  o.verbose = false, o.contact_tolerance = tolerance, o.contact_sweeps = sweeps, o.contact_way = static_cast<int>(way);
   Result r;
   r.report = exec::run_model(m, o);
   std::ifstream in(nr.file);
@@ -355,6 +358,190 @@ TEST(SolvedContacts, StagesAndActivation) {
   EXPECT_NEAR(r.report.stages[2].contact_forces[3], F - b.mu * b.M * b.g, 1e-5 * b.M * b.g);  // friction still holds what it can
   EXPECT_EQ(r.report.stages[1].contacts, 1);
   EXPECT_EQ(r.report.stages[2].contacts, 2);
+}
+
+// ---- At rest, by dynamic relaxation ----
+
+io::ProcessStep relaxed(int steps, double tolerance, std::int64_t most = 200000) {
+  auto a = stage(Kind::Static, 1.0, steps);
+  a.solution = io::StaticSolution::Relaxation;
+  a.load_increment = 1.0 / steps, a.relaxation_tolerance = tolerance, a.relaxation_max_steps = most;
+  return {"static", "", a};
+}
+io::ProcessStep shaking(double until) {
+  io::DynamicStep d;
+  d.final_time = until;
+  return {"dynamic", "", d};
+}
+double moved(const Result& r, std::size_t from) {  // the largest change of any displacement from a record on
+  double most = 0.0;
+  for (std::size_t i = from; i < r.rows.size(); ++i)
+    for (std::size_t k = 1; k < r.rows[i].size(); ++k) most = std::max(most, std::abs(r.rows[i][k] - r.rows[from][k]));
+  return most;
+}
+
+// Two bars one over the other, a gap between them: the upper one, held by nothing, comes down on the lower one and rests on it.
+// The displacements of bars under their weight are exact at the nodes. Then the explicit stage starts, and nothing moves.
+TEST(SolvedContacts, ABarComesToRestOnAnother) {
+  const int n = 10;
+  const double weight = 0.01, gap = 0.003;
+  Builder b;
+  const auto lower = b.bar(0.0, n), upper = b.bar(1.0 + gap, n);
+  b.m.fix.node.push_back(lower.front()), b.m.fix.dof.push_back(1);
+  b.contact(lower.back(), upper.front(), {1.0, 0.0, 0.0}, gap);
+  std::vector<io::Tag> nodes;
+  std::vector<double> f;
+  for (const auto& bar : {lower, upper})
+    for (std::size_t i = 0; i < bar.size(); ++i) nodes.push_back(bar[i]), f.push_back(-weight / n * (i == 0 || i + 1 == bar.size() ? 0.5 : 1.0));
+  b.load(nodes, std::vector<int>(nodes.size(), 1), f, 1.0, {1.0, 1.0});
+  io::GravityStep g;
+  g.tolerance = 1e-10;
+  b.m.process.push_back({"gravity", "", g});
+  b.m.process.push_back(shaking(1.0));
+  const auto r = run_all(b.m);
+  double worst = 0.0;
+  for (int i = 0; i <= n; ++i) {
+    const double s = static_cast<double>(i) / n, own = weight * (s - 0.5 * s * s);
+    worst = std::max(worst, std::abs(r.u(0, lower[static_cast<std::size_t>(i)], 0) + weight * s + own));
+    worst = std::max(worst, std::abs(r.u(0, upper[static_cast<std::size_t>(i)], 0) + 1.5 * weight + gap + own));
+  }
+  std::printf("[ a bar at rest on another: within %.1e of the exact displacements, moved by %.1e in the explicit stage ]\n", worst / weight,
+              moved(r, 0) / weight);
+  EXPECT_LT(worst, 1e-8 * weight);
+  EXPECT_LT(moved(r, 0), 1e-8 * weight);
+  EXPECT_NEAR(r.report.stages[0].contact_forces[0], weight, 1e-8 * weight);
+  EXPECT_EQ(r.report.stages[0].contacts_closed, 1);
+  EXPECT_NEAR(r.report.stages[1].contact_forces[0], weight, 1e-8 * weight);
+}
+
+// A node pressed on the ground by V and pushed along it against springs: it stays while the push is below mu V and then goes
+// (P - mu V) / k; when the push falls or turns, friction turns with it. The same in one load step or several.
+TEST(SolvedContacts, AStaticPushAgainstFrictionAndASpring) {
+  const double V = 0.02, mu = 0.5, limit = mu * V;  // k = E A / L = 1
+  for (const int steps : {1, 4}) {
+    Builder b;
+    const auto p = b.node(0.0), ground = b.node(0.0);
+    b.fix(ground);
+    b.contact(ground, p, {0.0, 0.0, 1.0}, 0.0, mu);
+    io::ElementGroup g;
+    g.id = "springs", g.type = ElementType::TrussSection, g.material = 1, g.truss.node_ndf = 3;
+    for (const auto end : {b.node(-1.0), b.node(0.0, -1.0), b.node(0.0, 0.0, 1.0)}) {
+      b.fix(end);
+      g.tags.push_back(b.element++), g.connectivity.insert(g.connectivity.end(), {end, p});
+    }
+    b.m.elements.push_back(g);
+    b.load({p}, {3}, {-V}, 1.0, {0.0, 1.0, 1.0, 1.0, 1.0});
+    const std::vector<double> push{0.9, 1.5, 0.3, -1.5}, want{0.0, 0.5, 0.5, -0.5};  // of mu V, and of mu V / k
+    std::vector<double> history{0.0};
+    history.insert(history.end(), push.begin(), push.end());
+    b.load({p, p}, {1, 2}, {0.6 * limit, -0.8 * limit}, 1.0, history);
+    for (std::size_t i = 0; i < push.size(); ++i) b.m.process.push_back(relaxed(steps, 1e-10));
+    const auto r = run_all(b.m);
+    ASSERT_EQ(r.rows.size(), push.size() * static_cast<std::size_t>(steps));
+    for (std::size_t i = 0; i < push.size(); ++i) {
+      const auto row = (i + 1) * static_cast<std::size_t>(steps) - 1;
+      EXPECT_NEAR(r.u(row, p, 0), 0.6 * want[i] * limit, 1e-7 * limit) << steps << " steps, push " << push[i];
+      EXPECT_NEAR(r.u(row, p, 1), -0.8 * want[i] * limit, 1e-7 * limit) << steps << " steps, push " << push[i];
+      EXPECT_NEAR(r.u(row, p, 2), 0.0, 1e-9 * V);
+      const auto& f = r.report.stages[i].contact_forces;
+      EXPECT_NEAR(f[0], V, 1e-7 * V);
+      EXPECT_NEAR(std::hypot(f[1], f[2]), std::abs(push[i] - want[i]) * limit, 1e-7 * limit);
+    }
+  }
+}
+
+// A block of eight bricks that touches the ground at nine nodes, its weight 0.4 along the ground: friction holds it with 0.5 and
+// cannot with 0.3.
+Builder on_a_slope(double mu, double along) {
+  Builder b;
+  b.m.materials.push_back({2, io::ElasticIsotropicData{1.0e4, 0.3, 2.0}, {}});
+  io::ElementGroup g;
+  g.id = "block", g.type = ElementType::StdBrick, g.material = 2, g.lumped = true, g.body_force = {along * 20.0, 0.0, -20.0};
+  io::Tag at[3][3][3];
+  for (int k = 0; k < 3; ++k)
+    for (int j = 0; j < 3; ++j)
+      for (int i = 0; i < 3; ++i) at[k][j][i] = b.node(0.5 * i, 0.5 * j, 0.5 * k);
+  for (int k = 0; k < 2; ++k)
+    for (int j = 0; j < 2; ++j)
+      for (int i = 0; i < 2; ++i) {
+        g.tags.push_back(b.element++);
+        g.connectivity.insert(g.connectivity.end(), {at[k][j][i], at[k][j][i + 1], at[k][j + 1][i + 1], at[k][j + 1][i], at[k + 1][j][i],
+                                                     at[k + 1][j][i + 1], at[k + 1][j + 1][i + 1], at[k + 1][j + 1][i]});
+      }
+  b.m.elements.push_back(g);
+  for (int j = 0; j < 3; ++j)
+    for (int i = 0; i < 3; ++i) {
+      const auto ground = b.node(0.5 * i, 0.5 * j);
+      b.fix(ground);
+      b.contact(ground, at[0][j][i], {0.0, 0.0, 1.0}, 0.0, mu);
+    }
+  return b;
+}
+TEST(SolvedContacts, ABlockOnASlope) {
+  auto b = on_a_slope(0.5, 0.4);
+  io::GravityStep g;
+  g.tolerance = 1e-9;
+  b.m.process.push_back({"gravity", "", g});
+  b.m.process.push_back(shaking(0.5));
+  const auto r = run_all(b.m);
+  for (const auto& st : r.report.stages) {
+    double sum[3] = {0.0, 0.0, 0.0};
+    for (std::size_t c = 0; c < st.contact_forces.size(); c += 3) {
+      const double* f = &st.contact_forces[c];
+      for (int k = 0; k < 3; ++k) sum[k] += f[k];
+      EXPECT_LE(std::hypot(f[1], f[2]), 0.5 * f[0] * (1.0 + 1e-12) + 1e-15);
+    }
+    EXPECT_NEAR(sum[0], 20.0, 1e-6);  // the block's weight
+    EXPECT_NEAR(std::hypot(sum[1], sum[2]), 8.0, 1e-6);
+  }
+  double size = 0.0;
+  for (std::size_t k = 1; k < r.rows[0].size(); ++k) size = std::max(size, std::abs(r.rows[0][k]));
+  std::printf("[ a block held on a slope: %lld of 9 contacts closed, %lld at the friction limit; it moved by %.1e of its deformation in the "
+              "explicit stage ]\n",
+              static_cast<long long>(r.report.stages[0].contacts_closed), static_cast<long long>(r.report.stages[0].contacts_sliding), moved(r, 0) / size);
+  EXPECT_LT(moved(r, 0), 1e-6 * size);
+
+  auto slips = on_a_slope(0.3, 0.4);
+  slips.m.process.push_back(relaxed(1, 1e-9, 20000));
+  EXPECT_THROW(run_all(slips.m), io::ModelError);
+}
+
+// One thread, one team of threads or a launch for each part of a solve: the same forces, the same number of sweeps. The block of
+// bricks leans on a wall too, so its lower edge touches two surfaces with friction, and is pushed along the wall until it slides.
+TEST(SolvedContacts, EveryWayOfRunningTheSolveGivesTheSame) {
+  using Way = exec::SolvedContacts::Way;
+  auto b = on_a_slope(0.3, 0.4);
+  for (const io::Tag n : {3, 6, 9}) {  // the lower edge at x = 1
+    const auto wall = b.node(1.0, 0.5 * static_cast<double>(n / 3 - 1));
+    b.fix(wall);
+    b.contact(wall, n, {-1.0, 0.0, 0.0}, 0.0, 0.3);
+  }
+  io::GravityStep g;
+  g.tolerance = 1e-6;
+  b.m.process.push_back({"gravity", "", g});
+  b.load({23, 24, 25, 26, 27}, {2, 2, 2, 2, 2}, {1.0, 1.0, 1.0, 1.0, 1.0}, 0.05, {0.0, 2.0, 0.0, 0.0});
+  b.m.process.push_back(shaking(0.15));
+  const auto first = run_all(b.m, 1e-4, 50, simd_width() > 1 ? Way::Team : Way::Host);
+  double size = 0.0;
+  for (const auto& row : first.rows)
+    for (std::size_t k = 1; k < row.size(); ++k) size = std::max(size, std::abs(row[k]));
+  EXPECT_GT(first.report.stages[1].contact_friction_loss, 0.0);
+  EXPECT_GT(first.report.stages[1].contact_sweeps, 1.5);
+  for (const auto way : {Way::Team, Way::Range}) {
+    const auto r = run_all(b.m, 1e-4, 50, way);
+    ASSERT_EQ(r.rows.size(), first.rows.size());
+    double most = 0.0;
+    for (std::size_t i = 0; i < r.rows.size(); ++i)
+      for (std::size_t k = 1; k < r.rows[i].size(); ++k) most = std::max(most, std::abs(r.rows[i][k] - first.rows[i][k]));
+    if (simd_width() == 1) {
+      EXPECT_EQ(most, 0.0);
+      EXPECT_EQ(r.report.stages[1].contact_sweeps, first.report.stages[1].contact_sweeps);
+      EXPECT_EQ(r.report.stages[1].contact_unfinished, first.report.stages[1].contact_unfinished);
+    }
+    EXPECT_LE(most, 1e-6 * size);  // devices: other kernels, other last bits, and a solve that ends within its tolerance
+  }
+  std::printf("[ every way: %.1f sweeps a step, %lld contacts slide at the end ]\n", first.report.stages[1].contact_sweeps,
+              static_cast<long long>(first.report.stages[1].contacts_sliding));
 }
 
 TEST(SolvedContacts, WhatIsRefused) {

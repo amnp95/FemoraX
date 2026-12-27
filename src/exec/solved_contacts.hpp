@@ -30,8 +30,13 @@
 
 namespace femorax::exec {
 
+struct ContactSolve;  // what one solve reads and writes (solved_contacts.cpp)
+
 class SolvedContacts {
  public:
+  // How a solve runs (the same bits on a host): one host thread, one team of threads in one launch, or a launch for each of its
+  // parts. Auto: by the number of contacts and the backend.
+  enum class Way { Auto, Host, Team, Range };
   using Space = Kokkos::DefaultExecutionSpace;
   using Vec = Kokkos::View<double*, Space>;
   using IVec = Kokkos::View<std::int32_t*, Space>;
@@ -81,14 +86,20 @@ class SolvedContacts {
   void set_sweeps(double tolerance, int most) { tolerance_ = tolerance, most_ = most; }
   std::int64_t device_bytes() const { return bytes_; }
 
-  // The sweeps, from the forces and the motion x_ of the moment (public for nvcc: no launch from a private function).
-  void iterate(double dtv);
+  // For tests and benchmarks, before prepare.
+  void set_way(Way way) { way_asked_ = way; }
+  void launch(const ContactSolve& s);  // public for nvcc: no launch from a private function
 
  private:
+  static constexpr std::int32_t kTeamContacts = 512, kTeamThreads = 1024, kHostShare = 512;
+  ContactSolve parts() const;
   const compile::Contacts& host_;
   std::int32_t n_ = 0, ne_ = 0;  // contacts; the equations they move
   std::int64_t active_count_ = 0;
   std::vector<std::int8_t> active_;
+  Way way_asked_ = Way::Auto, way_ = Way::Range;
+  int team_ = 1;
+  bool coupled_ = true;  // some contacts share an equation; otherwise one sweep finds every force
   double tolerance_ = 1e-4;
   int most_ = 50;
   Vec mu_, gap_, reference_;      // [n], [n], [3 n]: w at the activation
@@ -107,6 +118,11 @@ class SolvedContacts {
   Vec last_work_;                    // [2 n]: the last solve's part of impact_ and friction_
   bool applied_ = false, withdrawn_ = false;
   Kokkos::View<std::int64_t*, Space> count_;  // steps, sweeps, the most in a step, steps not finished
+  // A solve in launches: the bits of the largest change and of the largest motion of a sweep, the last sweep that was needed (0: not
+  // yet), the same where the host reads it.
+  Kokkos::View<std::uint64_t**, Kokkos::LayoutLeft, Space> maxima_;
+  Kokkos::View<std::int32_t, Space> last_;
+  Kokkos::View<std::int32_t, Kokkos::SharedHostPinnedSpace> told_;
   std::int64_t bytes_ = 0;
 };
 

@@ -21,6 +21,7 @@ add_executable(femorax_bench
   harness.cpp
   bench_stream.cpp
   bench_explicit.cpp
+  bench_contacts.cpp
   bench_solvers.cpp
   bench_operator.cpp
   flop_count.cpp)

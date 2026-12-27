@@ -86,6 +86,7 @@ std::string to_json(const std::vector<Result>& results, const Options& options);
 void register_stream(Registry& registry, const Options& options);
 void register_peak(Registry& registry, const Options& options);
 void register_explicit(Registry& registry, const Options& options);
+void register_contacts(Registry& registry, const Options& options);
 void register_solvers(Registry& registry, const Options& options);
 void register_operator(Registry& registry, const Options& options);
 

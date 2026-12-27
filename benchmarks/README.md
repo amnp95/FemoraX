@@ -188,6 +188,9 @@ Current:
 - `explicit_force_links/<n>^3/{3dof,6dof}`: the same chains of links of zero length, each three springs (elastic, friction,
   yielding) on 3-DOF nodes and three elastic ones more on 6-DOF nodes. Traffic adds the springs' state, committed read and
   trial written: 10 doubles a direction.
+- `solved_contacts/<m>^2/{host,team,range}` (m = n / 6, n, 4 n): one solve of five sweeps of (m + 1)^2 contacts solved in the step
+  (docs/design.md), a slab of bricks standing on a layer of bricks shifted against it: on one host thread, on one team of threads
+  in one launch, or a launch a part. Traffic: the contacts' terms and forces and the equations' entries, once a sweep.
 - `operator_disp_beam/<n>^3/<variant>`, `operator_force_beam/...`: the implicit operator on n^3 beams alone (elastic section;
   the beams of `explicit_force_beams`), their stiffness recomputed at every application or stored.
 - `explicit_force_beams/<n>^3/{disp,force}`: beams alone, n x n vertical cantilevers of n

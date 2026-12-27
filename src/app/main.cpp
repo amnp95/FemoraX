@@ -93,12 +93,13 @@ bool pile_spring_requested() {
 }
 
 // Contacts solved in the step (docs/design.md): a developer switch until the model file names them. FEMORAX_SOLVED_CONTACT=1 takes
-// every EmbeddedNodeContact group so; FEMORAX_CONTACT_SWEEPS (the most a step takes) and FEMORAX_CONTACT_TOLERANCE for studies.
+// every EmbeddedNodeContact group so; FEMORAX_CONTACT_SWEEPS (the most a step takes), FEMORAX_CONTACT_TOLERANCE and FEMORAX_CONTACT_WAY for studies.
 void solve_contacts_in_step(femorax::io::Model& m, femorax::exec::RunOptions& opt) {
   if (const char* v = std::getenv("FEMORAX_SOLVED_CONTACT"); v && std::string_view(v) == "1")
     for (auto& g : m.elements) g.contact.solved = g.type == femorax::io::ElementType::EmbeddedNodeContact;
   if (const char* v = std::getenv("FEMORAX_CONTACT_SWEEPS"); v && *v) opt.contact_sweeps = std::atoi(v);
   if (const char* v = std::getenv("FEMORAX_CONTACT_TOLERANCE"); v && *v) opt.contact_tolerance = std::atof(v);
+  if (const char* v = std::getenv("FEMORAX_CONTACT_WAY"); v && *v) opt.contact_way = std::atoi(v);
 }
 
 femorax::io::Capabilities build_capabilities() {

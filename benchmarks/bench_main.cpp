@@ -56,6 +56,7 @@ int main(int argc, char* argv[]) {
     registry.add_group(femorax::bench::register_stream);
     registry.add_group(femorax::bench::register_peak);
     femorax::bench::register_explicit(registry, options);
+    femorax::bench::register_contacts(registry, options);
     registry.add_group(femorax::bench::register_solvers);
     registry.add_group(femorax::bench::register_operator);
 

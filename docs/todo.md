@@ -310,6 +310,9 @@ Recorded 2026-11-09 from the review of milestone 2 so far. Not being worked on n
     Found later (2026-12-19): these runs used IMPL-EX, whose one-step lag can itself feed a fast contact oscillation in
     an explicit stage (docs/deviations.md, "EmbeddedNodeContact"); the first remedy to try is the same runs with
     `int_type` 0 (Femora's default since then).
+    **Settled (2026-12-27): it was IMPL-EX.** With `int_type` 0 six nudged runs give 131.18 mm at 0.98 s within 0.004 mm
+    (IMPL-EX: 104 to 131 mm at that time), and contacts solved in the step 131.12 to 131.16 mm for 13 step sizes
+    (docs/design.md, "Contacts solved in the step").
 
 26. **Open (found 2026-12-24): ManzariDafalias near zero pressure can hold up a whole GPU step.** Its integration
     (OpenSees' sub-steps with error control) runs one after the other in a point's thread. In a unit test's cyclic path that
