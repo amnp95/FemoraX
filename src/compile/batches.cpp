@@ -198,6 +198,8 @@ DofNumbering restrict_to_piece(const io::Model& m, const DofNumbering& g, const 
 
 Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
   Compiled c;
+  for (const auto& g : m.elements)
+    for (const double T : g.cable.tension) c.cable_tension = std::max(c.cable_tension, T);
   if (opt.given) {
     c.ordering = opt.given->ordering;
     c.dofs = opt.given->dofs;
@@ -280,6 +282,19 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
   auto load_index = [&](io::Tag tag) {
     const auto it = load_of.find(tag);
     return it == load_of.end() ? -1 : it->second;
+  };
+  // Cables whose tensions differ: one parameter set per value.
+  std::map<double, std::int32_t> tension_index;
+  std::vector<double> tensions;
+  auto tension_of = [&](const io::ElementGroup& g, std::int32_t e) -> std::int32_t {
+    const auto& T = g.cable.tension;
+    if (T.empty()) return -1;
+    if (T.size() != 1 && T.size() != g.size())
+      throw io::ModelError("cable group " + g.id + ": one tension, or one per element");
+    const double t = T[T.size() == 1 ? 0 : static_cast<std::size_t>(e)];
+    const auto [it, fresh] = tension_index.emplace(t, static_cast<std::int32_t>(tensions.size()));
+    if (fresh) tensions.push_back(t);
+    return it->second;
   };
   auto uniform_region = [&](io::Tag tag) {
     const auto it = uniform_of.find(tag);
@@ -387,7 +402,7 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
       b.eq.assign(static_cast<std::size_t>(b.ndof) * P, -1);
       b.param.assign(P, 0);
 
-      // (group, region, uniform, element load, contact normal, size)
+      // (group, region, uniform, element load, contact normal or cable tension, size)
       std::map<std::tuple<std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int64_t>, std::int32_t> param_of;
       for (std::int32_t e = 0; e < b.count; ++e) {
         const auto [gi, ei] = where[list[e]];
@@ -397,7 +412,9 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
         const std::int32_t region = rit == region_of.end() ? -1 : rit->second;
         const std::int32_t uregion = uniform_region(g.tags[ei]);
         const std::int32_t eload = load_index(g.tags[ei]);
-        const std::int32_t orient = g.contact.orient_of.empty() ? -1 : g.contact.orient_of[ei];
+        const std::int32_t orient = g.type == io::ElementType::Cable ? tension_of(g, ei)
+                                    : g.contact.orient_of.empty()  ? -1
+                                                                   : g.contact.orient_of[ei];
         // A material fitted to the element's size: one parameter set per size, sizes within 1e-9 of each other as one.
         double size = 0.0;
         std::int64_t size_class = 0;
@@ -424,7 +441,7 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
             ps.damping = Rayleigh{r.alphaM, r.betaK, r.betaKinit, r.betaKcomm};
           }
           // The element's own Params; a loaded beam takes its element load.
-          // An EmbeddedNodeContact takes its element's normal.
+          // An EmbeddedNodeContact takes its element's normal, a cable its tension.
           auto with_load = [&](auto ep) {
             if constexpr (requires { ep.load.slot; }) {
               if (eload >= 0) ep.load = beam_loads[static_cast<std::size_t>(eload)];
@@ -432,6 +449,9 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
             if constexpr (requires { ep.orient[2]; ep.use_implex; }) {
               if (orient >= 0)
                 for (int j = 0; j < 3; ++j) ep.orient[j] = g.contact.orients[static_cast<std::size_t>(orient)][static_cast<std::size_t>(j)];
+            }
+            if constexpr (requires { ep.T0; ep.compression; }) {
+              if (orient >= 0) ep.T0 = tensions[static_cast<std::size_t>(orient)];
             }
             return registry::ParamBlob::of(ep);
           };

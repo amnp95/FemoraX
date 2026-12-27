@@ -78,6 +78,11 @@ void form_residual(const Vec& b, const Vec& f, const Vec& ma, bool inertia, cons
 // 60 degrees needed pieces below 1/64 for part of its load path: its OpenSees procedure takes 500 load steps), and
 // pieces this many in a row that settle let the width double again, up to the first stall's quarter.
 constexpr std::int64_t kRelaxStallSteps = 2000;
+// A model with cables waits longer: a cable's mass is scaled for its stiffness along itself, EA / L, and it swings sideways on
+// its tension alone, T / L, so its pseudo motion is sqrt(EA / T) times slower than the other elements': up to about 20 in a
+// cable at its working stress (a strain of 1 / 400), slower still while it is loose. With the usual window a hanging cable of 40
+// pieces was cut in the middle of its first swing.
+constexpr double kRelaxCableWait = 20.0;
 constexpr double kRelaxSmallestPiece = 1.0 / 256.0;
 constexpr int kRelaxPiecesBeforeGrowth = 2;
 // The divergence watch: a piece whose unbalanced force grows to ten times its start and past twice the reference force
@@ -424,6 +429,19 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     }
     return true;
   };
+  // The force the unbalanced one is measured against: the largest unbalanced force at the start of a load step so far. Cables that
+  // carry the loads in the model's own geometry leave only rounding there (a bridge under its dead load), so with cables in tension
+  // the loads count as well, and without loads (a net that holds itself) the tension does.
+  const double tension = global_max(s.c.cable_tension);
+  auto raise_reference = [&](double rmax) {
+    s.relax_reference = std::max(s.relax_reference, rmax);
+    if (tension == 0.0) return;
+    Kokkos::deep_copy(force.f, 0.0);
+    motions.apply_drm(time, force.f);
+    if (pieces) s.hooks.sum(force.f);
+    s.relax_reference = std::max(s.relax_reference, global_max(max_abs(Kokkos::subview(force.f, std::pair{std::size_t{0}, static_cast<std::size_t>(s.n)}))));
+    if (s.relax_reference < 1e-9 * tension) s.relax_reference = tension;
+  };
   auto test_value = [&] {
     switch (test) {
       case io::TestType::NormUnbalance: return s.ops->norm2(s.b);
@@ -442,6 +460,12 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
   // (an upper bound of the tangent's, so the step stays stable as the materials yield), lambda_max estimated by power
   // iteration (Chebyshev's setup, a fixed start: deterministic) with a safety factor, and the pseudo step is 1: every
   // part of the model, stiff or soft, converges at the same pace. Formed at the start of each load step.
+  // A cable's stiffness turns with it, so K_0 has its bound in every direction instead (OperatorCoefficients::stiffest).
+  bool cables = false;
+  if (relax) {
+    for (const auto& b : s.c.batches) cables |= b.element == io::ElementType::Cable;
+    cables = global_max(cables ? 1.0 : 0.0) > 0.0;
+  }
   double relax_lambda = 0.0;
   std::unique_ptr<MatrixFreeOperator> relax_op;
   if (relax) {
@@ -458,7 +482,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
       s.relax_up = Vec("relax_up", static_cast<std::size_t>(s.n));
       s.relax_bp = Vec("relax_bp", static_cast<std::size_t>(s.n));
     }
-    relax_op = std::make_unique<MatrixFreeOperator>(force, u, OperatorCoefficients{1.0, 0.0, 0.0, true}, s.os);
+    relax_op = std::make_unique<MatrixFreeOperator>(force, u, OperatorCoefficients{1.0, 0.0, 0.0, true, true}, s.os);
     if (pieces) relax_op->set_pieces(s.hooks.sum, s.hooks.pieces);
   }
   std::function<void(Index)> check_diagonal;  // stops the run naming a free DOF without stiffness
@@ -696,7 +720,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
         double best = std::numeric_limits<double>::infinity(), best_mark = best, start_ratio = 0.0;
         double probe_above = 0.0;
         const auto stall_steps =
-            static_cast<std::int64_t>(std::llround(static_cast<double>(kRelaxStallSteps) *
+            static_cast<std::int64_t>(std::llround(static_cast<double>(kRelaxStallSteps) * (cables ? kRelaxCableWait : 1.0) *
                                                    std::sqrt(std::max(1.0, relax_mass_factor))));
         std::int64_t best_mark_pk = 0;
         bool stalled = false, diverged = false;
@@ -724,7 +748,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
           }
           if (pk % 10 == 0) {
             const double rmax = global_max(max_abs(s.b));
-            if (pk == 0 && std::isfinite(rmax)) s.relax_reference = std::max(s.relax_reference, rmax);
+            if (pk == 0 && std::isfinite(rmax)) raise_reference(rmax);
             relax_ratio = s.relax_reference > 0.0 ? rmax / s.relax_reference : 0.0;
             if (pk == 0) start_ratio = relax_ratio;
             if (!std::isfinite(rmax) ||
@@ -876,7 +900,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
       // The purpose stages' test (io::TestType::UnbalanceRatio): the reference is the largest unbalanced force at the
       // start of a step so far in the run, as dynamic relaxation's.
       if (test == io::TestType::UnbalanceRatio && failed_element < 0)
-        s.relax_reference = std::max(s.relax_reference, global_max(max_abs(s.b)));
+        raise_reference(global_max(max_abs(s.b)));
       auto element_failed = [&] {
         if (failed_element < 0) return false;
         failure = "the element iteration of element " + std::to_string(failed_element) +

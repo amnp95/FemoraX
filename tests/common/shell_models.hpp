@@ -68,6 +68,15 @@ inline io::LayeredShellSectionData reinforced_concrete() {
   return s;
 }
 
+// A 40 mm steel plate in eight layers that yields at 350 MPa.
+inline io::LayeredShellSectionData steel_plate() {
+  io::LayeredShellSectionData s;
+  s.materials = {io::PlasticSteelData{2.0e8, 0.3, 7.85, 3.5e5, 1.0e6, 1.0e6}};
+  s.thickness.assign(8, 0.005);
+  s.material.assign(8, 0);
+  return s;
+}
+
 // The nodes first .. first + count - 1 held in all six DOFs.
 inline void fix_nodes(io::Model& m, io::Tag first, int count) {
   for (io::Tag n = first; n < first + count; ++n)

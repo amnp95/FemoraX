@@ -82,7 +82,7 @@ inline std::string temp_file(const std::string& name) {
   return (d / name).string();
 }
 
-// The six displacements of the listed nodes in every recorded row, after the time.
+// The displacements (three or six, as the first node has) of the listed nodes in every recorded row, after the time.
 inline std::vector<std::vector<double>> run(Model m, const std::vector<io::Tag>& nodes) {
   io::NodeRecorder nr;
   nr.file = temp_file("disp.txt");
@@ -90,7 +90,7 @@ inline std::vector<std::vector<double>> run(Model m, const std::vector<io::Tag>&
   nr.time = true;
   nr.precision = 17;
   nr.nodes = nodes;
-  nr.dofs = {1, 2, 3, 4, 5, 6};
+  for (int d = 1; d <= m.nodes.ndf[0]; ++d) nr.dofs.push_back(d);
   m.recorders.push_back({"disp", nr, {}});
   m.process.insert(m.process.begin(), {"recorder", "", io::RecorderStep{"disp"}});
   exec::RunOptions o;

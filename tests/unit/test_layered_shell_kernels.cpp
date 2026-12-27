@@ -35,11 +35,24 @@ namespace {
 using namespace femorax;
 using namespace femorax::testing;
 
+// Both panels: concrete with bars and elastic plates, or steel plates that yield.
+struct Panel {
+  ElementType type;
+  bool steel;
+  std::string name() const { return std::string(io::to_string(type)) + (steel ? ", steel" : ""); }
+  Model model(int n = 3, int m = 4) const { return steel ? steel_panel(type, n, m) : layered_panel(type, n, m); }
+};
+std::vector<Panel> panels() {
+  std::vector<Panel> out;
+  for (const auto type : kShells) out.push_back({type, false}), out.push_back({type, true});
+  return out;
+}
+
 TEST(LayeredShellKernels, ForceAndSectionForcesFollowTheElements) {
   const bool gpu = simd_width() > 1;
-  for (const auto type : kShells) {
-    SCOPED_TRACE(io::to_string(type));
-    Model m = layered_panel(type);
+  for (const auto& which_panel : panels()) {
+    SCOPED_TRACE(which_panel.name());
+    Model m = which_panel.model();
     damp(m, 0.4, 1e-3, 5e-4, 2e-4);
     const auto c = compiled(m, true);
     ASSERT_EQ(c.batches.size(), 2u);
@@ -78,17 +91,19 @@ TEST(LayeredShellKernels, ForceAndSectionForcesFollowTheElements) {
       const auto u = displacement(host_model.equations(), kPath[std::size(kPath) - 1]);
       host_model.each([&](const auto& el) {
         using E = typename std::decay_t<decltype(el)>::Type;
-        double ue[E::NDOF], s[E::NGP][8];
-        el.gather(u, ue);
-        E::section_forces(el.p, el.xe, ue, el.committed, s);
-        const auto row = static_cast<std::size_t>(std::find(tags.begin(), tags.end(), el.b.tag[el.e]) - tags.begin());
-        for (std::size_t i = 0; i < 8; ++i)
-          for (int g = 0; g < E::NGP; ++g) rows[8 * row + i] += s[g][i] / E::NGP;
+        if constexpr (E::NNODE > 2) {
+          double ue[E::NDOF], s[E::NGP][8];
+          el.gather(u, ue);
+          E::section_forces(el.p, el.xe, ue, el.committed, s);
+          const auto row = static_cast<std::size_t>(std::find(tags.begin(), tags.end(), el.b.tag[el.e]) - tags.begin());
+          for (std::size_t i = 0; i < 8; ++i)
+            for (int g = 0; g < E::NGP; ++g) rows[8 * row + i] += s[g][i] / E::NGP;
+        }
       });
       EXPECT_LE(difference(host(out), rows), gpu ? 1e-8 : 1e-13);
     }
     std::printf("[ %s: the kernels within %.1e of the elements' own forces, the layouts within %.1e of each other; the "
-                "committed steps change the force by %.2f of its peak ]\n", io::to_string(type), worst, layouts, softened);
+                "committed steps change the force by %.2f of its peak ]\n", which_panel.name().c_str(), worst, layouts, softened);
     EXPECT_LE(worst, gpu ? 1e-8 : 1e-12);
     EXPECT_LE(layouts, gpu ? 1e-8 : 0.0);
     EXPECT_GT(softened, 0.05);
@@ -96,9 +111,9 @@ TEST(LayeredShellKernels, ForceAndSectionForcesFollowTheElements) {
 }
 
 TEST(LayeredShellKernels, OperatorAppliesTheStoredStiffnesses) {
-  for (const auto type : kShells) {
-    SCOPED_TRACE(io::to_string(type));
-    Model m = layered_panel(type, 2, 2);
+  for (const auto& which_panel : panels()) {
+    SCOPED_TRACE(which_panel.name());
+    Model m = which_panel.model(2, 2);
     damp(m, 0.3, 1e-3, 5e-4, 2e-4);
     const auto c = compiled(m);
     Host host_model(c);
@@ -137,7 +152,7 @@ TEST(LayeredShellKernels, OperatorAppliesTheStoredStiffnesses) {
       host_model.force(u, x, false);
       host_model.commit();
     }
-    std::printf("[ %s: the operator and its diagonal within %.1e ]\n", io::to_string(type), worst);
+    std::printf("[ %s: the operator and its diagonal within %.1e ]\n", which_panel.name().c_str(), worst);
     EXPECT_LE(worst, simd_width() > 1 ? 1e-7 : 1e-9);  // the reference takes the damping matrices as differences of forces
   }
 }
@@ -145,12 +160,12 @@ TEST(LayeredShellKernels, OperatorAppliesTheStoredStiffnesses) {
 // The panel shaken through its base until its concrete cracks: the runs against recurrences with the elements' own forces and
 // tangents.
 TEST(LayeredShellKernels, RunsFollowTheHostRecurrences) {
-  for (const auto type : kShells)
+  for (const auto& which_panel : panels())
     for (const auto kind : {Kind::Explicit, Kind::Newmark}) {
       const bool ex = kind == Kind::Explicit;
-      const auto name = std::string(io::to_string(type)) + (ex ? ", CentralDifference" : ", Newmark");
+      const auto name = which_panel.name() + (ex ? ", CentralDifference" : ", Newmark");
       SCOPED_TRACE(name);
-      const auto r = run_against_host(layered_panel(type, 2, 2), kind, 3.0, ex ? 150.0 : 80.0, ex ? 400 : 20);
+      const auto r = run_against_host(which_panel.model(2, 2), kind, 3.0, (ex ? 150.0 : 80.0) * (which_panel.steel ? 2.0 : 1.0), ex ? 400 : 20);
       std::printf("[ %s: within %.1e of the host recurrence's peak %.2e; the history changes the force by %.2f ]\n", name.c_str(),
                   r.error / r.peak, r.peak, r.history);
       EXPECT_GT(r.history, 0.05);

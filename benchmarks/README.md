@@ -182,6 +182,12 @@ Current:
   further along it after cracking, and back; one thread per shell (`flat`) or a team per shell whose vector lanes share the
   layers (`team`). Traffic adds the state, committed read and trial written: 10 doubles per layer and point (16 layers, the size
   class), 8 per point, and the quads' 4 internal modes. `..._uniform_{flat,team}`: with Uniform damping.
+  `{quad,tri}_steel_{elastic,yielding,unloading}_{flat,team}`: a 40 mm steel plate instead (eight layers of PlasticSteel).
+- `explicit_force_cables/<n>^3/{3dof,6dof}`: n x n chains of n cables under tension, masses on their nodes, a step from a
+  committed state. Traffic: u, the coordinates, v when alphaM acts, f, the maps, the gather's slots.
+- `explicit_force_links/<n>^3/{3dof,6dof}`: the same chains of links of zero length, each three springs (elastic, friction,
+  yielding) on 3-DOF nodes and three elastic ones more on 6-DOF nodes. Traffic adds the springs' state, committed read and
+  trial written: 10 doubles a direction.
 - `operator_disp_beam/<n>^3/<variant>`, `operator_force_beam/...`: the implicit operator on n^3 beams alone (elastic section;
   the beams of `explicit_force_beams`), their stiffness recomputed at every application or stored.
 - `explicit_force_beams/<n>^3/{disp,force}`: beams alone, n x n vertical cantilevers of n

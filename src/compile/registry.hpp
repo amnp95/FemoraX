@@ -35,6 +35,8 @@
 #include "physics/elements/pile_spring_element.hpp"
 #include "physics/elements/pml_3d.hpp"
 #include "physics/elements/embedded_node_contact.hpp"
+#include "physics/elements/cable_3d.hpp"
+#include "physics/elements/link_3d.hpp"
 #include "physics/materials/no_material.hpp"
 #include "physics/materials/pressure_depend_multi_yield.hpp"
 #include "physics/materials/pressure_depend_multi_yield02.hpp"
@@ -689,6 +691,10 @@ typename LayeredShellSection<NL>::Params layered_shell_params(const io::NDMateri
       set_bar_angle(to, b->angle);
       to.bar.type = b->steel.type;
       for (int j = 0; j < kUniaxialMaxParam; ++j) to.bar.v[j] = b->steel.v[static_cast<std::size_t>(j)];
+    } else if (const auto* s = std::get_if<io::PlasticSteelData>(&d.materials[k])) {
+      to.type = static_cast<int>(LayerType::Steel);
+      to.E = s->E, to.nu = s->nu, to.rho = s->rho;
+      to.fy = s->fy, to.Hiso = s->Hiso, to.Hkin = s->Hkin;
     } else {
       const auto& c = std::get<io::PlasticDamageConcreteData>(d.materials[k]);
       to.type = static_cast<int>(LayerType::Concrete);
@@ -877,6 +883,52 @@ struct EmbeddedNodeContactEntry {
   }
 };
 
+// Cables and links on nodes with NDF DOFs (docs/design.md, "Cables, links and yielding steel"), with the material without data.
+// A cable's tension in the model's geometry enters its parameter set (compile/batches.cpp).
+template <int NDF>
+struct Cable3dEntry {
+  template <class Mat>
+  using Element = Cable3d<NDF>;
+  static constexpr io::ElementType type = io::ElementType::Cable;
+  static constexpr MaterialKind kind = MaterialKind::None;
+  static constexpr const char* name = NDF == 3 ? "Cable3" : "Cable6";
+  static bool accepts(const io::ElementGroup& g) { return g.cable.node_ndf == NDF; }
+  template <class Mat>
+  static typename Cable3d<NDF>::Params params(const io::ElementGroup& g, const typename Mat::Params&) {
+    typename Cable3d<NDF>::Params p{};
+    p.EA = g.cable.EA;
+    p.rho = g.cable.rho;
+    p.compression = g.cable.compression ? 1 : 0;
+    return p;
+  }
+};
+template <int NDF>
+struct Link3dEntry {
+  template <class Mat>
+  using Element = Link3d<NDF>;
+  static constexpr io::ElementType type = io::ElementType::Link;
+  static constexpr MaterialKind kind = MaterialKind::None;
+  static constexpr const char* name = NDF == 3 ? "Link3" : "Link6";
+  static bool accepts(const io::ElementGroup& g) { return g.link.node_ndf == NDF; }
+  template <class Mat>
+  static typename Link3d<NDF>::Params params(const io::ElementGroup& g, const typename Mat::Params&) {
+    typename Link3d<NDF>::Params p{};
+    const auto T = io::link_axes(g);
+    for (int i = 0; i < 9; ++i) p.T[i / 3][i % 3] = T[static_cast<std::size_t>(i)];
+    p.position = g.link.position;
+    p.springs = static_cast<int>(g.link.directions.size());
+    if (p.springs > Link3d<NDF>::MAX_SPRINGS || g.link.laws.size() != g.link.directions.size())
+      throw io::ModelError("link group " + g.id + ": one law per direction, at most " + std::to_string(NDF));
+    for (int s = 0; s < p.springs; ++s) {
+      const auto i = static_cast<std::size_t>(s);
+      p.direction[s] = g.link.directions[i];
+      p.law[s].type = g.link.laws[i].type;
+      for (int j = 0; j < kUniaxialMaxParam; ++j) p.law[s].v[j] = g.link.laws[i].v[static_cast<std::size_t>(j)];
+    }
+    return p;
+  }
+};
+
 // The shells (OpenSees' ASDShellQ4 and ASDShellT3; docs/design.md, "Shells").
 template <template <class> class Shell, io::ElementType Type>
 struct ShellEntry {
@@ -900,7 +952,8 @@ using Elements = TypeList<StdBrickEntry, SSPbrickEntry, DispBeam3dEntry<2>, Disp
                           PileSpringEntry<32>, PileSpringEntry<64>, Pml3dEntry,
                           EmbeddedNodeContactEntry, FourNodeTetrahedronEntry, TenNodeTetrahedronEntry,
                           ShellEntry<FourNodeShell, io::ElementType::FourNodeShell>,
-                          ShellEntry<ThreeNodeShell, io::ElementType::ThreeNodeShell>>;
+                          ShellEntry<ThreeNodeShell, io::ElementType::ThreeNodeShell>, Cable3dEntry<3>, Cable3dEntry<6>,
+                          Link3dEntry<3>, Link3dEntry<6>>;
 
 // Whether an element entry is paired with a material entry at all (an entry may narrow its
 // materials with `takes`; every other pair of matching kinds is formed).

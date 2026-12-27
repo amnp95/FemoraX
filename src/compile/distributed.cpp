@@ -485,7 +485,13 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
     const int nn = io::node_count(eg);
     if (eg.type == io::ElementType::TrussSection && !eg.connectivity.empty())
       eg.truss.node_ndf = known.at(eg.connectivity[0]).ndf;
-    const int need_ndf = eg.type == io::ElementType::TrussSection ? eg.truss.node_ndf : io::uses_section(eg.type) ? 6 : 3;
+    if (eg.type == io::ElementType::Cable && !eg.connectivity.empty()) eg.cable.node_ndf = known.at(eg.connectivity[0]).ndf;
+    if (eg.type == io::ElementType::Link && !eg.connectivity.empty()) eg.link.node_ndf = known.at(eg.connectivity[0]).ndf;
+    const int need_ndf = eg.type == io::ElementType::TrussSection ? eg.truss.node_ndf
+                         : eg.type == io::ElementType::Cable     ? eg.cable.node_ndf
+                         : eg.type == io::ElementType::Link      ? eg.link.node_ndf
+                         : io::uses_section(eg.type)             ? 6
+                                                                 : 3;
     for (std::size_t e = 0; e < eg.size(); ++e)
       for (int a = 0; a < nn; ++a) {
         const auto n = eg.connectivity[e * static_cast<std::size_t>(nn) + static_cast<std::size_t>(a)];

@@ -47,7 +47,8 @@ struct Point {
 
 // Pulled to e and back past yield the other way.
 TEST(PlasticSteel, TensionFollowsTheBilinearLaw) {
-  for (const auto& [Hiso, Hkin] : {std::pair{0.0, 0.0}, {4.0e6, 0.0}, {0.0, 4.0e6}, {1.5e6, 2.5e6}}) {
+  using Moduli = std::pair<double, double>;
+  for (const auto& [Hiso, Hkin] : {Moduli{0.0, 0.0}, Moduli{4.0e6, 0.0}, Moduli{0.0, 4.0e6}, Moduli{1.5e6, 2.5e6}}) {
     Point x{steel(Hiso, Hkin)};
     const double E = x.p.E, fy = x.p.fy, H = Hiso + Hkin, top = 0.01;
     double s = 0.0;

@@ -193,10 +193,15 @@ struct BarLayerData {
   UniaxialData steel;
   double angle = 0.0, rho = 0.0;
 };
+// Steel plates that yield (docs/design.md, "Cables, links and yielding steel"; OpenSees' J2PlateFibre).
+struct PlasticSteelData {
+  double E = 0.0, nu = 0.0, rho = 0.0;
+  double fy = 0.0, Hiso = 0.0, Hkin = 0.0;
+};
 struct LayeredShellSectionData {
   std::vector<double> thickness;        // [n], bottom to top
   std::vector<std::int32_t> material;   // [n]: index into materials
-  std::vector<std::variant<ElasticIsotropicData, PlasticDamageConcreteData, BarLayerData>> materials;
+  std::vector<std::variant<ElasticIsotropicData, PlasticDamageConcreteData, BarLayerData, PlasticSteelData>> materials;
 };
 // A material for the layers of a LayeredShell section only (/materials/nd types PlasticDamageConcrete and SmearedRebar,
 // schema 1.25), as the file names it; the sections hold their own resolved copies.
@@ -251,7 +256,7 @@ int initial_material_stage(const NDMaterial& m);
 
 // ---------------------------------------------------------------------------
 enum class ElementType { StdBrick, SSPbrick, DispBeamColumn, ForceBeamColumn, TrussSection, PileSpring, PML, EmbeddedNodeContact,
-                         FourNodeTetrahedron, TenNodeTetrahedron, FourNodeShell, ThreeNodeShell };
+                         FourNodeTetrahedron, TenNodeTetrahedron, FourNodeShell, ThreeNodeShell, Cable, Link };
 // The pile-soil spring (docs/design.md, "Embedded piles"): made by the compile step's setup, in memory only.
 inline constexpr int kPileSpringNodes = 16;     // pile nodes of the spring element's smallest size class
 inline constexpr int kPileSpringMaxNodes = 64;  // and of its largest (classes 16, 32, 64)
@@ -260,8 +265,9 @@ inline bool is_beam(ElementType t) { return t == ElementType::DispBeamColumn || 
 // The elements whose "material" is a section (the sections' tag space).
 constexpr bool is_shell(ElementType t) { return t == ElementType::FourNodeShell || t == ElementType::ThreeNodeShell; }
 // Beams and trusses: lines, whose connected structures several processes keep in one piece.
-inline bool is_member(ElementType t) { return is_beam(t) || t == ElementType::TrussSection; }
-inline bool uses_section(ElementType t) { return is_member(t) || is_shell(t); }
+// Elements between two nodes: lines in the output, never cut from what they connect to.
+inline bool is_member(ElementType t) { return is_beam(t) || t == ElementType::TrussSection || t == ElementType::Cable || t == ElementType::Link; }
+inline bool uses_section(ElementType t) { return is_beam(t) || t == ElementType::TrussSection || is_shell(t); }
 
 // The solid elements with an nD material and 3-DOF nodes (docs/design.md, "Tetrahedra").
 constexpr bool is_brick(ElementType t) { return t == ElementType::StdBrick || t == ElementType::SSPbrick; }
@@ -341,11 +347,34 @@ struct ElementGroup {
     std::vector<std::array<double, 3>> orients;
     std::vector<std::int32_t> orient_of;
   } contact;
+  // Cable (docs/design.md, "Cables, links and yielding steel"): a straight bar that moves and turns without limit and, without
+  // `compression`, carries tension only. `EA` of the cable without tension, `rho` its mass per length, `tension` what it
+  // carries in the model's own geometry: one value, one per element, or none (0). A cable of unstretched length L between nodes
+  // at the distance d has EA (d / L - 1): negative for one that is longer than d and hangs loose.
+  // Its nodes all have node_ndf DOFs (3 or 6).
+  struct Cable {
+    double EA = 0.0, rho = 0.0;
+    bool compression = false;
+    std::vector<double> tension;
+    int node_ndf = 6;
+  } cable;
+  // Link: springs between two nodes, one uniaxial law for each of the `directions` (0-2: displacement along the local axes,
+  // 3-5: rotation about them), at the share `position` of the way from the first node to the second. The local axes: x, and
+  // y in the plane of x and y.
+  struct Link {
+    std::array<double, 3> x{1.0, 0.0, 0.0}, y{0.0, 1.0, 0.0};
+    double position = 0.5;
+    std::vector<std::int32_t> directions;
+    std::vector<UniaxialData> laws;
+    int node_ndf = 6;
+  } link;
   std::vector<Tag> tags;                // [M]
   std::vector<Tag> connectivity;        // [M * node_count(group)], node tags
   Metadata meta;
   std::size_t size() const { return tags.size(); }
 };
+// A link's local axes x, y, z in rows, right-handed and orthonormal. Throws ModelError when its x and y do not give any.
+std::array<double, 9> link_axes(const ElementGroup& g);
 
 // One row per DOF (1-based DOF numbers, as in OpenSees).
 struct NodalMass {

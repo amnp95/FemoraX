@@ -164,6 +164,7 @@ InternalForce::InternalForce(const compile::Compiled& c, GeometryCache cache)
     });
     batches_.push_back(factory[static_cast<std::size_t>(hb.pair)](hb, offsets[i], has_cache_ && cacheable, coords_,
                                                                   nnodes_));
+    batches_.back()->element = hb.element;
   }
   gather_ = SlotGather(nslots, nslots_, pairs);
   // Exact constraints (docs/design.md, "Exact constraints u = T q"): each slot's row in
@@ -258,7 +259,9 @@ double InternalForce::min_critical_dt(ExplicitScheme scheme, Batches which) cons
   for (const auto& b : batches_) {
     if (!b->active) continue;
     if (which == Batches::Changing && !b->stability_may_change()) continue;
-    if (which == Batches::Fixed && b->stability_may_change()) continue;
+    if (which == Batches::Fixed && (b->stability_may_change() || b->element == io::ElementType::Link)) continue;
+    if (which == Batches::Links && b->element != io::ElementType::Link) continue;
+    if (which == Batches::Cables && b->element != io::ElementType::Cable) continue;
     m = std::min(m, b->min_critical_dt(coords_, nnodes_, scheme));
   }
   return m;
@@ -438,26 +441,40 @@ void InternalForce::refresh_masses(const compile::Compiled& c) {
   set_assembled_masses(c);
 }
 
-// The equations' assembled lumped masses, shared equally among the EmbeddedNodeContact elements on each equation
-// (an edge node of a block carries one contact element per face), for those elements' stable step; the slots'
-// entries 0. Only uploaded when such a batch exists.
+// The equations' assembled lumped masses, shared equally among the EmbeddedNodeContact and Link elements on each equation
+// (an edge node of a block carries one contact element per face), for those elements' stable step. A constrained DOF (a slot)
+// has what its row's equations let it move with: 1 / m = sum of w^2 / m. Only uploaded when such a batch exists.
 void InternalForce::set_assembled_masses(const compile::Compiled& c) {
   bool wanted = false;
-  for (const auto& hb : c.batches) wanted |= hb.element == io::ElementType::EmbeddedNodeContact;
+  const auto takes = [](const compile::Batch& hb) {
+    return hb.element == io::ElementType::EmbeddedNodeContact || hb.element == io::ElementType::Link;
+  };
+  for (const auto& hb : c.batches) wanted |= takes(hb);
   if (!wanted) return;
   std::vector<double> count(static_cast<std::size_t>(nslots_), 0.0);
+  const auto row = [&](Index slot, const auto& each) {
+    const auto k = static_cast<std::size_t>(slot - neq_);
+    for (auto t = c.dofs.con_start[k]; t < c.dofs.con_start[k + 1]; ++t)
+      each(static_cast<std::size_t>(c.dofs.con_eq[static_cast<std::size_t>(t)]), c.dofs.con_weight[static_cast<std::size_t>(t)]);
+  };
   for (const auto& hb : c.batches) {
-    if (hb.element != io::ElementType::EmbeddedNodeContact) continue;
+    if (!takes(hb)) continue;
     const auto P = static_cast<std::size_t>(hb.padded);
     for (std::size_t e = 0; e < static_cast<std::size_t>(hb.count); ++e)
       for (std::size_t k = 0; k < static_cast<std::size_t>(hb.ndof); ++k) {
         const std::int32_t q = hb.eq[k * P + e];
-        if (q >= 0 && static_cast<std::size_t>(q) < count.size()) count[static_cast<std::size_t>(q)] += 1.0;
+        if (q >= neq_) row(q, [&](std::size_t r, double) { count[r] += 1.0; });
+        else if (q >= 0) count[static_cast<std::size_t>(q)] += 1.0;
       }
   }
   std::vector<double> mass(static_cast<std::size_t>(nslots_), 0.0);
   for (std::size_t q = 0; q < c.lumped_mass.size() && q < mass.size(); ++q)
     mass[q] = count[q] > 0.0 ? c.lumped_mass[q] / count[q] : c.lumped_mass[q];
+  for (Index s = neq_; s < nslots_; ++s) {
+    double inverse = 0.0;
+    row(s, [&](std::size_t r, double w) { inverse += mass[r] > 0.0 ? w * w / mass[r] : 0.0; });
+    mass[static_cast<std::size_t>(s)] = inverse > 0.0 ? 1.0 / inverse : 0.0;
+  }
   const Vec m = upload("assembled_mass", mass);
   for (auto& b : batches_) b->set_assembled_mass(m);
 }

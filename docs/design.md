@@ -4785,6 +4785,57 @@ forces.
 - *Found by the new tests:* a model of damped elastic shells alone stopped in implicit stages, asked for stored tangents it does
   not need (`InternalForce::has_stored_tangents` looked at their size, which is zero for elements that keep their stiffness).
 
+## Cables, links and yielding steel (asked by the user, 2026-12-27; the safe parts first)
+
+**Why.** Suspension bridges, tie-downs, dampers and sliding bearings, steel towers whose plates yield. The user's condition:
+"explicit without reducing the time step". So three parts now, and gaps and stops, viscous dampers and bolts that break wait
+for a decision.
+
+**Cable** (`physics/elements/cable_3d.hpp`, the geometry of OpenSees' `corotTruss`): a straight piece between two nodes that moves
+and turns without limit, carries tension only (or both signs with `compression`), and may start under tension:
+N = T0 + (EA + T0)(Ln - Lo) / Lo, Lo and Ln the distance between its nodes in the model and as displaced. T0 is the tension in the
+model's own geometry; a piece of unstretched length L has T0 = EA (Lo / L - 1), negative when it is longer than Lo and hangs loose. No
+state. km = (EA + T0) / Lo is at least its tangent in every direction at every displacement, so the stable step found at the start of
+a stage holds for all of it. A cable that goes slack and snaps tight again and again gains energy when the step is large for it (1.09
+times in 50,000 steps at a tenth of its own limit, growth without end above about a fifth): the run warns when a tension-only cable's own limit
+is less than five times the step.
+
+**Link** (`physics/elements/link_3d.hpp`, OpenSees' `twoNodeLink`): up to six springs between two nodes, each a uniaxial law along
+one local direction, acting at a chosen place between the nodes, so its end forces balance in force and moment for any axes.
+The laws: Elastic, ElasticPP (friction and slip), Steel01, Steel02, Hardening (yielding dampers, bearings). These are stiffest when
+untouched, which the time step rests on; laws that open and close (ENT, the concretes) are refused.
+
+**PlasticSteel** (`physics/materials/plastic_steel.hpp`, OpenSees' `J2PlateFibre`): von Mises steel with isotropic and kinematic hardening
+as a layer of the section LayeredShell. Its elastic stiffness is its largest: no smaller step.
+
+**The time step.** A link has no mass, so it is stable or not by the masses of its nodes: its own limit takes their assembled masses, shared
+equally among the links on them. Two parts of a model that act on the same masses add their limits as
+1 / dt^2 <= 1 / rest^2 + 1 / links^2. A dynamic purpose step does not let links shorten it: when the links' limit is less than three times
+the rest's, the run stops and says which link it is and how much softer it must be; above that the limit with them is at least 0.949 of the one
+without, so the step at the safety factor 0.9 is the rest's own. A detailed step (its dt given) is checked against the limit of both together. A
+model of links and masses alone takes the links' limit.
+
+**In the solver** (in memory, no file can name them yet): `io::ElementType::Cable`, `Link`, `io::PlasticSteelData`; one parameter set for each
+different tension of a group; nodes with 3 or 6 DOFs. A node between cables alone has no rotational stiffness: use 3 DOFs, or hold its
+rotations. Refused with a message: Rayleigh stiffness damping on cables in explicit stages (as on beams; a link has no damping of its own),
+Uniform damping on both, local time stepping.
+
+**Gravity by dynamic relaxation with cables.** Three changes, only for models with cables. (i) A cable's stiffness turns with it, so the
+pseudo mass is scaled with km in every direction (`OperatorCoefficients::stiffest`): stable wherever it goes, loose cables included. (ii) That
+mass is EA / T too heavy for its sideways motion, so its swings are sqrt(EA / T) slower, and a stall is judged after 20 times as many pseudo
+steps. (iii) Cables that carry the loads in the model's geometry leave an unbalanced force of rounding only at the start, so the reference
+force takes the applied loads too, or the cables' tension when there are none.
+
+**Verification** (`test_cable_3d`, `test_link_3d`, `test_plastic_steel`, `test_cable_link_kernels`, `test_layered_shell_kernels`):
+- Against OpenSees 7c26b36: cables 6.9e-14, links 1.9e-15, layered steel sections 3.5e-15, triangles of steel plates 1.1e-14 and quads 1.9e-10
+  in the force (docs/deviations.md: two flaws of `J2PlateFibre`).
+- Through the kernels: nets of cables, some slack, and of links that slip and yield, on 3- and 6-DOF nodes: the force within 2e-16 of the
+  elements' own in every kernel variant, the operator within 4e-16; explicit and Newmark runs within 1e-11 and 4e-14 of host recurrences;
+  panels of yielding steel shells within 3e-12.
+- Against theory: a cable of 40 pieces, let go from the straight line between its ends, settles within 5.4 mm of the elastic catenary (sag 17.6 m;
+  20 pieces 21.6 mm: second order); a block sliding on friction; a suspension bridge of 200 m whose dead load is in balance stays where
+  it is under gravity, and its first antisymmetric mode has 0.24455 Hz where the theory of a cable that does not stretch gives 0.24461.
+
 ## Local time stepping (plan 2026-11-17; approved by the user 2026-11-19 after a literature review)
 
 **The problem.** An explicit stage steps every element at the smallest stable step of the

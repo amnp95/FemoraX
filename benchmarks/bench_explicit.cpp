@@ -95,6 +95,14 @@
 //                                          thread per shell, team: a team per shell, its vector lanes over the
 //                                          layers. Traffic adds the state: 10 doubles per layer and point, the
 //                                          quads' internal modes, committed read and trial written
+//                                          steel_{elastic,yielding,unloading}: a 40 mm steel plate in eight
+//                                          layers of PlasticSteel instead
+//   explicit_force_cables/<n>^3/{3dof,6dof}, explicit_force_links/<n>^3/{3dof,6dof}
+//                                          n x n chains of n cables under tension, or of n links between
+//                                          nodes at one place (a spring that slides, one that yields, elastic
+//                                          ones in the other directions), nodal masses, no damping. The
+//                                          default force settings. Traffic: u, v, f, the maps, the coordinates,
+//                                          the gather's slots, the links' state (10 doubles a spring)
 //   explicit_force_pml/<m>^3/{phase1,phase2}
 //                                          OpenSees' PML element (PML3DVISCOUS, docs/design.md, "PML")
 //                                          alone: an m^3 block (m = n / 2) of 1 m elements beside a
@@ -791,16 +799,18 @@ void register_shells(Registry& registry, const Options& options) {
 void register_layered_shells(Registry& registry, const Options& options) {
   if (!may_match("explicit_force_layered_shells/", options.filter)) return;
   for (const int n : {options.side() / 2, options.side() / 4})
-    for (const auto type : {io::ElementType::FourNodeShell, io::ElementType::ThreeNodeShell}) {
+    for (const auto& [type, steel] : {std::pair{io::ElementType::FourNodeShell, false}, std::pair{io::ElementType::ThreeNodeShell, false},
+                                      std::pair{io::ElementType::FourNodeShell, true}, std::pair{io::ElementType::ThreeNodeShell, true}}) {
       io::Model m = testing::shell_surface(
           type, n, n * n, [&](double s, double t) { return std::array<double, 3>{0.3 * n * s, 0.0, 0.3 * n * n * t}; },
           options.distortion(), {}, {});
-      for (auto& section : m.materials) section.data = testing::reinforced_concrete();
+      for (auto& section : m.materials) section.data = steel ? testing::steel_plate() : testing::reinforced_concrete();
       testing::fix_nodes(m, 1, n + 1);
       compile::CompileOptions co;
       co.renumbering = compile::Renumbering::RCM;
       co.simd_width = simd_width();
       for (const bool uniform : {false, true}) {
+        if (steel && uniform) continue;
         if (uniform) damp_uniformly(m);
         const auto compiled = std::make_shared<compile::Compiled>(compile::compile_model(m, co));
         const std::int64_t neq = compiled->dofs.num_equations, nn = io::node_count(type), ndof = 6 * nn;
@@ -815,7 +825,10 @@ void register_layered_shells(Registry& registry, const Options& options) {
           const char* name;
           double committed, step;
         };
-        for (const Case& state : {Case{"uncracked", 1e-5, 1.01e-5}, Case{"cracked", 1e-4, 1.01e-4}, Case{"unloading", 1e-4, 0.99e-4}}) {
+        const std::vector<Case> cases =
+            steel ? std::vector<Case>{{"steel_elastic", 5e-5, 5.05e-5}, {"steel_yielding", 1e-3, 1.01e-3}, {"steel_unloading", 1e-3, 0.95e-3}}
+                  : std::vector<Case>{{"uncracked", 1e-5, 1.01e-5}, {"cracked", 1e-4, 1.01e-4}, {"unloading", 1e-4, 0.99e-4}};
+        for (const Case& state : cases) {
           auto k = std::make_shared<exec::InternalForce>(*compiled, exec::GeometryCache::On);
           const auto v = k->resolve(exec::default_force_settings());
           for (int i = 1; i <= 10; ++i) {
@@ -842,6 +855,68 @@ void register_layered_shells(Registry& registry, const Options& options) {
           }
         }
       }
+    }
+}
+
+// Cables or links alone (docs/design.md, "Cables, links and yielding steel"): n x n chains of n elements hanging from fixed nodes,
+// with masses on their nodes; cables under tension, links of three springs (friction, yielding and elastic; six on 6-DOF nodes)
+// between nodes at one place.
+void register_cables_and_links(Registry& registry, const Options& options) {
+  if (!may_match("explicit_force_cables/", options.filter) && !may_match("explicit_force_links/", options.filter)) return;
+  const int n = options.side();
+  for (const bool link : {false, true})
+    for (const int ndf : {3, 6}) {
+      io::Model m;
+      m.materials.push_back({1, io::NoMaterialData{}, {}});
+      io::ElementGroup g;
+      g.id = "chains", g.type = link ? io::ElementType::Link : io::ElementType::Cable, g.material = 1;
+      g.cable.node_ndf = g.link.node_ndf = ndf;
+      g.cable.EA = 1.0e6, g.cable.rho = 0.05, g.cable.tension = {500.0};
+      const io::UniaxialData slides{5, {3.0e4, 20.0, -20.0, 0.0}}, yields{1, {30.0, 2.0e4, 0.02, 0.0, 55.0, 0.0, 55.0}},
+          elastic{0, {5.0e4, 5.0e4}};
+      g.link.directions = {0, 1, 2}, g.link.laws = {elastic, slides, yields};
+      if (ndf == 6) g.link.directions = {0, 1, 2, 3, 4, 5}, g.link.laws = {elastic, slides, yields, elastic, elastic, elastic};
+      io::Tag node = 0;
+      for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i)
+          for (int k = 0; k <= n; ++k) {
+            m.nodes.tags.push_back(++node), m.nodes.ndf.push_back(ndf);
+            m.nodes.coords.insert(m.nodes.coords.end(), {5.0 * i, 5.0 * j, link ? 0.0 : -2.0 * k});
+            for (int d = 1; d <= ndf; ++d) {
+              if (k == 0) m.fix.node.push_back(node), m.fix.dof.push_back(d);
+              else m.mass.node.push_back(node), m.mass.dof.push_back(d), m.mass.value.push_back(d <= 3 ? 1.0 : 0.1);
+            }
+            if (k > 0) g.tags.push_back(static_cast<io::Tag>(g.tags.size()) + 1), g.connectivity.insert(g.connectivity.end(), {node - 1, node});
+          }
+      m.elements.push_back(g);
+      compile::CompileOptions co;
+      co.renumbering = compile::Renumbering::RCM;
+      co.simd_width = simd_width();
+      const auto compiled = std::make_shared<compile::Compiled>(compile::compile_model(m, co));
+      auto k = std::make_shared<exec::InternalForce>(*compiled, exec::GeometryCache::On);
+      const auto v = k->resolve(exec::default_force_settings());
+      const auto displace = [&](double amplitude) {
+        const auto h = Kokkos::create_mirror_view(k->u);
+        for (std::size_t q = 0; q < h.extent(0); ++q) h(q) = amplitude * std::sin(0.37 * static_cast<double>(q));
+        Kokkos::deep_copy(k->u, h);
+      };
+      displace(2e-3);
+      k->compute(v);
+      k->commit_state();
+      displace(2.02e-3);
+      const std::int64_t neq = compiled->dofs.num_equations, nel = k->num_elements(), N = compiled->dofs.num_nodes();
+      std::int64_t nstate = 0;
+      for (const auto& b : compiled->batches) nstate += static_cast<std::int64_t>(b.nstate) * b.count;
+      std::int64_t bytes = 5 * neq * 8 + nel * (3 + 2 * ndf) * 4 + 3 * N * 8 + 2 * nstate * 8;
+      if (v.scatter == exec::Scatter::Gather) bytes += 3 * nel * 2 * ndf * 8 + neq * 8;
+      registry.add({.name = std::string(link ? "explicit_force_links/" : "explicit_force_cables/") + std::to_string(n) + "^3/" +
+                            std::to_string(ndf) + "dof",
+                    .unit = "call",
+                    .bytes = bytes,
+                    .items = nel,
+                    .run = [k, v] { k->compute(v); },
+                    .gated = true,
+                    .bound = "memory"});
     }
 }
 
@@ -920,6 +995,7 @@ void register_explicit(Registry& registry, const Options&) {
   registry.add_group(register_pml);
   registry.add_group(register_shells);
   registry.add_group(register_layered_shells);
+  registry.add_group(register_cables_and_links);
   registry.add_group(register_constraints);
   registry.add_group(register_pile_springs);
   registry.add_group(register_beams);

@@ -1,8 +1,8 @@
 #pragma once
 
-// Shells on the host by their own functions, the reference of the kernels' tests (test_layered_shell_kernels.cpp,
-// test_damped_shell_kernels.cpp): panels with layered sections, the elements' forces, stiffnesses and states, whole runs against
-// recurrences made of them.
+// Shells, cables and links on the host by their own functions, the reference of the kernels' tests
+// (test_layered_shell_kernels.cpp, test_damped_shell_kernels.cpp, test_cable_link_kernels.cpp): panels with layered sections, the
+// elements' forces, stiffnesses and states, whole runs against recurrences made of them.
 
 #include "compile/batches.hpp"
 #include "compile/registry.hpp"
@@ -36,6 +36,18 @@ inline io::LayeredShellSectionData bars_and_plates() {
   }
   return s;
 }
+// Steel plates that yield, in four and in twenty layers (one size class each).
+inline Model steel_panel(ElementType type, int n = 3, int m = 4, double distort = 0.15) {
+  Model out = panel(type, n, m, distort);
+  for (const std::size_t half : {std::size_t{0}, std::size_t{1}}) {
+    io::LayeredShellSectionData s;
+    s.materials = {io::PlasticSteelData{2.0e8, 0.3, 7.8, 1.0e4, 4.0e6, 0.0}, io::PlasticSteelData{2.0e8, 0.3, 7.8, 1.4e4, 0.0, 6.0e6}};
+    const int layers = half == 0 ? 4 : 20;
+    for (int i = 0; i < layers; ++i) s.thickness.push_back(0.1 / layers), s.material.push_back(half == 1 && i % 2);
+    out.materials[half].data = s;
+  }
+  return out;
+}
 inline Model layered_panel(ElementType type, int n = 3, int m = 4, double distort = 0.15) {
   Model out = panel(type, n, m, distort);
   out.materials[0].data = reinforced_concrete();
@@ -43,7 +55,7 @@ inline Model layered_panel(ElementType type, int n = 3, int m = 4, double distor
   return out;
 }
 
-// The model's shells on the host by their own functions, with their states, each batch as the registry pairs it.
+// The model's shells, cables and links on the host by their own functions, with their states, each batch as the registry pairs it.
 struct Host {
   const compile::Compiled& c;
   std::vector<Vector> committed, trial;  // per batch, element after element
@@ -81,7 +93,7 @@ struct Host {
   void each(F&& f) {
     for (std::size_t i = 0; i < c.batches.size(); ++i)
       registry::for_each_pair([&]<class Entry, class M>(int index) {
-        if constexpr (Entry::kind == MaterialKind::ShellSection)
+        if constexpr (Entry::kind == MaterialKind::ShellSection || Entry::type == ElementType::Cable || Entry::type == ElementType::Link)
           if (index == c.batches[i].pair) visit<typename Entry::template Element<typename M::Material>>(i, f);
       });
   }
@@ -157,8 +169,8 @@ struct Host {
     const auto P = static_cast<std::size_t>(b.padded), N = static_cast<std::size_t>(c.dofs.num_nodes());
     for (std::size_t e = 0; e < static_cast<std::size_t>(b.count); ++e) {
       const auto& set = b.params[static_cast<std::size_t>(b.param[e])];
-      Element<E> el{b, e, set.template params<E>(), set.damping, {}, {committed[i].data() + e * E::NSTATE, 1, E::POINT_STATE},
-                    {trial[i].data() + e * E::NSTATE, 1, E::POINT_STATE}};
+      Element<E> el{b, e, set.template params<E>(), set.damping, {}, {committed[i].data() + e * E::NSTATE, 1, point_state_size<E>()},
+                    {trial[i].data() + e * E::NSTATE, 1, point_state_size<E>()}};
       for (std::size_t a = 0; a < E::NNODE; ++a)
         for (std::size_t d = 0; d < 3; ++d) el.xe[a][d] = c.coords[d * N + static_cast<std::size_t>(b.node[a * P + e])];
       f(el);
@@ -177,6 +189,11 @@ inline compile::Compiled compiled(const Model& m, bool coloring = false) {
   return compile::compile_model(m, co);
 }
 
+inline std::int32_t node_index(const compile::Compiled& c, io::Tag tag) {
+  const auto& tags = c.dofs.node_tag;
+  return static_cast<std::int32_t>(std::find(tags.begin(), tags.end(), tag) - tags.begin());
+}
+
 // A model whose base is shaken along y, with alphaM everywhere: the run's displacements against the recurrence of the elements' own
 // forces and tangents, explicit with the host's lumped mass, both with the step's context.
 struct RunCheck {
@@ -184,6 +201,7 @@ struct RunCheck {
 };
 inline RunCheck run_against_host(Model m, Kind kind, double alpha, double amplitude, int steps) {
   const bool ex = kind == Kind::Explicit;
+  const int ndf = m.nodes.ndf[0];  // of every node
   damp(m, alpha, 0.0, 0.0, 0.0);
   compile::CompileOptions co;
   co.renumbering = compile::Renumbering::Off;
@@ -215,7 +233,11 @@ inline RunCheck run_against_host(Model m, Kind kind, double alpha, double amplit
   const Vector zero(n, 0.0);
   Vector u(n, 0.0), before(n, 0.0), v(n, 0.0), acc(n, 0.0);
   Host fresh(c);
-  const Vector mass = fresh.matrices(zero).mass;
+  Vector mass = fresh.matrices(zero).mass;
+  for (std::size_t i = 0; i < m.mass.node.size(); ++i) {
+    const auto q = c.dofs.equation(node_index(c, m.mass.node[i]), m.mass.dof[i] - 1);
+    if (q >= 0) mass[static_cast<std::size_t>(q)] += m.mass.value[i];
+  }
   const double a0 = 4.0 / (dt * dt), a1 = 2.0 / dt;  // gamma 1/2, beta 1/4
   double peak = 0.0, err = 0.0, softened = 0.0;
   for (int k = 0; k < steps; ++k) {
@@ -258,12 +280,12 @@ inline RunCheck run_against_host(Model m, Kind kind, double alpha, double amplit
       host_model.commit();
     }
     for (std::int32_t node = 0; node < c.dofs.num_nodes(); ++node)
-      for (int d = 0; d < 6; ++d) {
+      for (int d = 0; d < ndf; ++d) {
         const std::int32_t q = c.dofs.equation(node, d);
         if (q < 0) continue;
         const double want = u[static_cast<std::size_t>(q)];
         peak = std::max(peak, std::abs(want));
-        err = std::max(err, std::abs(rows[static_cast<std::size_t>(k)][static_cast<std::size_t>(1 + 6 * node + d)] - want));
+        err = std::max(err, std::abs(rows[static_cast<std::size_t>(k)][static_cast<std::size_t>(1 + ndf * node + d)] - want));
       }
   }
   return {err, peak, softened};

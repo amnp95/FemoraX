@@ -72,6 +72,7 @@ struct StageReport {
   // step (0 when it never changed).
   std::int64_t dt_changes = 0;
   double min_dt = 0;
+  double cable_step_ratio = 0;  // explicit stages with tension-only cables: the step over the cables' own stable step
   double seconds = 0;  // wall time of the time loop (device work included)
   // Implicit stages: Newton iterations and Krylov iterations in total, and the solver.
   std::int64_t newton_iterations = 0, krylov_iterations = 0;

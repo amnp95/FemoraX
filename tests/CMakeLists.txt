@@ -25,6 +25,7 @@ add_executable(femorax_unit_tests
   unit/test_layered_shell_kernels.cpp
   unit/test_damped_shell_kernels.cpp
   unit/test_shell_kernels.cpp
+  unit/test_cable_link_kernels.cpp
   unit/test_tetrahedra.cpp
   unit/test_tetrahedra_run.cpp
   unit/test_ssp_brick.cpp

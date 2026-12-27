@@ -57,6 +57,7 @@ struct InternalForce::Batch {
   virtual ~Batch() = default;
   // Staged construction (docs/design.md, "Activation and deactivation"): an inactive batch is not launched.
   bool active = true;
+  io::ElementType element = io::ElementType::StdBrick;
   // Activation: the batch's reference displacement from u (its elements' DOFs, slots expanded) and a fresh
   // material state; its elements' strain then starts at zero.
   virtual void activate_from(const Vec& u) = 0;

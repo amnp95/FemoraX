@@ -38,6 +38,9 @@ struct OperatorCoefficients {
   // The stiffness term uses the initial stiffness K_0 instead of K_t (ModifiedNewton
   // -initial); the damping terms are unchanged.
   bool initial = false;
+  // Dynamic relaxation's mass: an element whose stiffness turns with it (Cable3d) applies one that is at least its tangent at
+  // every displacement instead.
+  bool stiffest = false;
 };
 
 namespace element_operator_detail {

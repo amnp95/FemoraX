@@ -543,7 +543,7 @@ TEST(ShellKernels, Refusals) {
     auto a = stage(Kind::Explicit, 1e-6, 1);
     a.integrator = io::Integrator::ExplicitDifference;
     m.process.push_back({"1", "", a});
-    EXPECT_NE(refusal([&] { exec::run_model(m, o); }).find("which FemoraX refuses on beams, braces and shells"), std::string::npos);
+    EXPECT_NE(refusal([&] { exec::run_model(m, o); }).find("which FemoraX refuses on beams, braces, cables and shells"), std::string::npos);
   }
   {
     Model m = panel(ElementType::ThreeNodeShell);

@@ -52,6 +52,8 @@ double element_cost(const io::Model& m, const io::ElementGroup& g) {
     case io::ElementType::ThreeNodeShell: return 0.4 * layers();
     case io::ElementType::TrussSection:
       return 0.3 * std::max(1.0, fibers() / 4.0);
+    case io::ElementType::Cable: return 0.2;
+    case io::ElementType::Link: return 0.4;
     default:
       return 2.0;
   }

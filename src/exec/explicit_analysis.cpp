@@ -595,7 +595,8 @@ void check_stiffness_damping(const io::Model& model, const compile::Compiled& c,
   if (!io::is_explicit(an.integrator)) return;
   const bool cd = an.integrator == io::Integrator::CentralDifference;
   for (const auto& b : c.batches) {
-    const bool beam = io::uses_section(b.element);
+    if (b.element == io::ElementType::Link) continue;  // no damping of its own
+    const bool beam = io::uses_section(b.element) || b.element == io::ElementType::Cable;
     if (!beam && !cd) continue;
     for (const auto& ps : b.params) {
       const auto& g = model.elements[static_cast<std::size_t>(ps.group)];
@@ -605,7 +606,7 @@ void check_stiffness_damping(const io::Model& model, const compile::Compiled& c,
       const std::string what = "stage \"" + an.name + "\": element group \"" + g.id + "\" (" + io::to_string(g.type) +
                                ") has Rayleigh stiffness damping, ";
       if (beam)
-        throw io::ModelError(what + "which FemoraX refuses on beams, braces and shells in explicit stages (it cuts the "
+        throw io::ModelError(what + "which FemoraX refuses on beams, braces, cables and shells in explicit stages (it cuts the "
                                     "stable step and gives spurious damping forces in yielding structures); use "
                                     "mass-proportional damping "
                                     "(docs/design.md, \"Structures\")");
@@ -615,6 +616,35 @@ void check_stiffness_damping(const io::Model& model, const compile::Compiled& c,
                                   "step includes stiffness damping, or mass-proportional damping only");
     }
   }
+}
+
+// Links must not set the time step (docs/design.md, "Cables, links and yielding steel"): alone they must allow this many times
+// the step of the rest of the model.
+constexpr double kLinkMargin = 3.0;
+// Above this share of its own stable step a cable that goes slack and tight again gains energy (Cable3d's tests).
+constexpr double kCableStepRatio = 0.2;
+
+[[noreturn]] void refuse_stiff_link(const io::Model& model, const compile::Compiled& c, const InternalForce& force,
+                                    const parallel::Comm& comm, const io::AnalysisStep& an, ExplicitScheme scheme, double link_dt,
+                                    double rest_dt) {
+  const auto dts = force.element_critical_dts(scheme);
+  io::Tag tag = -1;
+  for (std::size_t b = 0; b < c.batches.size() && tag < 0; ++b)
+    if (c.batches[b].element == io::ElementType::Link)
+      for (std::size_t e = 0; e < dts[b].size() && tag < 0; ++e)
+        if (dts[b][e] == link_dt) tag = c.batches[b].tag[e];
+  tag = static_cast<io::Tag>(comm.max(static_cast<double>(tag)));
+  std::string group;
+  for (const auto& g : model.elements)
+    if (g.type == io::ElementType::Link && std::find(g.tags.begin(), g.tags.end(), tag) != g.tags.end()) group = g.id;
+  char msg[512];
+  std::snprintf(msg, sizeof(msg),
+                "stage \"%s\": link %lld (element group \"%s\") is too stiff for an explicit stage: alone it allows steps of up to "
+                "%.3g, the rest of the model %.3g, and a link must allow %.0f times the rest's so that it does not shorten the "
+                "step. Give its springs at most %.2g of their stiffness, or its nodes more mass, or tie the nodes rigidly",
+                an.name.c_str(), static_cast<long long>(tag), group.c_str(), link_dt, rest_dt, kLinkMargin,
+                (link_dt / (kLinkMargin * rest_dt)) * (link_dt / (kLinkMargin * rest_dt)));
+  throw io::ModelError(msg);
 }
 
 // Every free DOF of an explicit stage needs mass (docs/design.md, "Structures", rule 5):
@@ -1105,7 +1135,20 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     const bool step_may_change = opt.stable_step_check_interval > 0 && force.stability_may_change();
     if (step_may_change && !opt.local_time_stepping) force.prepare_stability_bounds();
     const double fixed_dt = global_min(force.min_critical_dt(scheme, InternalForce::Batches::Fixed));
-    st.critical_dt = std::min(fixed_dt, global_min(force.min_critical_dt(scheme, InternalForce::Batches::Changing)));
+    const double rest_dt = std::min(fixed_dt, global_min(force.min_critical_dt(scheme, InternalForce::Batches::Changing)));
+    // The links act on the masses of the elements around them, so the two limits add: 1 / dt^2 <= 1 / rest^2 + 1 / links^2.
+    const double link_dt = global_min(force.min_critical_dt(scheme, InternalForce::Batches::Links));
+    const auto with_links = [link_dt](double rest) {
+      if (link_dt >= 1e300 || rest >= 1e300) return std::min(rest, link_dt);
+      return rest / std::sqrt(1.0 + (rest / link_dt) * (rest / link_dt));
+    };
+    // A dynamic purpose step's largest step: links do not shorten it (at kLinkMargin the limit with them is still 0.949 of the
+    // one without), except in a model of links and masses alone.
+    const auto purpose_dt = [&](double rest) {
+      return rest < 1e300 ? std::min(purpose->safety * rest, with_links(rest)) : purpose->safety * link_dt;
+    };
+    st.critical_dt = with_links(rest_dt);
+    if (purpose && rest_dt < 1e300 && link_dt < kLinkMargin * rest_dt) refuse_stiff_link(model, c, force, comm, *an, scheme, link_dt, rest_dt);
     // A dynamic purpose step (docs/design.md, "Stages by purpose"): equal steps of at most its safety factor times the
     // stable step, to its final time.
     io::AnalysisStep chosen;
@@ -1113,7 +1156,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
       if (opt.local_time_stepping)
         throw io::ModelError("stage \"" + an->name + "\": local time stepping needs an analysis step with its own dt (a "
                              "dynamic step takes its step from the stable step)");
-      chosen = io::dynamic_stage(*purpose, an->name, time, purpose->safety * st.critical_dt);
+      chosen = io::dynamic_stage(*purpose, an->name, time, purpose_dt(rest_dt));
       // Equal steps take a span within rounding of a multiple of the bound in that multiple; the stable step is a
       // hard bound, so a step a rounding above it (a safety factor of 1) takes one more.
       if (chosen.dt > st.critical_dt) {
@@ -1134,6 +1177,10 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     Vec lu_t0, lu_w, lu_d, lu_dp, lu_y, lu_yp, lu_ut, lu_fb, lu_f;  // Uniform damping under LTS
     ForceSettings lts_settings = choice.settings;
     if (opt.local_time_stepping) {
+      for (const auto& b : c.batches)
+        if (b.element == io::ElementType::Cable || b.element == io::ElementType::Link)
+          throw io::ModelError("stage \"" + an->name + "\": local time stepping does not support cables or links (its scheme "
+                               "is for linear elements)");
       if (blocks.count > 0)
         throw io::UnsupportedComponent("unsupported component: local time stepping with rigid links or diaphragms "
                                        "(their block masses; embedded nodes are supported)");
@@ -1228,6 +1275,18 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
       if (opt.verbose) std::printf("femorax: warning: %s\n", msg);
     }
     st.min_critical_dt = st.critical_dt;
+    // Cables that go slack and tight again (cable_3d.hpp).
+    bool slackens = false;
+    for (const auto& g : model.elements) slackens |= g.type == io::ElementType::Cable && !g.cable.compression;
+    if (slackens) {
+      const double cable_dt = global_min(force.min_critical_dt(scheme, InternalForce::Batches::Cables));
+      st.cable_step_ratio = an->dt / cable_dt;
+      if (st.cable_step_ratio > kCableStepRatio && opt.verbose)
+        std::printf("femorax: warning: stage \"%s\": the step is %.2f of the cables' own stable step. Cables that stay tight are "
+                    "fine; one that goes slack and snaps tight again and again gains energy above about %.1f: give the cables "
+                    "mass-proportional damping or a smaller step\n",
+                    an->name.c_str(), st.cable_step_ratio, kCableStepRatio);
+    }
     // Under LTS the step is the coarse level's, far above the model's smallest stable step, and
     // an LTS stage takes linear elements only, whose stable steps do not change: no re-check.
     const bool recheck = !lts && step_may_change;
@@ -1431,26 +1490,27 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
         // The bound never overstates the step; when it falls below dt, the exact check
         // decides, so a run stops only when the stable step itself is below dt.
         // A dynamic purpose step keeps to its safety factor: the exact check when the bound is below dt / safety.
-        const double margin = purpose ? purpose->safety : 1.0;
-        double dtc = std::min(fixed_dt, global_min(force.min_critical_dt_bound(scheme)));
-        if (dt > margin * dtc)
-          dtc = std::min(fixed_dt, global_min(force.min_critical_dt(scheme, InternalForce::Batches::Changing)));
+        double rest = std::min(fixed_dt, global_min(force.min_critical_dt_bound(scheme)));
+        const auto most = [&](double r) { return purpose ? purpose_dt(r) : with_links(r); };
+        if (dt > most(rest))
+          rest = std::min(fixed_dt, global_min(force.min_critical_dt(scheme, InternalForce::Batches::Changing)));
+        const double dtc = with_links(rest);
         st.min_critical_dt = std::min(st.min_critical_dt, dtc);
-        if (purpose && dt > margin * dtc && k < n_steps) {  // not after the last step: its time may be a residue short
+        if (purpose && dt > most(rest) && k < n_steps) {  // not after the last step: its time may be a residue short
           // The rest of the stage in equal steps of at most safety times the new stable step (ExplicitDifference
           // takes a new step at any step; its velocity bridges the two with their mean).
-          std::int32_t rest = io::equal_steps(purpose->final_time - time, margin * dtc, an->name);
-          if ((purpose->final_time - time) / static_cast<double>(rest) > dtc) ++rest;  // never above the stable step
+          std::int32_t left = io::equal_steps(purpose->final_time - time, most(rest), an->name);
+          if ((purpose->final_time - time) / static_cast<double>(left) > dtc) ++left;  // never above the stable step
           const double was = dt;
-          dt = (purpose->final_time - time) / static_cast<double>(rest);
+          dt = (purpose->final_time - time) / static_cast<double>(left);
           pml.set_dt(dt, m);
-          n_steps = k + rest;
+          n_steps = k + left;
           st.dt_changes += 1;
           st.min_dt = std::min(st.min_dt > 0.0 ? st.min_dt : was, dt);
           if (opt.verbose && !progress.enabled())  // with Femora's progress records, only the stage summary's count
             std::printf("femorax: stage %s: at step %lld (t = %.6g) the stable step fell to %.6g: the step goes from "
                         "%.6g to %.6g for the remaining %d steps\n",
-                        an->name.c_str(), static_cast<long long>(k), time, dtc, was, dt, rest);
+                        an->name.c_str(), static_cast<long long>(k), time, dtc, was, dt, left);
         } else if (dt > dtc && !warned) {
           char msg[384];
           std::snprintf(msg, sizeof(msg),

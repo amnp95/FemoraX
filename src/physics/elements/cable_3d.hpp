@@ -161,7 +161,8 @@ struct Cable3d {
   }
 
   // y = cK (K_t or, with k.initial, K_0) x + cC C x + cM M x (docs/design.md, "The matrix-free operator"). With diagonal, y[a]
-  // is the operator's diagonal entry a.
+  // is the operator's diagonal entry a. With k.stiffest the stiffness is km in every direction, at least the tangent wherever
+  // the cable turns and whether it is tight or slack.
   FEMORAX_HD static void operator_apply(const Params& p, const Rayleigh& damp, const OperatorCoefficients& k,
                                         const double (*xe)[NDM], const double* ue, const double* x,
                                         PointArray<const double>, PointArray<double>, bool diagonal, double* y) {
@@ -169,6 +170,7 @@ struct Cable3d {
     State s, s0;
     state(p, xe, ue, s);
     initial_state_of(p, xe, s0);
+    if (k.stiffest) s0.N = s.N = stiffness(p, s.Lo) * s.Ln, s0.Ln = s.Ln, s0.slack = s.slack = false;  // N / Ln = km
     const double c = (k.initial ? 0.0 : k.stiffness) + k.damping * (damp.betaK + damp.betaKcomm);
     const double c0 = (k.initial ? k.stiffness : 0.0) + k.damping * damp.betaKinit;
     const double cm = k.mass + k.damping * damp.alphaM;

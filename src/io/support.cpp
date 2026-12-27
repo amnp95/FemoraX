@@ -1,6 +1,7 @@
 #include "io/support.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
@@ -21,6 +22,59 @@ constexpr const char* kOpenSeesHint = " Run this model with the OpenSees backend
   throw UnsupportedComponent("unsupported component: " + msg + "." + kOpenSeesHint);
 }
 
+// Cable groups (docs/design.md, "Cables, links and yielding steel").
+void check_cables(const ElementGroup& g) {
+  const std::string where = "cable group " + g.id;
+  const auto& c = g.cable;
+  if (!(c.EA > 0.0) || !std::isfinite(c.EA)) throw ModelError(where + ": EA must be positive");
+  // The stable step takes the cable's own mass; without it a node that other elements give mass would look fixed to it.
+  if (!(c.rho > 0.0) || !std::isfinite(c.rho)) throw ModelError(where + ": rho, the mass per length, must be positive");
+  if (c.tension.size() > 1 && c.tension.size() != g.size()) throw ModelError(where + ": one tension, or one per element");
+  for (const double t : c.tension)
+    if (!std::isfinite(t) || !(c.EA + t > 0.0))
+      throw ModelError(where + ": a tension of " + std::to_string(t) + " leaves it without stiffness (EA + tension must be positive)");
+}
+
+// Link groups. The laws a link takes are at their stiffest when untouched, which the stable step of explicit stages rests on;
+// materials that open and close (ENT, the concretes) also gain energy at each closing.
+void check_links(const Model& m, const ElementGroup& g) {
+  const std::string where = "link group " + g.id;
+  const auto& l = g.link;
+  const auto T = link_axes(g);
+  if (l.directions.empty() || l.directions.size() != l.laws.size()) throw ModelError(where + ": one law per direction");
+  if (!(l.position >= 0.0 && l.position <= 1.0)) throw ModelError(where + ": position must be between 0 and 1");
+  bool translates[3] = {}, seen[6] = {};
+  for (const auto d : l.directions) {
+    if (d < 0 || d >= l.node_ndf || seen[d])
+      throw ModelError(where + ": direction " + std::to_string(d + 1) + " is given twice or is not one of its nodes'");
+    seen[d] = true;
+    if (d < 3) translates[d] = true;
+  }
+  for (const auto& u : l.laws) {
+    if (u.type != 0 && u.type != 1 && u.type != 3 && u.type != 5 && u.type != 7)
+      unsupported(where + " with a uniaxial material that is not Elastic, ElasticPP, Steel01, Steel02 or Hardening");
+    if (u.type == 0 && u.v[0] != u.v[1]) unsupported(where + " with an Elastic material of another modulus in compression");
+  }
+  if (l.node_ndf == 6) return;
+  // Nodes without rotations cannot balance the moment of a force across the line between them.
+  std::unordered_map<Tag, std::size_t> row;
+  for (std::size_t i = 0; i < m.nodes.tags.size(); ++i) row[m.nodes.tags[i]] = i;
+  for (std::size_t e = 0; e < g.size(); ++e) {
+    double d[3], n = 0.0;
+    for (std::size_t i = 0; i < 3; ++i) {
+      d[i] = m.nodes.coords[3 * row.at(g.connectivity[2 * e + 1]) + i] - m.nodes.coords[3 * row.at(g.connectivity[2 * e]) + i];
+      n += d[i] * d[i];
+    }
+    for (std::size_t a = 0; a < 3; ++a) {
+      if (!translates[a] || n == 0.0) continue;
+      double along = 0.0;
+      for (std::size_t i = 0; i < 3; ++i) along += T[3 * a + i] * d[i];
+      if (std::fabs(along) < (1.0 - 1e-9) * std::sqrt(n))
+        throw ModelError(where + ": element " + std::to_string(g.tags[e]) + " has a spring across the line between its nodes, which "
+                         "have no rotations to balance it: put the nodes at one place, or use nodes with 6 DOFs");
+    }
+  }
+}
 }  // namespace
 
 void check_supported(const Model& m, const Capabilities& caps) {
@@ -74,6 +128,9 @@ void check_supported(const Model& m, const Capabilities& caps) {
     for (const auto& r : m.uniform)
       for (const auto e : r.elements) {
         const NDMaterial& mat = *material_of_element.at(e);
+        if (std::holds_alternative<NoMaterialData>(mat.data))
+          unsupported("Uniform damping (/damping/uniform/" + r.id + ") on element " + std::to_string(e) + ", a cable, a link or a "
+                      "contact: they have none so far; leave them out of the region");
         if ((r.ratio_volume || r.ratio_shear) && is_section(mat)) {
           unsupported("Uniform damping (/damping/uniform/" + r.id + ") with per-group ratios (ratio_volume / "
                       "ratio_shear) on a beam, brace or shell (element " + std::to_string(e) + "): the groups of beams "
@@ -288,6 +345,8 @@ void check_supported(const Model& m, const Capabilities& caps) {
           unsupported("trussSection with section " + std::to_string(g.material) + " (element group " + g.id +
                       "): an Elastic or a Fiber section is supported (a truss uses the axial response only)");
     }
+    if (g.type == ElementType::Cable) check_cables(g);
+    if (g.type == ElementType::Link) check_links(m, g);
     if (uses_section(g.type))
       for (const auto& mat : m.materials)
         if (is_section(mat) && mat.tag == g.material &&

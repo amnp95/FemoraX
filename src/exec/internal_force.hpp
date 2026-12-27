@@ -282,8 +282,9 @@ class InternalForce {
 
   // Smallest stable explicit step over the elements of the chosen batches (docs/design.md,
   // "Stable time step"): all of them, or only those whose stable step can change during a
-  // stage (contracts.hpp, stability_may_change), or only those whose step cannot.
-  enum class Batches { All, Changing, Fixed };
+  // stage (contracts.hpp, stability_may_change), or only those whose step cannot (the links apart: they must not set a
+  // stage's step), or only the links or the cables.
+  enum class Batches { All, Changing, Fixed, Links, Cables };
   double min_critical_dt(ExplicitScheme scheme, Batches which = Batches::All) const;
   // Every element's own stable step, per batch (the compile step's batch order, real elements):
   // the input of the local time stepping levels (compile/lts_levels.hpp).

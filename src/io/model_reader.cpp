@@ -40,6 +40,8 @@ const char* to_string(ElementType t) {
     case ElementType::TenNodeTetrahedron: return "TenNodeTetrahedron";
     case ElementType::FourNodeShell: return "FourNodeShell";
     case ElementType::ThreeNodeShell: return "ThreeNodeShell";
+    case ElementType::Cable: return "Cable";
+    case ElementType::Link: return "Link";
   }
   return "?";
 }
@@ -94,7 +96,9 @@ int node_count(ElementType t) {
     case ElementType::PML: return 8;
     case ElementType::DispBeamColumn:
     case ElementType::ForceBeamColumn:
-    case ElementType::TrussSection: return 2;
+    case ElementType::TrussSection:
+    case ElementType::Cable:
+    case ElementType::Link: return 2;
     case ElementType::PileSpring: return 2 * kPileSpringNodes;
     case ElementType::EmbeddedNodeContact: return 5;
     case ElementType::FourNodeTetrahedron:
@@ -103,6 +107,23 @@ int node_count(ElementType t) {
     case ElementType::TenNodeTetrahedron: return 10;
   }
   return 0;
+}
+
+std::array<double, 9> link_axes(const ElementGroup& g) {
+  using V = std::array<double, 3>;
+  const auto cross = [](const V& a, const V& b) {
+    return V{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+  };
+  const auto size = [](const V& a) { return std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]); };
+  const V x = g.link.x, z = cross(x, g.link.y), y = cross(z, x);
+  const double nx = size(x), nz = size(z);
+  if (!(nx > 0.0) || !(nz > 1e-9 * nx * size(g.link.y)) || !std::isfinite(nz))
+    throw ModelError("link group " + g.id + ": its axes x and y are zero or parallel");
+  std::array<double, 9> T{};
+  const std::array<std::pair<V, double>, 3> rows{{{x, nx}, {y, size(y)}, {z, nz}}};
+  for (std::size_t r = 0; r < 3; ++r)
+    for (std::size_t i = 0; i < 3; ++i) T[3 * r + i] = rows[r].first[i] / rows[r].second;
+  return T;
 }
 
 int node_count(const ElementGroup& g) { return g.type == ElementType::PileSpring ? 2 * g.pile_class : node_count(g.type); }
