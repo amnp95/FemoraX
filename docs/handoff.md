@@ -1,4 +1,12 @@
-# Handoff: where FemoraX stands (updated 2026-12-24)
+# Handoff: where FemoraX stands (updated 2026-12-27)
+
+## Cables, links and yielding steel plates (asked by the user, 2026-12-27; branch `elem/cable-link-steel`, not pushed)
+
+The safe parts of what a suspension bridge needs, explicit without a smaller step: Cable, Link and PlasticSteel are built, verified,
+run through the kernels and are optimized (docs/design.md, "Cables, links and yielding steel"), in memory only. Next: schema 1.26 (the text
+asked first), then the reader, fixtures, the writer, the converter (`corotTruss`, `twoNodeLink`, `J2PlateFibre`), Femora's side, system
+tests, the full check. Waiting for the user's decision: gaps and stops, viscous dampers, bolts that break. Logs:
+/work/08189/amnp95/femorax_logs/cable_link_steel_20261227/.
 
 ## Release 0.4.0: prepared 2026-12-25, not tagged
 
