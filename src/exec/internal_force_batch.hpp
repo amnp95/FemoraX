@@ -235,7 +235,7 @@ struct TypedBatch final : InternalForce::Batch {
         b.geometry.constants = Vec("batch_element_constants", static_cast<std::size_t>(kernels::kConstants<Elem>) * rows);
       kernels::fill_geometry<Elem>(b, coords, N, elements);
       if constexpr (!kernels::kDeviceSpace && (!PrecomputedElement<Elem> || operator_per_shape<Elem>()))
-        if (hb.share_shapes) kernels::share_equal_rows<Elem>(b);
+        if (hb.share_shapes && hb.shape.empty()) kernels::share_equal_rows<Elem>(b);  // a row per element, not per shape
     }
     kernels::order_state<Elem>(b, by_lanes(b, ForceSettings{}));
   }
