@@ -14,7 +14,11 @@
 //   refused when the model is read; OpenSees leaves the moment unbalanced.
 //
 // No mass and no damping of its own. A law's "strain" is the relative displacement or rotation, its "stress" the force or
-// moment. State: kUniaxialState doubles per direction, in the order of the list of directions.
+// moment. State: kUniaxialState doubles per direction, that of an elastic spring unused.
+//
+// With d from node i to node j, the springs' point moves by r = u_j - u_i - (position w_i + (1 - position) w_j) x d between the
+// nodes and turns by w_j - w_i. The springs give a force F and a moment M there, in the local axes one value per direction; node
+// j gets F and M - (1 - position) d x F, node i gets -F and -M - position d x F.
 //
 // The stable step (explicit stages) is from the nodes' assembled masses (ASSEMBLED_MASS_IN_STEP): the exact largest omega^2 of
 // the springs at their initial stiffness, the stiffest of every law a link takes. The masses are those of the elements around
@@ -53,53 +57,66 @@ struct Link3d {
   static constexpr TangentSymmetry TANGENT = TangentSymmetry::SymmetricPositiveSemidefinite;
   static constexpr bool ASSEMBLED_MASS_IN_STEP = true;
 
+  static constexpr int kNone = -1;  // the type of a direction without a spring
+
   struct Params {
     double T[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};  // the local axes x, y, z in rows
     double position = 0.5;                               // the springs' place from node i (0) to node j (1)
-    int springs = 0;
-    int direction[MAX_SPRINGS] = {};  // 0-2: displacement along x, y, z; 3-5: rotation about them
+    // The law of each direction, 0-2: displacement along x, y, z; 3-5: rotation about them.
     UniaxialParams law[MAX_SPRINGS] = {};
+    FEMORAX_HD Params() {
+      for (int s = 0; s < MAX_SPRINGS; ++s) law[s].type = kNone;
+    }
   };
 
-  // b[s][k]: the elongation of spring s from the element's DOF k.
-  struct Kinematics {
-    double b[MAX_SPRINGS][NDOF];
-  };
-  FEMORAX_HD static void kinematics(const Params& p, const double (*xe)[NDM], Kinematics& g) {
-    for (int s = 0; s < MAX_SPRINGS; ++s)
-      for (int k = 0; k < NDOF; ++k) g.b[s][k] = 0.0;
-    for (int s = 0; s < p.springs; ++s) {
-      const double* t = p.T[p.direction[s] % 3];
-      if (p.direction[s] < 3) {
-        for (int i = 0; i < 3; ++i) {
-          g.b[s][i] = -t[i];
-          g.b[s][NDF + i] = t[i];
-        }
-        if constexpr (NDF == 6) {
-          // A rotation w of a node moves the end of its arm r by w x r: along t by w . (r x t).
-          double d[3], c[3];
-          for (int i = 0; i < 3; ++i) d[i] = xe[1][i] - xe[0][i];
-          c[0] = d[1] * t[2] - d[2] * t[1];
-          c[1] = d[2] * t[0] - d[0] * t[2];
-          c[2] = d[0] * t[1] - d[1] * t[0];
-          for (int i = 0; i < 3; ++i) {
-            g.b[s][3 + i] = -p.position * c[i];              // the arm of node i: position d
-            g.b[s][NDF + 3 + i] = -(1.0 - p.position) * c[i];  // of node j: -(1 - position) d
-          }
-        }
-      } else if constexpr (NDF == 6) {
-        for (int i = 0; i < 3; ++i) {
-          g.b[s][3 + i] = -t[i];
-          g.b[s][NDF + 3 + i] = t[i];
-        }
+  // The springs' elongations from the nodes' motion u.
+  FEMORAX_HD static void elongations(const Params& p, const double (*xe)[NDM], const double* u, double e[MAX_SPRINGS]) {
+    double r[3], w[3];
+    for (int i = 0; i < 3; ++i) r[i] = u[NDF + i] - u[i];
+    if constexpr (NDF == 6) {
+      double d[3], a[3];
+      for (int i = 0; i < 3; ++i) {
+        d[i] = xe[1][i] - xe[0][i];
+        a[i] = p.position * u[3 + i] + (1.0 - p.position) * u[NDF + 3 + i];
+        w[i] = u[NDF + 3 + i] - u[3 + i];
+      }
+      r[0] -= a[1] * d[2] - a[2] * d[1];
+      r[1] -= a[2] * d[0] - a[0] * d[2];
+      r[2] -= a[0] * d[1] - a[1] * d[0];
+    }
+    for (int s = 0; s < 3; ++s) {
+      e[s] = p.T[s][0] * r[0] + p.T[s][1] * r[1] + p.T[s][2] * r[2];
+      if constexpr (NDF == 6) e[3 + s] = p.T[s][0] * w[0] + p.T[s][1] * w[1] + p.T[s][2] * w[2];
+    }
+    (void)xe, (void)w;
+  }
+  // The nodes' forces from the springs' q.
+  FEMORAX_HD static void forces(const Params& p, const double (*xe)[NDM], const double q[MAX_SPRINGS], double* f) {
+    double F[3];
+    for (int i = 0; i < 3; ++i) {
+      F[i] = p.T[0][i] * q[0] + p.T[1][i] * q[1] + p.T[2][i] * q[2];
+      f[i] = -F[i];
+      f[NDF + i] = F[i];
+    }
+    if constexpr (NDF == 6) {
+      double d[3];
+      for (int i = 0; i < 3; ++i) d[i] = xe[1][i] - xe[0][i];
+      const double c[3] = {d[1] * F[2] - d[2] * F[1], d[2] * F[0] - d[0] * F[2], d[0] * F[1] - d[1] * F[0]};
+      for (int i = 0; i < 3; ++i) {
+        const double M = p.T[0][i] * q[3] + p.T[1][i] * q[4] + p.T[2][i] * q[5];
+        f[3 + i] = -M - p.position * c[i];
+        f[NDF + 3 + i] = M - (1.0 - p.position) * c[i];
       }
     }
+    (void)xe;
   }
-  FEMORAX_HD static double elongation(const Kinematics& g, int s, const double* u) {
-    double e = 0.0;
-    for (int k = 0; k < NDOF; ++k) e += g.b[s][k] * u[k];
-    return e;
+  // b[k]: the elongation of spring s from the element's DOF k (for matrices).
+  FEMORAX_HD static void row(const Params& p, const double (*xe)[NDM], int s, double b[NDOF]) {
+    double q[MAX_SPRINGS] = {};
+    q[s] = 1.0;
+    forces(p, xe, q, b);
   }
+
   FEMORAX_HD static Strided<const double> spring(PointArray<const double> a, int s) {
     const auto v = a.point(0);
     return {v.base + static_cast<std::ptrdiff_t>(s) * kUniaxialState * v.stride, v.stride};
@@ -108,72 +125,96 @@ struct Link3d {
     const auto v = a.point(0);
     return {v.base + static_cast<std::ptrdiff_t>(s) * kUniaxialState * v.stride, v.stride};
   }
+  // One spring's force and stiffness: the laws a link takes (io/support.cpp, check_links), none in a direction without a spring.
+  FEMORAX_HD static void law_update(const UniaxialParams& u, Strided<const double> committed, Strided<double> trial, double e,
+                                    double& q, double& k) {
+    switch (u.type) {
+      case static_cast<int>(UniaxialType::Elastic):
+        k = u.v[0];
+        q = k * e;
+        break;
+      case static_cast<int>(UniaxialType::ElasticPP):
+        ElasticPP::update(ElasticPP::unpack(u.v), committed, trial, e, q, k);
+        break;
+      case static_cast<int>(UniaxialType::Steel01):
+        Steel01::update(Steel01::unpack(u.v), committed, trial, e, q, k);
+        break;
+      case static_cast<int>(UniaxialType::Steel02):
+        Steel02::update(Steel02::unpack(u.v), committed, trial, e, q, k);
+        break;
+      case static_cast<int>(UniaxialType::Hardening):
+        Hardening::update(Hardening::unpack(u.v), committed, trial, e, q, k);
+        break;
+      default:
+        q = k = 0.0;
+    }
+  }
+  FEMORAX_HD static double law_initial_tangent(const UniaxialParams& u) {
+    return u.type == kNone ? 0.0 : uniaxial_initial_tangent(u);
+  }
+  FEMORAX_HD static void springs(const Params& p, const double (*xe)[NDM], const double* ue, PointArray<const double> committed,
+                                 PointArray<double> trial, double q[MAX_SPRINGS], double k[MAX_SPRINGS]) {
+    double e[MAX_SPRINGS];
+    elongations(p, xe, ue, e);
+    for (int s = 0; s < MAX_SPRINGS; ++s) law_update(p.law[s], spring(committed, s), spring(trial, s), e[s], q[s], k[s]);
+  }
 
   template <bool WantK>
   FEMORAX_HD static void compute(const Params& p, const Rayleigh&, const double (*xe)[NDM], const double* ue, const double*,
                                  PointArray<const double> committed, PointArray<double> trial, double* fe,
                                  double (*Ke)[NDOF]) {
-    for (int i = 0; i < NDOF; ++i) fe[i] = 0.0;
-    if constexpr (WantK)
+    double q[MAX_SPRINGS], k[MAX_SPRINGS];
+    springs(p, xe, ue, committed, trial, q, k);
+    forces(p, xe, q, fe);
+    if constexpr (WantK) {
       for (int i = 0; i < NDOF; ++i)
         for (int j = 0; j < NDOF; ++j) Ke[i][j] = 0.0;
-    Kinematics g;
-    kinematics(p, xe, g);
-    for (int s = 0; s < p.springs; ++s) {
-      double q, k;
-      uniaxial_update(p.law[s], spring(committed, s), spring(trial, s), elongation(g, s, ue), q, k);
-      for (int i = 0; i < NDOF; ++i) fe[i] += g.b[s][i] * q;
-      if constexpr (WantK)
+      for (int s = 0; s < MAX_SPRINGS; ++s) {
+        double b[NDOF];
+        row(p, xe, s, b);
         for (int i = 0; i < NDOF; ++i)
-          for (int j = 0; j < NDOF; ++j) Ke[i][j] += g.b[s][i] * k * g.b[s][j];
+          for (int j = 0; j < NDOF; ++j) Ke[i][j] += b[i] * k[s] * b[j];
+      }
     }
   }
 
   // y = cK (K_t or, with k.initial, K_0) x; no mass or damping term. The springs' stiffnesses are given.
   FEMORAX_HD static void operator_from(const Params& p, const OperatorCoefficients& k, const double (*xe)[NDM], const double* ks,
                                        const double* x, bool diagonal, double* y) {
-    for (int a = 0; a < NDOF; ++a) y[a] = 0.0;
-    Kinematics g;
-    kinematics(p, xe, g);
-    for (int s = 0; s < p.springs; ++s) {
-      const double c = k.stiffness * ks[s];
-      if (diagonal) {
-        for (int a = 0; a < NDOF; ++a) y[a] += c * g.b[s][a] * g.b[s][a];
-      } else {
-        const double q = c * elongation(g, s, x);
-        for (int a = 0; a < NDOF; ++a) y[a] += g.b[s][a] * q;
+    if (diagonal) {
+      for (int a = 0; a < NDOF; ++a) y[a] = 0.0;
+      for (int s = 0; s < MAX_SPRINGS; ++s) {
+        double b[NDOF];
+        row(p, xe, s, b);
+        for (int a = 0; a < NDOF; ++a) y[a] += k.stiffness * ks[s] * b[a] * b[a];
       }
+    } else {
+      double q[MAX_SPRINGS];
+      elongations(p, xe, x, q);
+      for (int s = 0; s < MAX_SPRINGS; ++s) q[s] *= k.stiffness * ks[s];
+      forces(p, xe, q, y);
     }
   }
   FEMORAX_HD static void operator_apply(const Params& p, const Rayleigh&, const OperatorCoefficients& k, const double (*xe)[NDM],
                                         const double* ue, const double* x, PointArray<const double> committed,
                                         PointArray<double> trial, bool diagonal, double* y) {
-    double ks[MAX_SPRINGS] = {};
+    double ks[MAX_SPRINGS], q[MAX_SPRINGS];
     if (k.initial) {
-      for (int s = 0; s < p.springs; ++s) ks[s] = uniaxial_initial_tangent(p.law[s]);
+      for (int s = 0; s < MAX_SPRINGS; ++s) ks[s] = law_initial_tangent(p.law[s]);
     } else {
-      tangents(p, xe, ue, committed, trial, ks);
+      springs(p, xe, ue, committed, trial, q, ks);
     }
     operator_from(p, k, xe, ks, x, diagonal, y);
-  }
-  FEMORAX_HD static void tangents(const Params& p, const double (*xe)[NDM], const double* ue, PointArray<const double> committed,
-                                  PointArray<double> trial, double* ks) {
-    Kinematics g;
-    kinematics(p, xe, g);
-    for (int s = 0; s < p.springs; ++s) {
-      double q;
-      uniaxial_update(p.law[s], spring(committed, s), spring(trial, s), elongation(g, s, ue), q, ks[s]);
-    }
   }
   // The stored form (TangentSource::Stored): the springs' current and initial stiffnesses.
   static constexpr int NTANGENT = 2 * MAX_SPRINGS;
   FEMORAX_HD static void store_tangent(const Params& p, const Rayleigh&, const double (*xe)[NDM], const double* ue,
                                        PointArray<const double> committed, PointArray<double> trial, Strided<double> T) {
-    double ks[MAX_SPRINGS] = {};
-    tangents(p, xe, ue, committed, trial, ks);
+    double q[MAX_SPRINGS], ks[MAX_SPRINGS];
+    springs(p, xe, ue, committed, trial, q, ks);
     for (int s = 0; s < MAX_SPRINGS; ++s) {
       T[s] = ks[s];
-      T[MAX_SPRINGS + s] = s < p.springs ? uniaxial_initial_tangent(p.law[s]) : 0.0;
+      T[MAX_SPRINGS + s] = law_initial_tangent(p.law[s]);
     }
   }
   FEMORAX_HD static void operator_apply_stored(const Params& p, const Rayleigh&, const OperatorCoefficients& k,
@@ -196,18 +237,16 @@ struct Link3d {
   // the largest eigenvalue of S_ab = sqrt(k_a k_b) sum_k b_ak b_bk / m_k, one row and column per spring.
   FEMORAX_HD static double max_omega_sq(const Params& p, const double (*xe)[NDM], PointArray<const double>,
                                         const double* mass = nullptr) {
-    if (!mass || p.springs == 0) return 0.0;
-    Kinematics g;
-    kinematics(p, xe, g);
-    double S[MAX_SPRINGS][MAX_SPRINGS] = {}, root[MAX_SPRINGS] = {};
-    for (int s = 0; s < p.springs; ++s) root[s] = std::sqrt(uniaxial_initial_tangent(p.law[s]));
-    for (int a = 0; a < p.springs; ++a)
-      for (int b = 0; b <= a; ++b) {
-        double sum = 0.0;
-        for (int k = 0; k < NDOF; ++k)
-          if (mass[k] > 0.0) sum += g.b[a][k] * g.b[b][k] / mass[k];
-        S[a][b] = root[a] * root[b] * sum;
-      }
+    if (!mass) return 0.0;
+    double b[MAX_SPRINGS][NDOF], S[MAX_SPRINGS][MAX_SPRINGS] = {};
+    for (int s = 0; s < MAX_SPRINGS; ++s) {
+      const double root = std::sqrt(law_initial_tangent(p.law[s]));
+      row(p, xe, s, b[s]);
+      for (int k = 0; k < NDOF; ++k) b[s][k] = mass[k] > 0.0 ? b[s][k] * root / std::sqrt(mass[k]) : 0.0;
+    }
+    for (int i = 0; i < MAX_SPRINGS; ++i)
+      for (int j = 0; j <= i; ++j)
+        for (int k = 0; k < NDOF; ++k) S[i][j] += b[i][k] * b[j][k];
     return max_eigenvalue_symmetric(S);
   }
   FEMORAX_HD static double critical_dt(const Params& p, const Rayleigh&, ExplicitScheme scheme, const double (*xe)[NDM],
@@ -219,15 +258,14 @@ struct Link3d {
   FEMORAX_HD static void recorded_force(const Params& p, const double (*xe)[NDM], const double* ue,
                                         PointArray<const double> committed, double out[12],
                                         const StepContext& = StepContext{}) {
-    for (int i = 0; i < 12; ++i) out[i] = 0.0;
-    Kinematics g;
-    kinematics(p, xe, g);
-    for (int s = 0; s < p.springs; ++s) {
-      double q, k, scratch[kUniaxialState];
-      uniaxial_update(p.law[s], spring(committed, s), Strided<double>{scratch, 1}, elongation(g, s, ue), q, k);
-      for (int a = 0; a < 2; ++a)
-        for (int i = 0; i < NDF; ++i) out[6 * a + i] += g.b[s][a * NDF + i] * q;
+    double e[MAX_SPRINGS], q[MAX_SPRINGS], f[NDOF];
+    elongations(p, xe, ue, e);
+    for (int s = 0; s < MAX_SPRINGS; ++s) {
+      double k, scratch[kUniaxialState];
+      law_update(p.law[s], spring(committed, s), Strided<double>{scratch, 1}, e[s], q[s], k);
     }
+    forces(p, xe, q, f);
+    for (int i = 0; i < 12; ++i) out[i] = i % 6 < NDF ? f[i / 6 * NDF + i % 6] : 0.0;
   }
   FEMORAX_HD static void recorded_local_force(const Params& p, const double (*xe)[NDM], const double* ue,
                                               PointArray<const double> committed, double out[12],

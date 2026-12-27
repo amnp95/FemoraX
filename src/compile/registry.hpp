@@ -916,14 +916,11 @@ struct Link3dEntry {
     const auto T = io::link_axes(g);
     for (int i = 0; i < 9; ++i) p.T[i / 3][i % 3] = T[static_cast<std::size_t>(i)];
     p.position = g.link.position;
-    p.springs = static_cast<int>(g.link.directions.size());
-    if (p.springs > Link3d<NDF>::MAX_SPRINGS || g.link.laws.size() != g.link.directions.size())
-      throw io::ModelError("link group " + g.id + ": one law per direction, at most " + std::to_string(NDF));
-    for (int s = 0; s < p.springs; ++s) {
-      const auto i = static_cast<std::size_t>(s);
-      p.direction[s] = g.link.directions[i];
-      p.law[s].type = g.link.laws[i].type;
-      for (int j = 0; j < kUniaxialMaxParam; ++j) p.law[s].v[j] = g.link.laws[i].v[static_cast<std::size_t>(j)];
+    if (g.link.laws.size() != g.link.directions.size()) throw io::ModelError("link group " + g.id + ": one law per direction");
+    for (std::size_t s = 0; s < g.link.laws.size(); ++s) {
+      auto& law = p.law[g.link.directions[s]];
+      law.type = g.link.laws[s].type;
+      for (int j = 0; j < kUniaxialMaxParam; ++j) law.v[j] = g.link.laws[s].v[static_cast<std::size_t>(j)];
     }
     return p;
   }

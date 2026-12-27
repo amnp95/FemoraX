@@ -54,12 +54,10 @@ typename Link3d<NDF>::Params link_from(const ReferenceFile& ref, double (*xe)[3]
   for (int i = 0; i < 6; ++i) xe[i / 3][i % 3] = n[static_cast<std::size_t>(i)];
   axes(&ax[0], &ax[3], p.T);
   p.position = ref.values("shear").at(0);
-  p.springs = static_cast<int>(s.size() / 12);
-  for (int i = 0; i < p.springs; ++i) {
-    const double* v = &s[static_cast<std::size_t>(12 * i)];
-    p.direction[i] = static_cast<int>(v[0]);
-    p.law[i].type = static_cast<int>(v[1]);
-    for (int k = 0; k < kUniaxialMaxParam; ++k) p.law[i].v[k] = v[2 + k];
+  for (std::size_t i = 0; i < s.size(); i += 12) {  // direction, type, parameters
+    auto& law = p.law[static_cast<int>(s[i])];
+    law.type = static_cast<int>(s[i + 1]);
+    for (std::size_t k = 0; k < kUniaxialMaxParam; ++k) law.v[k] = s[i + 2 + k];
   }
   return p;
 }
@@ -138,8 +136,7 @@ TEST(Link3d, RigidMotionGivesNoForceAndTheEndForcesBalance) {
     for (int i = 0; i < 3; ++i) xe[0][i] = 2 * uniform(gen), xe[1][i] = 2 * uniform(gen), x[i] = uniform(gen), y[i] = uniform(gen);
     axes(x, y, p.T);
     p.position = 0.5 + 0.5 * uniform(gen);
-    p.springs = 6;
-    for (int s = 0; s < 6; ++s) p.direction[s] = (s + trial) % 6, p.law[s] = elastic(1e4 * (1.5 + uniform(gen)));
+    for (auto& law : p.law) law = elastic(1e4 * (1.5 + uniform(gen)));
     double w[3], t[3], u[12], v[12] = {}, f[12];
     for (int i = 0; i < 3; ++i) w[i] = uniform(gen), t[i] = uniform(gen);
     for (int a = 0; a < 2; ++a)
@@ -167,9 +164,7 @@ TEST(Link3d, TheOperatorIsTheTangentAndTheStepTheExactEigenvalue) {
   L6::Params p;
   const double x[3] = {0.3, 1.0, -0.4}, y[3] = {1.0, 0.1, 0.2}, xe[2][3] = {{0, 0, 0}, {0.8, -0.3, 0.6}};
   axes(x, y, p.T);
-  p.springs = 5;
-  const int directions[5] = {0, 2, 3, 1, 5};
-  for (int s = 0; s < 5; ++s) p.direction[s] = directions[s], p.law[s] = s % 2 == 0 ? slipping(2e4 + 3e3 * s, 40.0) : elastic(1e4 + 2e3 * s);
+  for (const int s : {0, 1, 2, 3, 5}) p.law[s] = s % 2 == 0 ? slipping(2e4 + 3e3 * s, 40.0) : elastic(1e4 + 2e3 * s);
   std::mt19937 gen(13);
   std::uniform_real_distribution<double> uniform(-1.0, 1.0);
   double u[12], v[12] = {}, d[12], f[12], K[12][12], K0[12][12], T[L6::NTANGENT];
@@ -210,7 +205,6 @@ TEST(Link3d, TheOperatorIsTheTangentAndTheStepTheExactEigenvalue) {
 TEST(Link3d, AFrictionDamperStopsAMassInAnExplicitRun) {
   using L = Link3d<3>;
   L::Params p;
-  p.springs = 1;
   const double force = 5.0e4, k = 4.0e8, M = 20.0e3;
   p.law[0] = slipping(k, force);
   const double xe[2][3] = {{0, 0, 0}, {0, 0, 0}}, mass[6] = {0, 0, 0, M, M, M};
