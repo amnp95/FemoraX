@@ -1000,6 +1000,23 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
 - Test: `PlasticSteel.*`, `LayeredShellSection.MatchesOpenSeesAlongDeformationPaths`,
   `InelasticShells.FollowOpenSeesThroughYieldingSteelPlates`.
 
+### Cable (Cable3d) — the tension in the element, the stiffness of the unstressed cable (2026-12-27)
+- OpenSees: `SRC/element/truss/CorotTruss.cpp`, `SRC/material/uniaxial/InitStressMaterial.cpp`, commit 7c26b36
+- Difference: (i) the tension at the model's own geometry and "tension only" belong to the element; OpenSees takes them from an
+  elastic uniaxial material without a compression modulus, wrapped in `InitStressMaterial`. (ii) `EA` is the stiffness of the
+  cable without tension, whose length is then `Lo / (1 + T0 / EA)`; OpenSees refers the strain to the stressed length `Lo`, so
+  FemoraX's cable is its corotTruss with the stiffness `EA + T0`. (iii) The elongation is formed from the displacements,
+  OpenSees' from the difference of two lengths. (iv) No mass across the nodes' rotations, as OpenSees.
+- Why: (ii) a bridge's drawings give the area and the modulus of the wire, and the tension follows from the dead load. (iii) a
+  cable of 65 m stretched by micrometres keeps its digits.
+- Effect on results: (ii) `T0 / EA` of the stiffness, 0.27 % for a bridge's main cable at its dead load. (iii) rounding: the force
+  within 6.9e-14 of the largest, the tangent within 8.7e-16 (240 states of three bars: small motions, turns beyond a right angle,
+  stretches, slack).
+- A cable that goes slack and tight again in explicit steps: up to about `(omega dt)^2 / 8` of the motion's energy, gained or lost,
+  each time. A weight thrown on an undamped cable keeps its energy within 0.6 % over 100,000 steps at a twentieth of the cable's
+  own stable step, within 9 % over 50,000 at a tenth, and gains without end at a third.
+- Test: `Cable3d.*`.
+
 ### stdBrick — features not ported
 - OpenSees: `SRC/element/brick/Brick.cpp`, commit 955ceb0
 - Difference: no `eleLoad` body-force path (`applyLoad`, `appliedB`: schema v0 has no
