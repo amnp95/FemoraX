@@ -4,7 +4,8 @@
 
 Every part of a model now runs on several processes, with the file read whole or in blocks (`--distributed`): docs/design.md, "Every part
 of a model on several processes". The branch is `contact/solved-in-step` and `feat/pml-gravity` merged, then three steps: PML layers, contacts
-and embedded nodes, the setup in blocks. Not run on it yet: the full `scripts/check.sh`; a run on more than one node.
+and embedded nodes, the setup in blocks. `scripts/check.sh` on the CPU node (21f68fe): debug 717, release 724, ubsan 717, all
+passed. Not run on it yet: the H200's preset as a whole; a run on more than one node.
 
 ## Contacts solved in the step (plan approved by the user, 2026-12-27; branch `contact/solved-in-step`, not pushed)
 
