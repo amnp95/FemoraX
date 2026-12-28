@@ -4,8 +4,8 @@
 // recorder's element list), made without any process holding the whole model.
 //
 // Each piece gives its own cells and their nodes; their rows in the file are their ranks over every piece
-// (parallel::distinct_ranks). The rows are split into contiguous blocks, one per writing process: every process with a
-// parallel HDF5 (io::VtkhdfWriter's block mode), else the first, which writes one process's layout. At each record each
+// (parallel::distinct_ranks). The rows are split into contiguous blocks, one per writing process: every process when a
+// record is large and HDF5 parallel (io::VtkhdfWriter's block mode), else the first, which writes one process's layout. At each record each
 // piece sends the values it owns (its owned equations' components, its cells' output) to the process writing their
 // rows; the lowest piece holding a node sends its coordinates once, with the mesh. Every call is collective.
 
@@ -56,7 +56,7 @@ class PieceVtkhdf {
   Local local_;
   std::vector<int> widths_;
   int writers_ = 1;
-  bool block_mode_ = false;  // every process writes (parallel HDF5)
+  bool block_mode_ = false;  // every process writes (parallel HDF5, large records)
   std::int64_t points_ = 0, cells_ = 0;
   io::VtkhdfBlocks blocks_;  // this process's rows (when it writes)
   bool writes_ = false;

@@ -1,6 +1,7 @@
 #include "exec/vtkhdf_blocks.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 #include <unordered_map>
@@ -14,21 +15,33 @@ namespace femorax::exec {
 namespace {
 using Rows = std::vector<std::vector<std::int64_t>>;
 using DRows = std::vector<std::vector<double>>;
+
+// The largest record that one process writes, in MB. Writing together costs a round of collective calls for every small dataset
+// of a record: 0.2 to 0.9 s a record of 1 MB on Vista's /scratch (NFS), whatever its size. FEMORAX_ONE_WRITER_MB sets
+// another limit (0: always together, as the tests of the block mode ask).
+double one_writer_mb() {
+  const char* e = std::getenv("FEMORAX_ONE_WRITER_MB");
+  return e ? std::atof(e) : 256.0;
+}
 }  // namespace
 
 void PieceVtkhdf::setup(const parallel::Comm& comm) {
   comm_ = &comm;
   const int P = comm.size(), R = comm.rank();
-  block_mode_ = parallel::parallel_hdf5();
-  writers_ = block_mode_ ? P : 1;
-  writes_ = block_mode_ || R == 0;
-  const int me = block_mode_ ? R : 0;  // this process's block (when it writes)
-
   // The rows: ranks over every piece.
   std::vector<std::int64_t> point_row, cell_row;
   std::vector<char> point_first, cell_first;
   points_ = parallel::distinct_ranks(comm, local_.point_tags, point_row, point_first);
   cells_ = parallel::distinct_ranks(comm, local_.cell_keys, cell_row, cell_first);
+  // Every process writes its rows when a record is large; a small one goes to the first process, which writes it alone (the same
+  // on every process: the counts are the whole file's).
+  double record_mb = 8.0e-6 * 9.0 * static_cast<double>(points_);  // up to three vectors a point
+  for (const int w : widths_) record_mb += 8.0e-6 * w * static_cast<double>(cells_);
+  block_mode_ = parallel::parallel_hdf5() && record_mb > one_writer_mb();
+  writers_ = block_mode_ ? P : 1;
+  writes_ = block_mode_ || R == 0;
+  const int me = block_mode_ ? R : 0;  // this process's block (when it writes)
+
   std::unordered_map<std::int64_t, std::int64_t> row_of;
   for (std::size_t i = 0; i < local_.point_tags.size(); ++i) row_of[local_.point_tags[i]] = point_row[i];
 

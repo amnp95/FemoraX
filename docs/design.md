@@ -6653,6 +6653,16 @@ its dmabuf route switched off the run went through. Small programs with the same
 not known. The buffers of `PieceExchange` now take 2 MB or more each on a device, which CUDA gives a block of their own: the test
 passes. If the message comes back: `UCX_CUDA_COPY_DMABUF=no`, or `FEMORAX_MPI_DEVICE_AWARE=0` (through the host).
 
+**Two nodes** (2026-12-28, two Vista gh nodes, one H200 each). `tests/parallel/soil_structure.py` on 2 and 4 processes: of one process as on one node
+(displacements 6e-14, accelerations 1.2e-10 of the peaks); every case of `parallel.pieces_mpi_*` on 2 processes passed. The Golden Gate Bridge on its
+ground (3,101,104 elements, gravity, then 90,697 steps): 7.77 ms a step against 14.9 on one H200 (1.92 times), the whole run 752 s against 1,447.
+The state at rest is 0.46 mm from one process's (relaxation stops at 1e-6, on another path), the bridge's motion from there within 0.8 mm of 53 cm.
+
+**Small records are written by the first process** (2026-12-28). Every process wrote its rows of each VTKHDF record, in collective calls for some twenty
+small datasets; on Vista's /scratch (NFS) that took 0.2 s a record of 1 MB in a short run and 0.9 s in a long one, two thirds of the first
+two-node run (24.7 ms a step). A record of 256 MB or less now goes to the first process, which writes one process's file (`FEMORAX_ONE_WRITER_MB`, a
+developer switch; 0: always together, as two of the parallel tests ask).
+
 **Limits kept.** While contacts act in a gravity stage the piles' tie blocks are not used (contacts take the diagonal mass), so a model with
 piles whose contacts are closed under gravity relaxes slowly, on one process too: activate the contacts after gravity. Structures
 and contacts are read whole by every process: fine for cities of buildings, not for billions of beams.

@@ -713,7 +713,7 @@ if(FEMORAX_ENABLE_MPI)
                      $<TARGET_FILE:femorax_pieces_mpi_test> ${CMAKE_CURRENT_BINARY_DIR}/parallel_pieces_${np})
     # One at a time: run together (ctest -j) they slowed each other 30-100 times (650-3,800 ms a step against 7 ms alone,
     # 2026-12-11, Vista gh) and timed out.
-    set_tests_properties(parallel.pieces_mpi_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false"
+    set_tests_properties(parallel.pieces_mpi_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false;FEMORAX_ONE_WRITER_MB=0"
                          RESOURCE_LOCK femorax_pieces_mpi)
   endforeach()
   # The distributed setup (each process reads its block of the file; docs/design.md, "Scale-out: each process its
@@ -736,7 +736,12 @@ if(FEMORAX_ENABLE_MPI)
         add_test(NAME parallel.distributed_box_${soil}_${np}
                  COMMAND ${FEMORAX_SH} ${CMAKE_CURRENT_SOURCE_DIR}/parallel/distributed_box.sh $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON}
                          ${MPIEXEC_EXECUTABLE} ${np} ${CMAKE_CURRENT_BINARY_DIR}/parallel_distributed_${soil}_${np} ${soil} ${_tol})
-        set_tests_properties(parallel.distributed_box_${soil}_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_PROC_BIND=false")
+        # Written by every process together (what large records do), and with the sand by the first one.
+        set(one_writer "")
+        if(NOT soil STREQUAL "pdmy")
+          set(one_writer ";FEMORAX_ONE_WRITER_MB=0")
+        endif()
+        set_tests_properties(parallel.distributed_box_${soil}_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_PROC_BIND=false${one_writer}")
       endforeach()
     endforeach()
   endif()
