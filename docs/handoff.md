@@ -1,11 +1,12 @@
-# Handoff: where FemoraX stands (updated 2026-12-27)
+# Handoff: where FemoraX stands (updated 2026-12-28)
 
 ## Piles, embedded nodes, contacts and absorbing layers on several processes (asked by the user, 2026-12-27; branch `feat/many-gpus`, not pushed)
 
 Every part of a model now runs on several processes, with the file read whole or in blocks (`--distributed`): docs/design.md, "Every part
 of a model on several processes". The branch is `contact/solved-in-step` and `feat/pml-gravity` merged, then three steps: PML layers, contacts
 and embedded nodes, the setup in blocks. `scripts/check.sh` on the CPU node (21f68fe): debug 717, release 724, ubsan 717, all
-passed. Not run on it yet: the H200's preset as a whole; a run on more than one node.
+passed. The H200 (2026-12-28, the CUDA build with MPI): 754 of 754 after one fix, message buffers with a block of memory of their own (docs/design.md,
+same section); the message for a full graphics card was seen (exit 4). Not run on it yet: more than one node.
 
 ## Contacts solved in the step (plan approved by the user, 2026-12-27; branch `contact/solved-in-step`, not pushed)
 

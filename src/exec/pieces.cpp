@@ -17,6 +17,16 @@ Kokkos::View<T*, PieceExchange::Space> upload(const char* label, const std::vect
 }
 constexpr bool kHostAccessible =
     Kokkos::SpaceAccessibility<Kokkos::HostSpace, PieceExchange::Space::memory_space>::accessible;
+
+// Memory that MPI reads and writes on the device: a block of its own of 2 MB or more. CUDA cuts smaller ones out of blocks that
+// they share with other arrays, and on Grace Hopper (64 KB pages, UCX) the network card refused such a buffer of 1.2 KB that
+// lay across a page's end ("ibv_reg_dmabuf_mr failed: Invalid argument"), which ended the run.
+Kokkos::View<double*, PieceExchange::Space> message_buffer(const char* label, std::size_t n) {
+  constexpr std::size_t kOwnBlock = (std::size_t{1} << 21) / sizeof(double);
+  if (kHostAccessible || n == 0) return Kokkos::View<double*, PieceExchange::Space>(label, n);
+  const Kokkos::View<double*, PieceExchange::Space> block(label, std::max(n, kOwnBlock));
+  return Kokkos::subview(block, std::pair<std::size_t, std::size_t>(0, n));
+}
 }  // namespace
 
 PieceExchange::PieceExchange(const parallel::Comm& comm, const compile::Subdomain& sd)
@@ -46,8 +56,8 @@ PieceExchange::PieceExchange(const parallel::Comm& comm, const compile::Subdomai
   comb_eq_ = upload("piece_comb_eq", host_comb_eq_);
   comb_start_ = upload("piece_comb_start", host_comb_start_);
   comb_src_ = upload("piece_comb_src", host_comb_src_);
-  send_buf_ = Vec("piece_send", host_send_idx_.size());
-  recv_buf_ = Vec("piece_recv", host_send_idx_.size());
+  send_buf_ = message_buffer("piece_send", host_send_idx_.size());
+  recv_buf_ = message_buffer("piece_recv", host_send_idx_.size());
   host_send_ = Kokkos::create_mirror_view(send_buf_);
   host_recv_ = Kokkos::create_mirror_view(recv_buf_);
 }

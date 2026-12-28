@@ -6646,6 +6646,13 @@ layers, tetrahedra on the slopes, a wave through an H5DRM file), 0.5 s of shakin
 build does not say so: the kernel's results stay zero. It happened with two processes of this model that had filled the card. The run
 now asks the runtime for errors after the setup and stops with a message that names the free memory (`exec::require_device_ok`, exit 4).
 
+**Message buffers have a block of their own** (2026-12-28). On the H200 with MPI's default routes `parallel.soil_structure_4` stopped each
+time when the contacts' exchange began: UCX could not register its 1.2 KB buffer with the network card (`ibv_reg_dmabuf_mr failed: Invalid
+argument`). The buffer lay across the end of a 64 KB page, in memory that CUDA shares out among small arrays. With UCX's registration cache or
+its dmabuf route switched off the run went through. Small programs with the same placement did not fail, so the cause inside UCX or the driver is
+not known. The buffers of `PieceExchange` now take 2 MB or more each on a device, which CUDA gives a block of their own: the test
+passes. If the message comes back: `UCX_CUDA_COPY_DMABUF=no`, or `FEMORAX_MPI_DEVICE_AWARE=0` (through the host).
+
 **Limits kept.** While contacts act in a gravity stage the piles' tie blocks are not used (contacts take the diagonal mass), so a model with
 piles whose contacts are closed under gravity relaxes slowly, on one process too: activate the contacts after gravity. Structures
 and contacts are read whole by every process: fine for cities of buildings, not for billions of beams.
