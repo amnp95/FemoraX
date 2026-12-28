@@ -110,9 +110,20 @@ struct EbipSetup {
   int piles = 0;  // connected chains of the interface's beams, each tied on its own
   int points = 0, beam_nodes = 0, solid_nodes = 0, searches_not_converged = 0;  // summed over the piles
   double condition = 0.0;  // the largest of the piles' B condition numbers
+  // For the warnings: the interface's beam DOFs that are fixed, or tied by another constraint; the widest brick that holds a
+  // point, the most pile nodes that one touches; whether a beam has no mass.
+  double radius = 0.0;
+  int fixed_dofs = 0, tied_dofs = 0;
+  double widest = 0.0;
+  int most_nodes = 0;
+  bool massless = false;
   std::vector<std::string> warnings;
 };
 std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model);
+// The two parts of it, for the distributed setup (compile/distributed.cpp), where each process ties some of the piles: the
+// ties, without warnings (an interface without elements gives an empty entry), and an interface's warnings from its numbers.
+std::vector<EbipSetup> tie_embedded_beam_interfaces(io::Model& model);
+void add_warnings(EbipSetup& interface);
 
 // OpenSees' invIsoMapping: natural coordinates of point p in a trilinear brick. Returns whether the Newton
 // search converged (residual below 1e-10 within 20 iterations); `inside` whether the coordinates are within

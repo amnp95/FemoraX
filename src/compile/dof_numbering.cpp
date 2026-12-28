@@ -409,17 +409,20 @@ DofNumbering number_dofs(const io::Model& model, const std::vector<std::int32_t>
           continue;
         }
         const std::string what = "embedded node " + std::to_string(en.node) + " in element " + std::to_string(en.host);
-        const auto it = element_at.find(en.host);
-        if (it == element_at.end()) invalid(what + ": the host element does not exist");
-        const auto& grp = model.elements[it->second.first];
-        if (grp.type != io::ElementType::StdBrick && grp.type != io::ElementType::SSPbrick)
-          throw io::UnsupportedComponent("unsupported component: " + what + ": the host must be an 8-node brick "
-                                         "(stdBrick, SSPbrick) so far");
-        const int nn = io::node_count(grp);
+        const io::Tag* host_node = en.host_nodes.data();
+        if (en.host_nodes.empty()) {
+          const auto it = element_at.find(en.host);
+          if (it == element_at.end()) invalid(what + ": the host element does not exist");
+          const auto& grp = model.elements[it->second.first];
+          if (!io::is_brick(grp.type))
+            throw io::UnsupportedComponent("unsupported component: " + what + ": the host must be an 8-node brick "
+                                           "(stdBrick, SSPbrick) so far");
+          host_node = &grp.connectivity[8 * it->second.second];
+        }
         std::int32_t host[8];
         double xe[8][3];
-        for (int a = 0; a < nn; ++a) {
-          const io::Tag t = grp.connectivity[it->second.second * static_cast<std::size_t>(nn) + static_cast<std::size_t>(a)];
+        for (int a = 0; a < 8; ++a) {
+          const io::Tag t = host_node[a];
           host[a] = out.dof_offset[node_of(t, what)];
           const auto xa = coords(t);
           for (int k = 0; k < 3; ++k) xe[a][k] = xa[static_cast<std::size_t>(k)];

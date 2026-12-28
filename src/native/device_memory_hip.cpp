@@ -10,4 +10,9 @@ std::int64_t hip_free_memory_bytes() {
   return static_cast<std::int64_t>(free_b);
 }
 
+std::string hip_last_error() {
+  const auto e = hipGetLastError();
+  return e == hipSuccess || e == hipErrorNotReady ? std::string() : std::string(hipGetErrorString(e));
+}
+
 }  // namespace femorax::native

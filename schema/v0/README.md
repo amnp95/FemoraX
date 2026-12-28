@@ -536,9 +536,9 @@ the largest of the three stiffness factors.
 
 Without `alpha0` and `beta0`: alpha0 = (m + 1) / 2 log10(1 / R), beta0 = (m + 1) Cp / (2 thickness)
 log10(1 / R) (OpenSees' formulas). A build refuses what it cannot run, with a message (today: a material other
-than ElasticIsotropic; CentralDifference in a stage with PML elements; several processes; a static stage after
-a dynamic one). In static stages the layer is elastic soil of its material, without weight; a layer that should
-weigh gets its weight as nodal loads.
+than ElasticIsotropic; CentralDifference in a stage with PML elements; a static stage after a dynamic one). In
+static stages the layer is elastic soil of its material, without weight; a layer that should weigh gets its
+weight as nodal loads.
 
 ### 3.4.5 `EmbeddedNodeContact` groups *(1.21)*
 
@@ -558,8 +558,8 @@ separation) between an embedded node and the host tetrahedron it lies in.
 
 The group has no material attribute. Invalid (exit 4): `Kn` or `Kt` not positive, `mu` negative, a zero normal, a
 degenerate tetrahedron. Unsupported (exit 3): nodes with other than 3 DOFs. A build refuses what it cannot run,
-with a message (today: several processes; with `solved`, the stages of section 3.4.9 too). VTKHDF recorders leave
-these elements out of their cells, as OpenSees' recorder does.
+with a message (today: with `solved`, the stages of section 3.4.9). VTKHDF recorders leave these elements out of
+their cells, as OpenSees' recorder does.
 
 ### 3.4.6 `FourNodeShell` and `ThreeNodeShell` groups *(1.24)*
 
@@ -628,7 +628,7 @@ explicit step. OpenSees has no counterpart.
 Invalid (exit 4): a negative `mu` or gap, a zero normal, a second node behind the first one along the normal when `gaps` is absent.
 Contacts solved in the step (these and `EmbeddedNodeContact` with `solved`) run in `gravity` steps, static ones solved by relaxation
 and explicit ones with ExplicitDifference; implicit stages, static ones solved by Newton and CentralDifference are unsupported
-(exit 3), and a run on several processes is refused. An impact takes a little energy out of the motion, which the run's summary
+(exit 3). An impact takes a little energy out of the motion, which the run's summary
 reports. VTKHDF recorders leave these elements out of their cells.
 
 ### 3.5 `/mass` *(optional)*

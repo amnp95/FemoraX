@@ -739,14 +739,15 @@ std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compil
 }
 
 // What a run on several processes does not take yet (docs/design.md, "Multi-node: the plan").
+[[noreturn]] void refuse_on_pieces(const std::string& what) {
+  throw io::UnsupportedComponent("unsupported component: " + what + " in a run on several processes (not yet; run it on one process)");
+}
+
 void check_pieces(const io::Model& model, const RunOptions& opt) {
-  auto refuse = [](const std::string& what) {
-    throw io::UnsupportedComponent("unsupported component: " + what + " in a run on several processes (not yet; run it "
-                                   "on one process)");
-  };
-  if (opt.local_time_stepping) refuse("local time stepping");
-  for (const auto& g : model.elements)
-    if (g.type == io::ElementType::PileSpring) refuse("FemoraX's pile spring (a developer option)");
+  if (opt.local_time_stepping) refuse_on_pieces("local time stepping");
+  // The spring's elements, or interfaces that the distributed setup has already tied as OpenSees does.
+  const bool spring = std::any_of(model.elements.begin(), model.elements.end(), [](const auto& g) { return g.type == io::ElementType::PileSpring; });
+  if (spring || opt.pile_spring) refuse_on_pieces("FemoraX's pile spring (a developer option)");
 }
 
 namespace {
@@ -768,23 +769,30 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     return run(model, quiet, given);
   }
   // Pile-soil interfaces: OpenSees' EmbeddedBeamInterfaceP in exact form (docs/design.md, "The pile interface"):
-  // the setup ties the piles' beam DOFs to the soil in a copy of the model, which then runs as any other.
+  // the setup ties the piles' beam DOFs to the soil in a copy of the model, which then runs as any other. The distributed
+  // setup has done it.
+  const auto report_piles = [&](const std::vector<compile::EbipSetup>& faces, const std::string& setup) {
+    if (!opt.verbose) return;
+    // With Femora's progress records the full line goes to its log, a short one to its screen (exec/progress.hpp).
+    const Progress progress(opt.progress);
+    for (const auto& f : faces) {
+      progress.line("femorax: pile interface %s (OpenSees' EmbeddedBeamInterfaceP, exact): %d points, %d beam nodes, "
+                    "%d soil nodes, the tie's condition %.1e%s\n",
+                    f.name.c_str(), f.points, f.beam_nodes, f.solid_nodes, f.condition, setup.c_str());
+      if (progress.enabled())
+        std::printf("femorax: Pile interface %s: %d points tie %d pile nodes to %d soil nodes\n", f.name.c_str(),
+                    f.points, f.beam_nodes, f.solid_nodes);
+      for (const auto& w : f.warnings) std::printf("femorax: warning: %s\n", w.c_str());
+    }
+  };
+  if (given) report_piles(given->pile_interfaces, "");
   if (!model.pile_interfaces.empty() && !opt.pile_spring) {
     io::Model tied = model;
     const double t0 = now();
     const auto faces = compile::add_embedded_beam_interfaces(tied);
-    // With Femora's progress records the full line goes to its log, a short one to its screen (exec/progress.hpp).
-    const Progress progress(opt.progress);
-    if (opt.verbose)
-      for (const auto& f : faces) {
-        progress.line("femorax: pile interface %s (OpenSees' EmbeddedBeamInterfaceP, exact): %d points, %d beam nodes, "
-                      "%d soil nodes, the tie's condition %.1e, setup %.2f s\n",
-                      f.name.c_str(), f.points, f.beam_nodes, f.solid_nodes, f.condition, now() - t0);
-        if (progress.enabled())
-          std::printf("femorax: Pile interface %s: %d points tie %d pile nodes to %d soil nodes\n", f.name.c_str(),
-                      f.points, f.beam_nodes, f.solid_nodes);
-        for (const auto& w : f.warnings) std::printf("femorax: warning: %s\n", w.c_str());
-      }
+    char setup[32];
+    std::snprintf(setup, sizeof setup, ", setup %.2f s", now() - t0);
+    report_piles(faces, setup);
     return run_model(tied, opt);
   }
   // FemoraX's measured spring (a developer option): the setup adds the piles' springs and virtual nodes to a copy
@@ -878,9 +886,13 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
   }
 
   const double t_setup = now();
-  InternalForce force(c, GeometryCache::Auto);
+  // Developer override: FEMORAX_GEOMETRY_CACHE=on|off (Auto keeps the geometry when it fits in the device's memory).
+  GeometryCache keep = GeometryCache::Auto;
+  if (const char* e = std::getenv("FEMORAX_GEOMETRY_CACHE"); e && *e) keep = std::string(e) == "off" ? GeometryCache::Off : GeometryCache::On;
+  InternalForce force(c, keep);
   if (pieces) force.combine_over_pieces([&comm](double x) { return comm.max(x); });
   const Choice choice = choose_force_settings(force, c);
+  require_device_ok("setting up the model");
   rep.force_settings = to_string(choice.settings);
   rep.force_settings_source = choice.source;
   rep.elements = force.num_elements();
@@ -1072,6 +1084,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     st.dt = an->dt;
     const double t0 = now();
     const ImplicitStageReport ir = implicit->run(*an, time, motions, recorders, opt.verbose);
+    require_device_ok("stage \"" + an->name + "\"");
     st.steps = ir.steps;
     st.seconds = now() - t0;
     st.newton_iterations = ir.newton_iterations;
@@ -1172,6 +1185,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     const double rest_dt = std::min(fixed_dt, global_min(force.min_critical_dt(scheme, InternalForce::Batches::Changing)));
     // The links act on the masses of the elements around them, so the two limits add: 1 / dt^2 <= 1 / rest^2 + 1 / links^2.
     const double link_dt = global_min(force.min_critical_dt(scheme, InternalForce::Batches::Links));
+    require_device_ok("stage \"" + an->name + "\", at its start");
     const auto with_links = [link_dt](double rest) {
       if (link_dt >= 1e300 || rest >= 1e300) return std::min(rest, link_dt);
       return rest / std::sqrt(1.0 + (rest / link_dt) * (rest / link_dt));
@@ -1181,6 +1195,15 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     const auto purpose_dt = [&](double rest) {
       return rest < 1e300 ? std::min(purpose->safety * rest, with_links(rest)) : purpose->safety * link_dt;
     };
+    if (!(rest_dt > 0.0) || !(link_dt > 0.0)) {  // name the element: a zero, or not a number
+      const auto dts = force.element_critical_dts(scheme);
+      for (std::size_t b = 0; b < dts.size(); ++b)
+        for (std::size_t e = 0; e < dts[b].size(); ++e)
+          if (!(dts[b][e] > 0.0))
+            throw io::ModelError("stage \"" + an->name + "\": element " + std::to_string(c.batches[b].tag[e]) + " (" +
+                                 io::to_string(c.batches[b].element) + ") has no stable time step (" + std::to_string(dts[b][e]) +
+                                 "): its mass or its stiffness is not a positive number");
+    }
     st.critical_dt = with_links(rest_dt);
     if (purpose && rest_dt < 1e300 && link_dt < kLinkMargin * rest_dt) refuse_stiff_link(model, c, force, comm, *an, scheme, link_dt, rest_dt);
     // A dynamic purpose step (docs/design.md, "Stages by purpose"): equal steps of at most its safety factor times the
@@ -1571,6 +1594,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
       // A force-based beam whose element iteration failed stops the run (an explicit stage
       // cannot retry), checked with the NaN check on the just-committed state.
       if (opt.nan_check_interval > 0 && k % opt.nan_check_interval == 0) {
+        require_device_ok("stage \"" + an->name + "\", at step " + std::to_string(k));
         const io::Tag bad = failed_element(true);
         if (bad >= 0)
           throw io::ModelError("stage \"" + an->name + "\": the element iteration of element " +
@@ -1584,6 +1608,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
       }
     }
     Kokkos::fence();
+    require_device_ok("stage \"" + an->name + "\", at its end");
     if (const io::Tag bad = failed_element(true); bad >= 0)
       throw io::ModelError("stage \"" + an->name + "\": the element iteration of element " + std::to_string(bad) +
                            " (force-based beam) did not converge during the stage");
@@ -1680,9 +1705,12 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
       lumped_rows_work = lumped_rows ? Vec("lumped_rows_work", force.u.extent(0)) : Vec();
       {
         std::vector<std::int8_t> changed(static_cast<std::size_t>(neq), 0);
-        int nchanged = 0;
+        std::int64_t nchanged = 0;  // over the whole model: each shared equation counted by its owner
         for (std::size_t q = 0; q < changed.size(); ++q)
-          if (old_eq[q] != c.equation_active[q]) changed[q] = 1, ++nchanged;
+          if (old_eq[q] != c.equation_active[q]) changed[q] = 1, nchanged += !pieces || c.subdomain.owned_equation[q] ? 1 : 0;
+        std::int64_t named = static_cast<std::int64_t>(act->elements.size() + (act->region.empty() ? 0 : model.regions.at(act->region).size()));
+        if (pieces) nchanged = comm.sum(nchanged);
+        if (given) named = comm.sum(named);  // the model is this process's piece
         const CVec ch = upload("activity_changed", changed);
         const Vec vr = v_rec, ve = v_elem, aa = a, uu = u, ump = um;
         Kokkos::parallel_for(
@@ -1698,15 +1726,13 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
         if (opt.verbose) {
           std::size_t n_on = 0;
           for (const auto x : batch_active) n_on += x ? 1 : 0;
-          const std::size_t named =
-              act->elements.size() + (act->region.empty() ? 0 : model.regions.at(act->region).size());
-          progress.line("femorax: process step %s: %s %s%s%zu elements named; %zu of %zu batches active; %d equations "
+          progress.line("femorax: process step %s: %s %s%lld elements named; %zu of %zu batches active; %lld equations "
                         "changed activity\n",
                         step.id.c_str(), act->activate ? "activate" : "deactivate",
-                        act->region.empty() ? "" : ("region " + act->region + ", ").c_str(), "", named, n_on,
-                        batch_active.size(), nchanged);
+                        act->region.empty() ? "" : ("region " + act->region + ", ").c_str(), static_cast<long long>(named), n_on,
+                        batch_active.size(), static_cast<long long>(nchanged));
           if (progress.enabled())
-            std::printf("femorax: %zu elements %s\n", named, act->activate ? "activated" : "deactivated");
+            std::printf("femorax: %lld elements %s\n", static_cast<long long>(named), act->activate ? "activated" : "deactivated");
         }
       }
     } else if (const auto* r = std::get_if<io::RecorderStep>(&step.step)) {

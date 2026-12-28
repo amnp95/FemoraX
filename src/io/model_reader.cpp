@@ -1392,6 +1392,18 @@ void read_link(Group& g, const Model& m, ElementGroup::Link& l) {
   l.position = finite_attr_or(g, "position", 0.5);
 }
 
+// A solid element group's tags and connectivity, or this block's rows of them.
+void read_rows(Group& g, ElementGroup& eg, const Block* block) {
+  const int nn = node_count(eg);
+  const std::int64_t rows = g.dataset_rows("tags");
+  if (g.dataset_rows("connectivity", nn) != rows) invalid(g.path() + ": tags and connectivity must have the same number of rows");
+  const auto [begin, end] = block ? block_rows(rows, block->part, block->parts) : std::pair<std::int64_t, std::int64_t>{0, rows};
+  if (block) block->out->element_begin.push_back(begin), block->out->elements.push_back(rows);
+  eg.tags = g.dataset_tags_rows("tags", 0, begin, end).data;
+  eg.connectivity = g.dataset_tags_rows("connectivity", nn, begin, end).data;
+  eg.meta = read_meta(g);
+}
+
 void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGroup::Beam>& transformations,
                    const Block* block = nullptr) {
   Group els = root.group("elements");
@@ -1426,7 +1438,6 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
       // two nodes, always solved.
       const bool pair = eg.type == ElementType::NodeContact;
       (pair ? require_1_27 : require_1_21)(m, g.path() + " (type " + quoted(type) + ")");
-      if (block) unsupported(g.path() + " (" + type + ") read in blocks (--distributed)", "one process per model file");
       auto& ct = eg.contact;
       if (!pair) {
         if (g.has_attr("solved")) require_1_27(m, g.attr_item("solved"));
@@ -1480,6 +1491,7 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
       eg.connectivity = std::move(conn.data);
       eg.meta = read_meta(g);
       g.finish();
+      if (block) block->out->element_begin.push_back(0), block->out->elements.push_back(static_cast<std::int64_t>(eg.size()));
       m.elements.push_back(std::move(eg));
       continue;
     }
@@ -1532,12 +1544,7 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
         if (!(nm[0] > 0.0 && nm[1] > 0.0)) invalid(g.attr_item("newmark") + ": gamma and beta must be > 0");
         for (int i = 0; i < 4; ++i) pm.newmark[static_cast<std::size_t>(i)] = nm[static_cast<std::size_t>(i)];
       }
-      auto tags = g.dataset_tags("tags");
-      auto conn = g.dataset_tags("connectivity", 8);
-      if (conn.rows() != tags.rows()) invalid(g.path() + ": tags and connectivity must have the same number of rows");
-      eg.tags = std::move(tags.data);
-      eg.connectivity = std::move(conn.data);
-      eg.meta = read_meta(g);
+      read_rows(g, eg, block);
       g.finish();
       if (block) block->out->element_begin.push_back(0), block->out->elements.push_back(static_cast<std::int64_t>(eg.size()));
       m.elements.push_back(std::move(eg));
@@ -1668,80 +1675,25 @@ void read_elements(Group& root, Model& m, const std::map<std::int32_t, ElementGr
       }
       eg.lumped = true;
     }
-    const int nn = node_count(eg);
-    const std::int64_t rows = g.dataset_rows("tags");
-    if (g.dataset_rows("connectivity", nn) != rows) {
-      invalid(g.path() + ": tags and connectivity must have the same number of rows");
-    }
-    const auto [begin, end] = block ? block_rows(rows, block->part, block->parts) : std::pair<std::int64_t, std::int64_t>{0, rows};
-    if (block) block->out->element_begin.push_back(begin), block->out->elements.push_back(rows);
-    eg.tags = g.dataset_tags_rows("tags", 0, begin, end).data;
-    eg.connectivity = g.dataset_tags_rows("connectivity", nn, begin, end).data;
-    eg.meta = read_meta(g);
+    read_rows(g, eg, block);
     g.finish();
     m.elements.push_back(std::move(eg));
   }
   els.finish();
   if (m.elements.empty()) invalid("/elements: the model has no element groups");
   // Cable, Link, EmbeddedNodeContact and NodeContact groups carry all their data themselves: their material is one without data,
-  // added here (after the largest material tag). The contacts' geometry is checked too: host tetrahedra (degenerate ones are
-  // invalid, OpenSees' relative test on det J), pairs whose gap is the nodes' distance.
+  // added here (after the largest material tag).
   const auto own_data = [](const ElementGroup& g) {
-    return g.type == ElementType::Cable || g.type == ElementType::Link || g.type == ElementType::EmbeddedNodeContact ||
-           g.type == ElementType::NodeContact;
+    return g.type == ElementType::Cable || g.type == ElementType::Link || is_contact(g.type);
   };
   if (std::any_of(m.elements.begin(), m.elements.end(), own_data)) {
-    std::unordered_map<Tag, std::size_t> row_of;
-    for (std::size_t i = 0; i < m.nodes.size(); ++i) row_of.emplace(m.nodes.tags[i], i);
-    const std::size_t ndm = m.nodes.size() > 0 ? m.nodes.coords.size() / m.nodes.size() : 3;
     std::int32_t none_tag = 0;
     for (const auto& mt : m.materials)
       if (!is_section(mt)) none_tag = std::max(none_tag, mt.tag);
     for (const auto& layer : m.layer_materials) none_tag = std::max(none_tag, layer.tag);
     ++none_tag;
-    for (auto& g : m.elements) {
+    for (auto& g : m.elements)
       if (own_data(g)) g.material = none_tag;
-      if (g.type == ElementType::NodeContact && g.contact.gaps.empty() && ndm == 3) {
-        for (std::size_t e = 0; e < g.size(); ++e) {
-          const auto a = row_of.find(g.connectivity[2 * e]), b = row_of.find(g.connectivity[2 * e + 1]);
-          if (a == row_of.end() || b == row_of.end()) continue;  // reported by the element checks
-          double gap = 0.0, scale = 1.0;
-          for (std::size_t j = 0; j < 3; ++j) {
-            const double xa = m.nodes.coords[3 * a->second + j], xb = m.nodes.coords[3 * b->second + j];
-            gap += g.contact.orients[static_cast<std::size_t>(g.contact.orient_of[e])][j] * (xb - xa);
-            scale = std::max({scale, std::abs(xa), std::abs(xb)});
-          }
-          if (gap < -1e-9 * scale)
-            invalid("/elements/" + g.id + ": element " + std::to_string(g.tags[e]) + ": its second node lies " + std::to_string(-gap) +
-                    " behind the first one along the normal; the normal goes from the first node to the second, or give 'gaps'");
-        }
-      }
-      if (g.type != ElementType::EmbeddedNodeContact) continue;
-      for (std::size_t e = 0; e < g.size(); ++e) {
-        double x[5][3] = {};
-        bool known = true;
-        for (int a = 0; a < 5; ++a) {
-          const auto it = row_of.find(g.connectivity[5 * e + static_cast<std::size_t>(a)]);
-          if (it == row_of.end() || ndm != 3) {
-            known = false;  // reported by the element checks
-            break;
-          }
-          for (int j = 0; j < 3; ++j) x[a][j] = m.nodes.coords[3 * it->second + static_cast<std::size_t>(j)];
-        }
-        if (!known) continue;
-        double J[3][3];
-        for (int k = 0; k < 3; ++k)
-          for (int j = 0; j < 3; ++j) J[j][k] = x[k + 2][j] - x[1][j];
-        const double det = J[0][0] * (J[1][1] * J[2][2] - J[1][2] * J[2][1]) - J[0][1] * (J[1][0] * J[2][2] - J[1][2] * J[2][0]) +
-                           J[0][2] * (J[1][0] * J[2][1] - J[1][1] * J[2][0]);
-        double scale = 0.0;
-        for (int j = 0; j < 3; ++j)
-          for (int k = 0; k < 3; ++k) scale = std::max(scale, std::fabs(J[j][k]));
-        if (scale <= 0.0 || std::fabs(det) <= 1.0e-12 * scale * scale * scale)
-          invalid("/elements/" + g.id + ": element " + std::to_string(g.tags[e]) +
-                  " has a degenerate host tetrahedron (zero volume)");
-      }
-    }
     m.materials.push_back({none_tag, NoMaterialData{}, {}});
   }
 }
@@ -1756,8 +1708,7 @@ void read_interfaces(Group& root, Model& m, const Block* block = nullptr) {
   auto piles = ifs->optional_group("piles");
   ifs->finish();
   if (!piles) return;
-  if (block) unsupported(piles->path() + " in a model read in blocks (the distributed setup of a run on several processes)",
-                         "the whole-model reading (`femorax run --whole-model`)");
+  // A block holds every beam but not every brick: which bricks exist is then the setup's check (compile/distributed.cpp).
   std::map<Tag, ElementType> type_of;
   for (const auto& g : m.elements)
     for (const auto t : g.tags) type_of[t] = g.type;
@@ -1785,8 +1736,8 @@ void read_interfaces(Group& root, Model& m, const Block* block = nullptr) {
     std::set<Tag> seen;
     for (const auto t : pi.elements) {
       const auto it = type_of.find(t);
-      if (it == type_of.end()) invalid(g.path() + "/elements: element " + std::to_string(t) + " does not exist");
-      if (!is_beam(it->second))
+      if (it == type_of.end() && !block) invalid(g.path() + "/elements: element " + std::to_string(t) + " does not exist");
+      if (it == type_of.end() || !is_beam(it->second))
         invalid(g.path() + "/elements: element " + std::to_string(t) + " is not a dispBeamColumn or forceBeamColumn element");
       if (!seen.insert(t).second) invalid(g.path() + "/elements: element " + std::to_string(t) + " appears twice");
       const auto [o, fresh] = owner.emplace(t, g.path());
@@ -1795,8 +1746,8 @@ void read_interfaces(Group& root, Model& m, const Block* block = nullptr) {
     std::set<Tag> seen_b;
     for (const auto t : pi.bricks) {
       const auto it = type_of.find(t);
-      if (it == type_of.end()) invalid(g.path() + "/bricks: element " + std::to_string(t) + " does not exist");
-      if (it->second != ElementType::StdBrick && it->second != ElementType::SSPbrick)
+      if (it == type_of.end() && !block) invalid(g.path() + "/bricks: element " + std::to_string(t) + " does not exist");
+      if (it != type_of.end() && !is_brick(it->second))
         invalid(g.path() + "/bricks: element " + std::to_string(t) + " is not a stdBrick or SSPbrick element");
       if (!seen_b.insert(t).second) invalid(g.path() + "/bricks: element " + std::to_string(t) + " appears twice");
     }
@@ -3145,12 +3096,55 @@ void check_shells(const Model& m, const ElementGroup& g, const std::unordered_ma
   }
 }
 
+// Contacts: a NodeContact's second node must not lie behind its first one along the normal (its gap, unless given, is the
+// distance between them); an EmbeddedNodeContact's host tetrahedron must have a volume (OpenSees' relative test on det J).
+void check_contacts(const Model& m, const ElementGroup& g, const std::unordered_map<Tag, std::size_t>& row) {
+  const bool pair = g.type == ElementType::NodeContact;
+  if (pair && !g.contact.gaps.empty()) return;
+  const auto nn = static_cast<std::size_t>(node_count(g));
+  for (std::size_t e = 0; e < g.size(); ++e) {
+    double x[5][3] = {};
+    bool known = true;
+    for (std::size_t a = 0; a < nn && known; ++a) {
+      const auto it = row.find(g.connectivity[nn * e + a]);
+      known = it != row.end();
+      for (std::size_t d = 0; d < 3 && known; ++d) x[a][d] = m.nodes.coords[3 * it->second + d];
+    }
+    if (!known) continue;
+    const std::string where = "/elements/" + g.id + ": element " + std::to_string(g.tags[e]);
+    double scale = 0.0;
+    if (pair) {
+      double gap = 0.0;
+      scale = 1.0;
+      for (std::size_t d = 0; d < 3; ++d) {
+        gap += g.contact.orients[static_cast<std::size_t>(g.contact.orient_of[e])][d] * (x[1][d] - x[0][d]);
+        scale = std::max({scale, std::abs(x[0][d]), std::abs(x[1][d])});
+      }
+      if (gap < -1e-9 * scale)
+        invalid(where + ": its second node lies " + std::to_string(-gap) +
+                " behind the first one along the normal; the normal goes from the first node to the second, or give 'gaps'");
+      continue;
+    }
+    double J[3][3];
+    for (int k = 0; k < 3; ++k)
+      for (int j = 0; j < 3; ++j) {
+        J[j][k] = x[k + 2][j] - x[1][j];
+        scale = std::max(scale, std::fabs(J[j][k]));
+      }
+    const double det = J[0][0] * (J[1][1] * J[2][2] - J[1][2] * J[2][1]) - J[0][1] * (J[1][0] * J[2][2] - J[1][2] * J[2][0]) +
+                       J[0][2] * (J[1][0] * J[2][1] - J[1][1] * J[2][0]);
+    if (scale <= 0.0 || std::fabs(det) <= 1.0e-12 * scale * scale * scale)
+      invalid(where + " has a degenerate host tetrahedron (zero volume)");
+  }
+}
+
 }  // namespace
 
 void check_element_geometry(const Model& m) {
   if (std::none_of(m.elements.begin(), m.elements.end(),
                    [](const ElementGroup& g) {
-                     return is_beam(g.type) || g.type == ElementType::Cable || is_tetrahedron(g.type) || is_shell(g.type);
+                     return is_beam(g.type) || g.type == ElementType::Cable || is_tetrahedron(g.type) || is_shell(g.type) ||
+                            is_contact(g.type);
                    }))
     return;
   std::unordered_map<Tag, std::size_t> row;
@@ -3169,6 +3163,7 @@ void check_element_geometry(const Model& m) {
     }
     if (g.type == ElementType::FourNodeShell) check_shells<FourNodeShellShape>(m, g, row);
     if (g.type == ElementType::ThreeNodeShell) check_shells<ThreeNodeShellShape>(m, g, row);
+    if (is_contact(g.type)) check_contacts(m, g, row);
     if (g.type == ElementType::Cable)
       for (std::size_t e = 0; e < g.size(); ++e) {
         const auto ri = row.find(g.connectivity[2 * e]), rj = row.find(g.connectivity[2 * e + 1]);

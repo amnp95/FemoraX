@@ -4312,7 +4312,8 @@ OpenSees); alpha = alphaM, beta = max(betaK, betaK0, betaKc) of the element's re
   the soil's (the StdBrick bound of the layer's nodes, betaK = max beta). Lumping only M_a and N_a (consistent M_b ..
   M_d against the lumped left-hand side) gave growing modes (e-fold in about 15 ms in a 3-layer box at any step); a
   nodal quadrature of the lumped matrices (the stretch at the nodes) was no better. Refused with a message: CentralDifference,
-  several processes, local time stepping, a stress DOF tied to another DOF.
+  local time stepping, a stress DOF tied to another DOF (several processes until 2026-12-27: "Every part of a model on
+  several processes").
 
 **Plain patterns take Path series** (needed for the tests' Ricker force; `GroundMotions`, OpenSees' PathSeries and
 PathTimeSeries on the host).
@@ -4379,7 +4380,7 @@ operator OpenSees' diag(Kn, Kt, Kt) when the gap is closed), through the generic
 spring. IMPL-EX's commit-time correction is computed in each update and written as the trial state. Each element's
 normal enters its parameter set (the reader splits a group's normals into distinct values). The stable step takes the
 nodes' assembled lumped masses, shared among the contact elements on each node (`ASSEMBLED_MASS_IN_STEP`,
-`InternalForce::set_assembled_masses`). Refused on several processes for now. Femora writes the elements as
+`InternalForce::set_assembled_masses`). Refused on several processes until 2026-12-27. Femora writes the elements as
 `EmbeddedNodeContact` groups with each element's normal from its orient map. Verification and the open question of
 contact rattling: docs/deviations.md ("EmbeddedNodeContact"), docs/todo.md 25.
 
@@ -4942,8 +4943,8 @@ fixtures; the converter's `--solved-contacts`. `system.contacts` (`tests/system/
 through a file: a sliding block follows (P - mu W) t^2 / (2 m) within 1e-5 m of 7.1 mm when it is a hundred times as stiff as concrete;
 an elastic one swings while it slides and is 6.1e-5 m ahead, whatever the step.
 
-**Limits.** ExplicitDifference and dynamic relaxation; CentralDifference, Newton's method, local time stepping and several processes
-are refused with a message. Contact directions stay those of the undeformed model (small sliding).
+**Limits.** ExplicitDifference and dynamic relaxation; CentralDifference, Newton's method and local time stepping are refused with a message
+(several processes until 2026-12-27: "Every part of a model on several processes"). Contact directions stay those of the undeformed model (small sliding).
 
 **Against exact answers** (`test_solved_contacts`, step 1): a bar pressed against a stop gives the wave's force within 1.7 % and none
 after it; a bar bounces off a stop with 99.0 % of its energy at 50 elements and 99.7 % at 200 (what a node loses when it stops
@@ -6526,8 +6527,8 @@ touch) and a map to the whole model, made without any process holding the whole 
 the piece's model, its numbering; `CompileOptions::given` hands its order, numbering and subdomain to
 `compile_model`); `run_model(DistributedPiece)` and `femorax run --distributed`; the recorders resolve their columns
 per piece and gather the owned values only (`gather_global` and `Subdomain::global` removed). Refused in the
-distributed setup for now, with a message: embedded nodes, pile interfaces, rigid links and diaphragms on solid
-elements' nodes (VTKHDF recorders: part 6, below). The solvers' global equation numbers (`Pieces::global`,
+distributed setup until 2026-12-27, with a message: embedded nodes, pile interfaces, rigid links and diaphragms on solid
+elements' nodes ("Every part of a model on several processes"; VTKHDF recorders: part 6, below). The solvers' global equation numbers (`Pieces::global`,
 `Subdomain::global_equation`) are 64-bit. Tests (`parallel.distributed_box_{elastic,pdmy}_{2,3,4}`: a 6 x 5 x 8 layered
 box, gravity at tolerance 1e-12 then 0.3 s of explicit shaking, `--distributed` on 2-4 processes against one process
 reading the whole model): elastic within 1.5e-12 of the peak displacement and acceleration; sand
@@ -6601,6 +6602,53 @@ through a double are exact below it; the schema allows any positive int64.
 **Limits kept for now.** Local time stepping and FemoraX's pile spring stay refused on several processes. A model whose
 node tags are not unique or whose elements name missing nodes is refused with the first offender found (the message
 names the process's block).
+
+## Every part of a model on several processes (asked by the user, 2026-12-27; branch `feat/many-gpus`)
+
+PML layers and contacts were refused on several processes, embedded nodes dragged their hosts into one piece, and `--distributed`
+took none of embedded nodes, piles and rigid links on soil. Now every element, tie and interface runs in both ways of reading a file.
+
+**What must stay in one piece, and what may be cut.** An equation is *kept* when something reads it that only one piece can do: a mass
+block of exact rows (rigid links, diaphragms, the piles' ties) or a contact, with or without springs. All elements at the nodes of a
+kept equation go to one piece, contacts that share an equation too. Everything else is summed over its holders and may be cut:
+- *Embedded nodes* have lumped rows, so any piece that holds the node holds the row: its retained equations then are shared ones, and
+  what the row's slot collects (force, mass, damping) is summed over the slot's holders before it is spread (`Subdomain::shared_slot`).
+  A mesh transition of thousands of embedded nodes is cut anywhere; the rule before pulled a whole transition into one piece.
+  Under a contact, the bricks at the host's nodes follow the contact.
+- *PML layers*: the stress equations are a node's own six, solved by every holder from the same sums. The displacement and the stress
+  pass each exchange once; static and implicit stages as every element.
+- *Contacts solved in the step* lie in one piece each, so the solve is one process's; the largest change over the contacts, by which
+  the sweeps stop, is the whole model's, so every process makes the same number of sweeps.
+
+**The distributed setup** (`compile/distributed.cpp`). The structures, contacts and ties are read by every process; the soil never is.
+Each process finds which of its bricks touch a kept node, and those pairs only are shared; a union-find over them gives the units
+that the cut may not divide. The piles are tied by the processes in turn, each from a small model of the pile's beams and the bricks near
+them, and its rows are sent to the piece that gets the pile. A piece holds an embedded node's host nodes (`EmbeddedNode::host_nodes`)
+even when the host is elsewhere. Holders of rows are found as those of equations are, in the node directory.
+`tests/parallel/distributed_refused.sh` has a host that does not exist and a beam among an interface's bricks.
+
+**Checks.** `parallel.soil_structure_{2,3,4}` (`tests/parallel/soil_structure.py`): one model with a mesh transition, a PML layer, three
+piles in two interfaces, a cap on a rigid link, a diaphragm, columns embedded in bricks and by four corners, a stop that closes, a
+sliding block and an activate step. Its gravity to 1e-12, then 1,733 explicit steps; both ways of reading, against one process, of
+the peaks: displacements within 1e-12, accelerations 2e-10, stresses 2e-10, the same mesh in the VTKHDF file; the H200 the same. With contact springs
+(`parallel.soil_structure_springs_{1,2}`) the same. In implicit stages contact springs make Newton's method split steps, and which
+steps depends on rounding: until the first split two processes follow one within 1.1e-9; after it they are 1e-2 apart, as one process
+is from itself with its nodes numbered in another order.
+`parallel.pieces_mpi_*` gained PML layers (explicit, implicit, under gravity), contacts and mesh transitions (both explicit schemes,
+Newmark).
+The Golden Gate Bridge on its ground (3,100,744 elements, 14,131,819 equations; the bridge's beams, shells, cables and stops, absorbing
+layers, tetrahedra on the slopes, a wave through an H5DRM file), 0.5 s of shaking, read in blocks by two processes: pieces of 1,497,362 and
+1,603,386 elements, 5,383 border nodes, the same mesh in the files. Of one process, of the peaks: accelerations within 1.1e-12, displacements
+5.6e-14, member forces 8.4e-14, the ground 1.8e-13, on CPUs and on the H200. The compile step takes 2.9 s in place of 10.9. A step took 197 ms on
+70 Grace threads and 190 ms on 2 x 35; on the H200 14.9 ms, and 18.8 ms with two processes sharing the card.
+
+**A full graphics card.** CUDA refuses to launch a kernel when the card has no memory left for the kernel itself, and a Kokkos release
+build does not say so: the kernel's results stay zero. It happened with two processes of this model that had filled the card. The run
+now asks the runtime for errors after the setup and stops with a message that names the free memory (`exec::require_device_ok`, exit 4).
+
+**Limits kept.** While contacts act in a gravity stage the piles' tie blocks are not used (contacts take the diagonal mass), so a model with
+piles whose contacts are closed under gravity relaxes slowly, on one process too: activate the contacts after gravity. Structures
+and contacts are read whole by every process: fine for cities of buildings, not for billions of beams.
 
 ## Fully plastic scaling jobs (plan, 2026-12-10; the goal of 2026-12-04, extension F1)
 

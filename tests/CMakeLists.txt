@@ -776,6 +776,24 @@ if(FEMORAX_ENABLE_MPI)
       set_tests_properties(parallel.cable_link_${np} PROPERTIES PROCESSORS ${np} TIMEOUT 300 ENVIRONMENT "OMP_PROC_BIND=false")
     endforeach()
   endif()
+  # A soil-structure model with what a cut must put together again (an absorbing layer, a mesh transition of embedded nodes,
+  # piles, contacts solved in the step, rigid links, a diaphragm, an activate step), the file read whole and in blocks, against one
+  # process: within 1e-8 of the peaks. Then the block on contact springs in place of contacts solved in the step (2: IMPL-EX).
+  if(EXISTS "${FEMORAX_VENV_PYTHON}")
+    foreach(np 2 3 4)
+      add_test(NAME parallel.soil_structure_${np}
+               COMMAND ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/parallel/soil_structure.py $<TARGET_FILE:femorax>
+                       ${CMAKE_CURRENT_BINARY_DIR}/parallel_soil_structure_${np} --mpiexec ${MPIEXEC_EXECUTABLE} --processes ${np})
+      set_tests_properties(parallel.soil_structure_${np} PROPERTIES PROCESSORS ${np} ENVIRONMENT "OMP_PROC_BIND=false")
+    endforeach()
+    foreach(springs 1 2)
+      add_test(NAME parallel.soil_structure_springs_${springs}
+               COMMAND ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/parallel/soil_structure.py $<TARGET_FILE:femorax>
+                       ${CMAKE_CURRENT_BINARY_DIR}/parallel_soil_structure_springs_${springs} --mpiexec ${MPIEXEC_EXECUTABLE} --processes 3
+                       --springs ${springs})
+      set_tests_properties(parallel.soil_structure_springs_${springs} PROPERTIES PROCESSORS 3 ENVIRONMENT "OMP_PROC_BIND=false")
+    endforeach()
+  endif()
   # The references the reader checks in a whole model (nodes, elements, DOFs), checked by the distributed setup.
   if(EXISTS "${FEMORAX_VENV_PYTHON}")
     add_test(NAME parallel.distributed_refused_2

@@ -416,6 +416,8 @@ struct EmbeddedNode {
   // With host = -1: four nodes spanning a tetrahedron around the node (OpenSees'
   // ASDEmbeddedNodeElement corners), whose barycentric coordinates are the weights.
   std::array<Tag, 4> corners{0, 0, 0, 0};
+  // In memory only: the host's eight nodes, when the host itself is not in this model (another process's piece).
+  std::vector<Tag> host_nodes{};
 };
 
 // A DOF whose value is a fixed weighted sum of other nodes' DOFs. In memory only (no schema): made by

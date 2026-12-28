@@ -365,7 +365,8 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
       }
       std::sort(tags.begin(), tags.end());
       tags.erase(std::unique(tags.begin(), tags.end()), tags.end());
-      if (tags.empty()) throw io::ModelError("process step " + m.process[s].id + ": the action names no element");
+      // (A piece of the distributed setup may hold none of them; the reader has checked that the file names some.)
+      if (tags.empty() && !opt.given) throw io::ModelError("process step " + m.process[s].id + ": the action names no element");
       for (const auto t : tags) {
         if (!exists.count(t))
           throw io::ModelError("process step " + m.process[s].id + ": element " + std::to_string(t) + " does not exist");

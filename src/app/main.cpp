@@ -219,6 +219,7 @@ int main(int argc, char* argv[]) {
     try {
       const bool first = femorax::parallel::Comm::world().rank() == 0;
       femorax::exec::RunReport r;
+      contact_switches(opt);
       if (distributed) {
         const auto piece = femorax::compile::distributed_setup(argv[2], femorax::parallel::Comm::world(), opt.renumbering,
                                                                femorax::simd_width() > 1);
@@ -238,7 +239,6 @@ int main(int argc, char* argv[]) {
               const double tol = std::atof(e);
               if (tol > 0.0 && tol < 1.0) a->relaxation_tolerance = tol;
             }
-        contact_switches(opt);
         // Several processes (docs/design.md, "Multi-node: the plan"): one prints.
         if (first)
           for (const auto& w : m.warnings) std::fprintf(stderr, "warning: %s\n", w.c_str());

@@ -510,7 +510,7 @@ EbipRows embedded_beam_interface_rows(const EmbeddedBeamInterface& ebi) {
   return r;
 }
 
-std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model) {
+std::vector<EbipSetup> tie_embedded_beam_interfaces(io::Model& model) {
   std::vector<EbipSetup> out;
   if (model.pile_interfaces.empty()) return out;
   std::unordered_map<io::Tag, std::size_t> node_at;
@@ -540,7 +540,14 @@ std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model) {
   };
   for (std::size_t k = 0; k < model.pile_interfaces.size(); ++k) {
     const auto& pi = model.pile_interfaces[k];
-    const std::string what = "pile interface " + (pi.name.empty() ? std::to_string(k) : pi.name);
+    EbipSetup rep;
+    rep.name = pi.name.empty() ? std::to_string(k) : pi.name;
+    rep.radius = pi.radius;
+    if (pi.elements.empty()) {
+      out.push_back(std::move(rep));
+      continue;
+    }
+    const std::string what = "pile interface " + rep.name;
     std::vector<EbipBeam> beams;
     for (const auto t : pi.elements) {
       const auto it = element_at.find(t);
@@ -601,11 +608,6 @@ std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model) {
       for (std::size_t b = 0; b < beams.size(); ++b) first_of.emplace(root(static_cast<int>(b)), static_cast<int>(b));
       for (std::size_t b = 0; b < beams.size(); ++b) chains[first_of.at(root(static_cast<int>(b)))].push_back(beams[b]);
     }
-    EbipSetup rep;
-    rep.name = pi.name;
-    int held_count = 0, tied_count = 0;
-    double widest = 0.0;
-    std::size_t most = 0;
     for (const auto& [first, chain] : chains) {
       const EmbeddedBeamInterface ebi = embedded_beam_interface(chain, bricks, opt);
       if (ebi.points.empty())
@@ -652,8 +654,8 @@ std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model) {
       }
       int fixed_here = 0;
       for (int r = 0; r < nb; ++r) fixed_here += fixed_dof[static_cast<std::size_t>(r)];
-      held_count += fixed_here;
-      tied_count += held_here - fixed_here;
+      rep.fixed_dofs += fixed_here;
+      rep.tied_dofs += held_here - fixed_here;
       const EbipRows rows = held_here > 0 ? embedded_beam_interface_rows(ebi, held) : embedded_beam_interface_rows(ebi);
       for (int r = 0; r < nb; ++r) {
         if (held[static_cast<std::size_t>(r)]) continue;
@@ -696,46 +698,53 @@ std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model) {
             lo[d] = std::min(lo[d], pt[static_cast<std::size_t>(d)]);
             hi[d] = std::max(hi[d], pt[static_cast<std::size_t>(d)]);
           }
-        widest = std::max(widest, std::cbrt((hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2])));
-        most = std::max(most, nodes.size());
+        rep.widest = std::max(rep.widest, std::cbrt((hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2])));
+        rep.most_nodes = std::max(rep.most_nodes, static_cast<int>(nodes.size()));
       }
     }
-    if (widest > 2.0 * pi.radius * 1.5 || most > 3)
-      rep.warnings.push_back(what + ": OpenSees' embedded beam interface is accurate only with bricks about the pile's "
-                             "diameter and at most one pile node inside a brick; here bricks up to " +
-                             std::to_string(widest) + " for a diameter of " + std::to_string(2.0 * pi.radius) +
-                             ", and a brick touches up to " + std::to_string(most) +
-                             " pile nodes (the pile may lock: too stiff, and its shear may zig-zag)");
-    // The explicit stable step is bounded element by element; a beam without a mass of its own has no bound, and
-    // through the tie its stiffness acts on the soil's masses, so the step check would not cover it.
-    {
-      bool massless = false;
-      for (const auto t : pi.elements) {
-        const auto& g = model.elements[element_at.at(t).first];
-        if (g.beam.density == 0.0 && !(g.beam.mass_per_length > 0.0)) massless = true;
-      }
-      if (massless)
-        rep.warnings.push_back(what + ": some of its beams have no mass of their own (density 0 and no mass per length); "
-                               "in explicit stages the stable step is then not bounded through OpenSees' tie: give the "
-                               "piles' beams their density");
+    for (const auto e : pi.elements) {
+      const auto& g = model.elements[element_at.at(e).first];
+      if (g.beam.density == 0.0 && !(g.beam.mass_per_length > 0.0)) rep.massless = true;
     }
-    if (held_count > 0)
-      rep.warnings.push_back(what + ": " + std::to_string(held_count) +
-                             " beam DOFs of the interface are fixed in the model; they keep their fix and their own tie "
-                             "conditions are dropped (OpenSees keeps them as penalties; docs/deviations.md)");
-    if (tied_count > 0)
-      rep.warnings.push_back(what + ": " + std::to_string(tied_count) +
-                             " beam DOFs of the interface are tied by another constraint (an embedded node, equalDOF, rigid "
-                             "link or diaphragm, another interface); they keep that tie, their own tie conditions are dropped "
-                             "and the pile's other nodes are tied to the soil with their motion as known (OpenSees keeps "
-                             "both as penalties; docs/deviations.md)");
-    if (rep.searches_not_converged > 0)
-      rep.warnings.push_back(what + ": " + std::to_string(rep.searches_not_converged) +
-                             " point searches did not converge in a brick and were left out of it (OpenSees would keep "
-                             "them there; docs/deviations.md)");
     out.push_back(std::move(rep));
   }
   model.pile_interfaces.clear();
+  return out;
+}
+
+void add_warnings(EbipSetup& r) {
+  const std::string what = "pile interface " + r.name;
+  if (r.widest > 2.0 * r.radius * 1.5 || r.most_nodes > 3)
+    r.warnings.push_back(what + ": OpenSees' embedded beam interface is accurate only with bricks about the pile's "
+                         "diameter and at most one pile node inside a brick; here bricks up to " +
+                         std::to_string(r.widest) + " for a diameter of " + std::to_string(2.0 * r.radius) +
+                         ", and a brick touches up to " + std::to_string(r.most_nodes) +
+                         " pile nodes (the pile may lock: too stiff, and its shear may zig-zag)");
+  // The explicit stable step is bounded element by element; a beam without a mass of its own has no bound, and
+  // through the tie its stiffness acts on the soil's masses, so the step check would not cover it.
+  if (r.massless)
+    r.warnings.push_back(what + ": some of its beams have no mass of their own (density 0 and no mass per length); "
+                         "in explicit stages the stable step is then not bounded through OpenSees' tie: give the "
+                         "piles' beams their density");
+  if (r.fixed_dofs > 0)
+    r.warnings.push_back(what + ": " + std::to_string(r.fixed_dofs) +
+                         " beam DOFs of the interface are fixed in the model; they keep their fix and their own tie "
+                         "conditions are dropped (OpenSees keeps them as penalties; docs/deviations.md)");
+  if (r.tied_dofs > 0)
+    r.warnings.push_back(what + ": " + std::to_string(r.tied_dofs) +
+                         " beam DOFs of the interface are tied by another constraint (an embedded node, equalDOF, rigid "
+                         "link or diaphragm, another interface); they keep that tie, their own tie conditions are dropped "
+                         "and the pile's other nodes are tied to the soil with their motion as known (OpenSees keeps "
+                         "both as penalties; docs/deviations.md)");
+  if (r.searches_not_converged > 0)
+    r.warnings.push_back(what + ": " + std::to_string(r.searches_not_converged) +
+                         " point searches did not converge in a brick and were left out of it (OpenSees would keep "
+                         "them there; docs/deviations.md)");
+}
+
+std::vector<EbipSetup> add_embedded_beam_interfaces(io::Model& model) {
+  auto out = tie_embedded_beam_interfaces(model);
+  for (auto& r : out) add_warnings(r);
   return out;
 }
 

@@ -1,6 +1,11 @@
 #include "exec/device_memory.hpp"
 
+#include "io/h5.hpp"
+
 #include <Kokkos_Core.hpp>
+
+#include <cstdio>
+#include <string>
 
 #if defined(__APPLE__)
 #include <mach/mach.h>
@@ -11,7 +16,6 @@
 #include <windows.h>
 #else
 #include <fstream>
-#include <string>
 #endif
 
 #if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP) || defined(KOKKOS_ENABLE_SYCL)
@@ -61,6 +65,22 @@ std::int64_t device_free_memory_bytes() {
     return native::sycl_free_memory_bytes();
 #endif
   return host_mem_available();
+}
+
+void require_device_ok(const std::string& doing) {
+  std::string error;
+#if defined(KOKKOS_ENABLE_CUDA)
+  error = native::cuda_last_error();
+#elif defined(KOKKOS_ENABLE_HIP)
+  error = native::hip_last_error();
+#endif
+  if (error.empty()) return;
+  const std::int64_t free_b = device_free_memory_bytes();
+  char room[64] = "";
+  if (free_b >= 0) std::snprintf(room, sizeof(room), "; %.2f GB of its memory is free", static_cast<double>(free_b) * 1e-9);
+  throw io::ModelError(doing + ": the device refused a kernel or a copy (" + error + room +
+                           "). If other programs use the device, wait for them; otherwise the model needs a device with more "
+                           "memory, or more devices");
 }
 
 }  // namespace femorax::exec
