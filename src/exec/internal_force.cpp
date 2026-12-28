@@ -630,6 +630,41 @@ void InternalForce::compute(const ForceSettings& settings) {
         KOKKOS_LAMBDA(const Index q) { ff(q) += am(q) * vv(q); });
   }
   contract_slots(f);  // the constrained DOFs' forces onto their equations (embedded nodes)
+  if (pml_static_force_.extent(0) > 0 && step.dynamic != 0) {
+    const Vec held = pml_static_force_, ff = f;
+    Kokkos::parallel_for(
+        "pml_static_force", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, neq_),
+        KOKKOS_LAMBDA(const Index q) { ff(q) += held(q); });
+  }
+}
+
+bool InternalForce::begin_static_pml() {
+  if (pml_stage_ == PmlStage::Dynamic) return false;
+  pml_stage_ = PmlStage::Static;
+  return true;
+}
+
+void InternalForce::begin_dynamic_pml(const ForceSettings& settings,
+                                      const std::vector<std::vector<std::uint8_t>>& pml_elements) {
+  const bool held = pml_stage_ == PmlStage::Static;
+  pml_stage_ = PmlStage::Dynamic;
+  if (!held) return;
+  // The layer's own force at the end of the static stages: every other element's slots and the nodal masses' damping
+  // left out (the next compute() fills the slots again).
+  const StepContext saved = step;
+  const bool nodal_damping = nodal_damping_;
+  step = StepContext{saved.t, 0.0, 0};
+  nodal_damping_ = false;
+  Kokkos::deep_copy(gather_.slots(), 0.0);
+  compute_subset(settings, add_element_subset(pml_elements));
+  nodal_damping_ = nodal_damping;
+  step = saved;
+  pml_static_force_ = Vec("pml_static_force", static_cast<std::size_t>(neq_));
+  copy_equations(pml_static_force_, f);
+  for (std::size_t bi = 0; bi < batches_.size(); ++bi)
+    if (!pml_elements[bi].empty() && batches_[bi]->active &&
+        std::find(pml_elements[bi].begin(), pml_elements[bi].end(), std::uint8_t{1}) != pml_elements[bi].end())
+      batches_[bi]->activate_from(u);
 }
 
 int InternalForce::add_element_subset(const std::vector<std::vector<std::uint8_t>>& member) {

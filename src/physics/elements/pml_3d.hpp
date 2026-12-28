@@ -43,6 +43,12 @@
 //   attenuation never limits the step. In the regular domain this is the staggered leapfrog of the
 //   velocity-stress equations.
 //
+// Static stages (StepContext::dynamic = 0; FemoraX's own, docs/design.md "PML"): a layer that absorbs waves
+// has no static equations of its own, so there the element is elastic soil, stdBrick's stiffness on the
+// displacements (static_stiffness), with S held at zero; it carries the ground beside it, and its state stays
+// zero. The time loop holds its static force from the first dynamic stage on, and the layer absorbs the motion
+// since then (InternalForce::begin_dynamic_pml).
+//
 // State (one point, POINT_STATE doubles): the committed DOF values u (72), velocities v (72),
 // accelerations a (72), dbar (72) and dbarbar (72). In explicit stages the stress part of dbar holds
 // Sbar at t(n + 1/2) and the stress part of v holds sigma(t(n)).
@@ -475,17 +481,60 @@ struct Pml3d {
   // otherwise each evaluation builds them again with the same function, so both give the same bits):
   //   A[l][a][b][k] = sum w det N_b dN_a/dx_k L_l(k)  (l = e, p, w; L(0) = L12, L(1) = L02, L(2) = L01),
   //   W[x][a]       = sum w det coef_x N_a            (the lumped weights; x = a, b, c, d),
-  //   C[x][a][b]    = sum w det coef_x N_a N_b        (M_x over rho, and N_x over the compliance).
+  //   C[x][a][b]    = sum w det coef_x N_a N_b        (M_x over rho, and N_x over the compliance),
+  //   K[i][j]       = stdBrick's stiffness of the layer's material, i <= j < 24 (static stages only).
   // The force then costs no Gauss points: about 2,000 multiply-adds a phase instead of 27 points'
   // shape functions, Jacobians and stretch profiles.
   static constexpr int PRE_A = 0, PRE_W = PRE_A + 3 * 8 * 8 * 3, PRE_C = PRE_W + 4 * 8;
-  static constexpr int NPRECOMPUTED = PRE_C + 4 * 8 * 8;  // 864 doubles
+  static constexpr int PRE_K = PRE_C + 4 * 8 * 8;           // 864 doubles in dynamic stages
+  static constexpr int NPRECOMPUTED = PRE_K + 24 * 25 / 2;  // 1,164
   FEMORAX_HD static constexpr int pre_a(int l, int a, int b, int k) { return PRE_A + ((l * 8 + a) * 8 + b) * 3 + k; }
   FEMORAX_HD static constexpr int pre_w(int x, int a) { return PRE_W + x * 8 + a; }
   FEMORAX_HD static constexpr int pre_c(int x, int a, int b) { return PRE_C + (x * 8 + a) * 8 + b; }
+  FEMORAX_HD static constexpr int packed(int i, int j) { return i <= j ? i * (47 - i) / 2 + j : j * (47 - j) / 2 + i; }
 
   FEMORAX_HD static void precompute(const Params& p, const double (*xe)[NDM], double* out) {
-    for (int i = 0; i < NPRECOMPUTED; ++i) out[i] = 0.0;
+    precompute_operators(p, xe, out);
+    static_stiffness(p, xe, out + PRE_K);
+  }
+  // K: stdBrick's stiffness (its 8 points) of the layer's material, the upper triangle row by row.
+  FEMORAX_HD static void static_stiffness(const Params& p, const double (*xe)[NDM], double* k) {
+    using Brick = StdBrick<ElasticIsotropic>;
+    double xl[NDM][NNODE], D[6][6];
+    Brick::local_coords(xe, xl);
+    ElasticIsotropic::initial_tangent(p.mat, D);
+    for (int i = 0; i < NPRECOMPUTED - PRE_K; ++i) k[i] = 0.0;
+    for (int gp = 0; gp < Brick::NGP; ++gp) {
+      typename Brick::PointShape s;
+      Brick::point_geometry(xl, gp, s);
+      for (int a = 0; a < NNODE; ++a)
+        for (int b = a; b < NNODE; ++b) {
+          double kab[3][3];
+          Brick::point_block_tangent(s, D, a, b, kab);
+          for (int r = 0; r < 3; ++r)
+            for (int c = a == b ? r : 0; c < 3; ++c) k[packed(3 * a + r, 3 * b + c)] += kab[r][c];
+        }
+    }
+  }
+  // y = K x on the displacements, y = x on the stress DOFs (which hold S at zero), or the diagonal of that; k:
+  // static_stiffness.
+  template <class K>
+  FEMORAX_HD static void static_product(const K& k, const double* x, bool diagonal, double* y) {
+    for (int a = 0; a < NNODE; ++a) {
+      for (int r = 0; r < 3; ++r) {
+        const int i = 3 * a + r;
+        double sum = 0.0;
+        if (diagonal) sum = k[packed(i, i)];
+        else
+          for (int j = 0; j < 24; ++j) sum += k[packed(i, j)] * x[dof(j / 3, j % 3)];
+        y[dof(a, r)] = sum;
+      }
+      for (int s = 0; s < 6; ++s) y[dof(a, 3 + s)] = diagonal ? 1.0 : x[dof(a, 3 + s)];
+    }
+  }
+  // The operators of dynamic stages: A, W and C.
+  FEMORAX_HD static void precompute_operators(const Params& p, const double (*xe)[NDM], double* out) {
+    for (int i = 0; i < PRE_K; ++i) out[i] = 0.0;
     const Frame fr = frame(p, xe);
     const int np = num_points(p);
     for (int kint = 0; kint < np; ++kint) {
@@ -628,13 +677,14 @@ struct Pml3d {
   // written. Phase 1 (explicit, t(n+1)): the displacement rows, the trial state written. Phase 2
   // (explicit, t(n+1/2)): the stress rows of the explicit scheme (N_b sigma + N_c S + N_d Sbar -
   // A^T ...); no state written (phase 1 follows before the commit). WantK: the implicit tangent
-  // K + eta dt/beta G + keisi dt^2/beta H (tests and reference assemblies; host).
+  // K + eta dt/beta G + keisi dt^2/beta H (tests and reference assemblies; host). Static stages: elastic soil (the header).
   template <bool WantK>
   FEMORAX_HD static void compute(const Params& p, const Rayleigh& damp, const double (*xe)[NDM], const double* ue,
                                  const double* ve, PointArray<const double> committed, PointArray<double> trial,
                                  double* fe, double (*Ke)[NDOF]) {
     double pc[NPRECOMPUTED];
-    precompute(p, xe, pc);
+    if (is_static(damp.step)) static_stiffness(p, xe, pc + PRE_K);
+    else precompute_operators(p, xe, pc);
     compute_pre<WantK>(p, damp, Strided<const double>{pc, 1}, xe, ue, ve, committed, trial, fe, Ke);
   }
   // compute with the element's precomputed operators (pre); xe only for the dense tangent (WantK).
@@ -647,6 +697,12 @@ struct Pml3d {
     const Strided<double> tr = trial.point(0);
     const double dt = damp.step.dT;
     const int phase = damp.step.pml_phase;
+    if (is_static(damp.step)) {
+      static_product(Strided<const double>{&pre[PRE_K], pre.stride}, ue, false, fe);
+      for (int i = 0; i < POINT_STATE; ++i) tr[i] = 0.0;
+      if constexpr (WantK) tangent(p, damp, xe, Ke);
+      return;
+    }
     if (phase == 0) {
       double a[NDOF], ubar[NDOF], ubarbar[NDOF];
       const bool dyn = damp.step.dynamic != 0 && dt > 0.0;
@@ -742,14 +798,23 @@ struct Pml3d {
     (void)xe;
   }
 
+  // Whether the element is elastic soil at this step (static stages; the header).
+  FEMORAX_HD static bool is_static(const StepContext& s) { return s.dynamic == 0 && s.pml_phase == 0; }
+
   // K_eff = K + eta dt/beta G + keisi dt^2/beta H (PML3DVISCOUS::getTangentStiff), as a dense matrix
   // (host: tests and reference assemblies).
   FEMORAX_HD static void tangent(const Params& p, const Rayleigh& damp, const double (*xe)[NDM], double (*Ke)[NDOF]) {
     const double dt = damp.step.dT;
     const bool dyn = damp.step.dynamic != 0 && dt > 0.0;
-    double x[NDOF], y[NDOF];
+    double x[NDOF], y[NDOF], k[NPRECOMPUTED - PRE_K];
+    if (is_static(damp.step)) static_stiffness(p, xe, k);
     for (int j = 0; j < NDOF; ++j) {
       for (int i = 0; i < NDOF; ++i) x[i] = i == j ? 1.0 : 0.0;
+      if (is_static(damp.step)) {
+        static_product(k, x, false, y);
+        for (int i = 0; i < NDOF; ++i) Ke[i][j] = y[i];
+        continue;
+      }
       Terms t;
       t.x[2] = x;
       if (dyn) {
@@ -769,12 +834,18 @@ struct Pml3d {
                                         const double (*xe)[NDM], const double*, const double* x,
                                         PointArray<const double>, PointArray<double>, bool diagonal, double* y) {
     double pc[NPRECOMPUTED];
-    precompute(p, xe, pc);
+    if (is_static(damp.step)) static_stiffness(p, xe, pc + PRE_K);
+    else precompute_operators(p, xe, pc);
     operator_apply_pre(p, damp, k, Strided<const double>{pc, 1}, x, diagonal, y);
   }
   FEMORAX_HD static void operator_apply_pre(const Params& p, const Rayleigh& damp, const OperatorCoefficients& k,
                                             Strided<const double> pre, const double* x, bool diagonal, double* y) {
     const double dt = damp.step.dT;
+    if (is_static(damp.step)) {
+      static_product(Strided<const double>{&pre[PRE_K], pre.stride}, x, diagonal, y);
+      for (int i = 0; i < NDOF; ++i) y[i] *= k.stiffness;
+      return;
+    }
     const bool dyn = damp.step.dynamic != 0 && dt > 0.0;
     const double w[5] = {k.mass, k.damping, k.stiffness, dyn ? k.stiffness * p.eta * dt / p.beta : 0.0,
                          dyn ? k.stiffness * dt * dt * p.keisi / p.beta : 0.0};

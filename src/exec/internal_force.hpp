@@ -274,6 +274,15 @@ class InternalForce {
   // private member function.
   void add_identity(const Kokkos::View<const double*, Space>& x, const Vec& y) const;
   bool batch_active(std::size_t i) const;
+
+  // PML layers between static and dynamic stages (docs/design.md, "PML"): elastic soil in static stages, which
+  // carries the ground beside it, absorbing in dynamic ones. begin_static_pml is called at the start of every static
+  // stage of a model with active PML elements (false: a dynamic stage came before, which the layer cannot go back
+  // from). begin_dynamic_pml at the start of a dynamic one: after static stages it keeps the layer's static force,
+  // which compute() adds from then on, and takes the current u as the displacement the layer's motion is measured
+  // from. pml_elements: marks the active PML elements, as add_element_subset takes them.
+  bool begin_static_pml();
+  void begin_dynamic_pml(const ForceSettings& settings, const std::vector<std::vector<std::uint8_t>>& pml_elements);
   void add_slot_offset(const Vec& x) const;  // public: nvcc refuses device lambdas in private members
   // expand_slots(u) plus the rows' offsets (staged construction): for displacements (recorders).
   void expand_displacement(const Vec& x) const {
@@ -325,6 +334,8 @@ class InternalForce {
   Vec ux_, xx_, yy_;  // the implicit operator's work vectors with the slots
   void require_no_constraints(const char* what) const;
   bool has_cache_ = false, has_coloring_ = true;
+  enum class PmlStage { None, Static, Dynamic } pml_stage_ = PmlStage::None;
+  Vec pml_static_force_;  // per equation, empty without static stages before the shaking
   std::int64_t cache_bytes_ = 0, stored_bytes_ = 0, last_plastic_points_ = 0;
   bool stored_ = false;  // enable_stored_tangents() was called
   Vec coords_;

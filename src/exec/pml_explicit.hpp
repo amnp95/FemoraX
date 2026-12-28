@@ -22,6 +22,10 @@
 
 namespace femorax::exec {
 
+// The active PML elements of the compiled model, marked per batch as InternalForce::add_element_subset takes them
+// (all zero: none).
+std::vector<std::vector<std::uint8_t>> active_pml_elements(const compile::Compiled& c, const InternalForce& force);
+
 class PmlExplicit {
  public:
   using Space = Kokkos::DefaultExecutionSpace;

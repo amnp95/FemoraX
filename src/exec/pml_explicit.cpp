@@ -1,5 +1,6 @@
 #include "exec/pml_explicit.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <stdexcept>
@@ -47,22 +48,31 @@ void invert_spd(int n, double A[6][6], double X[6][6]) {
 
 }  // namespace
 
+std::vector<std::vector<std::uint8_t>> active_pml_elements(const compile::Compiled& c, const InternalForce& force) {
+  std::vector<std::vector<std::uint8_t>> member(c.batches.size());
+  for (std::size_t bi = 0; bi < c.batches.size(); ++bi) {
+    const auto& hb = c.batches[bi];
+    member[bi].assign(static_cast<std::size_t>(hb.padded), 0);
+    if (hb.element == io::ElementType::PML && force.batch_active(bi))
+      std::fill_n(member[bi].begin(), hb.count, std::uint8_t{1});
+  }
+  return member;
+}
+
 PmlExplicit::PmlExplicit(const compile::Compiled& c, InternalForce& force) {
   neq_ = c.dofs.num_equations;
   const std::size_t N = c.coords.size() / 3;
-  std::vector<std::vector<std::uint8_t>> member(c.batches.size());
+  const auto member = active_pml_elements(c, force);
   std::map<std::int32_t, std::size_t> node_index;  // internal node -> PML node
   std::vector<std::int8_t> stress(static_cast<std::size_t>(neq_), 0);
   cuu_.assign(static_cast<std::size_t>(neq_), 0.0);
   for (std::size_t bi = 0; bi < c.batches.size(); ++bi) {
     const auto& hb = c.batches[bi];
-    member[bi].assign(static_cast<std::size_t>(hb.padded), 0);
     if (hb.element != io::ElementType::PML || !force.batch_active(bi)) continue;
     active_ = true;
     const auto P = static_cast<std::size_t>(hb.padded);
     for (std::int32_t e = 0; e < hb.count; ++e) {
       const auto ee = static_cast<std::size_t>(e);
-      member[bi][ee] = 1;
       const auto& ps = hb.params[static_cast<std::size_t>(hb.param[ee])];
       const Pml3d::Params p = ps.params<Pml3d>();
       double xe[8][3];

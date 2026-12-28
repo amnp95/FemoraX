@@ -536,8 +536,9 @@ the largest of the three stiffness factors.
 
 Without `alpha0` and `beta0`: alpha0 = (m + 1) / 2 log10(1 / R), beta0 = (m + 1) Cp / (2 thickness)
 log10(1 / R) (OpenSees' formulas). A build refuses what it cannot run, with a message (today: a material other
-than ElasticIsotropic; CentralDifference in a stage with PML elements; several processes; static stages with
-active PML elements).
+than ElasticIsotropic; CentralDifference in a stage with PML elements; several processes; a static stage after
+a dynamic one). In static stages the layer is elastic soil of its material, without weight; a layer that should
+weigh gets its weight as nodal loads.
 
 ### 3.4.5 `EmbeddedNodeContact` groups *(1.21)*
 

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "exec/matrix_free_operator.hpp"
+#include "exec/pml_explicit.hpp"
 #include "exec/relax_blocks.hpp"
 #include "exec/runtime.hpp"
 #include "exec/tcl_time.hpp"
@@ -291,15 +292,20 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
   if (!is_static && an.newmark_form != "D")
     throw io::UnsupportedComponent("unsupported component: Newmark -form " + an.newmark_form + " in stage \"" +
                                    an.name + "\" (only the displacement form D so far)");
-  // PML elements (docs/design.md, "PML"): a layer integrates its own time integrals with its Newmark parameters, so
-  // a static stage has no meaning for it, and the stage's gamma and beta must be the element's (OpenSees mixes the
-  // two without a check).
+  // PML elements (docs/design.md, "PML"): elastic soil in static stages. In dynamic ones a layer integrates its own
+  // time integrals with its Newmark parameters, so the stage's gamma and beta must be the element's (OpenSees mixes
+  // the two without a check).
+  bool pml = false;
   for (std::size_t bi = 0; bi < s.c.batches.size(); ++bi) {
     const auto& hb = s.c.batches[bi];
     if (hb.element != io::ElementType::PML || !force.batch_active(bi)) continue;
-    if (is_static)
-      throw io::UnsupportedComponent("unsupported component: active PML elements in the static stage \"" + an.name +
-                                     "\" (a PML layer is for dynamic stages; activate it after the static stages)");
+    pml = true;
+    if (is_static) {
+      if (!force.begin_static_pml())
+        throw io::UnsupportedComponent("unsupported component: PML elements in the static stage \"" + an.name +
+                                       "\" after a dynamic stage (the static stages come first)");
+      break;
+    }
     for (const auto& ps : hb.params) {
       const Pml3d::Params p = ps.params<Pml3d>();
       if (p.gamma != gamma || p.beta != beta)
@@ -309,6 +315,7 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
             std::to_string(beta) + ": the element's -Newmark gamma and beta must be the integrator's");
     }
   }
+  if (pml && !is_static) force.begin_dynamic_pml(s.fs, active_pml_elements(s.c, force));
 
   const bool linear = an.algorithm == io::Algorithm::Linear;
   const bool modified = an.algorithm == io::Algorithm::ModifiedNewton;

@@ -4353,6 +4353,21 @@ benchmark): on 72 Grace threads the stress pass 882 -> 171 us and the displaceme
 and 161 us after (nsys on the pile example: the PML kernel 368 -> 95 us a launch). The pile example's step: 24 Grace
 threads 1.50 -> 0.93 ms, the H200 0.85 -> 0.30 ms (the 12 s run 138 -> 49 s).
 
+**Gravity (2026-12-26, approved by the user).** The PML's equations describe waves and have no static form, so static stages
+refused it and a model with its own weight could not have one. Now, in static stages (gravity and load steps, by relaxation
+or Newton), a PML element is elastic soil: stdBrick's stiffness of the layer's material on the displacements, the stress
+DOFs held at zero (`Pml3d::is_static`; 300 more kept values an element, read in static stages only). It carries the
+ground beside it as ordinary elements would. When the first dynamic stage starts the solver keeps the layer's static force
+(`InternalForce::begin_dynamic_pml`; `compute` adds it from then on) and measures the layer's motion from the displacement
+at that moment, as staged construction does (`u_ref`): the layer absorbs what moves after gravity and never sees gravity
+itself. A static stage after a dynamic one is refused. A PML element has no weight (OpenSees' has none, and the file
+format gives it none); a model that wants the layer's weight gives it as nodal loads, an eighth of each element's weight a
+node, which is a regular brick's own body force.
+`system.pml_gravity` (tests/system/pml/gravity_check.sh; CPU): the settlement equals the one with bricks in the layer's place
+within 2.4e-12 (relaxation) and 1.5e-12 (Newton); the motion since gravity equals the run without gravity within 4.4e-13
+(explicit) and 3.4e-13 (Newmark) of its peak; without a load nothing moves (7.7e-12 of the settlement in 2,000 steps).
+The same on the H200 (1.8e-12, 3.4e-13, 5.8e-12); `explicit_force_pml/20^3` keeps its time there (99 and 148 us).
+
 ## EmbeddedNodeContact: penalty contact of an embedded node (agreed with the user, 2026-12-19; schema 1.21)
 
 The user's OpenSees element (pull request #1828, 326aaf6), which Femora's embedded-node interface writes with

@@ -1335,6 +1335,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
       if (lts) throw io::ModelError("stage \"" + an->name + "\": local time stepping does not support PML elements");
       if (pieces)
         throw io::UnsupportedComponent("unsupported component: PML elements on several processes (not yet)");
+      force.begin_dynamic_pml(choice.settings, active_pml_elements(c, force));
       pml.set_dt(dt, m);
     }
     const CVec ed_skip = pml.correct_skip(blocks.in_block);

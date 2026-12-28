@@ -1356,6 +1356,15 @@ A limitation of the default fit (`fit = "femorax"`), kept deliberately.
   stop (1 % in a bar of 50 elements, 0.3 % in one of 200), which the summary reports. Only ExplicitDifference and dynamic relaxation.
 - Test: `test_solved_contacts` (closed forms), `system.contacts`; docs/design.md, "Contacts solved in the step".
 
+### PML3DVISCOUS — elastic soil in static stages (2026-12-26; schema 1.20)
+- OpenSees: `SRC/element/PML/PML3DVISCOUS.cpp`, commit 955ceb0: a static analysis assembles the PML's K, whose stretched
+  mass-like terms act as springs to the ground and whose stress rows are indefinite: the layer gives the ground beside it
+  no meaningful support, and what it holds then enters the wave equations.
+- Difference: in static stages FemoraX's PML element is a stdBrick of the layer's material (stress DOFs held at zero). From
+  the first dynamic stage on its static force is held constant and the layer absorbs the motion since then.
+- Why: a model can be brought to rest under its own weight before the shaking, without a layer of another kind.
+- Test: `system.pml_gravity` (the settlement of the same box with bricks in the layer's place; superposition; rest).
+
 ### EmbeddedNodeContact — IMPL-EX's correction in the update, the gap from activation, the stable step (2026-12-19; schema 1.21)
 - OpenSees: the user's pull request #1828 (amnp95/OpenSees, branch EmbeddedNodeContact, 326aaf6:
   `SRC/element/CEqElement/EmbeddedNodeContact.cpp`), the 3D form with 3-DOF nodes. Ported in

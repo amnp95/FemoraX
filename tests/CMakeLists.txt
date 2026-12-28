@@ -639,6 +639,11 @@ if(EXISTS "${FEMORAX_VENV_PYTHON}")
                      $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_pml
                      ${femorax_pml_tol})
     set_tests_properties(system.pml_vs_stored_opensees PROPERTIES TIMEOUT 900)
+    # Gravity in a box with a PML layer, then the shaking (tests/system/pml/gravity_check.sh).
+    add_test(NAME system.pml_gravity
+             COMMAND ${FEMORAX_SH} ${PROJECT_SOURCE_DIR}/tests/system/pml/gravity_check.sh
+                     $<TARGET_FILE:femorax> ${FEMORAX_VENV_PYTHON} ${CMAKE_CURRENT_BINARY_DIR}/system_pml_gravity)
+    set_tests_properties(system.pml_gravity PROPERTIES TIMEOUT 600 PROCESSORS 8)
   endif()
   # Femora's SteelConcentricallyBracedFrame3D example (fiber force beams, truss braces, diaphragms
   # with floor masses, gravity by nodal loads, the global rayleigh command), its first 10 s,
