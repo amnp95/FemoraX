@@ -56,8 +56,10 @@ void color(Batch& b, std::int32_t num_equations) {
 
 // One piece of a multi-node run (docs/design.md, "Multi-node: the plan"): the whole model's numbering restricted to
 // what the piece holds, renumbered locally in global order. A piece holds an equation when one of its elements touches
-// it, when one of its constraint rows retains it, or (an equation nothing touches) when it is piece 0; a row belongs
-// to the piece of the elements at its constrained node (the cutter keeps them together). Fills the subdomain.
+// it, when one of its constraint rows retains it, or (an equation nothing touches) when it is piece 0; it holds a row
+// when one of its elements touches the row's constrained node (the row of a node no element touches: the lowest holder
+// of what it retains). It holds a node when one of its elements touches it or when it holds all of its free DOFs. Fills
+// the subdomain.
 DofNumbering restrict_to_piece(const io::Model& m, const DofNumbering& g, const Partition& part, int piece,
                                Subdomain& sd) {
   const std::int32_t N = g.num_nodes(), neq = g.num_equations, nk = g.num_constrained();
@@ -66,8 +68,9 @@ DofNumbering restrict_to_piece(const io::Model& m, const DofNumbering& g, const 
   std::vector<std::vector<std::int32_t>> holders(static_cast<std::size_t>(neq));
   std::vector<std::vector<std::int32_t>> slot_pieces(static_cast<std::size_t>(nk));
   std::vector<std::int8_t> node_here(static_cast<std::size_t>(N), 0);
-  // The lowest piece whose elements touch each node: it reports a node whose DOFs are all fixed (below).
-  std::vector<std::int32_t> node_piece(static_cast<std::size_t>(N), std::numeric_limits<std::int32_t>::max());
+  // The lowest piece whose elements touch each node.
+  constexpr std::int32_t kNone = std::numeric_limits<std::int32_t>::max();
+  std::vector<std::int32_t> node_piece(static_cast<std::size_t>(N), kNone);
   auto add = [](std::vector<std::int32_t>& v, std::int32_t x) {
     if (std::find(v.begin(), v.end(), x) == v.end()) v.push_back(x);
   };
@@ -89,41 +92,64 @@ DofNumbering restrict_to_piece(const io::Model& m, const DofNumbering& g, const 
       }
     }
   }
-  std::vector<std::int32_t> row_piece(static_cast<std::size_t>(nk), 0);
   for (std::int32_t k = 0; k < nk; ++k) {
     auto& sp = slot_pieces[static_cast<std::size_t>(k)];
-    if (!sp.empty()) {
-      row_piece[static_cast<std::size_t>(k)] = *std::min_element(sp.begin(), sp.end());
-    } else {
-      std::int32_t best = -1;
-      for (auto t = g.con_start[static_cast<std::size_t>(k)]; t < g.con_start[static_cast<std::size_t>(k) + 1]; ++t)
-        for (const auto h : holders[static_cast<std::size_t>(g.con_eq[static_cast<std::size_t>(t)])])
-          best = best < 0 ? h : std::min(best, h);
-      row_piece[static_cast<std::size_t>(k)] = std::max(best, 0);
-    }
-  }
-  for (std::int32_t k = 0; k < nk; ++k)
+    if (!sp.empty()) continue;
+    std::int32_t best = kNone;
     for (auto t = g.con_start[static_cast<std::size_t>(k)]; t < g.con_start[static_cast<std::size_t>(k) + 1]; ++t)
-      add(holders[static_cast<std::size_t>(g.con_eq[static_cast<std::size_t>(t)])], row_piece[static_cast<std::size_t>(k)]);
-  for (auto& h : holders) {
-    if (h.empty()) h.push_back(0);
-    std::sort(h.begin(), h.end());
+      for (const auto h : holders[static_cast<std::size_t>(g.con_eq[static_cast<std::size_t>(t)])]) best = std::min(best, h);
+    sp.push_back(best == kNone ? 0 : best);
   }
+  const auto hold_row = [&](std::int32_t k, std::int32_t p) {
+    add(slot_pieces[static_cast<std::size_t>(k)], p);
+    for (auto t = g.con_start[static_cast<std::size_t>(k)]; t < g.con_start[static_cast<std::size_t>(k) + 1]; ++t)
+      add(holders[static_cast<std::size_t>(g.con_eq[static_cast<std::size_t>(t)])], p);
+  };
+  for (std::int32_t k = 0; k < nk; ++k)
+    for (std::size_t p = 0; p < slot_pieces[static_cast<std::size_t>(k)].size(); ++p) hold_row(k, slot_pieces[static_cast<std::size_t>(k)][p]);
+  for (auto& h : holders)
+    if (h.empty()) h.push_back(0);
+  // The holders of a free DOF: its equation's, or its row's.
+  const auto held_by = [&](std::int32_t q) -> std::vector<std::int32_t>& {
+    return q < neq ? holders[static_cast<std::size_t>(q)] : slot_pieces[static_cast<std::size_t>(q - neq)];
+  };
+  // A node no element touches (a mass of its own, a diaphragm's master) needs one piece that holds all of it.
+  for (std::int32_t i = 0; i < N; ++i) {
+    if (node_piece[static_cast<std::size_t>(i)] != kNone) continue;
+    std::int32_t lowest = kNone;
+    for (std::int32_t d = 0; d < g.ndf[static_cast<std::size_t>(i)]; ++d)
+      if (const std::int32_t q = g.equation(i, d); q >= 0)
+        for (const auto h : held_by(q)) lowest = std::min(lowest, h);
+    if (lowest == kNone) continue;
+    for (std::int32_t d = 0; d < g.ndf[static_cast<std::size_t>(i)]; ++d)
+      if (const std::int32_t q = g.equation(i, d); q >= neq) hold_row(q - neq, lowest);
+      else if (q >= 0) add(holders[static_cast<std::size_t>(q)], lowest);
+  }
+  for (auto& h : holders) std::sort(h.begin(), h.end());
+  for (auto& h : slot_pieces) std::sort(h.begin(), h.end());
+  const auto holds = [&](std::int32_t p, std::int32_t q) {
+    const auto& h = held_by(q);
+    return std::binary_search(h.begin(), h.end(), p);
+  };
+  const auto holds_all = [&](std::int32_t p, std::int32_t i) {
+    bool any = false;
+    for (std::int32_t d = 0; d < g.ndf[static_cast<std::size_t>(i)]; ++d)
+      if (const std::int32_t q = g.equation(i, d); q >= 0) {
+        if (!holds(p, q)) return false;
+        any = true;
+      }
+    return any;
+  };
   // The piece's equations and slots, in global order.
   std::vector<std::int32_t> local_eq(static_cast<std::size_t>(neq), -1), local_slot(static_cast<std::size_t>(nk), -1);
   std::int32_t nl = 0, sl = 0;
   for (std::int32_t q = 0; q < neq; ++q)
-    if (std::binary_search(holders[static_cast<std::size_t>(q)].begin(), holders[static_cast<std::size_t>(q)].end(), piece))
-      local_eq[static_cast<std::size_t>(q)] = nl++;
+    if (holds(piece, q)) local_eq[static_cast<std::size_t>(q)] = nl++;
   for (std::int32_t k = 0; k < nk; ++k)
-    if (row_piece[static_cast<std::size_t>(k)] == piece) local_slot[static_cast<std::size_t>(k)] = sl++;
-  // The piece's nodes: those its elements touch, and those holding one of its equations or slots.
+    if (holds(piece, neq + k)) local_slot[static_cast<std::size_t>(k)] = sl++;
+  // The piece's nodes: those its elements touch, and those whose every free DOF it holds.
   for (std::int32_t i = 0; i < N; ++i)
-    for (std::int32_t d = 0; d < g.ndf[static_cast<std::size_t>(i)] && !node_here[static_cast<std::size_t>(i)]; ++d) {
-      const std::int32_t q = g.equation(i, d);
-      if (q >= 0 && ((q < neq && local_eq[static_cast<std::size_t>(q)] >= 0) || (q >= neq && local_slot[static_cast<std::size_t>(q - neq)] >= 0)))
-        node_here[static_cast<std::size_t>(i)] = 1;
-    }
+    if (!node_here[static_cast<std::size_t>(i)] && holds_all(piece, i)) node_here[static_cast<std::size_t>(i)] = 1;
   DofNumbering l;
   l.dof_offset = {0};
   for (std::int32_t i = 0; i < N; ++i) {
@@ -176,19 +202,27 @@ DofNumbering restrict_to_piece(const io::Model& m, const DofNumbering& g, const 
     sd.neighbour.push_back(r);
     sd.shared.push_back(std::move(list));
   }
-  // The lowest piece holding a node: the lowest holder of its equations and slots (each of them holds the node). A node
-  // whose DOFs are all fixed has no values to give (they are zeros), but a station recorder still needs one piece to
-  // write its cell: the lowest piece whose elements touch it.
+  shared.clear();
+  for (std::int32_t k = 0; k < nk; ++k)
+    if (const std::int32_t lk = local_slot[static_cast<std::size_t>(k)]; lk >= 0)
+      for (const auto r : slot_pieces[static_cast<std::size_t>(k)])
+        if (r != piece) shared[r].push_back(lk);
+  for (auto& [r, list] : shared) {
+    sd.slot_neighbour.push_back(r);
+    sd.shared_slot.push_back(std::move(list));
+  }
+  // The lowest piece holding each node. A node whose DOFs are all fixed has no values to give (they are zeros), but a
+  // station recorder still needs one piece to write its cell: the lowest piece whose elements touch it.
   sd.reports_node.assign(static_cast<std::size_t>(l.num_nodes()), 0);
   for (std::int32_t li = 0, i = 0; i < N; ++i) {
     if (!node_here[static_cast<std::size_t>(i)]) continue;
-    std::int32_t lowest = std::numeric_limits<std::int32_t>::max();
-    for (std::int32_t d = 0; d < g.ndf[static_cast<std::size_t>(i)]; ++d) {
-      const std::int32_t q = g.equation(i, d);
-      if (q >= 0 && q < neq) lowest = std::min(lowest, holders[static_cast<std::size_t>(q)].front());
-      else if (q >= neq) lowest = std::min(lowest, row_piece[static_cast<std::size_t>(q - neq)]);
-    }
-    if (lowest == std::numeric_limits<std::int32_t>::max()) lowest = node_piece[static_cast<std::size_t>(i)];
+    std::int32_t lowest = node_piece[static_cast<std::size_t>(i)];
+    for (std::int32_t d = 0; d < g.ndf[static_cast<std::size_t>(i)]; ++d)
+      if (const std::int32_t q = g.equation(i, d); q >= 0) {
+        for (const auto h : held_by(q))
+          if (h < lowest && holds_all(h, i)) lowest = h;
+        break;
+      }
     sd.reports_node[static_cast<std::size_t>(li++)] = lowest == piece ? 1 : 0;
   }
   return l;
@@ -531,11 +565,11 @@ Compiled compile_model(const io::Model& m, const CompileOptions& opt) {
     for (std::size_t r = 0; r < p.node.size(); ++r) {
       const auto it_node = internal_of_tag.find(p.node[r]);
       if (it_node == internal_of_tag.end()) continue;  // another piece's node
+      // A node's load counts once over the pieces that hold the node.
+      if (!c.subdomain.reports_node.empty() && !c.subdomain.reports_node[static_cast<std::size_t>(it_node->second)]) continue;
       const std::int32_t q = n.equation(it_node->second, p.dof[r] - 1);
       if (q < 0) continue;  // a fixed DOF takes no load
       if (q < n.num_equations) {
-        // A shared equation's load counts once over the pieces: its owner's.
-        if (!c.subdomain.owned_equation.empty() && !c.subdomain.owned_equation[static_cast<std::size_t>(q)]) continue;
         P[static_cast<std::size_t>(q)] += p.value[r];
       } else {
         const auto k = static_cast<std::size_t>(q - n.num_equations);
@@ -616,13 +650,29 @@ void assemble_masses(const io::Model& m, Compiled& c, const std::vector<std::int
       combine(c.subdomain, eq_on);
       combine(c.subdomain, eq_used);
     }
-    auto node_on = [&](std::int32_t i) { return i >= 0 && (on[static_cast<std::size_t>(i)] || !used[static_cast<std::size_t>(i)]); };
+    // A row's own node, over every piece that holds the row.
+    std::vector<std::int8_t> row_on(static_cast<std::size_t>(nk), 0), row_used(static_cast<std::size_t>(nk), 0);
+    for (std::int32_t k = 0; k < nk; ++k)
+      if (const auto i = slot_node[static_cast<std::size_t>(k)]; i >= 0) {
+        row_on[static_cast<std::size_t>(k)] = on[static_cast<std::size_t>(i)];
+        row_used[static_cast<std::size_t>(k)] = used[static_cast<std::size_t>(i)];
+      }
+    if (collective) {
+      Subdomain rows;
+      rows.id = c.subdomain.id, rows.count = c.subdomain.count;
+      rows.neighbour = c.subdomain.slot_neighbour, rows.shared = c.subdomain.shared_slot;
+      combine(rows, row_on);
+      combine(rows, row_used);
+    }
+    auto node_on = [&](std::int32_t k) {
+      return slot_node[static_cast<std::size_t>(k)] >= 0 && (row_on[static_cast<std::size_t>(k)] || !row_used[static_cast<std::size_t>(k)]);
+    };
     std::vector<std::int8_t> retained(static_cast<std::size_t>(neq), 0), retained_on(static_cast<std::size_t>(neq), 0);
     for (std::int32_t k = 0; k < nk; ++k)
       for (auto t = n.con_start[static_cast<std::size_t>(k)]; t < n.con_start[static_cast<std::size_t>(k) + 1]; ++t) {
         const auto q = static_cast<std::size_t>(n.con_eq[static_cast<std::size_t>(t)]);
         retained[q] = 1;
-        if (node_on(slot_node[static_cast<std::size_t>(k)])) retained_on[q] = 1;
+        if (node_on(k)) retained_on[q] = 1;
       }
     if (collective) {
       combine(c.subdomain, retained);
@@ -633,7 +683,7 @@ void assemble_masses(const io::Model& m, Compiled& c, const std::vector<std::int
       c.equation_active[u] = eq_on[u] ? 1 : (!eq_used[u] && (!retained[u] || retained_on[u])) ? 1 : 0;
     }
     for (std::int32_t k = 0; k < nk; ++k) {
-      bool ok = node_on(slot_node[static_cast<std::size_t>(k)]);
+      bool ok = node_on(k);
       for (auto t = n.con_start[static_cast<std::size_t>(k)]; ok && t < n.con_start[static_cast<std::size_t>(k) + 1]; ++t)
         ok = c.equation_active[static_cast<std::size_t>(n.con_eq[static_cast<std::size_t>(t)])] != 0;
       c.slot_active[static_cast<std::size_t>(k)] = ok ? 1 : 0;
@@ -697,8 +747,8 @@ void assemble_masses(const io::Model& m, Compiled& c, const std::vector<std::int
     if (it_node == internal_of_tag.end()) continue;  // another piece's node
     const std::int32_t node = it_node->second;
     const std::int32_t q = n.equation(node, m.mass.dof[r] - 1);
-    // A shared equation's nodal mass counts once over the pieces: its owner's.
-    const bool counted = c.subdomain.owned_equation.empty() || q >= neq || (q >= 0 && c.subdomain.owned_equation[static_cast<std::size_t>(q)]);
+    // A nodal mass counts once over the pieces that hold the node.
+    const bool counted = c.subdomain.reports_node.empty() || c.subdomain.reports_node[static_cast<std::size_t>(node)];
     if (q >= 0 && slot_on(q) && counted) {
       c.lumped_mass[q] += m.mass.value[r];
       c.nodal_mass[q] += m.mass.value[r];

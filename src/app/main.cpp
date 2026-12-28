@@ -220,7 +220,8 @@ int main(int argc, char* argv[]) {
       const bool first = femorax::parallel::Comm::world().rank() == 0;
       femorax::exec::RunReport r;
       if (distributed) {
-        const auto piece = femorax::compile::distributed_setup(argv[2], femorax::parallel::Comm::world(), opt.renumbering);
+        const auto piece = femorax::compile::distributed_setup(argv[2], femorax::parallel::Comm::world(), opt.renumbering,
+                                                               femorax::simd_width() > 1);
         if (first)
           for (const auto& w : piece.model.warnings) std::fprintf(stderr, "warning: %s\n", w.c_str());
         femorax::io::check_supported(piece.model, build_capabilities());

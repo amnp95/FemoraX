@@ -59,7 +59,8 @@ std::vector<std::vector<std::uint8_t>> active_pml_elements(const compile::Compil
   return member;
 }
 
-PmlExplicit::PmlExplicit(const compile::Compiled& c, InternalForce& force) {
+PmlExplicit::PmlExplicit(const compile::Compiled& c, InternalForce& force, const parallel::Comm* comm,
+                         const PieceExchange* exchange) {
   neq_ = c.dofs.num_equations;
   const std::size_t N = c.coords.size() / 3;
   const auto member = active_pml_elements(c, force);
@@ -90,6 +91,10 @@ PmlExplicit::PmlExplicit(const compile::Compiled& c, InternalForce& force) {
         const auto nd = hb.node[static_cast<std::size_t>(a) * P + ee];
         for (int k = 0; k < 3; ++k) {
           const auto q = hb.eq[static_cast<std::size_t>(9 * a + k) * P + ee];
+          if (q >= neq_)
+            throw io::UnsupportedComponent(
+                "unsupported component: a PML node that a constraint other than equalDOF moves (an embedded node, a rigid link "
+                "or diaphragm, a pile interface): the explicit scheme needs the layer's displacements themselves");
           if (q >= 0) cuu_[static_cast<std::size_t>(q)] += p.mat.rho * (W[1][a] + ps.damping.alphaM * W[0][a]);
         }
         auto it = node_index.find(nd);
@@ -98,7 +103,6 @@ PmlExplicit::PmlExplicit(const compile::Compiled& c, InternalForce& force) {
           for (int s = 0; s < 6; ++s) {
             const auto q = hb.eq[static_cast<std::size_t>(9 * a + 3 + s) * P + ee];
             node_eq_.push_back(q);
-            if (q >= 0) stress[static_cast<std::size_t>(q)] = 1;
           }
           for (int k = 0; k < 3; ++k) wa_.push_back(0.0), wb_.push_back(0.0);
         } else {
@@ -115,7 +119,56 @@ PmlExplicit::PmlExplicit(const compile::Compiled& c, InternalForce& force) {
       }
     }
   }
+  if (comm) {
+    active_ = comm->max(active_ ? 1.0 : 0.0) > 0.0;
+    if (active_) {
+      // Every holder's part of a border node. This piece may hold a PML node without one of its elements (it keeps the
+      // nodes its own are tied to): such a node joins the list with nothing of its own.
+      for (std::int32_t i = 0; i < c.dofs.num_nodes(); ++i) {
+        if (c.dofs.ndf[static_cast<std::size_t>(i)] != 9 || node_index.count(i)) continue;
+        node_index.emplace(i, node_index.size());
+        for (int s = 0; s < 6; ++s) node_eq_.push_back(c.dofs.equation(i, 3 + s));
+        for (int k = 0; k < 3; ++k) wa_.push_back(0.0), wb_.push_back(0.0);
+      }
+      exchange->sum(cuu_);
+      const std::size_t nn = node_eq_.size() / 6;
+      std::vector<double> x(static_cast<std::size_t>(neq_));
+      for (auto* w : {&wa_, &wb_})
+        for (std::size_t k = 0; k < 3; ++k) {  // each node's value on all of its stress equations, summed over their holders
+          std::fill(x.begin(), x.end(), 0.0);
+          for (std::size_t r = 0; r < node_eq_.size(); ++r)
+            if (node_eq_[r] >= 0) x[static_cast<std::size_t>(node_eq_[r])] = (*w)[3 * (r / 6) + k];
+          exchange->sum(x);
+          for (std::size_t r = 0; r < node_eq_.size(); ++r)
+            if (node_eq_[r] >= 0) (*w)[3 * (r / 6) + k] = x[static_cast<std::size_t>(node_eq_[r])];
+        }
+      // Nodes without an active PML element anywhere keep no stresses.
+      std::size_t kept = 0;
+      for (std::size_t i = 0; i < nn; ++i) {
+        if (!(wa_[3 * i] > 0.0)) continue;
+        for (std::size_t s = 0; s < 6; ++s) node_eq_[6 * kept + s] = node_eq_[6 * i + s];
+        for (std::size_t k = 0; k < 3; ++k) wa_[3 * kept + k] = wa_[3 * i + k], wb_[3 * kept + k] = wb_[3 * i + k];
+        ++kept;
+      }
+      node_eq_.resize(6 * kept), wa_.resize(3 * kept), wb_.resize(3 * kept);
+    }
+  }
   if (!active_) return;
+  for (const auto q : node_eq_)
+    if (q >= 0) stress[static_cast<std::size_t>(q)] = 1;
+  if (comm) {
+    compile::Subdomain part;  // the shared lists' stress equations: the same ones, in the same order, on both sides
+    part.id = c.subdomain.id;
+    for (std::size_t j = 0; j < c.subdomain.neighbour.size(); ++j) {
+      std::vector<std::int32_t> list;
+      for (const auto q : c.subdomain.shared[j])
+        if (stress[static_cast<std::size_t>(q)]) list.push_back(q);
+      if (list.empty()) continue;
+      part.neighbour.push_back(c.subdomain.neighbour[j]);
+      part.shared.push_back(std::move(list));
+    }
+    stress_exchange_ = std::make_unique<PieceExchange>(*comm, part);
+  }
   // A stress equation shared with a displacement DOF or another node (a constraint on a stress DOF)
   // is not supported: the stress equations are solved node by node.
   std::vector<int> uses(static_cast<std::size_t>(neq_), 0);
@@ -129,7 +182,7 @@ PmlExplicit::PmlExplicit(const compile::Compiled& c, InternalForce& force) {
   subset_ = force.add_element_subset(member);
   stress_eq_ = upload("pml_stress_equations", stress);
   d_node_eq_ = upload("pml_node_equations", node_eq_);
-  d_inv_ = Vec("pml_stress_inverse", 36 * node_index.size());
+  d_inv_ = Vec("pml_stress_inverse", 6 * node_eq_.size());
   m_eff_ = Vec("pml_effective_mass", static_cast<std::size_t>(neq_));
   d_cuu_ = upload("pml_cuu", cuu_);
 }
@@ -182,11 +235,12 @@ PmlExplicit::CVec PmlExplicit::correct_skip(const CVec& in_block) const {
 
 void PmlExplicit::stress_step(InternalForce& force, const ForceSettings& s, const Vec& u, const Vec& vh, const Vec& a,
                               const Vec& v_rec, double dt) const {
-  if (!active_) return;
+  if (!active_ || node_eq_.empty()) return;  // a piece without a PML node: none of its equations is a stress
   const int saved = force.step.pml_phase;
   force.step.pml_phase = 2;
   force.compute_subset(s, subset_);
   force.step.pml_phase = saved;
+  if (stress_exchange_) stress_exchange_->sum(force.f);
   const Vec f = force.f, inv = d_inv_, uu = u, vv = vh, aa = a, vr = v_rec;
   const auto eq = d_node_eq_;
   Kokkos::parallel_for(

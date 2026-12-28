@@ -10,15 +10,22 @@
 //
 // On the stress equations the time loop's vectors hold: u = S at t(n + 1/2), the elements' velocity
 // = sigma at t(n), the acceleration = sigma' at t(n - 1/2).
+//
+// On several processes (docs/design.md, "PML on several processes") a layer may be cut anywhere. A border node's lumped
+// blocks and velocity coefficients are the sums over its holders, and so are its stress rows in every step (an exchange of
+// the shared stress equations alone), so every holder advances the same stresses, bit for bit.
 
 #include <Kokkos_Core.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "compile/batches.hpp"
 #include "exec/force_settings.hpp"
 #include "exec/internal_force.hpp"
+#include "exec/pieces.hpp"
+#include "parallel/comm.hpp"
 
 namespace femorax::exec {
 
@@ -32,8 +39,11 @@ class PmlExplicit {
   using Vec = Kokkos::View<double*, Space>;
   using CVec = Kokkos::View<std::int8_t*, Space>;
 
-  // The active PML batches of the compiled model (none: active() is false and nothing changes).
-  PmlExplicit(const compile::Compiled& c, InternalForce& force);
+  // The active PML batches of the compiled model (none: active() is false and nothing changes). On several processes, with
+  // `comm` and the exchange of the shared equations, c is this process's piece and active() is the whole model's answer: the
+  // constructor and stress_step are then called by every process.
+  PmlExplicit(const compile::Compiled& c, InternalForce& force, const parallel::Comm* comm = nullptr,
+              const PieceExchange* exchange = nullptr);
   bool active() const { return active_; }
   std::int64_t nodes() const { return static_cast<std::int64_t>(node_eq_.size() / 6); }
 
@@ -66,6 +76,7 @@ class PmlExplicit {
   Vec d_inv_;  // [36 per node], (N_a + dt/2 N_b)^-1 on the free stress equations
   Vec m_eff_;
   CVec stress_eq_;
+  std::unique_ptr<PieceExchange> stress_exchange_;  // the shared stress equations; null on one process
 };
 
 }  // namespace femorax::exec

@@ -819,15 +819,12 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
   // Several processes: each compiles its piece of the cut (docs/design.md, "Multi-node: the plan").
   const bool pieces = given || (opt.pieces_from_processes && comm.size() > 1);
   compile::Partition part;
-  // Staged construction on pieces: a shared equation's activity flags OR'ed over its holders.
-  std::unique_ptr<PieceExchange> activity_exchange;
+  // Staged construction on pieces: a shared equation's or row's activity flags OR'ed over its holders.
   compile::CombineActivity combine_activity;
   if (pieces)
     combine_activity = [&](const compile::Subdomain& sd, std::vector<std::int8_t>& flag) {
-      if (!activity_exchange)
-        activity_exchange = std::make_unique<PieceExchange>(comm, sd);
       std::vector<double> x(flag.begin(), flag.end());
-      activity_exchange->sum(x);
+      PieceExchange(comm, sd).sum(x);
       for (std::size_t i = 0; i < flag.size(); ++i) flag[i] = x[i] > 0.0 ? 1 : 0;
     };
   if (given) {  // the distributed setup cut and numbered the model (compile/distributed.hpp)
@@ -837,7 +834,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     if (opt.verbose) std::printf("femorax: pieces (distributed setup): %s\n", given->report.c_str());
   } else if (pieces) {
     check_pieces(model, opt);
-    part = compile::cut_into_pieces(model, compile::number_dofs(model, compile::file_order(model), false), comm.size());
+    part = compile::cut_into_pieces(model, compile::number_dofs(model, compile::file_order(model), false), comm.size(), simd_width() > 1);
     co.partition = &part;
     co.piece = comm.rank();
     co.combine_activity = combine_activity;
@@ -1326,15 +1323,13 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     else Kokkos::deep_copy(um, Kokkos::subview(u, eqs));             // Utm1 = Ut ("assuming Ut-1 = Ut")
     const double c2 = 0.5 / dt, c3 = 1.0 / (dt * dt);
     // PML elements: their explicit scheme (exec/pml_explicit.hpp) with ExplicitDifference.
-    PmlExplicit pml(c, force);
+    PmlExplicit pml(c, force, pieces ? &comm : nullptr, exchange.get());
     if (pml.active()) {
       if (!ed)
         throw io::UnsupportedComponent("unsupported component: PML elements in stage \"" + an->name +
                                        "\" with CentralDifference: the PML's explicit scheme runs with "
                                        "ExplicitDifference (docs/design.md, \"PML\")");
       if (lts) throw io::ModelError("stage \"" + an->name + "\": local time stepping does not support PML elements");
-      if (pieces)
-        throw io::UnsupportedComponent("unsupported component: PML elements on several processes (not yet)");
       force.begin_dynamic_pml(choice.settings, active_pml_elements(c, force));
       pml.set_dt(dt, m);
     }

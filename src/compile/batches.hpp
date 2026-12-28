@@ -90,15 +90,19 @@ struct Subdomain {
   std::vector<std::int32_t> owned_nodes;  // internal node indices this subdomain owns
   std::vector<std::int32_t> ghost_nodes;  // internal node indices owned elsewhere (none yet)
   // A piece of a multi-node run (docs/design.md, "Multi-node: the plan"; count > 1): its equations in the whole model's
-  // numbering, which it owns (the lowest piece touching an equation owns it: dot products, nodal masses, output), and
+  // numbering, which it owns (the lowest piece touching an equation owns it: dot products), and
   // for each neighbouring piece the local equations they share, in global order (the same order on both sides).
   std::vector<std::int64_t> global_equation;  // [local equations] -> the whole model's equation
   std::int64_t global_equations = 0;
   std::vector<std::int8_t> owned_equation;    // [local equations]
   std::vector<std::int32_t> neighbour;        // the pieces sharing equations, ascending
   std::vector<std::vector<std::int32_t>> shared;  // [neighbour]: local equations, in global order
-  // [local nodes]: this piece is the lowest one holding the node, and gives its values to the recorders (every holder
-  // has them: a shared equation has the same value on every holder). Empty: one piece.
+  // The constraint rows it shares with other pieces, the same way (the local rows, from 0): every piece with an element at
+  // a constrained node holds its rows, and adds its own part of their forces and masses to the equations they retain.
+  std::vector<std::int32_t> slot_neighbour;
+  std::vector<std::vector<std::int32_t>> shared_slot;
+  // [local nodes]: this piece is the lowest one holding the node: it counts the node's own masses and loads, and gives its
+  // values to the recorders (every holder has them: a shared equation has the same value on every holder). Empty: one piece.
   std::vector<std::int8_t> reports_node;
 };
 

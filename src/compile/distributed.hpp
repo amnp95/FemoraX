@@ -40,6 +40,7 @@ struct DistributedPiece {
   std::string report;   // the pieces' weights, elements and border nodes
 };
 
-DistributedPiece distributed_setup(const std::string& path, const parallel::Comm& comm, Renumbering renumbering);
+// gpu: element_cost's.
+DistributedPiece distributed_setup(const std::string& path, const parallel::Comm& comm, Renumbering renumbering, bool gpu = false);
 
 }  // namespace femorax::compile

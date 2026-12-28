@@ -21,8 +21,8 @@
 namespace femorax::compile {
 
 // The relative cost of one element's evaluation in an explicit step (provisional, from the benchmarks; to be measured
-// at start-up): an elastic brick 1.
-double element_cost(const io::Model& model, const io::ElementGroup& group);
+// at start-up): an elastic brick 1. gpu: on a GPU, where it differs much.
+double element_cost(const io::Model& model, const io::ElementGroup& group, bool gpu = false);
 
 struct Partition {
   int pieces = 1;
@@ -36,6 +36,6 @@ struct Partition {
 };
 
 // Cuts the model into `pieces` pieces. `numbering` gives the constraint rows (number_dofs of the same model).
-Partition cut_into_pieces(const io::Model& model, const DofNumbering& numbering, int pieces);
+Partition cut_into_pieces(const io::Model& model, const DofNumbering& numbering, int pieces, bool gpu = false);
 
 }  // namespace femorax::compile

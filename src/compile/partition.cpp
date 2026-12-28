@@ -10,7 +10,7 @@
 
 namespace femorax::compile {
 
-double element_cost(const io::Model& m, const io::ElementGroup& g) {
+double element_cost(const io::Model& m, const io::ElementGroup& g, bool gpu) {
   const bool section = io::uses_section(g.type);
   const io::NDMaterial* mat = nullptr;
   for (const auto& x : m.materials)
@@ -54,6 +54,8 @@ double element_cost(const io::Model& m, const io::ElementGroup& g) {
       return 0.3 * std::max(1.0, fibers() / 4.0);
     case io::ElementType::Cable: return 0.2;
     case io::ElementType::Link: return 0.4;
+    // Its two evaluations of a step read 6.9 KB of operators: 5 elastic bricks on 72 Grace cores, 23 on an H200 (2026-12-27).
+    case io::ElementType::PML: return gpu ? 23.0 : 5.0;
     default:
       return 2.0;
   }
@@ -74,7 +76,7 @@ std::string Partition::report() const {
   return s;
 }
 
-Partition cut_into_pieces(const io::Model& m, const DofNumbering& n, int pieces) {
+Partition cut_into_pieces(const io::Model& m, const DofNumbering& n, int pieces, bool gpu) {
   if (pieces < 1) throw std::invalid_argument("cut_into_pieces: at least one piece");
   // Elements in model order: their nodes (model node indices), centroid and cost.
   std::unordered_map<io::Tag, std::int32_t> node_index;
@@ -85,7 +87,7 @@ Partition cut_into_pieces(const io::Model& m, const DofNumbering& n, int pieces)
   std::vector<char> structural;
   for (const auto& g : m.elements) {
     const int nn = io::node_count(g);
-    const double c = element_cost(m, g);
+    const double c = element_cost(m, g, gpu);
     const bool member = io::is_member(g.type);  // a frame stays whole; a shell is cut as the soil is
     for (std::size_t e = 0; e < g.size(); ++e) {
       double x = 0.0, y = 0.0, z = 0.0;

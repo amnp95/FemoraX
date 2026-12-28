@@ -378,7 +378,7 @@ void check_references(const io::Model& mb, const parallel::Comm& comm, const Ask
 
 }  // namespace
 
-DistributedPiece distributed_setup(const std::string& path, const parallel::Comm& comm, Renumbering renumbering) {
+DistributedPiece distributed_setup(const std::string& path, const parallel::Comm& comm, Renumbering renumbering, bool gpu) {
   const int P = comm.size(), R = comm.rank();
   io::ModelBlock block = io::read_model_block(path, R, P);
   io::Model& mb = block.model;
@@ -519,7 +519,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
   for (std::size_t g = 0; g < G; ++g) {
     if (member[g]) continue;
     const auto& eg = mb.elements[g];
-    const double w = element_cost(mb, eg);
+    const double w = element_cost(mb, eg, gpu);
     for (std::size_t e = 0; e < eg.size(); ++e) {
       double c[3];
       centroid(eg, e, c);
@@ -596,7 +596,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
     member_unit[m] = u;
     double c[3];
     centroid(eg, e, c);
-    const double w = element_cost(mb, eg);
+    const double w = element_cost(mb, eg, gpu);
     structures[u].w += w;
     structures[u].id = std::min(structures[u].id, group_offset[g] + static_cast<I64>(e));
     sx[u] += w * c[0], sy[u] += w * c[1], sz[u] += w * c[2];
@@ -682,7 +682,7 @@ DistributedPiece distributed_setup(const std::string& path, const parallel::Comm
       std::vector<Tag>().swap(rows_conn[g]);
     }
     if (eg.tags.empty()) continue;
-    my_weight += element_cost(mb, eg) * static_cast<double>(eg.size());
+    my_weight += element_cost(mb, eg, gpu) * static_cast<double>(eg.size());
     my_elements += static_cast<std::int64_t>(eg.size());
     pm.elements.push_back(std::move(eg));
   }

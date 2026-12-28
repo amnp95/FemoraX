@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -336,6 +337,129 @@ io::Model shell_wall(const std::string& dir, double dt, int steps, bool implicit
   return m;
 }
 
+// The recorders d and a of every node's displacement and acceleration, DOFs 1 to 3, and their process steps.
+void record_nodes(io::Model& m, const std::string& dir) {
+  const std::array<std::pair<const char*, io::NodeResponse>, 2> node_responses{
+      {{"d", io::NodeResponse::Disp}, {"a", io::NodeResponse::Accel}}};
+  for (const auto& [name, response] : node_responses) {
+    io::NodeRecorder nr;
+    nr.file = dir + "/" + name + ".txt";
+    nr.response = response;
+    nr.time = true;
+    nr.precision = 17;
+    nr.nodes = m.nodes.tags;
+    nr.dofs = {1, 2, 3};
+    m.recorders.push_back({name, nr, {}});
+    m.process.push_back({std::string("r") + name, "", io::RecorderStep{name}});
+  }
+}
+
+// A box of elastic soil in an absorbing layer of two PML elements on its sides and below it (their 9-DOF nodes tied to the
+// soil's by equalDOF, the outer faces fixed, Rayleigh damping in the layer), a Ricker force on its top, off the centre:
+// ExplicitDifference, or Newmark with Newton (`implicit`). `gravity`: the weight of the soil and of the layer (nodal
+// loads there: a PML element has no body force) balanced by relaxation first. The cuts go through soil and layer alike.
+io::Model pml_box(const std::string& dir, double dt, int steps, bool implicit, bool gravity) {
+  constexpr int half = 2, depth = 3, layers = 2;
+  constexpr double g = 9.81, rho = 2000.0;
+  constexpr int I = half + layers, K = depth + layers, N = 2 * I + 1;
+  io::Model m;
+  const auto grid = [&](int i, int j, int k) { return (i + I) + N * ((j + I) + N * (k + K)); };
+  const auto soil_node = [&](int i, int j, int k) { return std::abs(i) <= half && std::abs(j) <= half && k >= -depth; };
+  const auto layer_node = [&](int i, int j, int k) { return !(std::abs(i) < half && std::abs(j) < half && k > -depth); };
+  for (int k = -K; k <= 0; ++k)
+    for (int j = -I; j <= I; ++j)
+      for (int i = -I; i <= I; ++i) {
+        if (soil_node(i, j, k)) {
+          m.nodes.tags.push_back(1 + grid(i, j, k));
+          m.nodes.ndf.push_back(3);
+          m.nodes.coords.insert(m.nodes.coords.end(), {1.0 * i, 1.0 * j, 1.0 * k});
+        }
+        if (!layer_node(i, j, k)) continue;
+        const int tag = 10001 + grid(i, j, k);
+        m.nodes.tags.push_back(tag);
+        m.nodes.ndf.push_back(9);
+        m.nodes.coords.insert(m.nodes.coords.end(), {1.0 * i, 1.0 * j, 1.0 * k});
+        if (soil_node(i, j, k))
+          for (int d = 1; d <= 3; ++d)
+            m.equal_dof.retained.push_back(1 + grid(i, j, k)), m.equal_dof.constrained.push_back(tag), m.equal_dof.dof.push_back(d);
+        if (std::abs(i) == I || std::abs(j) == I || k == -K)
+          for (int d = 1; d <= 9; ++d) m.fix.node.push_back(tag), m.fix.dof.push_back(d);
+      }
+  m.materials.push_back({1, io::ElasticIsotropicData{2.0e8, 0.25, rho}, {}});
+  io::ElementGroup soil, layer;
+  soil.id = "soil", soil.type = io::ElementType::StdBrick, soil.material = 1, soil.lumped = true;
+  if (gravity) soil.body_force = {0.0, 0.0, -g * rho};
+  layer.id = "layer", layer.type = io::ElementType::PML, layer.material = 1;
+  layer.pml.thickness = layers;
+  layer.pml.mesh_parameters = {0.0, 0.0, 0.0, 2.0 * half, 2.0 * half, 1.0 * depth};
+  std::map<io::Tag, double> weight;
+  int tag = 1;
+  for (int k = -K; k < 0; ++k)
+    for (int j = -I; j < I; ++j)
+      for (int i = -I; i < I; ++i) {
+        const bool in = i >= -half && i < half && j >= -half && j < half && k >= -depth;
+        auto& e = in ? soil : layer;
+        const int first = in ? 1 : 10001;
+        e.tags.push_back(tag++);
+        for (const auto n : {grid(i, j, k), grid(i + 1, j, k), grid(i + 1, j + 1, k), grid(i, j + 1, k), grid(i, j, k + 1),
+                             grid(i + 1, j, k + 1), grid(i + 1, j + 1, k + 1), grid(i, j + 1, k + 1)}) {
+          e.connectivity.push_back(first + n);
+          if (!in) weight[first + n] -= g * rho / 8.0;
+        }
+      }
+  io::RayleighRegion r;
+  r.id = "layer";
+  r.alphaM = 0.25, r.betaK = 1.6e-3;
+  r.elements = layer.tags;
+  m.rayleigh.push_back(r);
+  m.elements.push_back(soil);
+  m.elements.push_back(layer);
+  record_nodes(m, dir);
+  if (gravity) {
+    io::SimpleSeries ss;
+    ss.tag = 5;
+    ss.linear = true;
+    m.simple_series.push_back(ss);
+    io::PlainPattern pl;
+    pl.tag = 4, pl.series = 5;
+    for (const auto& [node, w] : weight) pl.node.push_back(node), pl.dof.push_back(3), pl.value.push_back(w);
+    m.plain_patterns.push_back(pl);
+    m.process.push_back({"p4", "", io::PatternStep{4}});
+    io::GravityStep gs;
+    gs.tolerance = 1e-12;
+    m.process.push_back({"gravity", "", gs});
+  }
+  io::PathSeries ps;
+  ps.tag = 1, ps.dt = dt;
+  const double f0 = 25.0, t0 = 1.2 / f0;
+  for (int n = 0; n <= steps + 2; ++n) {
+    const double x = M_PI * f0 * (n * dt - t0);
+    ps.values.push_back((1.0 - 2.0 * x * x) * std::exp(-x * x));
+  }
+  m.time_series.push_back(ps);
+  io::PlainPattern pl;
+  pl.tag = 3, pl.series = 1;
+  pl.node = {1 + grid(1, 0, 0), 1 + grid(1, 0, 0)}, pl.dof = {3, 1}, pl.value = {1.0e6, 3.0e5};
+  m.plain_patterns.push_back(pl);
+  m.process.push_back({"p3", "", io::PatternStep{3}});
+  io::AnalysisStep a;
+  a.name = "shake";
+  a.dt = dt;
+  a.num_steps = steps;
+  a.integrator = io::Integrator::ExplicitDifference;
+  if (implicit) {
+    a.integrator = io::Integrator::Newmark;
+    a.gamma = 0.5, a.beta = 0.25;
+    a.algorithm = io::Algorithm::Newton;
+    a.test_type = io::TestType::NormDispIncr;
+    a.test_tol = 1e-9;  // of the layer's stresses too (their time integrals reach 1e3)
+    a.test_max_iter = 20;
+    a.solver_tolerance = 1e-13;
+  }
+  m.process.push_back({a.name, "", a});
+  return m;
+}
+
 // A dataset of an HDF5 file as doubles (empty when the file or the dataset is missing).
 std::vector<double> dataset(const std::string& file, const char* name) {
   std::vector<double> out;
@@ -598,6 +722,11 @@ int main(int argc, char** argv) {
   failures += compare(comm, base, "shells_ed", 400, [&](const std::string& dir) { return shell_wall(dir, 4e-5, 400, false); });
   failures += compare(
       comm, base, "shells_newmark", 40, [&](const std::string& dir) { return shell_wall(dir, 4e-4, 40, true); }, 1e-8);
+  // Absorbing layers cut anywhere (docs/design.md, "PML on several processes").
+  failures += compare(comm, base, "pml_ed", 400, [&](const std::string& dir) { return pml_box(dir, 2.5e-4, 400, false, false); });
+  failures += compare(comm, base, "pml_gravity", 401, [&](const std::string& dir) { return pml_box(dir, 2.5e-4, 400, false, true); });
+  failures += compare(
+      comm, base, "pml_newmark", 60, [&](const std::string& dir) { return pml_box(dir, 1e-3, 60, true, false); }, 1e-8);
   // H5DRM: the file written once by the first process.
   const std::string drm = base + "/input.h5drm";
   if (comm.rank() == 0) {
