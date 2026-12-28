@@ -747,8 +747,6 @@ void check_pieces(const io::Model& model, const RunOptions& opt) {
   if (opt.local_time_stepping) refuse("local time stepping");
   for (const auto& g : model.elements)
     if (g.type == io::ElementType::PileSpring) refuse("FemoraX's pile spring (a developer option)");
-    else if (g.type == io::ElementType::EmbeddedNodeContact || g.type == io::ElementType::NodeContact)
-      refuse(std::string(io::to_string(g.type)) + " elements");
 }
 
 namespace {
@@ -861,6 +859,9 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     for (const auto q : c.mass_blocks.eq)
       if (shared[static_cast<std::size_t>(q)])
         throw io::UnsupportedComponent("unsupported component: a mass block of exact constraints cut between pieces");
+    for (const auto q : c.contacts.eq)
+      if (q >= 0 && shared[static_cast<std::size_t>(q)])
+        throw io::UnsupportedComponent("unsupported component: a contact solved in the step cut between pieces");
   }
   rep.compile_seconds = now() - t_start;
   rep.equations = pieces ? c.subdomain.global_equations : c.dofs.num_equations;
@@ -1000,6 +1001,25 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
   contacts.set_sweeps(opt.contact_tolerance, opt.contact_sweeps);
   contacts.set_way(static_cast<SolvedContacts::Way>(opt.contact_way));
   std::vector<std::int8_t> contact_active = c.contacts.active;
+  // The contacts' part of a stage's report: over every process (all call it), the forces of this one's contacts alone. False
+  // when none acts. A static stage's: how many are closed and slide, and their forces.
+  auto summarize_contacts = [&](StageReport& st, bool dynamic) {
+    const auto sum = [&](double x) { return pieces ? comm.sum(x) : x; };
+    const auto most = [&](double x) { return pieces ? comm.max(x) : x; };
+    st.contacts = static_cast<std::int64_t>(sum(static_cast<double>(std::count(contact_active.begin(), contact_active.end(), std::int8_t{1}))));
+    if (st.contacts == 0) return false;
+    const auto cs = contacts.any_active() ? contacts.summary() : SolvedContacts::Summary{};
+    st.contacts_closed = static_cast<std::int64_t>(sum(static_cast<double>(cs.closed)));
+    st.contacts_sliding = static_cast<std::int64_t>(sum(static_cast<double>(cs.sliding)));
+    if (contacts.any_active()) st.contact_forces = contacts.forces();
+    if (!dynamic) return true;
+    st.contact_overlap = most(cs.overlap);
+    st.contact_impact_loss = -sum(cs.impact), st.contact_friction_loss = -sum(cs.friction);
+    st.contact_sweeps = most(cs.sweeps);  // of the process that takes the most
+    st.contact_most_sweeps = static_cast<std::int64_t>(most(static_cast<double>(cs.most_sweeps)));
+    st.contact_unfinished = static_cast<std::int64_t>(most(static_cast<double>(cs.unfinished)));
+    return true;
+  };
   double time = 0.0;  // the domain time
   std::unique_ptr<ImplicitStage> implicit;  // created at the first implicit stage
   ImplicitStage::RelaxationReference relaxation_reference;  // kept when the stage object is made again
@@ -1067,11 +1087,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
     st.relaxation_mass_factor = ir.relaxation_mass_factor;
     st.relaxation_probes = ir.relaxation_probes;
     st.relaxation_unstable = ir.relaxation_unstable;
-    if (contacts.any_active()) {
-      const auto cs = contacts.summary();
-      st.contacts = std::count(contact_active.begin(), contact_active.end(), std::int8_t{1});
-      st.contacts_closed = cs.closed, st.contacts_sliding = cs.sliding;
-      st.contact_forces = contacts.forces();
+    if (summarize_contacts(st, false)) {
       if (opt.verbose)
         progress.line("femorax: stage %s: %lld contacts, %lld closed and %lld of them at the friction limit at the end\n", st.name.c_str(),
                       static_cast<long long>(st.contacts), static_cast<long long>(st.contacts_closed),
@@ -1575,15 +1591,7 @@ RunReport run(const io::Model& model, const RunOptions& opt, const compile::Dist
       throw io::ModelError("stage \"" + an->name + "\": displacements are not finite at the end of the stage");
     st.steps = k;
     st.seconds = now() - t0;
-    if (contacts.any_active()) {
-      const auto cs = contacts.summary();
-      st.contacts = std::count(contact_active.begin(), contact_active.end(), std::int8_t{1});
-      st.contacts_closed = cs.closed, st.contacts_sliding = cs.sliding;
-      st.contact_overlap = cs.overlap;
-      st.contact_impact_loss = -cs.impact, st.contact_friction_loss = -cs.friction;
-      st.contact_sweeps = cs.sweeps, st.contact_most_sweeps = cs.most_sweeps, st.contact_unfinished = cs.unfinished;
-      st.contact_forces = contacts.forces();
-    }
+    summarize_contacts(st, true);
     rep.stages.push_back(st);
     progress.end(time, Fields()
                            .field("method", "explicit")

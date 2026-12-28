@@ -269,6 +269,9 @@ constexpr bool is_shell(ElementType t) { return t == ElementType::FourNodeShell 
 inline bool is_member(ElementType t) { return is_beam(t) || t == ElementType::TrussSection || t == ElementType::Cable || t == ElementType::Link; }
 inline bool uses_section(ElementType t) { return is_beam(t) || t == ElementType::TrussSection || is_shell(t); }
 
+// A node against another one or against the ground it lies in.
+constexpr bool is_contact(ElementType t) { return t == ElementType::EmbeddedNodeContact || t == ElementType::NodeContact; }
+
 // The solid elements with an nD material and 3-DOF nodes (docs/design.md, "Tetrahedra").
 constexpr bool is_brick(ElementType t) { return t == ElementType::StdBrick || t == ElementType::SSPbrick; }
 constexpr bool is_tetrahedron(ElementType t) {

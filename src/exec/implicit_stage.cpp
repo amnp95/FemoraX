@@ -512,8 +512,9 @@ ImplicitStageReport ImplicitStage::run(const io::AnalysisStep& an, double& time,
     // (each step below is collective): whether any piece has constraint rows, whether any has a block; each piece's
     // blocks are its own (the cutter keeps a tie group in one piece; a group with a shared equation keeps the
     // diagonal), and a piece without a block updates its equations by the diagonal in the blocks' coordinates.
-    // The contacts take the diagonal's mass.
-    const bool rows = !contacts && global_max(s.c.dofs.num_constrained() > 0 ? 1.0 : 0.0) > 0.0;
+    // The contacts take the diagonal's mass. Both are the whole model's answers: blocks.build is a collective call.
+    const bool any_contacts = global_max(contacts ? 1.0 : 0.0) > 0.0;
+    const bool rows = !any_contacts && global_max(s.c.dofs.num_constrained() > 0 ? 1.0 : 0.0) > 0.0;
     if (rows) {
       const auto t0 = std::chrono::steady_clock::now();
       relax_op->diagonal(s.relax_d);

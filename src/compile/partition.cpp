@@ -56,6 +56,8 @@ double element_cost(const io::Model& m, const io::ElementGroup& g, bool gpu) {
     case io::ElementType::Link: return 0.4;
     // Its two evaluations of a step read 6.9 KB of operators: 5 elastic bricks on 72 Grace cores, 23 on an H200 (2026-12-27).
     case io::ElementType::PML: return gpu ? 23.0 : 5.0;
+    case io::ElementType::EmbeddedNodeContact:
+    case io::ElementType::NodeContact: return 0.4;
     default:
       return 2.0;
   }
@@ -131,14 +133,18 @@ Partition cut_into_pieces(const io::Model& m, const DofNumbering& n, int pieces,
         else join(first, e);
       }
   }
-  // Constraint rows: the constrained node's elements with the elements at the nodes of the retained equations. The
-  // numbering's nodes are in its internal order (node_model_index).
-  if (n.num_constrained() > 0) {
-    const std::int32_t neq = n.num_equations;
+  // Constraint rows and contacts. What stays in one piece: the elements at every node of an equation that an exact row
+  // retains (its mass block) or that a contact reads, and at the rows' own nodes. Any other row (an embedded node) may be
+  // cut: every piece with an element at its node holds it (compile/batches.cpp); its node's elements stay with an
+  // equation of the first kind that it retains. The numbering's nodes are in its internal order (node_model_index).
+  const bool contacts = std::any_of(m.elements.begin(), m.elements.end(), [](const auto& g) { return io::is_contact(g.type); });
+  if (n.num_constrained() > 0 || contacts) {
+    const std::int32_t neq = n.num_equations, nk = n.num_constrained();
     std::vector<std::vector<std::int32_t>> nodes_of_eq(static_cast<std::size_t>(neq));
-    std::vector<std::int32_t> slot_node(static_cast<std::size_t>(n.num_constrained()), -1);
+    std::vector<std::int32_t> slot_node(static_cast<std::size_t>(nk), -1), internal(static_cast<std::size_t>(N), -1);
     for (std::int32_t i = 0; i < n.num_nodes(); ++i) {
       const std::int32_t mi = n.node_model_index[static_cast<std::size_t>(i)];
+      internal[static_cast<std::size_t>(mi)] = i;
       for (std::int32_t d = 0; d < n.ndf[static_cast<std::size_t>(i)]; ++d) {
         const std::int32_t q = n.equation(i, d);
         if (q < 0) continue;
@@ -146,18 +152,59 @@ Partition cut_into_pieces(const io::Model& m, const DofNumbering& n, int pieces,
         else slot_node[static_cast<std::size_t>(q - neq)] = mi;
       }
     }
-    for (std::int32_t k = 0; k < n.num_constrained(); ++k) {
-      const std::int32_t sn = slot_node[static_cast<std::size_t>(k)];
-      std::int32_t anchor = -1;
-      if (sn >= 0 && !at_node[static_cast<std::size_t>(sn)].empty()) anchor = at_node[static_cast<std::size_t>(sn)].front();
-      for (auto t = n.con_start[static_cast<std::size_t>(k)]; t < n.con_start[static_cast<std::size_t>(k) + 1]; ++t)
-        for (const auto node : nodes_of_eq[static_cast<std::size_t>(n.con_eq[static_cast<std::size_t>(t)])])
-          for (const auto e : at_node[static_cast<std::size_t>(node)]) {
-            if (anchor < 0) anchor = e;
-            else join(anchor, e);
+    constexpr std::int32_t kCut = -2;  // an equation that pieces may share
+    std::vector<std::int32_t> anchor_of(static_cast<std::size_t>(neq), kCut);  // the others: an element of their unit (-1: none)
+    std::vector<char> whole_row(static_cast<std::size_t>(nk), 0);
+    // The elements at a node join `anchor`, an element (-1: none yet).
+    const auto join_node = [&](std::int32_t node, std::int32_t& anchor) {
+      for (const auto e : at_node[static_cast<std::size_t>(node)]) {
+        if (anchor < 0) anchor = e;
+        else join(anchor, e);
+      }
+    };
+    const auto join_row = [&](std::int32_t k, std::int32_t anchor) {
+      const auto b = n.con_start[static_cast<std::size_t>(k)], e = n.con_start[static_cast<std::size_t>(k) + 1];
+      whole_row[static_cast<std::size_t>(k)] = 1;
+      if (const auto node = slot_node[static_cast<std::size_t>(k)]; node >= 0) join_node(node, anchor);
+      for (auto t = b; t < e; ++t) {
+        const auto q = static_cast<std::size_t>(n.con_eq[static_cast<std::size_t>(t)]);
+        for (const auto node : nodes_of_eq[q]) join_node(node, anchor);
+        if (anchor < 0) anchor = std::max(anchor_of[q], -1);
+        else if (anchor_of[q] >= 0) join(anchor, anchor_of[q]);
+      }
+      for (auto t = b; t < e; ++t) {
+        anchor_of[static_cast<std::size_t>(n.con_eq[static_cast<std::size_t>(t)])] = anchor;
+      }
+    };
+    for (std::int32_t k = 0; k < nk; ++k)
+      if (n.con_exact[static_cast<std::size_t>(k)]) join_row(k, -1);
+    std::int32_t first = 0;
+    for (const auto& g : m.elements) {
+      const auto last = first + static_cast<std::int32_t>(g.size());
+      for (std::int32_t e = first; io::is_contact(g.type) && e < last; ++e)
+        for (auto t = start[static_cast<std::size_t>(e)]; t < start[static_cast<std::size_t>(e) + 1]; ++t) {
+          const auto node = enodes[static_cast<std::size_t>(t)];
+          std::int32_t anchor = e;
+          join_node(node, anchor);
+          for (std::int32_t d = 0; d < 3; ++d) {
+            const std::int32_t q = n.equation(internal[static_cast<std::size_t>(node)], d);
+            if (q >= neq) {
+              join_row(q - neq, e);
+            } else if (q >= 0) {
+              for (const auto other : nodes_of_eq[static_cast<std::size_t>(q)]) join_node(other, anchor);
+              if (anchor_of[static_cast<std::size_t>(q)] >= 0) join(e, anchor_of[static_cast<std::size_t>(q)]);
+              anchor_of[static_cast<std::size_t>(q)] = e;
+            }
           }
-      if (sn >= 0 && anchor >= 0)
-        for (const auto e : at_node[static_cast<std::size_t>(sn)]) join(anchor, e);
+        }
+      first = last;
+    }
+    // The other rows join the equations of the first kind that they retain; what else they retain may still be shared.
+    for (std::int32_t k = 0; k < nk; ++k) {
+      if (whole_row[static_cast<std::size_t>(k)]) continue;
+      for (auto t = n.con_start[static_cast<std::size_t>(k)]; t < n.con_start[static_cast<std::size_t>(k) + 1]; ++t)
+        if (std::int32_t a = anchor_of[static_cast<std::size_t>(n.con_eq[static_cast<std::size_t>(t)])]; a >= 0)
+          join_node(slot_node[static_cast<std::size_t>(k)], a);
     }
   }
   // The units: weighted centroids and costs, numbered by their lowest element.

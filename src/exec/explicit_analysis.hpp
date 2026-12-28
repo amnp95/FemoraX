@@ -82,7 +82,7 @@ struct StageReport {
   std::int64_t contacts = 0, contacts_closed = 0, contacts_sliding = 0;
   double contact_overlap = 0, contact_impact_loss = 0, contact_friction_loss = 0, contact_sweeps = 0;
   std::int64_t contact_most_sweeps = 0, contact_unfinished = 0;
-  std::vector<double> contact_forces;  // [3 x contacts], at the stage's end: normal and two tangents
+  std::vector<double> contact_forces;  // [3 x contacts], at the stage's end: normal and two tangents (this process's contacts)
   double cable_step_ratio = 0;  // explicit stages with tension-only cables: the step over the cables' own stable step
   double seconds = 0;  // wall time of the time loop (device work included)
   // Implicit stages: Newton iterations and Krylov iterations in total, and the solver.

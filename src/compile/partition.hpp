@@ -4,9 +4,12 @@
 // A weighted recursive coordinate bisection over the element centroids: the pieces get equal shares of the elements'
 // cost, cut along the longest extent of what remains, deterministic (the same pieces for the same model and number of
 // pieces). Elements that must stay together are joined first and cut as one unit:
-// - everything a constraint row couples: the element(s) at the constrained node and the elements at the nodes of its
-//   retained equations (a rigid diaphragm's floor, a pile tied by OpenSees' interface with the soil it follows, an
-//   embedded node with its host brick);
+// - everything an exact constraint row couples: the element(s) at the constrained node and the elements at the nodes of
+//   its retained equations (a rigid diaphragm's floor, a pile tied by OpenSees' interface with the soil it follows);
+// - what a contact pushes on: every element at its nodes and at the nodes tied to them, so that contacts which share a
+//   node are solved together;
+// - the elements at an embedded node with those of its host's nodes that belong to one of these; otherwise the node and its
+//   host may lie in different pieces (a mesh transition can be cut anywhere);
 // - connected structural members (beams and trusses sharing a node: a building, a pile), so a structure sits in one
 //   piece.
 // Element order: the model's (its groups in order, each group's elements in order).

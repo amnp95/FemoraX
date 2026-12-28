@@ -94,35 +94,72 @@ TEST(Partition, PiecesBalanceTheCostNotTheCount) {
 }
 
 TEST(Partition, TiedGroupsStayInOnePiece) {
-  // A two-member column standing on the grid, its base node embedded in a brick: the members, and the brick its base
-  // is tied to, in one piece whatever the number of pieces.
+  // A two-member column standing on the grid, its base node embedded in a brick, and another embedded node with a brace in the
+  // brick beside that one. The members stay in one piece whatever the number of pieces. What an embedded node follows may lie
+  // in another piece, unless a contact acts there: then every brick at the host's nodes comes along, and so does what else
+  // follows one of these nodes (the brace), but not the rest of the brace's host.
   Model m = grid(8);
   m.materials.push_back({3, femorax::io::ElasticSection3dData{2e8, 0.01, 1e-5, 1e-5, 8e7, 2e-5}, {}});
-  for (int a = 0; a < 3; ++a) {
-    m.nodes.tags.push_back(90000 + a);
-    m.nodes.ndf.push_back(6);
-    m.nodes.coords.insert(m.nodes.coords.end(), {3.5, 3.5, 7.5 + 1.0 * a});
-  }
+  const auto add_node = [&](femorax::io::Tag tag, int ndf, double x, double y, double z) {
+    m.nodes.tags.push_back(tag);
+    m.nodes.ndf.push_back(ndf);
+    m.nodes.coords.insert(m.nodes.coords.end(), {x, y, z});
+  };
+  for (int a = 0; a < 3; ++a) add_node(90000 + a, 6, 3.5, 3.5, 7.5 + 1.0 * a);
+  add_node(90010, 6, 5.0, 3.5, 7.5);  // in the next brick but one along x, which shares no node with the column's host
+  add_node(90011, 6, 5.0, 3.5, 9.5);
+  add_node(90020, 6, 4.5, 3.5, 7.5);  // in the next brick along x
+  add_node(90021, 6, 4.5, 3.5, 9.5);
   femorax::io::ElementGroup beam;
-  beam.id = "column";
+  beam.id = "members";
   beam.type = femorax::io::ElementType::DispBeamColumn;
   beam.material = 3;
   beam.beam.points = 3;
   beam.beam.vecxz = {1.0, 0.0, 0.0};
-  beam.tags = {9001, 9002};
-  beam.connectivity = {90000, 90001, 90001, 90002};
+  beam.tags = {9001, 9002, 9003, 9004};
+  beam.connectivity = {90000, 90001, 90001, 90002, 90010, 90011, 90020, 90021};
   m.elements.push_back(beam);
-  const std::int32_t host = 1 + 3 + 8 * (3 + 8 * 7);  // the brick around (3.5, 3.5, 7.5)
-  femorax::io::EmbeddedNode en;
-  en.node = 90000;
-  en.host = host;
-  m.embedded_nodes.push_back(en);
-  for (const int p : {2, 4, 8}) {
+  const auto brick = [](int i, int j, int k) { return 1 + i + 8 * (j + 8 * k); };
+  const std::pair<femorax::io::Tag, int> embedded[] = {{90000, brick(3, 3, 7)}, {90010, brick(5, 3, 7)}, {90020, brick(4, 3, 7)}};
+  for (const auto& [node, host] : embedded) {
+    femorax::io::EmbeddedNode en;
+    en.node = node;
+    en.host = host;
+    m.embedded_nodes.push_back(en);
+  }
+  const std::size_t members = 8 * 8 * 8;  // the first member's place in model order
+  int split = 0;
+  for (const int p : {2, 4, 8, 16}) {
     SCOPED_TRACE(p);
     const auto part = cut(m, p);
-    const auto beams = part.piece_of_element.size() - 2;  // the two members come last in model order
-    EXPECT_EQ(part.piece_of_element[beams], part.piece_of_element[beams + 1]);
-    EXPECT_EQ(part.piece_of_element[static_cast<std::size_t>(host - 1)], part.piece_of_element[beams]);
+    const auto piece = [&](std::size_t e) { return part.piece_of_element[e]; };
+    EXPECT_EQ(piece(members), piece(members + 1));
+    split += piece(static_cast<std::size_t>(brick(3, 3, 7) - 1)) != piece(members) ? 1 : 0;
+  }
+  EXPECT_GT(split, 0);
+  // A stop under the column's base.
+  add_node(90003, 3, 3.5, 3.5, 7.4);
+  femorax::io::ElementGroup stop;
+  stop.id = "stop";
+  stop.type = femorax::io::ElementType::NodeContact;
+  stop.tags = {9010};
+  stop.connectivity = {90003, 90000};
+  stop.contact.orients = {{0.0, 0.0, 1.0}};
+  stop.contact.orient_of = {0};
+  m.materials.push_back({4, femorax::io::NoMaterialData{}, {}});
+  stop.material = 4;
+  m.elements.push_back(stop);
+  for (const int p : {2, 4, 8, 16}) {
+    SCOPED_TRACE(p);
+    const auto part = cut(m, p);
+    const auto piece = [&](std::size_t e) { return part.piece_of_element[e]; };
+    const auto home = piece(members + 4);  // the contact's
+    EXPECT_EQ(piece(members), home);
+    EXPECT_EQ(piece(members + 1), home);
+    for (int i = 2; i <= 4; ++i)
+      for (int j = 2; j <= 4; ++j)
+        for (int k = 6; k <= 7; ++k) EXPECT_EQ(piece(static_cast<std::size_t>(brick(i, j, k) - 1)), home) << i << " " << j << " " << k;
+    EXPECT_EQ(piece(members + 3), home);  // the brace in the next brick, which shares four nodes with the host
   }
 }
 

@@ -460,6 +460,197 @@ io::Model pml_box(const std::string& dir, double dt, int steps, bool implicit, b
   return m;
 }
 
+// Two blocks of concrete on a strip of elastic soil, held by contacts solved in the step alone (docs/design.md, "Contacts
+// solved in the step"): the first one's nodes against the soil's below them (NodeContact), the second one's, which lie
+// between the soil's, against the ground they lie in (EmbeddedNodeContact). Their weight balanced by relaxation, then a base
+// pulse strong enough that both slide. The cutter keeps each block with the soil it stands on.
+io::Model contact_blocks(const std::string& dir, double dt, int steps) {
+  constexpr int nx = 12, ny = 4, nz = 3;
+  io::Model m;
+  const auto sid = [&](int i, int j, int k) { return 1 + i + (nx + 1) * (j + (ny + 1) * k); };
+  for (int k = 0; k <= nz; ++k)
+    for (int j = 0; j <= ny; ++j)
+      for (int i = 0; i <= nx; ++i) {
+        m.nodes.tags.push_back(sid(i, j, k));
+        m.nodes.ndf.push_back(3);
+        m.nodes.coords.insert(m.nodes.coords.end(), {1.0 * i, 1.0 * j, 1.0 * k});
+        if (k == 0)
+          for (int d = 1; d <= 3; ++d) m.fix.node.push_back(sid(i, j, k)), m.fix.dof.push_back(d);
+      }
+  m.materials.push_back({1, io::ElasticIsotropicData{6.0e4, 0.3, 2.0}, {}});
+  m.materials.push_back({2, io::ElasticIsotropicData{3.0e6, 0.2, 2.4}, {}});
+  m.materials.push_back({3, io::NoMaterialData{}, {}});
+  const auto bricks = [&](const char* id, int material, double rho) {
+    io::ElementGroup g;
+    g.id = id, g.type = io::ElementType::StdBrick, g.material = material, g.lumped = true;
+    g.body_force = {0.0, 0.0, -9.81 * rho};
+    return g;
+  };
+  int tag = 1;
+  const auto brick = [&](io::ElementGroup& g, const std::array<int, 8>& n) {
+    g.tags.push_back(tag++);
+    g.connectivity.insert(g.connectivity.end(), n.begin(), n.end());
+  };
+  auto soil = bricks("soil", 1, 2.0), concrete = bricks("blocks", 2, 2.4);
+  for (int k = 0; k < nz; ++k)
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i)
+        brick(soil, {sid(i, j, k), sid(i + 1, j, k), sid(i + 1, j + 1, k), sid(i, j + 1, k), sid(i, j, k + 1), sid(i + 1, j, k + 1),
+                     sid(i + 1, j + 1, k + 1), sid(i, j + 1, k + 1)});
+  io::ElementGroup pairs, embedded;
+  pairs.id = "pairs", pairs.type = io::ElementType::NodeContact, pairs.contact.mu = 0.3;
+  embedded.id = "embedded", embedded.type = io::ElementType::EmbeddedNodeContact, embedded.contact.mu = 0.25;
+  embedded.contact.solved = true;
+  for (auto* g : {&pairs, &embedded}) g->material = 3, g->contact.orients = {{0.0, 0.0, 1.0}};
+  constexpr int n = 2;  // bricks along a block's sides
+  for (int b = 0; b < 2; ++b) {
+    const double x0 = b == 0 ? 2.0 : 7.3, y0 = b == 0 ? 1.0 : 0.6;
+    const auto bid = [&](int i, int j, int k) { return 1001 + 100 * b + i + (n + 1) * (j + (n + 1) * k); };
+    for (int k = 0; k <= n; ++k)
+      for (int j = 0; j <= n; ++j)
+        for (int i = 0; i <= n; ++i) {
+          const double x = x0 + i, y = y0 + j;
+          m.nodes.tags.push_back(bid(i, j, k));
+          m.nodes.ndf.push_back(3);
+          m.nodes.coords.insert(m.nodes.coords.end(), {x, y, 1.0 * nz + k});
+          if (k > 0) continue;
+          const int si = static_cast<int>(x), sj = static_cast<int>(y);
+          if (b == 0) {
+            pairs.tags.push_back(tag++);
+            pairs.connectivity.insert(pairs.connectivity.end(), {sid(si, sj, nz), bid(i, j, 0)});
+            pairs.contact.orient_of.push_back(0);
+            continue;
+          }
+          // The tetrahedron below the triangle of the brick's top that holds the node.
+          const bool right = x - si >= y - sj;
+          embedded.tags.push_back(tag++);
+          embedded.connectivity.insert(embedded.connectivity.end(),
+                                       {bid(i, j, 0), sid(si, sj, nz), right ? sid(si + 1, sj, nz) : sid(si + 1, sj + 1, nz),
+                                        right ? sid(si + 1, sj + 1, nz) : sid(si, sj + 1, nz), sid(si, sj, nz - 1)});
+          embedded.contact.orient_of.push_back(0);
+        }
+    for (int k = 0; k < n; ++k)
+      for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i)
+          brick(concrete, {bid(i, j, k), bid(i + 1, j, k), bid(i + 1, j + 1, k), bid(i, j + 1, k), bid(i, j, k + 1),
+                           bid(i + 1, j, k + 1), bid(i + 1, j + 1, k + 1), bid(i, j + 1, k + 1)});
+  }
+  for (const auto& g : {soil, concrete, pairs, embedded}) m.elements.push_back(g);
+  io::RayleighRegion r;
+  r.id = "all";
+  r.alphaM = 2.0;
+  r.elements = soil.tags;
+  r.elements.insert(r.elements.end(), concrete.tags.begin(), concrete.tags.end());
+  m.rayleigh.push_back(r);
+  io::PathSeries ps;
+  ps.tag = 1, ps.dt = dt;
+  for (int k = 0; k <= steps + 2; ++k) ps.values.push_back(k < steps / 2 ? 8.0 * std::sin(4.0 * M_PI * k / steps) : 0.0);
+  m.time_series.push_back(ps);
+  m.patterns.push_back({2, 1, 1, 0.0, 1.0, {}});
+  record_nodes(m, dir);
+  io::GravityStep g;
+  g.tolerance = 1e-12;
+  m.process.push_back({"gravity", "", g});
+  m.process.push_back({"p2", "", io::PatternStep{2}});
+  io::AnalysisStep a;
+  a.name = "shake";
+  a.dt = dt;
+  a.num_steps = steps;
+  a.integrator = io::Integrator::ExplicitDifference;
+  m.process.push_back({a.name, "", a});
+  return m;
+}
+
+// Fine soil on coarse soil: the nodes of the fine bricks' lower face embedded in the coarse bricks below (constraint rows
+// that a cut may separate from their hosts), nodal masses on them, a base pulse and forces on two of them.
+// ExplicitDifference after gravity by relaxation and the fine soil activated on the coarse one (`scheme` 0),
+// CentralDifference with mass-proportional damping (1), Newmark with Newton (2).
+io::Model transition(const std::string& dir, double dt, int steps, int scheme) {
+  io::Model m;
+  m.materials.push_back({1, io::ElasticIsotropicData{2.0e5, 0.3, 2.1}, {}});
+  m.materials.push_back({2, io::ElasticIsotropicData{0.8e5, 0.3, 1.9}, {}});
+  int element = 1;
+  // nx x ny x nz bricks of side h from (x0, y0, z0); node tags from `first`.
+  const auto block = [&](const char* id, int material, int first, int nx, int ny, int nz, double h, double x0, double y0, double z0) {
+    const auto at = [=](int i, int j, int k) { return first + i + (nx + 1) * (j + (ny + 1) * k); };
+    for (int k = 0; k <= nz; ++k)
+      for (int j = 0; j <= ny; ++j)
+        for (int i = 0; i <= nx; ++i) {
+          m.nodes.tags.push_back(at(i, j, k));
+          m.nodes.ndf.push_back(3);
+          m.nodes.coords.insert(m.nodes.coords.end(), {x0 + i * h, y0 + j * h, z0 + k * h});
+        }
+    io::ElementGroup g;
+    g.id = id, g.type = io::ElementType::StdBrick, g.material = material, g.lumped = true;
+    if (scheme == 0) g.body_force = {0.0, 0.0, -9.81 * (material == 1 ? 2.1 : 1.9)};
+    for (int k = 0; k < nz; ++k)
+      for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+          g.tags.push_back(element++);
+          for (const auto n : {at(i, j, k), at(i + 1, j, k), at(i + 1, j + 1, k), at(i, j + 1, k), at(i, j, k + 1), at(i + 1, j, k + 1),
+                               at(i + 1, j + 1, k + 1), at(i, j + 1, k + 1)})
+            g.connectivity.push_back(n);
+        }
+    m.elements.push_back(g);
+  };
+  constexpr int N = 5, nf = 9;  // coarse bricks of 2 m, fine ones of 1 m
+  block("coarse", 1, 1, N, N, 2, 2.0, 0.0, 0.0, 0.0);
+  block("fine", 2, 1001, nf, nf, 3, 1.0, 0.5, 0.5, 4.0);
+  for (int n = 1; n <= (N + 1) * (N + 1); ++n)
+    for (int d = 1; d <= 3; ++d) m.fix.node.push_back(n), m.fix.dof.push_back(d);
+  for (int j = 0; j <= nf; ++j)
+    for (int i = 0; i <= nf; ++i) {
+      const int node = 1001 + i + (nf + 1) * j;
+      const int hi = std::min(N - 1, static_cast<int>((0.5 + i) / 2.0)), hj = std::min(N - 1, static_cast<int>((0.5 + j) / 2.0));
+      io::EmbeddedNode e;
+      e.node = node, e.host = m.elements[0].tags[static_cast<std::size_t>(N * N + hj * N + hi)];
+      m.embedded_nodes.push_back(e);
+      for (int d = 1; d <= 3; ++d) m.mass.node.push_back(node), m.mass.dof.push_back(d), m.mass.value.push_back(0.2 + 0.01 * i);
+    }
+  io::RayleighRegion r;
+  r.id = "all";
+  r.alphaM = 3.0;
+  for (const auto& g : m.elements) r.elements.insert(r.elements.end(), g.tags.begin(), g.tags.end());
+  m.rayleigh.push_back(r);
+  io::PathSeries ps;
+  ps.tag = 1, ps.dt = dt;
+  for (int k = 0; k <= steps + 2; ++k) ps.values.push_back(k < steps / 2 ? 5.0 * std::sin(2.0 * M_PI * k / steps) : 0.0);
+  m.time_series.push_back(ps);
+  m.patterns.push_back({2, 1, 1, 0.0, 1.0, {}});
+  io::PlainPattern pl;
+  pl.tag = 3, pl.series = 1;
+  pl.node = {1001, 1001 + nf * (nf + 2) / 2}, pl.dof = {2, 3}, pl.value = {4.0, -9.0};
+  m.plain_patterns.push_back(pl);
+  record_nodes(m, dir);
+  if (scheme == 0) {
+    io::GravityStep g;
+    g.tolerance = 1e-12;
+    io::ActivationStep build;
+    build.elements = m.elements[1].tags;
+    m.process.push_back({"gravity", "", g});
+    m.process.push_back({"build", "", build});
+    m.process.push_back({"gravity2", "", g});
+  }
+  m.process.push_back({"p2", "", io::PatternStep{2}});
+  m.process.push_back({"p3", "", io::PatternStep{3}});
+  io::AnalysisStep a;
+  a.name = "shake";
+  a.dt = dt;
+  a.num_steps = steps;
+  a.integrator = scheme == 1 ? io::Integrator::CentralDifference : io::Integrator::ExplicitDifference;
+  if (scheme == 2) {
+    a.integrator = io::Integrator::Newmark;
+    a.gamma = 0.5, a.beta = 0.25;
+    a.algorithm = io::Algorithm::Newton;
+    a.test_type = io::TestType::NormDispIncr;
+    a.test_tol = 1e-13;
+    a.test_max_iter = 20;
+    a.solver_tolerance = 1e-13;
+  }
+  m.process.push_back({a.name, "", a});
+  return m;
+}
+
 // A dataset of an HDF5 file as doubles (empty when the file or the dataset is missing).
 std::vector<double> dataset(const std::string& file, const char* name) {
   std::vector<double> out;
@@ -573,6 +764,7 @@ int compare(const femorax::parallel::Comm& comm, const std::string& base, const 
   try {
     femorax::exec::RunOptions o;
     o.verbose = true;
+    o.contact_tolerance = 1e-13, o.contact_sweeps = 5000;
     const auto cut = femorax::exec::run_model(make(pieces), o);
     o.verbose = false;
     o.pieces_from_processes = false;
@@ -727,6 +919,13 @@ int main(int argc, char** argv) {
   failures += compare(comm, base, "pml_gravity", 401, [&](const std::string& dir) { return pml_box(dir, 2.5e-4, 400, false, true); });
   failures += compare(
       comm, base, "pml_newmark", 60, [&](const std::string& dir) { return pml_box(dir, 1e-3, 60, true, false); }, 1e-8);
+  // Embedded nodes whose hosts may lie in another piece.
+  failures += compare(comm, base, "transition_ed", 302, [&](const std::string& dir) { return transition(dir, 5e-4, 300, 0); });
+  failures += compare(comm, base, "transition_cd", 300, [&](const std::string& dir) { return transition(dir, 5e-4, 300, 1); });
+  failures += compare(
+      comm, base, "transition_newmark", 60, [&](const std::string& dir) { return transition(dir, 2e-3, 60, 2); }, 1e-8);
+  // Contacts solved in the step: the sweeps of a step end at the test's tolerance, where every process looks at its own.
+  failures += compare(comm, base, "contacts", 401, [&](const std::string& dir) { return contact_blocks(dir, 2e-4, 400); }, 1e-8);
   // H5DRM: the file written once by the first process.
   const std::string drm = base + "/input.h5drm";
   if (comm.rank() == 0) {
