@@ -1,4 +1,4 @@
-// C += A B for matrices stored column by column (docs/method.md, "Everything is a matrix product").
+// C += A B and C^T += A B for matrices stored column by column (docs/method.md, "Everything is a matrix product").
 #pragma once
 #include <Kokkos_Core.hpp>
 #ifdef FW_CUBLAS
@@ -39,12 +39,7 @@ class MatMul {
   void add(int m, long columns, int n, const double* A, long la, const double* B, long lb, double* C, long lc) const {
     if (m <= 0 || n <= 0 || columns <= 0) return;
 #ifdef FW_CUBLAS
-    const double one = 1.0;
-    for (long c = 0; c < columns; c += 1 << 24) {
-      const int nc = int(std::min(columns - c, 1L << 24));
-      if (cublasDgemm(handle_, CUBLAS_OP_N, CUBLAS_OP_N, m, nc, n, &one, A, int(la), B + c * lb, int(lb), &one, C + c * lc, int(lc)) != CUBLAS_STATUS_SUCCESS)
-        throw std::runtime_error("cuBLAS: a matrix product failed");
-    }
+    for (long c = 0; c < columns; c += kMost) gemm(CUBLAS_OP_N, m, int(std::min(columns - c, kMost)), n, A, la, B + c * lb, lb, C + c * lc, lc);
 #else
     if constexpr (kDevice) {
       Kokkos::parallel_for("product", Kokkos::RangePolicy<Exec, Kokkos::IndexType<long>>(0, columns * m), KOKKOS_LAMBDA(long i) {
@@ -86,8 +81,28 @@ class MatMul {
 #endif
   }
 
+  // The same product with C stored row by row: C is columns x m (lc). For devices.
+  void add_to_rows(int m, long columns, int n, const double* A, long la, const double* B, long lb, double* C, long lc) const {
+    if (m <= 0 || n <= 0 || columns <= 0) return;
+#ifdef FW_CUBLAS
+    for (long c = 0; c < columns; c += kMost) gemm(CUBLAS_OP_T, int(std::min(columns - c, kMost)), m, n, B + c * lb, lb, A, la, C + c, lc);
+#else
+    Kokkos::parallel_for("product", Kokkos::RangePolicy<Exec, Kokkos::IndexType<long>>(0, columns * m), KOKKOS_LAMBDA(long i) {
+      const long c = i % columns, r = i / columns;
+      double s = 0;
+      for (int k = 0; k < n; ++k) s += A[r + k * la] * B[k + c * lb];
+      C[c + r * lc] += s;
+    });
+#endif
+  }
+
  private:
 #ifdef FW_CUBLAS
+  static constexpr long kMost = 1L << 24;  // columns in one call
+  void gemm(cublasOperation_t op, int rows, int columns, int n, const double* A, long la, const double* B, long lb, double* C, long lc) const {
+    const double one = 1.0;
+    if (cublasDgemm(handle_, op, op, rows, columns, n, &one, A, int(la), B, int(lb), &one, C, int(lc)) != CUBLAS_STATUS_SUCCESS) throw std::runtime_error("cuBLAS: a matrix product failed");
+  }
   cublasHandle_t handle_{};
 #endif
 };

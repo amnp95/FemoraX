@@ -32,7 +32,7 @@ class Green {
   V1<double> rd_, above_, below_;  // work space of the passes through the layers
   V1<Plane> plane_;
   V1<Medium> media_;
-  V1<double> cut_, soft_, most_;
+  V1<double> cut_, soft_, most_, k_, weight_;  // k_, weight_: the wavenumbers and their weights in the sum
 };
 
 }  // namespace fwaves

@@ -99,6 +99,16 @@ std::vector<Plane> Plan::planes(int first, int last) const {
   return plane;
 }
 
+// The sum over k stands for rings of sources around the real one, 2 pi / (step of k) apart. Their waves must arrive after
+// the end of the time axis. What has the wavenumber k at the frequency w runs with a slowness k / w, and no ray is faster
+// than that: its time is slowness times distance plus something positive. So the step may grow with k, up to the slowest
+// wave. Beyond it nothing travels and a ring is felt at once: there they must simply be far away.
+Plan::Steps Plan::steps(int last) const {
+  const double w = 2 * kPi * std::max(last, 1) / period, slowest = w / vsmin;
+  if (last < kSlow) return {(rmax + 4 * vpmax * latest) / (2 * kPi), 0.0, 1.0, 1.0, 1.0};
+  return {rmax / (2 * kPi), 1.1 * w * latest / (2 * kPi), w / vpmax, 1.6 * slowest, 0.1 * slowest};
+}
+
 Plan make_plan(const Job& job) {
   Plan p;
   p.source_depth = levels(job.source, p.depth_of_source);
@@ -134,11 +144,9 @@ Plan make_plan(const Job& job) {
     }
   }
 
-  // Wavenumber step: the sum over k stands for a ring of sources that repeats every 2 pi / dk; the nearest copies must
-  // arrive after the end of the time axis, the later the weaker.
-  double vpmax = 0, vsmin = 1e300;
-  for (const Material& m : job.material) vpmax = std::max(vpmax, m.vp), vsmin = std::min(vsmin, m.vs);
-  p.dk = 2.0 * kPi / (p.rmax + vpmax * (std::max(p.origin, 0.0) + 1.3 * p.period));
+  p.vsmin = 1e300;
+  for (const Material& m : job.material) p.vpmax = std::max(p.vpmax, m.vp), p.vsmin = std::min(p.vsmin, m.vs);
+  p.latest = std::max(p.origin, 0.0) + 1.3 * p.period;  // a little more than needed: the later, the weaker
 
   // Which wavenumbers matter. Between a source and a receiver depth a wave with k > w / vs fades as
   // exp(-integral of sqrt(k^2 - (w / vs)^2)); it is dropped when that is below exp(-gone). The limits are smooth in
@@ -184,7 +192,7 @@ Plan make_plan(const Job& job) {
       const size_t j = p.at(i, s, r);
       p.cut[j] = std::min(by_itself, limit);
       p.soft[j] = by_itself <= limit ? p.cut[j] : waves;
-      wide[j] = std::min(1.01 * ((1 - t) * last_noticeable + t * next_noticeable), 1.12 * w / vsmin);
+      wide[j] = std::min(1.01 * ((1 - t) * last_noticeable + t * next_noticeable), 1.12 * w / p.vsmin);
     }
   });
   p.far.assign(size_t(nf) * ns, 0.0);

@@ -73,12 +73,6 @@ inline Pack load(const double* p, Pack) {
   return x;
 }
 inline void store(double* p, Pack x) { std::memcpy(p, &x, sizeof x); }
-// first + step * (0, 1, 2, ...)
-inline Pack count(double first, double step, Pack) {
-  Pack x;
-  for (int i = 0; i < kPack; ++i) x.v[i] = first + step * i;
-  return x;
-}
 template <class F>
 Pack each(Pack a, const F& f) {
   for (int i = 0; i < kPack; ++i) a.v[i] = f(a.v[i], i);
@@ -94,7 +88,6 @@ using Pack = double;
 
 FW_HD double load(const double* p, double) { return *p; }
 FW_HD void store(double* p, double x) { *p = x; }
-FW_HD double count(double first, double, double) { return first; }
 template <class F>
 FW_HD double each(double a, const F& f) { return f(a, 0); }
 

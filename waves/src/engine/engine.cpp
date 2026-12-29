@@ -71,8 +71,8 @@ class Parts {
     p.s0 = s0 - (kTaps / 2 - 1);
     p.fine = int(s1 - s0) * kFiner + 1;
     p.coarse = int(s1 - s0) + kTaps;
-    p.dk = plan_.step(first);
-    p.wavenumbers = std::ceil(cut / p.dk);
+    p.steps = plan_.steps(first + n - 1);
+    p.wavenumbers = std::ceil(p.steps.number(cut));
     return p;
   }
 

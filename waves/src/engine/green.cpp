@@ -10,9 +10,9 @@ namespace fwaves {
 namespace {
 
 constexpr int kBlock = 256;  // wavenumbers per block
-// Weights of the first terms of the sum over (j + 1/2) dk that takes the place of the integral. With them it is exact for
-// k, k^3 and k^5, which is how all functions start: 1 + d_j with sum of d_j (j + 1/2)^p = -zeta(-p, 1/2).
-KOKKOS_INLINE_FUNCTION double start_weight(int j) { return j == 0 ? 0.8913731812169312 : j == 1 ? 1.0096953538359787 : j == 2 ? 0.9992414847883598 : 1.0; }
+// Weights of the first terms of the sum over j + 1/2 that takes the place of the integral. With them it is exact for the
+// powers 1, 3 and 5, which is how all functions start: 1 + d_j with sum of d_j (j + 1/2)^p = -zeta(-p, 1/2).
+double start_weight(int j) { return j == 0 ? 0.8913731812169312 : j == 1 ? 1.0096953538359787 : j == 2 ? 0.9992414847883598 : 1.0; }
 
 using Real = std::conditional_t<kDevice, double, Pack>;  // hosts: eight wavenumbers side by side
 constexpr int kSide = kDevice ? 1 : kPack;
@@ -90,13 +90,12 @@ void Green::sweep_block(const Part& p, int k0, int nk) {
   const int slots = kDevice ? kBlock * n : Exec().concurrency();
   const Work rd = work(rd_, "reflections", slots, nis), above = work(above_, "receivers", slots, nir);
   const Work below = this->below(p) ? work(below_, "receivers below", slots, long(nis) * nir) : Work{};
-  const double dk = p.dk, scale = dk / (2 * kPi);
+  const auto wavenumber = k_, weights = weight_;
   const int packs = (nk + kSide - 1) / kSide;
   Kokkos::parallel_for("sweep", Kokkos::RangePolicy<Exec, Kokkos::Schedule<Kokkos::Dynamic>>(0, packs * n).set_chunk_size(kDevice ? 4 : 1), KOKKOS_LAMBDA(int i) {
     const int ik = i % packs * kSide, iw = i / packs, it = work_slot(i);
-    const double first = (k0 + ik + 0.5) * dk;  // the smallest of the wavenumbers side by side
-    const Real k = count(first, dk, Real());
-    const Real weight = each(k, [&](double x, int q) { return start_weight(k0 + ik + q) * scale * x; });
+    const double first = wavenumber(k0 + ik);  // the smallest of the wavenumbers side by side
+    const Real k = load(&wavenumber(k0 + ik), Real()), weight = load(&weights(k0 + ik), Real());
     double largest = 0;
     for (int s = 0; s < nis; ++s) {
       largest = Kokkos::max(largest, dmost(iw * nis + s));
@@ -115,7 +114,7 @@ void Green::sweep_block(const Part& p, int k0, int nk) {
               pair = s * nir + r;
               const double c0 = dsoft((iw * nis + s) * nir + r), c1 = dcut((iw * nis + s) * nir + r);
               f = each(weight, [&](double w, int q) {
-                const double x = first + q * dk;
+                const double x = wavenumber(k0 + ik + q);
                 return x > c1 ? 0.0 : x > c0 && x < c1 ? w * 0.5 * ::erfc(4.3 * (2 * x - c0 - c1) / (c1 - c0)) : w;
               });
             }
@@ -129,10 +128,10 @@ const Table<float>& Green::table(const Part& p) {
   Clock clock;
   using Kokkos::view_alloc, Kokkos::WithoutInitializing;
   const int n = p.n, nis = p.depths, nir = int(plan_.receiver_depth.size()), coarse = p.coarse, fine = p.fine;
-  const auto G = sums_.shape({coarse, 2, n, nir, nis, kFunctions});
+  const auto G = sums_.shape({coarse, 2, n, nir, nis, kFunctions}, kDevice ? 1 : 0);  // devices: the distances last, for the filter below
   const auto X = waves_.shape({kBlock, 2, n, nir, nis, kFunctions});
   const auto T = table_.shape({n, 2, kFunctions, fine, nir, nis});
-  Kokkos::parallel_for("empty", Kokkos::RangePolicy<Exec, Kokkos::IndexType<long>>(0, G.stride[5] * kFunctions), KOKKOS_LAMBDA(long i) { G.data[i] = 0; });
+  Kokkos::parallel_for("empty", Kokkos::RangePolicy<Exec, Kokkos::IndexType<long>>(0, 2L * coarse * n * nir * nis * kFunctions), KOKKOS_LAMBDA(long i) { G.data[i] = 0; });
 
   // The materials at the frequencies and the wavenumber limits of this part.
   std::vector<Medium> medium;
@@ -161,8 +160,19 @@ const Table<float>& Green::table(const Part& p) {
   }
   const auto dist = to_device(distance, "distances");
   V2<double> J(view_alloc("Bessel", WithoutInitializing), coarse, 4 * kBlock);
-  const double dk = p.dk;
   const int total = int(std::ceil(p.wavenumbers));
+  std::vector<double> ks(total + kSide), ws(total + kSide);
+  for (int i = 0; i < total + kSide; ++i) {
+    double k = i ? ks[i - 1] : 0.0;
+    for (int q = 0; q < 50; ++q) {
+      const double e = p.steps.number(k) - (i + 0.5);
+      k -= e / p.steps.slope(k);
+      if (std::fabs(e) < 1e-11 * (i + 1)) break;
+    }
+    ks[i] = k, ws[i] = start_weight(i) * k / p.steps.slope(k) / (2 * kPi);
+  }
+  k_ = to_device(ks, "wavenumbers"), weight_ = to_device(ws, "weights");
+  const auto wavenumber = k_;
   for (int k0 = 0; k0 < total; k0 += kBlock) {
     const int nk = std::min(kBlock, total - k0);
     sweep_block(p, k0, nk);
@@ -170,16 +180,22 @@ const Table<float>& Green::table(const Part& p) {
     Kokkos::parallel_for("Bessel", Kokkos::RangePolicy<Exec>(0, coarse * nk), KOKKOS_LAMBDA(int t) {
       const int i = t % coarse, ik = t / coarse;
       const double r = dist(i);
-      const Bessel4 j = bessel((k0 + ik + 0.5) * dk * ::fabs(r));
+      const Bessel4 j = bessel(wavenumber(k0 + ik) * ::fabs(r));
       for (int m = 0; m < 4; ++m) J(i, ik + m * kBlock) = r < 0 && m % 2 ? -j.j[m] : j.j[m];
     });
     // Source depths that still have a wave in this block.
     int s0 = nis, s1 = 0;
     for (size_t i = 0; i < most.size(); ++i)
-      if (most[i] >= (k0 + 0.5) * dk) s0 = std::min(s0, int(i) % nis), s1 = std::max(s1, int(i) % nis + 1);
+      if (most[i] >= ks[k0]) s0 = std::min(s0, int(i) % nis), s1 = std::max(s1, int(i) % nis + 1);
     const long columns = 2L * n * nir * std::max(0, s1 - s0);
-    for (int c = 0; c < kFunctions && s1 > s0; ++c)
-      product_.add(coarse, columns, nk, J.data() + kBesselOf[c] * kBlock * J.stride(1), J.stride(1), &X(0, 0, 0, 0, s0, c), kBlock, &G(0, 0, 0, 0, s0, c), coarse);
+    s0 = std::min(s0, nis - 1);
+    for (int c = 0; c < kFunctions; ++c) {
+      const double* bessels = J.data() + kBesselOf[c] * kBlock * J.stride(1);
+      if constexpr (kDevice)
+        product_.add_to_rows(coarse, columns, nk, bessels, J.stride(1), &X(0, 0, 0, 0, s0, c), kBlock, &G(0, 0, 0, 0, s0, c), G.stride[0]);
+      else
+        product_.add(coarse, columns, nk, bessels, J.stride(1), &X(0, 0, 0, 0, s0, c), kBlock, &G(0, 0, 0, 0, s0, c), G.stride[1]);
+    }
     seconds_products += clock.lap();
     wavenumbers += (long long)(nk) * n;
   }
@@ -187,6 +203,7 @@ const Table<float>& Green::table(const Part& p) {
   // From the coarse to the fine nodes, all frequencies of a node side by side; then in place to the coefficients of a cubic
   // spline (its recursive filter), which needs fewer nodes than interpolation between the values.
   const auto weight = to_device(filter(), "filter");
+  const long next = G.stride[0];
   Kokkos::parallel_for("finer", Kokkos::RangePolicy<Exec, Kokkos::IndexType<long>>(0, long(fine) * nir * nis * (kDevice ? n : 1)), KOKKOS_LAMBDA(long t) {
     const int w0 = kDevice ? int(t % n) : 0, w1 = kDevice ? w0 + 1 : n;
     if (kDevice) t /= n;
@@ -196,7 +213,7 @@ const Table<float>& Green::table(const Part& p) {
         for (int iw = w0; iw < w1; ++iw) {
           const double* g = &G(i0, z, iw, r, s, c);
           double v = 0;
-          for (int j = 0; j < kTaps; ++j) v += weight(f * kTaps + j) * g[j];
+          for (int j = 0; j < kTaps; ++j) v += weight(f * kTaps + j) * g[j * next];
           T(iw, z, c, q, r, s) = float(v);
         }
   });

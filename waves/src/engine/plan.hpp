@@ -1,6 +1,8 @@
 // Host side of a run: the planes of the crust, the frequencies, and for every frequency the wavenumbers that matter
 // (docs/method.md, "How many frequencies and wavenumbers").
 #pragma once
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "io/job.hpp"
@@ -20,9 +22,20 @@ struct Plan {
   double origin = 0;     // time of the first sample of the time axis
   int frequencies = 0;   // 0 .. frequencies - 1, times 1 / period
   std::vector<double> fade;  // [frequency] the low-pass filter
-  double dk = 0;         // wavenumber step; the slowest frequencies take a finer one
+  // The wavenumbers k(j + 1/2), j = 0, 1, ..., the same for the frequencies up to number `last`: 2 pi times the steps per
+  // wavenumber is rmax + a / sqrt(k^2 + b^2), and past the slowest wave (k = c) it goes over to rmax + a / b within a few
+  // d (docs/method.md, "The steps of the wavenumber"). The slowest frequencies take finer steps.
   static constexpr int kSlow = 8;
-  double step(int i) const { return i < kSlow ? 0.25 * dk : dk; }
+  struct Steps {
+    double linear, a, b, c, d;
+    double number(double k) const {
+      const double x = (k - c) / d, soft = x > 30 ? x : std::log1p(std::exp(x));
+      return linear * k + a * std::asinh(k / b) + a / b * d * (soft - std::log1p(std::exp(-c / d)));
+    }
+    double slope(double k) const { return linear + a / std::sqrt(k * k + b * b) + a / b / (1 + std::exp((c - k) / d)); }
+  };
+  Steps steps(int last) const;
+  double latest = 0, vpmax = 0, vsmin = 0;  // s; m/s
   double rmin = 0, rmax = 0;    // smallest and largest horizontal distance of a pair
   std::vector<double> closest;  // [source depth][receiver depth] smallest distance in space
 
