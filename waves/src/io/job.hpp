@@ -31,6 +31,7 @@ struct Job {
 
   double fmax = 0, fstop = 0;  // full up to fmax, nothing above fstop
   double dt = 0, tstart = 0, duration = 0;
+  int tile = 0;  // time steps of a tile in the file; 0: every record in one piece
   double accuracy = 1e-5;  // aimed error of the sums, relative to the motion
 
   int sources() const { return int(source.size() / 3); }

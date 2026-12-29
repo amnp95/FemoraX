@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cmath>
+#include <vector>
 
 #include "engine/threads.hpp"
 #include "io/h5.hpp"
@@ -24,26 +25,88 @@ struct Names {
 };
 constexpr const char* kField[3] = {"/displacement", "/velocity", "/acceleration"};
 
+constexpr hsize_t kTile = 1 << 18;  // bytes of a tile, about
+
+// Where the motions of a field lie in the file: rows x, y, z of each point, one after the other, each a whole record; or in
+// tiles of some rows and `samples` time steps, so that a reader gets a short time of all points in few pieces.
+struct Place {
+  hsize_t rows = 0, samples = 0;  // of a tile; the whole field is one tile without tiles
+  hsize_t along = 1;              // tiles in time
+  std::vector<haddr_t> tile;      // where each begins: [tile of rows][tile of time]
+};
+
+Place place_of(hid_t file, const std::string& name, hsize_t rows, hsize_t samples) {
+  const h5::Id d(H5Dopen2(file, name.c_str(), H5P_DEFAULT), H5Dclose, name), s(H5Dget_space(d), H5Sclose, name), p(H5Dget_create_plist(d), H5Pclose, name);
+  hsize_t n[2] = {0, 0};
+  if (H5Sget_simple_extent_ndims(s) == 2) H5Sget_simple_extent_dims(s, n, nullptr);
+  if (n[0] != rows || n[1] != samples) throw std::runtime_error(name + " was not made for this job");
+  Place at{rows, samples, 1, {}};
+  if (H5Pget_layout(p) == H5D_CHUNKED) {
+    H5Pget_chunk(p, 2, n), at.rows = n[0], at.samples = n[1];
+    const hsize_t along = at.along = (samples + at.samples - 1) / at.samples;
+    at.tile.assign((rows + at.rows - 1) / at.rows * along, HADDR_UNDEF);
+#if H5_VERSION_GE(1, 14, 0)
+    auto found = [](const hsize_t* corner, unsigned, haddr_t where, hsize_t, void* to) {
+      Place& q = *static_cast<Place*>(to);
+      const hsize_t across = q.tile.size() / q.along;
+      const hsize_t i = corner[0] / q.rows, j = corner[1] / q.samples;
+      if (i < across && j < q.along) q.tile[i * q.along + j] = where;
+      return 0;
+    };
+    H5Dchunk_iter(d, H5P_DEFAULT, found, &at);
+#else  // slow for many tiles
+    for (hsize_t i = 0; i < at.tile.size(); ++i) {
+      const hsize_t corner[2] = {i / along * at.rows, i % along * at.samples};
+      unsigned filters = 0;
+      hsize_t size = 0;
+      H5Dget_chunk_info_by_coord(d, corner, &filters, &at.tile[i], &size);
+    }
+#endif
+  } else {
+    at.tile.push_back(H5Dget_offset(d));
+  }
+  if (std::count(at.tile.begin(), at.tile.end(), HADDR_UNDEF)) throw std::runtime_error(name + " has no place in the file");
+  return at;
+}
+
 struct Out {
   int fd = -1;
   int points = 0;  // of the block or the stations; the check station follows
-  haddr_t place[3] = {}, check[3] = {};  // where the motions begin in the file
+  Place place[3], check[3];
   ~Out() {
     if (fd >= 0) close(fd);
   }
-  void write(const char* x, size_t bytes, off_t to) const {
-    constexpr size_t kPiece = size_t(1) << 25;
-    const int pieces = int((bytes + kPiece - 1) / kPiece);
+
+  bool put(const char* x, size_t bytes, off_t to) const {
+    while (bytes > 0) {
+      const ssize_t n = pwrite(fd, x, bytes, to);
+      if (n <= 0 && errno != EINTR) return false;
+      if (n > 0) x += n, to += n, bytes -= size_t(n);
+    }
+    return true;
+  }
+
+  // Rows [first, first + rows) of a field, each with all its samples.
+  void write(const Place& at, hsize_t first, hsize_t rows, hsize_t samples, const float* x) const {
     std::atomic<bool> failed{false};
-    in_threads(pieces, 16, [&](int i) {
-      size_t done = i * kPiece;
-      const size_t end = std::min(bytes, done + kPiece);
-      while (done < end && !failed) {
-        const ssize_t n = pwrite(fd, x + done, end - done, to + off_t(done));
-        if (n <= 0 && errno != EINTR) failed = true;
-        if (n > 0) done += size_t(n);
-      }
-    });
+    if (at.tile.size() == 1 && at.samples == samples) {
+      const char* from = reinterpret_cast<const char*>(x);
+      const size_t bytes = rows * samples * 4, piece = size_t(1) << 25;
+      in_threads(int((bytes + piece - 1) / piece), 16, [&](int i) {
+        if (!put(from + i * piece, std::min(piece, bytes - i * piece), off_t(at.tile[0] + first * samples * 4 + i * piece))) failed = true;
+      });
+    } else {
+      const hsize_t r0 = first / at.rows, r1 = (first + rows - 1) / at.rows + 1, along = at.along;
+      in_threads(int(r1 - r0), 32, [&](int i) {
+        const hsize_t tile = r0 + i, a = std::max(first, tile * at.rows), b = std::min(first + rows, (tile + 1) * at.rows);
+        std::vector<float> y((b - a) * at.samples, 0.0f);
+        for (hsize_t t = 0; t < along; ++t) {
+          const hsize_t n = std::min(at.samples, samples - t * at.samples);
+          for (hsize_t r = a; r < b; ++r) std::copy_n(x + (r - first) * samples + t * at.samples, n, y.data() + (r - a) * at.samples);
+          if (!put(reinterpret_cast<const char*>(y.data()), y.size() * 4, off_t(at.tile[tile * along + t] + (a - tile * at.rows) * at.samples * 4))) failed = true;
+        }
+      });
+    }
     if (failed) throw std::runtime_error("writing the motions failed (is the disk full?)");
   }
 };
@@ -88,12 +151,17 @@ void create_output(const Job& job, const Plan& plan, const std::string& path) {
   }
   const h5::Id empty(H5Pcreate(H5P_DATASET_CREATE), H5Pclose, path);
   H5Pset_alloc_time(empty, H5D_ALLOC_TIME_EARLY), H5Pset_fill_time(empty, H5D_FILL_TIME_NEVER);
+  const h5::Id tiles(H5Pcopy(empty), H5Pclose, path);
+  if (job.tile > 0) {
+    const hsize_t samples = std::min(job.tile, nt), n[2] = {std::min(3 * hsize_t(nr), std::max<hsize_t>(1, kTile / 12 / samples) * 3), samples};
+    H5Pset_chunk(tiles, 2, n);
+  }
   for (int f = 0; f < 3; ++f) {
     if (f == 1 && !job.velocity) continue;
     for (int check = 0; check <= int(job.check_station); ++check) {
       const std::string name = (check ? qa : at) + kField[f];
       const hsize_t n[2] = {3 * hsize_t(check ? 1 : nr), hsize_t(nt)};
-      const h5::Id s(H5Screate_simple(2, n, nullptr), H5Sclose, name), d(H5Dcreate2(file, name.c_str(), H5T_NATIVE_FLOAT, s, H5P_DEFAULT, empty, H5P_DEFAULT), H5Dclose, name);
+      const h5::Id s(H5Screate_simple(2, n, nullptr), H5Sclose, name), d(H5Dcreate2(file, name.c_str(), H5T_NATIVE_FLOAT, s, H5P_DEFAULT, !check && job.tile > 0 ? tiles : empty, H5P_DEFAULT), H5Dclose, name);
     }
   }
 }
@@ -104,24 +172,18 @@ Sink open_output(const Job& job, const std::string& path) {
   {
     const Names names(job);
     const h5::Id file(H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT), H5Fclose, path);
-    auto begin = [&](const std::string& name, int points) {
-      const h5::Id d(H5Dopen2(file, name.c_str(), H5P_DEFAULT), H5Dclose, name);
-      if (H5Dget_storage_size(d) != 12ull * points * samples_of(job) || H5Dget_offset(d) == HADDR_UNDEF) throw std::runtime_error(path + " was not made for this job");
-      return H5Dget_offset(d);
-    };
     for (int f = 0; f < 3; ++f) {
       if (f == 1 && !job.velocity) continue;
-      out->place[f] = begin(names.at + kField[f], out->points);
-      if (job.check_station) out->check[f] = begin(names.qa + kField[f], 1);
+      out->place[f] = place_of(file, names.at + kField[f], 3 * hsize_t(out->points), samples_of(job));
+      if (job.check_station) out->check[f] = place_of(file, names.qa + kField[f], 3, samples_of(job));
     }
   }
   out->fd = open(path.c_str(), O_WRONLY);
   if (out->fd < 0) throw std::runtime_error("cannot write to " + path);
   return [out](int field, int first, int count, int samples, const float* v) {
-    const size_t row = 12 * size_t(samples);  // bytes of a point
     const int inside = std::max(0, std::min(count, out->points - first));
-    if (inside) out->write(reinterpret_cast<const char*>(v), row * inside, off_t(out->place[field] + row * first));
-    if (inside < count) out->write(reinterpret_cast<const char*>(v) + row * inside, row, off_t(out->check[field]));
+    if (inside) out->write(out->place[field], 3 * hsize_t(first), 3 * hsize_t(inside), samples, v);
+    if (inside < count) out->write(out->check[field], 0, 3, samples, v + 3 * size_t(inside) * samples);
   };
 }
 

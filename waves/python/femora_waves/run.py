@@ -17,6 +17,9 @@ from .receivers import Block, Receivers
 from .rupture import Rupture
 
 
+_TILED_ABOVE = 2**30  # bytes of one field of the file
+
+
 def find_program(device: str = "auto") -> Path:
     """Return the program that does the computing.
 
@@ -201,8 +204,28 @@ def simulate(
             run = f.create_group("run").attrs
             run["fmax"], run["fstop"], run["dt"], run["tstart"], run["duration"], run["accuracy"] = fmax, fstop, step, start, duration, accuracy
             run["velocity"], run["opensees"] = int(velocity), int(opensees)
+            run["tile"] = _tile(len(points), int(duration / step) + 1) if is_block else 0
         _start(find_program(device), job, output, devices, launcher, threads or len(os.sched_getaffinity(0)), verbose)
     return Motions(output)
+
+
+def _tile(points: int, times: int) -> int:
+    """Return how many time steps of all points should lie together in the file of a block.
+
+    Femora reads the motion of all points for a short time after the other. For a large block that is slow when every
+    record lies in one piece, because each short time is then spread over the whole file.
+
+    Args:
+        points: Number of points.
+        times: Number of time steps.
+
+    Returns:
+        The number, or 0 for a file with every record in one piece.
+    """
+    if 12 * points * times < _TILED_ABOVE:
+        return 0
+    window = 2**28 / (48 * points)  # what Femora reads at a time
+    return int(2 ** np.clip(np.floor(np.log2(window)), 3, 7))
 
 
 def _start(program: Path, job: Path, output: Path, devices: int, launcher: Sequence[str], threads: int, verbose: bool) -> None:

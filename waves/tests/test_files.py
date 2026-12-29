@@ -77,13 +77,18 @@ def test_wrong_input(simulate, tmp_path):
         simulate(CRUST, QUAKE, fw.Stations([(0, 0, 0)]), fmax=2.0, duration=12.0, step=0.4, start=0.0)
 
 
-def test_several_programs_share_the_points(tmp_path):
+@pytest.mark.parametrize("tiled_above", [2**30, 0])
+def test_several_programs_share_the_points(tmp_path, monkeypatch, tiled_above):
+    """Also when the file is stored in tiles, which the programs fill together."""
     crust = fw.Crust([(500.0, 2000.0, 1000.0, 2100.0, 100.0, 50.0), (0.0, 5000.0, 2900.0, 2600.0, 600.0, 300.0)])
     quake = fw.Rupture.point((3000.0, 1000.0, 4000.0), 5.0, 30.0, 70.0, 110.0, 0.5)
     block = fw.Block((40.0, 40.0, 20.0), 5.0)
     options = dict(fmax=2.0, duration=8.0, step=0.02, device="cpu", threads=4, verbose=False)
     alone = fw.simulate(crust, quake, block, output=tmp_path / "alone.h5drm", **options)
+    monkeypatch.setattr(fw.run, "_TILED_ABOVE", tiled_above)
     shared = fw.simulate(crust, quake, block, output=tmp_path / "shared.h5drm", devices=3, **options)
+    with h5py.File(shared.path) as f:
+        assert (f["DRM_Data/displacement"].chunks is not None) == (tiled_above == 0)
     for name in ("displacement", "acceleration"):
         a, b = alone.read(name), shared.read(name)
         assert np.abs(a - b).max() < 1e-5 * np.abs(a).max()
