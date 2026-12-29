@@ -62,7 +62,7 @@ Job read_job(const std::string& path) {
   j.dt = run("dt", 0, true);
   j.tstart = run("tstart", 0);
   j.duration = run("duration", 0, true);
-  j.accuracy = run("accuracy", 1e-4);
+  j.accuracy = run("accuracy", 1e-5);
   need(j.fmax > 0 && j.fstop >= j.fmax, "fmax must be positive and fstop not below it");
   need(j.dt > 0 && j.duration > j.dt, "dt must be positive and shorter than the duration");
   need(0.5 / j.dt >= j.fmax, "dt is too long for fmax: it must be at most 1 / (2 fmax)");

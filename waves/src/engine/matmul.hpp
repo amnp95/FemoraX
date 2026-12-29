@@ -64,7 +64,7 @@ class MatMul {
           const double* a = A + r0 + k * la;
           if (nc == W) {
             const double b0 = B[k + c0 * lb], b1 = B[k + (c0 + 1) * lb], b2 = B[k + (c0 + 2) * lb], b3 = B[k + (c0 + 3) * lb];
-FW_SIMD
+            FW_SIMD
             for (int i = 0; i < nr; ++i) {
               y[0][i] += a[i] * b0;
               y[1][i] += a[i] * b1;
@@ -74,7 +74,7 @@ FW_SIMD
           } else {
             for (int c = 0; c < nc; ++c) {
               const double b = B[k + (c0 + c) * lb];
-FW_SIMD
+            FW_SIMD
               for (int i = 0; i < nr; ++i) y[c][i] += a[i] * b;
             }
           }

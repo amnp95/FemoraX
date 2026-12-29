@@ -8,10 +8,10 @@
 namespace fwaves {
 
 struct Report {
-  double seconds_plan = 0, seconds_waves = 0, seconds_products = 0, seconds_adding = 0, seconds_time = 0, seconds_file = 0, seconds_total = 0;
+  double seconds_waves = 0, seconds_products = 0, seconds_adding = 0, seconds_time = 0, seconds_file = 0, seconds_total = 0;
   long long wavenumbers = 0;  // (frequency, wavenumber) pairs swept
-  int batches = 0, frequencies = 0, distances = 0;  // distances: most nodes of the distance table in one batch
-  double bytes = 0;                                 // device memory of the largest batch and the spectra
+  int parts = 0, distances = 0;  // distances: most nodes of the distance table in one part
+  double bytes = 0;              // device memory of the largest part and the spectra
 };
 
 // Takes the motion of receivers [first, first + count): [count * 3][samples] north, east, down, for displacement (0),

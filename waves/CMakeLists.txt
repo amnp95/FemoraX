@@ -11,7 +11,7 @@ option(FW_VENDOR_BLAS "Matrix products by the vendor's library (cuBLAS) when it 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(Deps)
 
-add_library(fwaves STATIC src/engine/plan.cpp src/engine/engine.cpp src/io/job.cpp src/io/output.cpp)
+add_library(fwaves STATIC src/engine/plan.cpp src/engine/engine.cpp src/engine/green.cpp src/engine/adding.cpp src/io/job.cpp src/io/output.cpp)
 target_include_directories(fwaves PUBLIC src)
 target_include_directories(fwaves SYSTEM PUBLIC ${HDF5_INCLUDE_DIRS})
 find_package(Threads REQUIRED)

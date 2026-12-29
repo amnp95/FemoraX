@@ -27,7 +27,7 @@ struct Job {
 
   double fmax = 0, fstop = 0;  // full up to fmax, nothing above fstop
   double dt = 0, tstart = 0, duration = 0;
-  double accuracy = 1e-4;  // aimed error of the sums, relative to the motion
+  double accuracy = 1e-5;  // aimed error of the sums, relative to the motion
   std::string output;
 
   int sources() const { return int(source.size() / 3); }

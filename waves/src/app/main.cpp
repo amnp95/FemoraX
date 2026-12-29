@@ -25,9 +25,9 @@ void run(const std::string& in, const std::string& out, bool quiet) {
   const fwaves::Report r = fwaves::simulate(job, plan, fwaves::open_output(job, plan, out), !quiet);
   if (!quiet)
     std::printf("waves %.2f s, sums over wavenumbers %.2f s, adding the sources %.2f s, back to time %.2f s, file %.2f s\n"
-                "%lld wavenumbers, up to %d distances, %d batches, %.1f GB on the device\n"
+                "%lld wavenumbers, up to %d distances, %d parts, %.1f GB on the device\n"
                 "done in %.2f s (reading and planning %.2f s) on %s\n",
-                r.seconds_waves, r.seconds_products, r.seconds_adding, r.seconds_time, r.seconds_file, r.wavenumbers, r.distances, r.batches, r.bytes / 1e9, all.seconds(), planned,
+                r.seconds_waves, r.seconds_products, r.seconds_adding, r.seconds_time, r.seconds_file, r.wavenumbers, r.distances, r.parts, r.bytes / 1e9, all.seconds(), planned,
                 Kokkos::DefaultExecutionSpace::name());
 }
 
