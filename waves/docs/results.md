@@ -11,10 +11,10 @@ give them. Times are for the whole job with the file, in seconds.
 | | H200, 25 Hz | 144 cores, 25 Hz | 144 cores, 5 Hz |
 |---|---|---|---|
 | first version | 52.7 | | 45.6 |
-| now | 32.4 | 218.5 | 17.9 |
-| of that: waves through the layers | 2.0 | 25.7 | 5.0 |
-| sums over wavenumbers | 10.2 | 147.2 | 3.8 |
-| adding the sources | 18.4 | 40.9 | 6.8 |
+| now | 32.3 | 216.9 | 18 to 19.5 |
+| of that: waves through the layers | 2.0 | 23.8 | 5.2 to 6.8 |
+| sums over wavenumbers | 10.2 | 147.8 | 3.7 |
+| adding the sources | 18.4 | 40.8 | 6.8 |
 
 ShakerMaker's guide gives 6.79 h for its first stage (an estimate for one computer, a lower bound) and 13,300 s for the
 second stage on four nodes. Another computer, so this is no exact comparison.
@@ -57,6 +57,29 @@ The disk takes 1.3 to 1.5 GB/s, whatever the program does. A map of the Bay Area
 - SW4's stored results, 0.1 to 2 Hz: median correlation 0.9997 to 0.9999 (LOH.1), 0.996, 0.92 and 0.95 (layered crust, where
   ShakerMaker differs from SW4 by as much: the soft top layer is coarse in SW4's grid).
 
+## Against real earthquakes
+
+24 random ruptures (`Fault.rupture`, magnitudes 6.0, 6.5 and 7.0 with 8 seeds each, vertical strike-slip faults from 3 km
+depth) in the Bay Area crust without soil, 48 stations each beside the fault, 1 to 60 km away, up to 2 Hz. The response spectra
+(5 % damping, median over all directions) against the mean of four NGA-West2 models (ASK14, BSSA14, CB14, CY14; package
+pygmm 0.8.0) for Vs30 = 500 m/s. Median of simulated over model:
+
+| Magnitude | Distance | 1 s | 2 s | 3 s | 5 s | PGV |
+|---|---|---|---|---|---|---|
+| 6.0 | up to 3.5 km | 0.92 | 0.78 | 0.79 | 0.77 | 0.84 |
+| | 12 to 25 km | 1.10 | 0.97 | 1.17 | 1.36 | 1.11 |
+| | 45 to 60 km | 1.65 | 1.15 | 1.40 | 2.19 | 1.41 |
+| 6.5 | up to 3.5 km | 1.13 | 0.88 | 0.84 | 0.75 | 1.03 |
+| | 12 to 25 km | 1.54 | 1.06 | 1.05 | 1.18 | 1.55 |
+| | 45 to 60 km | 2.37 | 1.68 | 1.48 | 1.78 | 1.90 |
+| 7.0 | up to 3.5 km | 1.35 | 1.25 | 1.23 | 1.00 | 1.30 |
+| | 12 to 25 km | 1.40 | 1.00 | 1.06 | 1.27 | 1.14 |
+| | 45 to 60 km | 2.03 | 1.49 | 1.58 | 1.26 | 1.55 |
+
+Nothing was adjusted. The scatter (0.35 to 0.6 in ln) is a little below that of the records (0.7). Beyond about 45 km the motion
+is too strong: in perfectly flat layers the waves lose less than in the real crust. PGV holds only what lies below 2 Hz.
+Scripts: `docs/page/records_*.py`.
+
 ## In Femora
 
 Flat ground inside a block has to move as this program says for the same place. Largest difference at six places, in % of
@@ -73,6 +96,10 @@ the peak there; absorbing layers with mass damping, uniform damping 2.5 % in the
 The 2 km block has 4.3 million elements; its 45 s of shaking took 384 s on one H200 (21,470 steps).
 
 The difference falls with the square of the element size: it is the local model's mesh.
+
+The same check with OpenSees 955ceb0 as the solver, on a file made with `opensees=True`: a block of 40 m x 40 m x 24 m of the
+three upper Alameda layers without damping, 4 m elements, a point source 5.4 km away, Newmark with 0.01 s. The displacement at
+four places in the block is within 1.0 % of this program's in all three directions.
 
 ## Found in FemoraX on the way (nothing changed there)
 

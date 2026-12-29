@@ -37,6 +37,7 @@ It needs CMake, a C++20 compiler, HDF5 and, for a graphics card, CUDA. Kokkos co
 ```
 cmake --preset cpu      # or vista-cpu, vista-cuda on TACC's Vista: scripts/build.sh vista-cuda
 cmake --build --preset cpu
+pip install -e .        # the Python part
 python -m pytest tests
 ```
 
@@ -50,7 +51,9 @@ See `docs/results.md`. The documented test case of ShakerMaker (8,178 points, 32
 ## How well it is checked
 
 - against the exact solution of a medium without layers: within 0.06 % of the peak
-- against a second, slow program written only for the tests: within 0.1 %
+- against a second, slow program written only for the tests: within 0.03 % in random crusts
+- against real earthquakes: 24 random ruptures give 0.75 to 1.75 times the median of four published models of recorded
+  shaking (NGA-West2), up to 45 km from the fault and for periods of 1 to 5 s
 - against stored results of ShakerMaker and of SW4 (`docs/results.md`)
 - in Femora: flat ground inside the block moves as this program says; 0.27 % of the peak displacement with 2 m elements
 - graphics card and processors give the same motion
