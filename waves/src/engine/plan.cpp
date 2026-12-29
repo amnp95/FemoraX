@@ -109,18 +109,36 @@ Plan make_plan(const Job& job) {
   for (int i = 1; i < nm; ++i) p.layer_top[i] = p.layer_top[i - 1] + job.thickness[i - 1];
   distances(job, p);
 
-  // Time axis: from tstart to the end of the output and a tenth more. Waves later than that come back at the start of
-  // the axis, made smaller by exp(-sigma period).
+  // Time axis: from tstart to the end of the output and some more. Waves later than that come back at the start of the
+  // axis, made smaller by exp(-sigma period). What lies before the start comes back at the end, made larger by as much:
+  // the low-pass filter rings before the first wave, for a time of a few times 1 / (its width).
   p.origin = job.tstart;
-  p.period = 1.1 * job.duration;
+  p.period = job.duration + std::max(0.1 * job.duration, job.fstop > job.fmax ? 3.0 / (job.fstop - job.fmax) : 0.0);
   p.sigma = std::log(1000.0) / p.period;
   p.frequencies = int(std::ceil(job.fstop * p.period)) + 1;
 
+  // The low-pass filter from fmax to fstop: the running sum of a Kaiser bump, whose ringing is over after the time that
+  // the axis has to spare.
+  p.fade.assign(p.frequencies, 1.0);
+  if (job.fstop > job.fmax) {
+    constexpr int n = 2000;
+    std::vector<double> sum(n + 1, 0.0);
+    for (int i = 0; i < n; ++i) {
+      const double x = (2.0 * i + 1.0 - n) / n;
+      sum[i + 1] = sum[i] + std::cyl_bessel_i(0.0, 3.0 * kPi * std::sqrt(1.0 - x * x));
+    }
+    for (int i = 0; i < p.frequencies; ++i) {
+      const double x = std::clamp((i / p.period - job.fmax) / (job.fstop - job.fmax), 0.0, 1.0) * n;
+      const int j = std::min(int(x), n - 1);
+      p.fade[i] = 1.0 - (sum[j] + (x - j) * (sum[j + 1] - sum[j])) / sum[n];
+    }
+  }
+
   // Wavenumber step: the sum over k stands for a ring of sources that repeats every 2 pi / dk; the nearest copies must
-  // arrive after the end of the time axis.
+  // arrive after the end of the time axis, the later the weaker.
   double vpmax = 0, vsmin = 1e300;
   for (const Material& m : job.material) vpmax = std::max(vpmax, m.vp), vsmin = std::min(vsmin, m.vs);
-  p.dk = 2.0 * kPi / (p.rmax + vpmax * (std::max(p.origin, 0.0) + p.period));
+  p.dk = 2.0 * kPi / (p.rmax + vpmax * (std::max(p.origin, 0.0) + 1.3 * p.period));
 
   // Which wavenumbers matter. Between a source and a receiver depth a wave with k > w / vs fades as
   // exp(-integral of sqrt(k^2 - (w / vs)^2)); it is dropped when that is below exp(-gone). The limits are smooth in

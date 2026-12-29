@@ -1,5 +1,6 @@
 #include "io/job.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 
@@ -46,14 +47,24 @@ Job read_job(const std::string& path) {
 
   j.receiver = h5::read<double>(f, "/receivers/xyz", &n);
   need(n.size() == 2 && n[1] == 3 && n[0] >= 1, "/receivers/xyz needs rows of north, east, down");
+  auto numbers = [&](const char* name, double* to, size_t count) {
+    if (!h5::exists(f, name)) return;
+    const auto v = h5::read<double>(f, name);
+    need(v.size() == count, std::string(name) + " needs " + std::to_string(count) + " numbers");
+    std::copy(v.begin(), v.end(), to);
+  };
+  numbers("/receivers/axes", j.axes, 9);
+  numbers("/receivers/origin", j.origin, 3);
+  for (int a = 0; a < 3; ++a)
+    for (int b = 0; b < 3; ++b) {
+      const double *u = j.axes + 3 * a, *v = j.axes + 3 * b, d = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+      need(std::fabs(d - (a == b)) < 1e-9, "/receivers/axes needs three directions at right angles, each of length 1");
+    }
   if (h5::exists(f, "/receivers/internal")) {
     j.internal = h5::read<int>(f, "/receivers/internal");
-    need(j.internal.size() == n[0], "/receivers/internal needs one number per receiver");
-    j.centre = h5::read<double>(f, "/receivers/centre");
-    need(j.centre.size() == 3, "/receivers/centre needs three numbers");
-    const auto h = h5::read<double>(f, "/receivers/spacing");
-    need(h.size() == 3, "/receivers/spacing needs three numbers");
-    for (int i = 0; i < 3; ++i) j.spacing[i] = h[i];
+    j.check_station = j.internal.size() + 1 == n[0];
+    need(j.internal.size() == n[0] || j.check_station, "/receivers/internal needs one number per point of the block (one more receiver is the check station)");
+    numbers("/receivers/spacing", j.spacing, 3);
   }
 
   auto run = [&](const char* name, double fallback, bool required = false) { return h5::attribute(f, "/run", name, fallback, required); };
@@ -63,6 +74,8 @@ Job read_job(const std::string& path) {
   j.tstart = run("tstart", 0);
   j.duration = run("duration", 0, true);
   j.accuracy = run("accuracy", 1e-5);
+  j.velocity = run("velocity", 1) != 0;
+  j.opensees = run("opensees", 0) != 0;
   need(j.fmax > 0 && j.fstop >= j.fmax, "fmax must be positive and fstop not below it");
   need(j.dt > 0 && j.duration > j.dt, "dt must be positive and shorter than the duration");
   need(0.5 / j.dt >= j.fmax, "dt is too long for fmax: it must be at most 1 / (2 fmax)");

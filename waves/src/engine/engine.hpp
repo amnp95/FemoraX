@@ -14,8 +14,8 @@ struct Report {
   double bytes = 0;              // device memory of the largest part and the spectra
 };
 
-// Takes the motion of receivers [first, first + count): [count * 3][samples] north, east, down, for displacement (0),
-// velocity (1) and acceleration (2).
+// Takes the motion of receivers [first, first + count): [count * 3][samples] along the axes of the results (Job::axes), for
+// displacement (0), velocity (1) and acceleration (2).
 using Sink = std::function<void(int field, int first, int count, int samples, const float* values)>;
 
 Report simulate(const Job& job, const Plan& plan, const Sink& sink, bool progress);

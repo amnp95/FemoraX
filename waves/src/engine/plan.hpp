@@ -19,6 +19,7 @@ struct Plan {
   double sigma = 0;      // small damping of the frequencies, removed at the end; keeps later waves out
   double origin = 0;     // time of the first sample of the time axis
   int frequencies = 0;   // 0 .. frequencies - 1, times 1 / period
+  std::vector<double> fade;  // [frequency] the low-pass filter
   double dk = 0;         // wavenumber step; the slowest frequencies take a finer one
   static constexpr int kSlow = 8;
   double step(int i) const { return i < kSlow ? 0.25 * dk : dk; }

@@ -85,16 +85,25 @@ void to_time(const Job& job, const Plan& plan, const MatMul& product, const V2<d
   Clock clock;
   const int nf = plan.frequencies, nt = int(std::floor(job.duration / job.dt + 1e-6)) + 1;
   const int block = std::max(1, std::min(nr, int(1.5e9 / (24.0 * nt))));
+  // North, east, down to the axes of the results.
+  Kokkos::Array<double, 9> axes;
+  for (int a = 0; a < 9; ++a) axes[a] = job.opensees && a > 5 ? -job.axes[a] : job.axes[a];
+  Kokkos::parallel_for("axes", Kokkos::RangePolicy<Exec, Kokkos::IndexType<long>>(0, 2L * nf * nr), KOKKOS_LAMBDA(long t) {
+    const long i = t % (2 * nf), j = 3 * (t / (2 * nf));
+    const double u[3] = {spectra(i, j), spectra(i, j + 1), spectra(i, j + 2)};
+    for (int a = 0; a < 3; ++a) spectra(i, j + a) = axes[3 * a] * u[0] + axes[3 * a + 1] * u[1] + axes[3 * a + 2] * u[2];
+  });
   V2<double> back[3];
-  const double f0 = job.fmax, f1 = job.fstop, period = plan.period, sigma = plan.sigma, dt = job.dt;
+  const auto filter = to_device(plan.fade, "filter");
+  const double period = plan.period, sigma = plan.sigma, dt = job.dt;
   for (int field = 0; field < 3; ++field) {
+    if (field == 1 && !job.velocity) continue;
     V2<double> C(Kokkos::view_alloc("to time", Kokkos::WithoutInitializing), nt, 2 * nf);
     Kokkos::parallel_for("to time", Kokkos::MDRangePolicy<Exec, Kokkos::Rank<2, Kokkos::Iterate::Left, Kokkos::Iterate::Left>>({0, 0}, {nt, nf}), KOKKOS_LAMBDA(int m, int i) {
       const double f = i / period, t = m * dt;
-      const double fade = f <= f0 ? 1.0 : f >= f1 ? 0.0 : 0.5 + 0.5 * ::cos(kPi * (f - f0) / (f1 - f0));
       // The angle from whole numbers of turns, so that long records keep their accuracy.
       const double turns = double(i) * (t / period), a = 2 * kPi * (turns - ::floor(turns));
-      Cplx v = (i ? 2.0 : 1.0) / period * fade * ::exp(sigma * t) * Cplx{::cos(a), ::sin(a)};
+      Cplx v = (i ? 2.0 : 1.0) / period * filter(i) * ::exp(sigma * t) * Cplx{::cos(a), ::sin(a)};
       const Cplx iw{sigma, 2 * kPi * f};
       for (int q = 0; q < field; ++q) v = v * iw;
       C(m, i) = v.re;
@@ -108,6 +117,7 @@ void to_time(const Job& job, const Plan& plan, const MatMul& product, const V2<d
   for (int first = 0; first < nr; first += block) {
     const int count = std::min(block, nr - first);
     for (int field = 0; field < 3; ++field) {
+      if (field == 1 && !job.velocity) continue;
       Kokkos::deep_copy(H, 0.0);
       product.add(nt, 3L * count, 2 * nf, back[field].data(), back[field].stride(1), spectra.data() + 3 * size_t(first) * spectra.stride(1), spectra.stride(1), H.data(), H.stride(1));
       Kokkos::parallel_for("single", Kokkos::RangePolicy<Exec, Kokkos::IndexType<long>>(0, 3L * count * nt), KOKKOS_LAMBDA(long t) { F(t % nt, t / nt) = float(H(t % nt, t / nt)); });

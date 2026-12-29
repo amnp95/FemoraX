@@ -21,14 +21,17 @@ struct Job {
   double rate_dt = 0;
 
   std::vector<double> receiver;  // [n][3]
-  std::vector<int> internal;     // [n] 1: on the inner ring of a block (DRM), 0: outer; empty: plain stations
-  std::vector<double> centre;    // [3] the block's centre at the surface (the DRM file's check station)
+  std::vector<int> internal;     // [n] a block's points (DRM): 1 inner layer, 0 outer layer; empty: plain stations
+  bool check_station = false;    // a block's last receiver is a station of its own (DRM_QA_Data), not a point of the block
   double spacing[3] = {0, 0, 0};
+  // The axes of the results: rows are their x, y and z directions in north, east, down; `origin` is their zero point.
+  double axes[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, origin[3] = {0, 0, 0};
+  bool velocity = true;          // whether the file gets the velocity too
+  bool opensees = false;         // turn the z motion of a block's file around, as OpenSees' H5DRM pattern expects it
 
   double fmax = 0, fstop = 0;  // full up to fmax, nothing above fstop
   double dt = 0, tstart = 0, duration = 0;
   double accuracy = 1e-5;  // aimed error of the sums, relative to the motion
-  std::string output;
 
   int sources() const { return int(source.size() / 3); }
   int receivers() const { return int(receiver.size() / 3); }
