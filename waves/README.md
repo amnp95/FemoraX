@@ -1,4 +1,4 @@
-# FemoraWaves (working name)
+# FemoraWaves
 
 Earthquake motions for local models of the ground: from a fault to the block of soil under a structure, in seconds to
 minutes, on a graphics card or on processors.
@@ -63,3 +63,8 @@ See `docs/results.md`. The documented test case of ShakerMaker (8,178 points, 32
 - The layers are flat and endless. Basins and hills belong into the local model.
 - The random rupture has no roughness of the fault, which its authors add for high frequencies.
 - See `docs/method.md` for the method and `docs/files.md` for the files.
+
+## License
+
+Apache License 2.0 (`LICENSE`). FemoraWaves is a program of its own in FemoraX's repository: it contains no code from OpenSees,
+and FemoraX's own terms (`../COPYRIGHT`) do not apply to this folder.

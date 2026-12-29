@@ -27,7 +27,10 @@ What made it faster, each measured on this case:
 - memory made once and not for every part: waves 13.4 to 7.4 s (144 cores)
 - eight wavenumbers side by side: waves 15.9 to 13.4 s (144 cores)
 
-Tried and left out: NVIDIA's math library for the matrix products on Grace (3.68 against 3.75 s at 5 Hz, no gain).
+On NVIDIA cards the matrix products are done by NVIDIA's library cuBLAS. With the plain loop that stands in for it elsewhere
+(`-DFW_VENDOR_BLAS=OFF`) the same case at 5 Hz takes 22.1 s instead of 5.6 s: the sums 16.4 s instead of 0.46 s, with the same
+motion to 8e-9 of each peak. On processors our own product is used; NVIDIA's library for Grace gave no gain (3.68 against
+3.75 s at 5 Hz).
 
 The Alameda example (`examples/`): magnitude 6.8, 10,368 pieces, 11 layers, 2.5 Hz, 45 s.
 
@@ -78,7 +81,7 @@ pygmm 0.8.0) for Vs30 = 500 m/s. Median of simulated over model:
 
 Nothing was adjusted. The scatter (0.35 to 0.6 in ln) is a little below that of the records (0.7). Beyond about 45 km the motion
 is too strong: in perfectly flat layers the waves lose less than in the real crust. PGV holds only what lies below 2 Hz.
-Scripts: `docs/page/records_*.py`.
+Scripts: `examples/records`.
 
 ## In Femora
 
