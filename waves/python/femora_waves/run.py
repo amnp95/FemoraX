@@ -13,6 +13,8 @@ import h5py
 import numpy as np
 
 from .crust import Crust
+from .earthquake import Earthquake
+from .place import Place
 from .receivers import Block, Receivers
 from .rupture import Rupture
 
@@ -129,8 +131,8 @@ class Motions:
 
 def simulate(
     crust: Crust,
-    rupture: Rupture,
-    receivers: Receivers,
+    quake: Earthquake | Rupture,
+    receivers: Receivers | Sequence[Receivers],
     fmax: float,
     duration: float,
     output: str | Path,
@@ -144,16 +146,18 @@ def simulate(
     threads: int | None = None,
     accuracy: float = 1e-5,
     verbose: bool = True,
-) -> Motions:
+) -> Motions | list[Motions]:
     """Compute the motion of the ground at stations or around a block.
 
     Args:
         crust: The layers between the earthquake and the points.
-        rupture: The earthquake.
-        receivers: [Stations][femora_waves.Stations] or a [Block][femora_waves.Block].
+        quake: The earthquake. It is cut into points as small as `fmax` needs; give a
+            [Rupture][femora_waves.Rupture] to choose the points yourself.
+        receivers: [Stations][femora_waves.Stations] or a [Block][femora_waves.Block], or a list of them.
         fmax: Highest frequency in Hz. Above it the motion fades out and ends at 1.25 times this frequency.
         duration: Length of the result in s.
-        output: File to write. For a block it is an H5DRM file.
+        output: File to write. For a block it is an H5DRM file. For a list of receivers the name gets their number:
+            `site.h5` becomes `site_1.h5`, `site_2.h5` and so on.
         step: Time between two values in s; when left out, a fortieth of the shortest period for a block and a tenth
             for stations. A local model joins the values by straight lines, whose corners make single elements
             buzz when the step is long: halving the step makes that four times smaller.
@@ -169,13 +173,23 @@ def simulate(
         verbose: Whether to print the progress.
 
     Returns:
-        The motion.
+        The motion, or a list with one motion for each of the receivers.
 
     Raises:
         ValueError: If the time is too short for the slowest shear wave.
         RuntimeError: If the program fails.
     """
-    where = receivers.north_east_down
+    if not isinstance(receivers, Receivers):
+        output, options = Path(output), dict(fmax=fmax, duration=duration, step=step, start=start, velocity=velocity, opensees=opensees, device=device, devices=devices, launcher=launcher, threads=threads, accuracy=accuracy, verbose=verbose)
+        return [simulate(crust, quake, x, output=output.with_stem(f"{output.stem}_{i + 1}"), **options) for i, x in enumerate(receivers)]
+    if isinstance(quake, Earthquake):
+        place = receivers.place
+        if quake.on_map != (place is not None):
+            receivers.zero(Place(0, 0) if quake.on_map else None)  # says what is wrong
+        rupture = quake.points(crust, fmax, near=_corners(receivers.from_place(place)), place=place)
+    else:
+        rupture, place = quake, quake.place
+    where = receivers.from_place(place)
     fstop = 1.25 * fmax
     is_block = isinstance(receivers, Block)
     step = (0.025 if is_block else 0.1) / fmax if step is None else float(step)
@@ -186,7 +200,7 @@ def simulate(
         raise ValueError(f"The last shear wave arrives {last:.1f} s after the rupture begins; {start:.1f} s + {duration:g} s is too short.")
     points = where
     if is_block:
-        points = np.vstack([where, [*receivers.center[:2], 0.0]])
+        points = np.vstack([where, receivers.zero(place)])
     axes = receivers.axes.copy()
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -198,7 +212,7 @@ def simulate(
             f["sources/xyz"], f["sources/moment"], f["sources/time"] = rupture.positions, rupture.moments, rupture.times
             f["sources/rate"], f["sources/rate_row"] = rupture.rates, rupture.rate_rows
             f["sources"].attrs["rate_dt"] = rupture.rate_step
-            f["receivers/xyz"], f["receivers/axes"], f["receivers/origin"] = points, axes, receivers.center
+            f["receivers/xyz"], f["receivers/axes"], f["receivers/origin"] = points, axes, receivers.zero(place)
             if is_block:
                 f["receivers/internal"], f["receivers/spacing"] = receivers.inner.astype(np.int32), receivers.spacing
             run = f.create_group("run").attrs
@@ -271,15 +285,21 @@ def _start(program: Path, job: Path, output: Path, devices: int, launcher: Seque
             raise RuntimeError(message.strip() or f"femora-waves stopped with code {x.returncode}.")
 
 
+def _corners(points: np.ndarray) -> np.ndarray:
+    """Return the points, or the corners of the box around them when there are more than 40."""
+    if len(points) <= 40:
+        return points
+    lo, hi = points.min(0), points.max(0)
+    return np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+
+
 def _arrivals(crust: Crust, rupture: Rupture, points: np.ndarray) -> tuple[float, float]:
     """Return when the first P wave and the last S wave reach the points, in s after the rupture began.
 
     A few hundred pieces of the fault stand for all: the nearest, the farthest, the first and the last ones. Many points
     are replaced by the corners of the box around them.
     """
-    if len(points) > 40:
-        lo, hi = points.min(0), points.max(0)
-        points = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+    points = _corners(points)
     p, t = rupture.positions, rupture.times
     away = np.hypot(*(p[:, :2] - points[:, :2].mean(0)).T)
     some = np.linspace(0, len(p) - 1, 100).astype(int)

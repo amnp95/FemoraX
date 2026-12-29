@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Callable, Iterable, Sequence
 
 import numpy as np
 
@@ -99,6 +99,48 @@ class Crust:
         """
         rows = [x.replace(",", " ").split() for x in Path(path).read_text().splitlines()]
         return cls([[float(v) for v in r] for r in rows if r and not r[0].startswith("#")], **options)
+
+    @classmethod
+    def from_profile(cls, rule: Callable[[float], Sequence[float]], cuts: Sequence[float], **options) -> "Crust":
+        """Make layers from a formula that changes smoothly with depth.
+
+        Each layer gets the average of the formula between its two cuts, so that waves need the same time through it: the
+        wave speeds are averaged as travel times, the density and Q as they are. Below the last cut the values stay
+        those of the last cut.
+
+        Args:
+            rule: Function that takes a depth in m and returns vp, vs, density, Qp and Qs.
+            cuts: Depths in m at which a new layer begins; the first one is 0.
+            **options: Further arguments of the constructor.
+
+        Returns:
+            The crust.
+
+        Raises:
+            ValueError: If the cuts do not rise from 0.
+
+        Example:
+            ```python
+            from femora_waves import Crust
+
+            def rock(depth):
+                vs = min(1200.0 + 0.6 * depth, 3400.0)
+                return 1.8 * vs, vs, 2600.0, 0.2 * vs, 0.1 * vs
+
+            crust = Crust.from_profile(rock, cuts=[0.0, 100.0, 500.0, 1000.0, 3000.0])
+            print(crust)
+            ```
+        """
+        if len(cuts) < 1 or cuts[0] != 0 or np.any(np.diff(cuts) <= 0):
+            raise ValueError("The cuts must be depths that rise from 0.")
+        layers = []
+        for a, b in zip(cuts[:-1], cuts[1:]):
+            # Gauss points lie inside the layer, so a formula that jumps at a cut is read on the right side.
+            x, w = np.polynomial.legendre.leggauss(20)
+            v = np.array([rule(float(0.5 * (a + b) + 0.5 * (b - a) * s)) for s in x], float)
+            speeds = 1 / (0.5 * w @ (1 / v[:, :2]))
+            layers.append((b - a, *speeds, *(0.5 * w @ v[:, 2:])))
+        return cls([*layers, (0.0, *rule(float(cuts[-1])))], **options)
 
     @classmethod
     def bay_area(cls) -> "Crust":

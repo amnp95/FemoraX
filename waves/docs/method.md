@@ -44,6 +44,20 @@ high frequencies.
 
 On a processor, eight wavenumbers go through the layers side by side in the vector units (`pack.hpp`).
 
+## From a fault to points
+
+`Fault` is a line on the map and a wall below it, `RandomSlip` or `SlipTable` says how every part of it slips, and `Earthquake`
+cuts the wall into cells. Each cell becomes one point that sends out waves.
+
+- Size of the cells: the front of the break must cross a cell in less than half a period of the fastest wanted wave. Farther
+  than 100 km from every point of the motion, four cells become one.
+- The direction of the wall at a place is that of the line between the places 1.5 km before and after it.
+- A published slip is smooth and gives too little fast shaking. With `detail_seed`, slip patches and start times that the table
+  is too coarse to show are added, and each cell slips along a curve made of two: waves slower than `detail_above` come from the
+  published curve, faster ones from the quick start of Graves and Pitarka's. The two shares, 1 / (1 + (f / f0)^8) and the rest,
+  add up to 1 at every frequency and do not shift the waves. So one run gives what two runs with a filter and a sum gave before.
+- The size of the earthquake follows from the slip, the area and the stiffness of the crust, also where the recipe needs it.
+
 ## The source
 
 A small piece of a fault that slips is six numbers, the moment tensor. In a layered medium its waves are made of five

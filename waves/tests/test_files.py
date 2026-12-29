@@ -14,19 +14,19 @@ def run(simulate, points, **options):
 
 
 def test_block_points():
-    b = fw.Block((40, 30, 20), 5, center=(100, 200), heading=90)
+    b = fw.Block((40, 30, 20), 5, center=(100, 200), in_meters=True, heading=90)
     assert len(b) == 9 * 7 * 5 - 5 * 3 * 3 and b.inner.sum() == 7 * 5 * 4 - 5 * 3 * 3
     assert np.array_equal(b.points[b.inner].min(0), [-15, -10, -15]) and np.array_equal(b.points[~b.inner].min(0), [-20, -15, -20])
     assert b.points[:, 2].max() == 0
     i = np.argmin(np.abs(b.points - [20, 15, -20]).sum(1))
-    assert np.allclose(b.north_east_down[i], [115, 220, 20])  # x is east, y is north
-    same = fw.Block.from_lines(np.arange(-20, 21, 5), np.arange(-15, 16, 5), np.arange(-20, 1, 5), center=(100, 200))
+    assert np.allclose(b.from_place(None)[i], [115, 220, 20])  # x is east, y is north
+    same = fw.Block.from_lines(np.arange(-20, 21, 5), np.arange(-15, 16, 5), np.arange(-20, 1, 5), center=(100, 200), in_meters=True)
     assert np.array_equal(same.points, b.points) and np.array_equal(same.inner, b.inner)
 
 
 def test_block_file(simulate):
     """The file has the layout of OpenSees' H5DRM files, its points move as stations at their places do."""
-    block = fw.Block((40, 30, 20), 5, center=(5000, 3000), heading=90)
+    block = fw.Block((40, 30, 20), 5, center=(5000, 3000), in_meters=True, heading=90)
     m = run(simulate, block)
     with h5py.File(m.path) as f:
         n = len(block)
@@ -38,21 +38,21 @@ def test_block_file(simulate):
         assert meta["tstart"] == 0 and np.isclose(meta["tend"], 12.0) and meta["dt"] == 0.02
         assert f["DRM_QA_Data/displacement"].shape == (3, 601)
     i = [0, n // 2, n - 1]
-    alone = run(simulate, fw.Stations(np.vstack([block.points[i], [[0, 0, 0]]]), center=(5000, 3000), heading=90))
+    alone = run(simulate, fw.Stations(np.vstack([block.points[i], [[0, 0, 0]]]), center=(5000, 3000), in_meters=True, heading=90))
     assert np.abs(m.read("acceleration", i) - alone.read("acceleration", slice(0, 3))).max() < 1e-4 * np.abs(alone.read("acceleration")).max()
     assert np.abs(m.center("velocity") - alone.read("velocity", 3)).max() < 1e-4 * np.abs(alone.read("velocity")).max()
 
 
 def test_heading_turns_the_motion(simulate):
     """The same place in two frames: the vectors are the same arrows."""
-    a, b = (run(simulate, fw.Stations([(0, 0, 0)], center=(5000, 3000), heading=h)).read("velocity", 0) for h in (90, 35))
+    a, b = (run(simulate, fw.Stations([(0, 0, 0)], center=(5000, 3000), in_meters=True, heading=h)).read("velocity", 0) for h in (90, 35))
     turn = np.radians(90 - 35)
     c, s = np.cos(turn), np.sin(turn)
     assert np.allclose(b, np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]]) @ a, atol=1e-5 * np.abs(a).max())
 
 
 def test_opensees_file_turns_z_only(simulate):
-    block = fw.Block((40, 30, 20), 5, center=(5000, 3000))
+    block = fw.Block((40, 30, 20), 5, center=(5000, 3000), in_meters=True)
     a, b = (run(simulate, block, opensees=o).read("displacement") for o in (False, True))
     assert np.allclose(b, a * np.array([1, 1, -1])[:, None], atol=1e-6 * np.abs(a).max())
 
@@ -66,7 +66,7 @@ def test_first_motion_points_away_or_towards():
 
 def test_wrong_input(simulate, tmp_path):
     with pytest.raises(ValueError, match="too short"):
-        simulate(CRUST, QUAKE, fw.Stations([(0, 0, 0)], center=(90000, 0)), fmax=1.0, duration=5.0, start=0.0)
+        simulate(CRUST, QUAKE, fw.Stations([(0, 0, 0)], center=(90000, 0), in_meters=True), fmax=1.0, duration=5.0, start=0.0)
     with pytest.raises(ValueError, match="whole number"):
         fw.Block((41, 30, 20), 5)
     with pytest.raises(ValueError, match="above the ground"):

@@ -67,8 +67,8 @@ def moment_of(magnitude: float) -> float:
 class Rupture:
     """An earthquake as many small pieces of a fault, each with its place, its slip and its time.
 
-    All sources end up in this form: a single point, a random rupture made from a magnitude
-    ([Fault.rupture][femora_waves.Fault.rupture]), or a rupture read from an SRF file.
+    All earthquakes end up in this form ([Earthquake.points][femora_waves.Earthquake.points]). Use it directly for a
+    source that comes from another program.
 
     Attributes:
         positions: North, east and depth of every piece, in m.
@@ -77,7 +77,8 @@ class Rupture:
         rates: Curves of the speed of slip over time; the area under each is 1.
         rate_step: Time between two values of a curve, in s.
         rate_rows: Which curve every piece follows.
-        details: Slip, rise time, rake and grid of the fault, when known.
+        details: Slip, start times and grid of the fault, when known.
+        place: Zero point of north and east on the map; none when they are counted from any point.
 
     Example:
         ```python
@@ -97,6 +98,7 @@ class Rupture:
         rate_step: float,
         rate_rows: np.ndarray | None = None,
         details: dict | None = None,
+        place: Place | None = None,
     ):
         """Create a rupture from its pieces.
 
@@ -108,6 +110,7 @@ class Rupture:
             rate_step: Time between two values of a curve in s.
             rate_rows: Which curve every piece follows; one curve per piece, or one for all, when left out.
             details: Further information for plots.
+            place: Zero point of north and east on the map.
 
         Raises:
             ValueError: If the numbers of pieces do not match.
@@ -121,13 +124,39 @@ class Rupture:
         if rate_rows is None:
             rate_rows = np.arange(n) if len(self.rates) == n else np.zeros(n)
         self.rate_rows = np.asarray(rate_rows, np.int32)
-        self.details = details or {}
+        self.details, self.place = details or {}, place
         if self.positions.shape != (n, 3) or self.moments.shape != (n, 6) or self.times.shape != (n,) or self.rate_rows.shape != (n,):
             raise ValueError("Every piece needs a position, six moments, a time and a curve.")
 
     def __len__(self) -> int:
         """Return the number of pieces."""
         return len(self.positions)
+
+    def delayed(self, seconds: float) -> "Rupture":
+        """Return the same pieces at a later time.
+
+        Args:
+            seconds: How much later, in s.
+
+        Returns:
+            A new rupture; this one does not change.
+        """
+        return Rupture(self.positions, self.moments, self.times + float(seconds), self.rates, self.rate_step, self.rate_rows, self.details, self.place)
+
+    def __add__(self, other: "Rupture") -> "Rupture":
+        """Return the pieces of both, with curves on the finer one of the two time steps."""
+        if not isinstance(other, Rupture):
+            return NotImplemented
+        step = min(self.rate_step, other.rate_step)
+        length = max(int(np.ceil((x.rates.shape[1] - 1) * x.rate_step / step - 1e-9)) + 1 for x in (self, other))
+        t, curves = np.arange(length) * step, []
+        for x in (self, other):
+            own = np.arange(x.rates.shape[1]) * x.rate_step
+            new = np.array([np.interp(t, own, r, right=0.0) for r in x.rates])
+            curves.append(new / (new.sum(1, keepdims=True) * step))
+        rows = np.concatenate([self.rate_rows, other.rate_rows + len(self.rates)])
+        both = [np.concatenate([getattr(self, k), getattr(other, k)]) for k in ("positions", "moments", "times")]
+        return Rupture(*both, np.concatenate(curves), step, rows, place=self.place)
 
     @property
     def moment(self) -> float:
@@ -251,190 +280,11 @@ class Rupture:
                 moments.append(stiffness * area * 1e-4 * slip * 0.01 * moment_tensor(strike, dip, b[0] + turn))
                 times.append(start)
                 curves.append(curve / size)
-        return cls(np.array(positions), np.array(moments), np.array(times), np.array(curves), step)
+        return cls(np.array(positions), np.array(moments), np.array(times), np.array(curves), step, place=place)
 
     def __repr__(self) -> str:
         """Return the size of the earthquake in one line."""
         return f"Rupture of magnitude {self.magnitude:.2f}: {len(self)} pieces, {self.duration:.1f} s"
-
-
-class Fault:
-    """A flat fault that breaks in an earthquake of a given magnitude.
-
-    The fault is a rectangle. Its size follows from the magnitude unless it is given. `rupture` fills it with a random
-    but realistic earthquake after the published recipe of Graves and Pitarka (2016, version GP15.4): patches of large
-    and small slip, a rupture front that runs from the hypocentre at a share of the shear wave speed, faster through
-    large slip and slower near the ground, and a slip that starts quickly and ends slowly.
-
-    Note:
-        - The recipe was calibrated by its authors for earthquakes of the western United States on the Southern
-          California Earthquake Center's Broadband Platform. Different seeds give different earthquakes of the same
-          kind: use several.
-        - The roughness of the fault, which the paper adds for high frequencies, is not part of this version.
-
-    Example:
-        ```python
-        from femora_waves import Crust, Fault
-
-        crust = Crust([(1000.0, 3200.0, 1500.0, 2280.0, 600.0, 300.0), (0.0, 6210.0, 3400.0, 2680.0, 600.0, 300.0)])
-        fault = Fault(magnitude=6.0, center=(0.0, 0.0), strike=325.0, dip=90.0, rake=180.0, top=2000.0, spacing=500.0)
-        quake = fault.rupture(crust, seed=1)
-        print(round(quake.magnitude, 2))
-        ```
-    """
-
-    def __init__(
-        self,
-        magnitude: float,
-        center: Sequence[float],
-        strike: float,
-        dip: float,
-        rake: float,
-        top: float = 0.0,
-        length: float | None = None,
-        width: float | None = None,
-        spacing: float = 500.0,
-        bottom: float = 15000.0,
-    ):
-        """Create a fault.
-
-        Args:
-            magnitude: Moment magnitude.
-            center: North and east of the middle of the fault's upper edge, in m.
-            strike: Direction of the upper edge in degrees clockwise from north; the fault falls to its right.
-            dip: Slope in degrees; 90 is vertical.
-            rake: Direction of the slip in degrees: 0 left-lateral, 180 right-lateral, 90 thrust, -90 normal.
-            top: Depth of the upper edge in m.
-            length: Length along the strike in m; from the magnitude when left out.
-            width: Length down the slope in m; from the magnitude when left out, but not below `bottom`.
-            spacing: Largest size of a piece in m. See `spacing_for`.
-            bottom: Depth in m that a width taken from the magnitude does not pass: the end of brittle rock.
-
-        Raises:
-            ValueError: If the slope, the depth or a size makes no sense.
-        """
-        if not 0 < dip <= 90 or top < 0 or spacing <= 0:
-            raise ValueError("The dip must lie in (0, 90], the top must not lie above the ground, and the spacing must be positive.")
-        self.magnitude, self.center = float(magnitude), (float(center[0]), float(center[1]))
-        self.strike, self.dip, self.rake, self.top = float(strike), float(dip), float(rake), float(top)
-        area = 1e6 * 10 ** (magnitude - 3.99)  # Leonard (2014), strike-slip faults between plates
-        if width is None:
-            deepest = (bottom - top) / np.sin(np.radians(dip))
-            if deepest <= 0:
-                raise ValueError("The fault's top lies below `bottom`.")
-            width = min(np.sqrt(area / 1.5), deepest) if length is None else min(area / length, deepest)
-        self.width = float(width)
-        self.length = float(area / width if length is None else length)
-        self.columns = max(2, int(np.ceil(self.length / spacing)))
-        self.rows = max(2, int(np.ceil(self.width / spacing)))
-
-    @staticmethod
-    def spacing_for(fmax: float, crust: Crust, depth: float) -> float:
-        """Return a size of the pieces that is small enough for a frequency.
-
-        The rupture front runs over the pieces; when one piece takes longer than half a period, the steps from piece to
-        piece can be heard as a tone of their own.
-
-        Args:
-            fmax: Highest frequency in Hz.
-            crust: The crust.
-            depth: Shallowest depth of the fault in m.
-
-        Returns:
-            The size in m.
-        """
-        return 0.5 * 0.45 * crust.vs(depth) / fmax
-
-    def _field(self, rng: np.random.Generator, shift: float = 0.0, along: "np.ndarray | None" = None) -> np.ndarray:
-        """Return one random field on the fault with the patches of the recipe, mean 0 and deviation 1.
-
-        Args:
-            rng: Source of random numbers.
-            shift: Share of `along` in the result.
-            along: Field to follow in part.
-
-        Returns:
-            Rows down the slope, columns along the strike.
-        """
-        # Twice the size, so that opposite edges of the fault do not repeat each other.
-        n, m = 2 * self.rows, 2 * self.columns
-        ax, az = 1000 * 10 ** (0.5 * self.magnitude - 2.5), 1000 * 10 ** (self.magnitude / 3 - 1.5)  # eq. 2
-        kz, kx = np.fft.fftfreq(n, self.width / self.rows) * 2 * np.pi, np.fft.rfftfreq(m, self.length / self.columns) * 2 * np.pi
-        k2 = (az * kz[:, None]) ** 2 + (ax * kx[None, :]) ** 2
-        noise = np.fft.rfft2(rng.standard_normal((n, m))) * (1 + k2) ** (-0.5 * (1 + 0.75))
-        field = np.fft.irfft2(noise, (n, m))[: self.rows, : self.columns]
-        field = (field - field.mean()) / field.std()
-        if along is not None:
-            field = shift * along + np.sqrt(1 - shift**2) * field
-            field = (field - field.mean()) / field.std()
-        return field
-
-    def rupture(
-        self,
-        crust: Crust,
-        seed: int,
-        hypocenter: Sequence[float] | None = None,
-        speed: float | None = None,
-        slip_variation: float = 0.85,
-        rake_variation: float = 15.0,
-        rate_step: float | None = None,
-    ) -> Rupture:
-        """Break the fault: a random earthquake after Graves and Pitarka (2016).
-
-        Args:
-            crust: The crust, for the stiffness and the shear wave speed at the fault.
-            seed: Number that chooses the earthquake; the same seed gives the same one.
-            hypocenter: Where it starts: share of the length from the first end (0 to 1) and share of the width from
-                the top. Random in the middle of the lower half when left out.
-            speed: Share of the shear wave speed at which the front runs; random between 0.725 and 0.825 when left out.
-            slip_variation: Deviation of the slip over its mean.
-            rake_variation: Deviation of the slip's direction in degrees.
-            rate_step: Time step of the slip curves in s; a fortieth of the shortest rise time when left out.
-
-        Returns:
-            The rupture, with slip, rise times and grid in its `details`.
-        """
-        rng = np.random.default_rng(seed)
-        along = (np.arange(self.columns) + 0.5) * self.length / self.columns
-        down = (np.arange(self.rows) + 0.5) * self.width / self.rows
-        dip, strike = np.radians(self.dip), np.radians(self.strike)
-        depth = self.top + down * np.sin(dip)
-        vs, stiffness = np.array([crust.vs(z) for z in depth]), np.array([crust.shear_modulus(z) for z in depth])
-        share = rng.uniform(0.725, 0.825) if speed is None else float(speed)
-        start = np.array([rng.uniform(0.2, 0.8), rng.uniform(0.5, 0.8)]) if hypocenter is None else np.asarray(hypocenter, float)
-
-        pattern = self._field(rng)
-        slip = np.maximum(1 + slip_variation * pattern, 0.0)
-        area = self.length * self.width / (self.rows * self.columns)
-        moment = moment_of(self.magnitude)
-        slip *= moment / (stiffness[:, None] * area * slip).sum()
-
-        km = depth / 1000.0
-        front = share * vs * np.interp(km, [5, 8, 15, 18], [0.6, 1, 1, 0.6])
-        times = front_times(np.repeat(front[:, None], self.columns, 1), self.width / self.rows, self.length / self.columns, start[1] * self.width, start[0] * self.length)
-        dyne = 1e7 * moment  # the recipe's constants are for dyne cm
-        times = times - 1.1e-9 * dyne ** (1 / 3) * self._field(rng, 0.8, pattern)  # eq. A1, A2
-        times = np.maximum(times, 0.0)
-        times -= times.min()
-
-        steep = 1 - (self.dip - 45) / 45 if self.dip > 45 else 1.0
-        thrust = 1 - abs(self.rake - 90) / 90 if 0 <= self.rake <= 180 else 0.0
-        mean_rise = 1.6e-9 * dyne ** (1 / 3) / (1 + 0.1 * steep * thrust)  # eq. A5 to A8
-        rise = np.sqrt(np.maximum(1 + slip_variation * self._field(rng, 0.8, pattern), 0.05)) * np.interp(km, [5, 8, 15, 18], [2, 1, 1, 2])[:, None]
-        rise *= mean_rise / rise.mean()
-
-        rake = self.rake + rake_variation * self._field(rng)
-        north = self.center[0] + np.cos(strike) * (along - self.length / 2) - np.sin(strike) * np.cos(dip) * down[:, None]
-        east = self.center[1] + np.sin(strike) * (along - self.length / 2) + np.cos(strike) * np.cos(dip) * down[:, None]
-        positions = np.stack([north, east, np.repeat(depth[:, None], self.columns, 1)], -1).reshape(-1, 3)
-        moments = (stiffness[:, None] * area * slip).reshape(-1, 1) * moment_tensor(self.strike, self.dip, rake.ravel())
-
-        step = rate_step or float(rise.min()) / 40
-        t = np.arange(int(np.ceil(rise.max() / step)) + 2) * step
-        rates = slip_rate(t, rise.ravel())
-        rates /= rates.sum(1, keepdims=True) * step
-        details = dict(slip=slip, rise=rise, rake=rake, times=times, along=along, down=down, hypocenter=start * [self.length, self.width], speed=share, fault=self)
-        return Rupture(positions, moments, times.ravel(), rates, step, details=details)
 
 
 def front_times(speed: np.ndarray, dz: float, dx: float, z: float, x: float) -> np.ndarray:

@@ -12,12 +12,10 @@ import femora_waves as fw
 
 crust = fw.Crust.bay_area().with_soil([(12.0, 400.0, 150.0, 1700.0, 20.0, 20.0)], name="My site")
 
-place = fw.Place(37.871, -122.251)  # zero point of north and east
-fault = fw.Fault(magnitude=6.8, center=place.north_east(37.673, -122.072), strike=144.0, dip=90.0, rake=180.0,
-                 top=3000.0, length=54000.0, spacing=fw.Fault.spacing_for(2.5, crust, 3000.0))
-quake = fault.rupture(crust, seed=1)
+fault = fw.Fault.straight(center=(37.67, -122.07), direction=144.0, length=54000.0, top=3000.0)  # a made-up plane
+quake = fw.Earthquake(fault, fw.RandomSlip(magnitude=6.8, seed=1))
 
-block = fw.Block(size=(200.0, 200.0, 24.0), spacing=4.0, center=place.north_east(37.785, -122.310), heading=90.0)
+block = fw.Block(size=(200.0, 200.0, 24.0), spacing=4.0, center=(37.785, -122.310), heading=90.0)
 motions = fw.simulate(crust, quake, block, fmax=2.5, duration=45.0, output="site.h5drm")
 
 # In Femora:  wave = model.pattern.h5drm(**motions.pattern())
@@ -25,10 +23,15 @@ motions = fw.simulate(crust, quake, block, fmax=2.5, duration=45.0, output="site
 
 What it takes:
 
-- a crust of flat layers (`Crust`, from a list or a text file; `Crust.bay_area()` is included)
-- an earthquake: a random rupture made from a magnitude (`Fault.rupture`, the published recipe of Graves and Pitarka 2016),
-  a file in the Standard Rupture Format (`Rupture.from_srf`), a single point (`Rupture.point`), or your own pieces
-- where the motion is wanted: `Block` for a local model, `Stations` for single points
+- a crust of flat layers (`Crust`, from a list, a text file or a formula; `Crust.bay_area()` is included)
+- an earthquake (`Earthquake`): where the ground breaks (`Fault`, a line on the map and a wall below it), how it breaks, and
+  where the break starts. How it breaks is random (`RandomSlip`, the published recipe of Graves and Pitarka 2016) or
+  published (`SlipTable`). Also: a single point (`Earthquake.point`), a file in the Standard Rupture Format
+  (`Earthquake.from_srf`), or your own pieces (`Rupture`)
+- where the motion is wanted: `Block` for a local model, `Stations` for single points, or a list of them
+
+Earthquakes can be added, `first + second.delayed(8.0)`, and `SanAndreas1906()` is ready to use. All places are latitude and
+longitude, or m north and east with `in_meters=True`. The software chooses how fine the fault is cut.
 
 ## Building
 

@@ -31,12 +31,9 @@ soil = [
 crust = fw.Crust.bay_area().with_soil(soil, name="Alameda")
 print(crust)
 
-berkeley = fw.Place(37.871, -122.251)  # north and east are counted from here
-fault_middle = berkeley.north_east(37.673, -122.072)
-site = berkeley.north_east(37.785, -122.310)
-
-fault = fw.Fault(magnitude=6.8, center=fault_middle, strike=144.0, dip=90.0, rake=180.0, top=3000.0, length=54000.0, bottom=15000.0, spacing=fw.Fault.spacing_for(fmax, crust, 3000.0))
-quake = fault.rupture(crust, seed=1, hypocenter=(0.25, 0.6))
+site = (37.785, -122.310)
+fault = fw.Fault.straight(center=(37.673, -122.072), direction=144.0, length=54000.0, top=3000.0, bottom=15000.0)
+quake = fw.Earthquake(fault, fw.RandomSlip(magnitude=6.8, seed=1), start=(13500.0, 10200.0))
 print(quake)
 
 block = fw.Block(size=(size, size, 24.0), spacing=element, center=site, heading=90.0)

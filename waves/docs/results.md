@@ -81,7 +81,7 @@ The disk takes 1.3 to 1.5 GB/s, whatever the program does. A map of the Bay Area
 
 ## Against real earthquakes
 
-24 random ruptures (`Fault.rupture`, magnitudes 6.0, 6.5 and 7.0 with 8 seeds each, vertical strike-slip faults from 3 km
+24 random ruptures (`RandomSlip`, magnitudes 6.0, 6.5 and 7.0 with 8 seeds each, vertical strike-slip faults from 3 km
 depth) in the Bay Area crust without soil, 48 stations each beside the fault, 1 to 60 km away, up to 2 Hz. The response spectra
 (5 % damping, median over all directions) against the mean of four NGA-West2 models (ASK14, BSSA14, CB14, CY14; package
 pygmm 0.8.0) for Vs30 = 500 m/s. Median of simulated over model:
@@ -131,9 +131,18 @@ Peak horizontal speed (SongMod) at the 21 stations within 20 km of the bridge: 1
 team also 1.13. What mattered: the crust (with GIL7 the waves came 1 s late), and for SongMod the report's equation 6 (the break
 comes up to 1 s earlier where the slip is large): without it the waves add up too neatly (1.19 in place of 1.13, 0.6 s late).
 
-A record for the bridge up to 5 Hz (347,000 pieces, 42 s a run): below 1 Hz the report's source, above it the detail and slip-rate
-curve of Graves and Pitarka (2016). Against the broadband records of Graves at 40 stations, median: PGA 0.77, PGV 1.04, response
-spectrum 0.45 at 0.2 s, 0.56 at 0.3 s, 0.9 to 1.3 at 0.5 to 1 s. Scripts, records and sources:
+`SanAndreas1906(version=1)` is SongMod with detail for fast waves, ready to use. For the bridge up to 5 Hz it has 474,000 points and
+takes 38 s on one H200. Checks (2026-12-29):
+
+- Against the record of the first scripts, which joined two runs: with the same random numbers and the same size in the recipe the
+  one run gives the same record (correlation 0.998 to 1.000 in every band up to 5 Hz, strength within 1 %).
+- The first scripts took the size of the slip in the crust GIL7 (M 7.74), the package takes it in the crust of the run (M 7.80 in
+  Franciscan rock). Below 0.8 Hz nothing changes; between 0.8 and 5 Hz the motion is 7 to 18 % weaker.
+- Against the broadband records of Graves at 40 stations, median of versions 1 and 2 (first scripts in brackets): PGA 0.73 (0.77),
+  PGV 1.02 (1.04), response spectrum 0.38 (0.45) at 0.2 s, 0.50 (0.56) at 0.3 s, 0.82 (0.88) at 0.5 s, 1.13 (1.30) at 1 s. Waves
+  faster than about 2 Hz are too weak: the roughness of the fault is not part of the recipe here.
+
+First scripts, records and sources:
 `/work/08189/amnp95/femorax_logs/san_andreas_1906_20261229`. A scenario, not a forecast.
 
 ## In Femora

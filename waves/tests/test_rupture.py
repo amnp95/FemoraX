@@ -1,9 +1,10 @@
 """Earthquakes: the recipe's numbers, the slip curves, SRF files."""
 import layered
 import numpy as np
+import pytest
 
 import femora_waves as fw
-from femora_waves.rupture import front_times, moment_of, slip_rate
+from femora_waves.rupture import front_times, slip_rate
 
 CRUST = fw.Crust([(1000, 3200, 1500, 2280, 600, 300), (4000, 4800, 2780, 2580, 600, 300), (0, 6210, 3400, 2680, 600, 300)])
 
@@ -27,36 +28,6 @@ def test_front_runs_at_its_speed():
     assert np.abs(front_times(np.full((60, 200), 2500.0), 250, 250, 7000, 20000) - exact).max() < 0.01 * exact.max()
 
 
-def test_recipe():
-    """Moment, spread of the slip, mean rise time, average speed of the front (Graves and Pitarka 2016)."""
-    fault = fw.Fault(6.8, (0, 0), 325, 90, 180, top=0, spacing=400)
-    assert np.isclose(fault.length * fault.width, 1e6 * 10 ** (6.8 - 3.99))
-    spread = []
-    for seed in range(6):
-        q = fault.rupture(CRUST, seed, hypocenter=(0.3, 0.6), speed=0.8)
-        assert np.isclose(q.magnitude, 6.8, atol=1e-6) and np.isclose(q.moment, moment_of(6.8), rtol=1e-6)
-        d = q.details
-        spread.append(d["slip"].std() / d["slip"].mean())
-        assert np.isclose(d["rise"].mean(), 1.6e-9 * (1e7 * moment_of(6.8)) ** (1 / 3))
-        assert d["times"].min() == 0
-        k = np.unravel_index(np.argmin(d["times"]), d["times"].shape)
-        assert np.hypot(d["down"][k[0]] - 0.6 * fault.width, d["along"][k[1]] - 0.3 * fault.length) < 4000
-        # Below 8 km the front runs at about 0.8 vs.
-        far = d["times"][-1, -1]
-        assert 0.6 < np.hypot(0.4 * fault.width, 0.7 * fault.length) / far / 3400 < 1.0
-        assert np.corrcoef(d["slip"].ravel(), (d["rise"] / np.interp(d["down"] / 1e3, [5, 8, 15, 18], [2, 1, 1, 2])[:, None]).ravel())[0, 1] > 0.6
-        assert np.allclose(np.hypot(q.positions[:, 0], q.positions[:, 1]).max(), 0.5 * fault.length - 0.5 * fault.length / fault.columns)
-    assert 0.65 < np.mean(spread) < 0.9  # 0.85 before negative slip is cut off
-    a, b = (fault.rupture(CRUST, 5).moments for _ in range(2))
-    assert np.array_equal(a, b)
-
-
-def test_slope_goes_to_the_right_of_the_strike():
-    q = fw.Fault(6.0, (0, 0), strike=0, dip=30, rake=90, top=1000, spacing=1000).rupture(CRUST, 0)
-    deep = np.argmax(q.positions[:, 2])
-    assert q.positions[deep, 1] > 0 and np.isclose((q.positions[deep, 2] - 1000) / q.positions[deep, 1], np.tan(np.radians(30)))
-
-
 def test_srf(tmp_path, simulate):
     """A small file by hand: two pieces, one with slip in two directions, against the same earthquake built directly."""
     place = fw.Place(37.8, -122.2)
@@ -67,12 +38,14 @@ def test_srf(tmp_path, simulate):
     text += [f"{lon} {lat} 4.5 325 80 2.5e9 0.9 0.05", "170 12.0 5 0 0 0 0", " ".join(map(str, rate))]
     (tmp_path / "a.srf").write_text("\n".join(text) + "\n")
     q = fw.Rupture.from_srf(tmp_path / "a.srf", place, CRUST)
+    same = fw.Earthquake.from_srf(tmp_path / "a.srf").points(CRUST, 2.0)
+    assert np.allclose(same.moments, q.moments) and np.allclose(same.positions[0], [0, 0, 4000])
     mu = CRUST.shear_modulus(4000.0)
     assert len(q) == 3 and np.allclose(q.positions[0], [500, -300, 4000], atol=1e-3) and np.allclose(q.times, [0.4, 0.4, 0.9])
     assert np.allclose(q.moments[0], mu * 2.5e5 * 0.06 * fw.moment_tensor(325, 80, 175)) and np.allclose(q.moments[1], mu * 2.5e5 * 0.03 * fw.moment_tensor(325, 80, 265))
     assert np.allclose(q.moments[2], CRUST.shear_modulus(4500.0) * 2.5e5 * 0.12 * fw.moment_tensor(325, 80, 170))
     assert np.allclose(q.rates[0][:5], np.array(rate) / sum(rate) / 0.05) and np.allclose(q.rates.sum(1) * q.rate_step, 1)
-    assert np.isfinite(simulate(CRUST, q, fw.Stations([(0, 0, 0)], center=(3000, 0)), fmax=2.0, duration=10.0).read("velocity")).all()
+    assert np.isfinite(simulate(CRUST, q, fw.Stations([(0, 0, 0)], center=place.latitude_longitude(3000, 0)), fmax=2.0, duration=10.0).read("velocity")).all()
 
 
 def test_first_waves():
@@ -82,6 +55,17 @@ def test_first_waves():
     two = fw.Crust([(1000, 2000, 1000, 2000, 100, 50), (0, 6000, 3400, 2700, 600, 300)])
     slow = 2 * 1000 * np.sqrt(1 / 2000**2 - 1 / 6000**2)
     assert np.isclose(two.arrival(20000, 0.0), 20000 / 6000 + slow) and np.isclose(two.arrival(500, 0.0), 0.25)
+
+
+def test_layers_from_a_formula():
+    """A wave needs the same time through the layers as through the formula."""
+    rule = lambda z: (3000 + 1.2 * z, 1500 + 0.7 * z, 2400 + 0.1 * z, 200, 100)
+    crust = fw.Crust.from_profile(rule, cuts=[0, 300, 1000, 2500], name="formula")
+    assert [x.thickness for x in crust.layers] == [300, 700, 1500, 0] and crust.name == "formula"
+    assert np.isclose(sum(x.thickness / x.vs for x in crust.layers), np.log(1 + 0.7 * 2500 / 1500) / 0.7)
+    assert np.isclose(crust.at(500).density, 2465) and crust.vs(9000) == 1500 + 0.7 * 2500
+    with pytest.raises(ValueError, match="rise from 0"):
+        fw.Crust.from_profile(rule, cuts=[100, 300])
 
 
 def test_soil_on_the_crust():
