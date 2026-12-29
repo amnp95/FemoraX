@@ -18,6 +18,7 @@ struct Report {
 // displacement (0), velocity (1) and acceleration (2).
 using Sink = std::function<void(int field, int first, int count, int samples, const float* values)>;
 
-Report simulate(const Job& job, const Plan& plan, const Sink& sink, bool progress);
+// The receivers [first, last) of the job; several programs, one per device, can share a job.
+Report simulate(const Job& job, const Plan& plan, int first, int last, const Sink& sink, bool progress);
 
 }  // namespace fwaves

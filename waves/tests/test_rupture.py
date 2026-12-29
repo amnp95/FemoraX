@@ -82,3 +82,12 @@ def test_first_waves():
     two = fw.Crust([(1000, 2000, 1000, 2000, 100, 50), (0, 6000, 3400, 2700, 600, 300)])
     slow = 2 * 1000 * np.sqrt(1 / 2000**2 - 1 / 6000**2)
     assert np.isclose(two.arrival(20000, 0.0), 20000 / 6000 + slow) and np.isclose(two.arrival(500, 0.0), 0.25)
+
+
+def test_soil_on_the_crust():
+    rock = fw.Crust.bay_area()
+    site = rock.with_soil([(4.0, 400.0, 180.0, 1800.0, 20.0, 20.0), (66.0, 1500.0, 300.0, 1900.0, 30.0, 30.0)])
+    assert [site.vs(z) for z in (0.0, 5.0, 71.0, 101.0, 20000.0)] == [180.0, 300.0, 800.0, 1500.0, 3980.0]
+    np.testing.assert_allclose(site.tops[2:], [70.0, *rock.tops[2:]])
+    exact = rock.with_soil([(100.0, 1500.0, 300.0, 1900.0, 30.0, 30.0)])
+    np.testing.assert_allclose(exact.tops[1:], rock.tops[2:])

@@ -1,10 +1,10 @@
 #include "engine/plan.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <stdexcept>
-#include <thread>
+
+#include "engine/threads.hpp"
 
 namespace fwaves {
 namespace {
@@ -24,19 +24,6 @@ std::vector<double> levels(const std::vector<double>& x, std::vector<int>& index
     index[i] = int(j);
   }
   return u;
-}
-
-// f(0) .. f(n - 1) on the machine's cores (host code: the device build has no OpenMP).
-template <class F>
-void in_threads(int n, const F& f) {
-  std::atomic<int> next{0};
-  auto work = [&] {
-    for (int i; (i = next++) < n;) f(i);
-  };
-  std::vector<std::thread> t(std::min<int>(n, std::min(32u, std::max(1u, std::thread::hardware_concurrency()))) - 1);
-  for (auto& x : t) x = std::thread(work);
-  work();
-  for (auto& x : t) x.join();
 }
 
 int material_below(const std::vector<double>& top, double depth) {
@@ -156,7 +143,7 @@ Plan make_plan(const Job& job) {
   p.cut.resize(size_t(nf) * ns * nr);
   p.soft.resize(p.cut.size());
   std::vector<double> wide(p.cut.size());
-  in_threads(ns * nr, [&](int pair) {
+  in_threads(ns * nr, 32, [&](int pair) {
     const int s = pair / nr, r = pair % nr;
     const double a = std::min(p.source_depth[s], p.receiver_depth[r]), b = std::max(p.source_depth[s], p.receiver_depth[r]);
     std::vector<std::pair<double, double>> path;  // the layers in between: thickness, vs

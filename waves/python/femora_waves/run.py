@@ -136,6 +136,8 @@ def simulate(
     velocity: bool = True,
     opensees: bool = False,
     device: str = "auto",
+    devices: int = 1,
+    launcher: Sequence[str] = (),
     threads: int | None = None,
     accuracy: float = 1e-5,
     verbose: bool = True,
@@ -156,7 +158,10 @@ def simulate(
         velocity: Whether to write the velocity too. Femora does not need it.
         opensees: Whether to turn the vertical motion around, as OpenSees expects it in an H5DRM file.
         device: `"gpu"`, `"cpu"`, or `"auto"` for the GPU when there is one.
-        threads: Number of processor cores; all when left out.
+        devices: Number of programs that share the points. On one machine each takes a graphics card of its own.
+        launcher: Command that starts one of the programs on another machine, for example
+            `("srun", "-n", "1", "-N", "1", "--exact")` inside a Slurm job; the folder of `output` must be shared.
+        threads: Number of processor cores of each program; all when left out.
         accuracy: Error to aim at, relative to the motion.
         verbose: Whether to print the progress.
 
@@ -196,17 +201,51 @@ def simulate(
             run = f.create_group("run").attrs
             run["fmax"], run["fstop"], run["dt"], run["tstart"], run["duration"], run["accuracy"] = fmax, fstop, step, start, duration, accuracy
             run["velocity"], run["opensees"] = int(velocity), int(opensees)
-        env = dict(os.environ, OMP_NUM_THREADS=str(threads or len(os.sched_getaffinity(0))), OMP_PROC_BIND="spread", OMP_PLACES="cores")
-        command = [str(find_program(device)), "run", str(job), str(output)]
-        with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
-            assert process.stdout is not None and process.stderr is not None
-            for line in process.stdout:
-                if verbose:
-                    print(line, end="", flush=True)
-            message = process.stderr.read()
-        if process.returncode:
-            raise RuntimeError(message.strip() or f"femora-waves stopped with code {process.returncode}.")
+        _start(find_program(device), job, output, devices, launcher, threads or len(os.sched_getaffinity(0)), verbose)
     return Motions(output)
+
+
+def _start(program: Path, job: Path, output: Path, devices: int, launcher: Sequence[str], threads: int, verbose: bool) -> None:
+    """Run the program, or several that share the points, and wait for them.
+
+    Args:
+        program: The program.
+        job: Its input.
+        output: File to write.
+        devices: Number of programs.
+        launcher: Words in front of the program's name.
+        threads: Processor cores of each.
+        verbose: Whether to print what the first one says.
+
+    Raises:
+        RuntimeError: If one of them fails.
+    """
+
+    def command(*words: str) -> list[str]:
+        return [str(program), *words[:1], str(job), str(output), *words[1:]]
+
+    env = dict(os.environ, OMP_NUM_THREADS=str(threads), OMP_PROC_BIND="spread", OMP_PLACES="cores")
+    if devices > 1:
+        made = subprocess.run(command("create"), env=env, capture_output=True, text=True)
+        if made.returncode:
+            raise RuntimeError(made.stderr.strip() or "femora-waves could not make the file.")
+    running = []
+    for i in range(devices):
+        own = dict(env)
+        if devices > 1 and not launcher:
+            cards = [x for x in env.get("CUDA_VISIBLE_DEVICES", "").split(",") if x]
+            own["CUDA_VISIBLE_DEVICES"] = cards[i % len(cards)] if cards else str(i)
+        words = command("run", *(("--part", f"{i}/{devices}") if devices > 1 else ()))
+        running.append(subprocess.Popen([*launcher, *words], env=own, stdout=subprocess.PIPE if i == 0 else subprocess.DEVNULL, stderr=subprocess.PIPE, text=True))
+    first = running[0].stdout
+    assert first is not None
+    for line in first:
+        if verbose:
+            print(line, end="", flush=True)
+    messages = [x.communicate()[1] for x in running]
+    for x, message in zip(running, messages):
+        if x.returncode:
+            raise RuntimeError(message.strip() or f"femora-waves stopped with code {x.returncode}.")
 
 
 def _arrivals(crust: Crust, rupture: Rupture, points: np.ndarray) -> tuple[float, float]:

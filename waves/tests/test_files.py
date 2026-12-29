@@ -75,3 +75,16 @@ def test_wrong_input(simulate, tmp_path):
         fw.Crust([(0, 1000, 990, 2000, 100, 50)])
     with pytest.raises(RuntimeError, match="1 / \\(2 fmax\\)"):
         simulate(CRUST, QUAKE, fw.Stations([(0, 0, 0)]), fmax=2.0, duration=12.0, step=0.4, start=0.0)
+
+
+def test_several_programs_share_the_points(tmp_path):
+    crust = fw.Crust([(500.0, 2000.0, 1000.0, 2100.0, 100.0, 50.0), (0.0, 5000.0, 2900.0, 2600.0, 600.0, 300.0)])
+    quake = fw.Rupture.point((3000.0, 1000.0, 4000.0), 5.0, 30.0, 70.0, 110.0, 0.5)
+    block = fw.Block((40.0, 40.0, 20.0), 5.0)
+    options = dict(fmax=2.0, duration=8.0, step=0.02, device="cpu", threads=4, verbose=False)
+    alone = fw.simulate(crust, quake, block, output=tmp_path / "alone.h5drm", **options)
+    shared = fw.simulate(crust, quake, block, output=tmp_path / "shared.h5drm", devices=3, **options)
+    for name in ("displacement", "acceleration"):
+        a, b = alone.read(name), shared.read(name)
+        assert np.abs(a - b).max() < 1e-5 * np.abs(a).max()
+        assert np.abs(alone.center(name) - shared.center(name)).max() < 1e-5 * np.abs(a).max()

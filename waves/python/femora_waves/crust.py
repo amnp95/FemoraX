@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Iterable, Sequence
 
@@ -99,6 +99,60 @@ class Crust:
         """
         rows = [x.replace(",", " ").split() for x in Path(path).read_text().splitlines()]
         return cls([[float(v) for v in r] for r in rows if r and not r[0].startswith("#")], **options)
+
+    @classmethod
+    def bay_area(cls) -> "Crust":
+        """Return the crust under the San Francisco Bay Area, on rock.
+
+        It is the U.S. Geological Survey's model GIL7 (Stidham and others, 1999) with two softer layers in the first
+        100 m, as used for the 2014 South Napa earthquake (Gallovič, 2016, Seismological Research Letters 87(1),
+        electronic supplement, table S2).
+
+        Returns:
+            The crust. For a place on soil, put the soil on top with `with_soil`.
+        """
+        deep = (600.0, 300.0)
+        rows = [
+            (50.0, 900.0, 500.0, 1900.0, 50.0, 25.0),
+            (50.0, 1500.0, 800.0, 2000.0, 100.0, 50.0),
+            (900.0, 3200.0, 1500.0, 2280.0, *deep),
+            (2000.0, 4500.0, 2400.0, 2280.0, *deep),
+            (1000.0, 4800.0, 2780.0, 2580.0, *deep),
+            (1000.0, 5510.0, 3180.0, 2580.0, *deep),
+            (12000.0, 6210.0, 3400.0, 2680.0, *deep),
+            (8000.0, 6890.0, 3980.0, 3000.0, *deep),
+            (0.0, 7830.0, 4520.0, 3260.0, *deep),
+        ]
+        return cls(rows, name="San Francisco Bay Area (GIL7)")
+
+    def with_soil(self, layers: Iterable[Layer | Sequence[float]], name: str = "") -> "Crust":
+        """Return this crust with other layers in place of its upper part.
+
+        Args:
+            layers: Layers from the ground downwards, each a `Layer` or a row of thickness, vp, vs, density, Qp, Qs.
+                What lies below their lower end stays as it is.
+            name: Name of the new crust.
+
+        Returns:
+            A new crust; this one does not change.
+
+        Example:
+            ```python
+            from femora_waves import Crust
+
+            mud = (10.0, 1500.0, 110.0, 1600.0, 40.0, 40.0)
+            site = Crust.bay_area().with_soil([mud], name="Bay mud on rock")
+            print(site.vs(5.0), site.vs(20.0))
+            ```
+        """
+        top = [x if isinstance(x, Layer) else Layer(*map(float, x)) for x in layers]
+        end = sum(x.thickness for x in top)
+        tops = self.tops
+        first = int(np.searchsorted(tops, end + 1e-6, side="right")) - 1
+        rest = list(self.layers[first:])
+        if first + 1 < len(self.layers):
+            rest[0] = replace(rest[0], thickness=float(tops[first + 1] - end))
+        return Crust(top + rest, self.reference_frequency, name or self.name)
 
     @property
     def table(self) -> np.ndarray:

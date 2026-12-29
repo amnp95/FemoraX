@@ -6,7 +6,11 @@
 
 namespace fwaves {
 
-// Opens the file and returns the sink that fills it; the file is complete when the sink is gone.
-Sink open_output(const Job& job, const Plan& plan, const std::string& path);
+// Writes the file with everything but the motions, whose places are kept free.
+void create_output(const Job& job, const Plan& plan, const std::string& path);
+
+// The sink that fills the motions of a file made by `create_output`. It writes them straight to their places in the file,
+// with several threads; several programs can fill different points of one file at the same time.
+Sink open_output(const Job& job, const std::string& path);
 
 }  // namespace fwaves

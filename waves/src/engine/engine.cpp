@@ -131,7 +131,7 @@ void to_time(const Job& job, const Plan& plan, const MatMul& product, const V2<d
 
 }  // namespace
 
-Report simulate(const Job& job, const Plan& plan, const Sink& sink, bool progress) {
+Report simulate(const Job& job, const Plan& plan, int begin, int end, const Sink& sink, bool progress) {
   Report report;
   Clock total, clock;
   const MatMul product;
@@ -140,7 +140,7 @@ Report simulate(const Job& job, const Plan& plan, const Sink& sink, bool progres
   Green green(job, plan, product);
   // The spectra of all receivers may not fit: then a group of receivers after the other, each with the tables made anew.
   const double budget = 0.8 * free_bytes(), each = 48.0 * nf;  // bytes of a receiver's spectra
-  const int groups = std::max(1, int(std::ceil(each * job.receivers() / (0.5 * budget)))), group = (job.receivers() + groups - 1) / groups;
+  const int groups = std::max(1, int(std::ceil(each * (end - begin) / (0.5 * budget)))), group = (end - begin + groups - 1) / groups;
   const Parts parts(job, plan, budget - each * group);
   // All parts beforehand: groups of frequencies, each with its groups of source depths.
   std::vector<Part> all;
@@ -150,8 +150,8 @@ Report simulate(const Job& job, const Plan& plan, const Sink& sink, bool progres
   }
   green.reserve(all);
   Kokkos::Timer since;
-  for (int start = 0, count = 0; start < job.receivers(); start += count) {
-    count = std::min(group, job.receivers() - start);
+  for (int start = begin, count = 0; start < end; start += count) {
+    count = std::min(group, end - start);
     const V2<double> spectra("spectra", 2 * nf, 3 * size_t(count));
     const Receivers receivers(job, plan, start, count);
     for (const Part& p : all) {
@@ -166,7 +166,7 @@ Report simulate(const Job& job, const Plan& plan, const Sink& sink, bool progres
       report.distances = std::max(report.distances, p.fine);
       report.bytes = std::max(report.bytes, Green::bytes(p, nir, green.below(p)) + each * count);
       const int done = p.depth0 + p.depths == nis ? p.first + p.n : p.first;
-      if (progress && (since.seconds() > 2 || done == nf)) std::printf("  points %d of %d, frequencies %d of %d\n", start + count, job.receivers(), done, nf), std::fflush(stdout), since.reset();
+      if (progress && (since.seconds() > 2 || done == nf)) std::printf("  points %d of %d, frequencies %d of %d\n", start + count - begin, end - begin, done, nf), std::fflush(stdout), since.reset();
     }
     to_time(job, plan, product, spectra, start, count, sink, report);
   }
