@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <numeric>
 
 namespace fwaves {
@@ -106,10 +107,33 @@ void Sources::spectra(const Job& job, const Plan& plan, const MatMul& product, i
 }
 
 Receivers::Receivers(const Job& job, const Plan& plan, int first, int count) {
+  // Along a Z-shaped curve through the plane, so that neighbours in the order are neighbours on the ground.
+  double lo[2] = {1e300, 1e300}, size = 1e-9;
+  const double* x = &job.receiver[3 * size_t(first)];
+  for (int a = 0; a < 2; ++a) {
+    double hi = -1e300;
+    for (int i = 0; i < count; ++i) lo[a] = std::min(lo[a], x[3 * i + a]), hi = std::max(hi, x[3 * i + a]);
+    size = std::max(size, hi - lo[a]);
+  }
+  std::vector<uint64_t> key(count);
+  for (int i = 0; i < count; ++i) {
+    key[i] = uint64_t(plan.depth_of_receiver[first + i]) << 32;
+    for (int a = 0; a < 2; ++a) {
+      const uint32_t v = uint32_t((x[3 * i + a] - lo[a]) / size * 65535.0);
+      for (int b = 0; b < 16; ++b) key[i] |= uint64_t(v >> b & 1) << (2 * b + a);
+    }
+  }
+  std::vector<int> order(count);
+  std::iota(order.begin(), order.end(), 0);
+  std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return key[a] < key[b]; });
   std::vector<double> r(2 * size_t(count));
-  for (int i = 0; i < count; ++i) r[2 * i] = job.receiver[3 * (first + i)], r[2 * i + 1] = job.receiver[3 * (first + i) + 1];
-  const auto d = plan.depth_of_receiver.begin() + first;
-  place = to_device(r, "receiver places"), depth = to_device(std::vector<int>(d, d + count), "receiver depths");
+  std::vector<int> d(count), p;
+  for (int i = 0; i < count; ++i) {
+    r[2 * i] = x[3 * order[i]], r[2 * i + 1] = x[3 * order[i] + 1], d[i] = plan.depth_of_receiver[first + order[i]];
+    if (i == 0 || d[i] != d[i - 1] || i - p.back() == kPatch) p.push_back(i);
+  }
+  p.push_back(count);
+  place = to_device(r, "receiver places"), depth = to_device(d, "receiver depths"), column = to_device(order, "receiver numbers"), patch = to_device(p, "patches");
 }
 
 void add_sources(const Part& part, const Sources& sources, const Receivers& receivers, const Table<float>& table, const V2<double>& spectra) {
@@ -118,7 +142,7 @@ void add_sources(const Part& part, const Sources& sources, const Receivers& rece
   const Table<float> T = table;
   const auto Q = spectra;
   const auto S = sources.spectrum;
-  const auto dr = receivers.depth;
+  const auto dr = receivers.depth, at = receivers.column, patch = receivers.patch;
   const double unit = sources.unit;
   const PairOf pair{sources.place, receivers.place, sources.moment, sources.depth, kFiner * part.a, kFiner * (part.s0 + kTaps / 2 - 1), float(kFiner * part.b), float(1.0 / part.h), part.fine - 4, part.depth0};
   if constexpr (kDevice) {
@@ -147,45 +171,54 @@ void add_sources(const Part& part, const Sources& sources, const Receivers& rece
         }
       }
       for (int a = 0; a < 3; ++a) {
-        Q(first + iw, 3 * j + a) += unit * sum[a];
-        Q(first + iw + nf, 3 * j + a) += unit * sum[a + 3];
+        Q(first + iw, 3 * at(j) + a) += unit * sum[a];
+        Q(first + iw + nf, 3 * at(j) + a) += unit * sum[a + 3];
       }
     });
   } else {
-    Kokkos::parallel_for("add", Kokkos::RangePolicy<Exec, Kokkos::Schedule<Kokkos::Dynamic>>(0, nr), KOKKOS_LAMBDA(int j) {
-      const int ir = dr(j);
-      double sum[6][kLanes] = {};
+    Kokkos::parallel_for("add", Kokkos::RangePolicy<Exec, Kokkos::Schedule<Kokkos::Dynamic>>(0, patch.extent_int(0) - 1), KOKKOS_LAMBDA(int block) {
+      const int j0 = patch(block), nj = patch(block + 1) - j0, ir = dr(j0);
+      const long up = T.stride[3], next = T.stride[2], half = T.stride[1];
+      double sum[Receivers::kPatch][6][kLanes] = {};
       for (int s = s0; s < s1; ++s) {
-        const Shared p = pair(j, s);
-        float u[2][3][kLanes];
-        for (int q = 0; q < 2; ++q) {
-          float g[10][kLanes];
-          for (int c = 0; c < 10; ++c) {
-            const float *f0 = &T(0, q, c, p.node, ir, p.depth), *f1 = f0 + T.stride[3], *f2 = f1 + T.stride[3], *f3 = f2 + T.stride[3];
-            FW_SIMD
-            for (int i = 0; i < n; ++i) g[c][i] = p.w[0] * f0[i] + p.w[1] * f1[i] + p.w[2] * f2[i] + p.w[3] * f3[i];
-          }
-          FW_SIMD
-          for (int i = 0; i < n; ++i) {
-            u[q][0][i] = p.n[0] * g[4][i] + p.n[1] * g[5][i] + p.n[2] * g[2][i] + p.n[3] * g[8][i] + p.n[4] * g[6][i] + p.n[5] * g[9][i];
-            u[q][1][i] = p.e[0] * g[4][i] + p.e[1] * g[5][i] + p.e[2] * g[2][i] + p.e[3] * g[8][i] + p.e[4] * g[6][i] + p.e[5] * g[9][i];
-            u[q][2][i] = p.z[0] * g[0][i] + p.z[1] * g[1][i] + p.z[2] * g[3][i] + p.z[3] * g[7][i];
-          }
-        }
         const float *sr = &S(0, 0, s), *si = &S(0, 1, s);
-        for (int a = 0; a < 3; ++a) {
-          FW_SIMD
-          for (int i = 0; i < n; ++i) {
-            sum[a][i] += u[0][a][i] * sr[i] - u[1][a][i] * si[i];
-            sum[a + 3][i] += u[0][a][i] * si[i] + u[1][a][i] * sr[i];
+        for (int j = 0; j < nj; ++j) {
+          const Shared p = pair(j0 + j, s);
+          const float* row = &T(0, 0, 0, p.node, ir, p.depth);
+          const float w0 = p.w[0], w1 = p.w[1], w2 = p.w[2], w3 = p.w[3];
+          float u[2][3][kLanes];
+          for (int q = 0; q < 2; ++q) {
+            float g[10][kLanes];
+            for (int c = 0; c < 10; ++c) {
+              const float *f0 = row + q * half + c * next, *f1 = f0 + up, *f2 = f1 + up, *f3 = f2 + up;
+              float* to = g[c];
+              FW_SIMD
+              for (int i = 0; i < n; ++i) to[i] = w0 * f0[i] + w1 * f1[i] + w2 * f2[i] + w3 * f3[i];
+            }
+            FW_SIMD
+            for (int i = 0; i < n; ++i) {
+              u[q][0][i] = p.n[0] * g[4][i] + p.n[1] * g[5][i] + p.n[2] * g[2][i] + p.n[3] * g[8][i] + p.n[4] * g[6][i] + p.n[5] * g[9][i];
+              u[q][1][i] = p.e[0] * g[4][i] + p.e[1] * g[5][i] + p.e[2] * g[2][i] + p.e[3] * g[8][i] + p.e[4] * g[6][i] + p.e[5] * g[9][i];
+              u[q][2][i] = p.z[0] * g[0][i] + p.z[1] * g[1][i] + p.z[2] * g[3][i] + p.z[3] * g[7][i];
+            }
+          }
+          for (int a = 0; a < 3; ++a) {
+            const float *x = u[0][a], *y = u[1][a];
+            double *re = sum[j][a], *im = sum[j][a + 3];
+            FW_SIMD
+            for (int i = 0; i < n; ++i) {
+              re[i] += x[i] * sr[i] - y[i] * si[i];
+              im[i] += x[i] * si[i] + y[i] * sr[i];
+            }
           }
         }
       }
-      for (int a = 0; a < 3; ++a)
-        for (int i = 0; i < n; ++i) {
-          Q(first + i, 3 * j + a) += unit * sum[a][i];
-          Q(first + i + nf, 3 * j + a) += unit * sum[a + 3][i];
-        }
+      for (int j = 0; j < nj; ++j)
+        for (int a = 0; a < 3; ++a)
+          for (int i = 0; i < n; ++i) {
+            Q(first + i, 3 * at(j0 + j) + a) += unit * sum[j][a][i];
+            Q(first + i + nf, 3 * at(j0 + j) + a) += unit * sum[j][a + 3][i];
+          }
     });
   }
 }

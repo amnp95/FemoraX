@@ -149,7 +149,9 @@ def simulate(
         fmax: Highest frequency in Hz. Above it the motion fades out and ends at 1.25 times this frequency.
         duration: Length of the result in s.
         output: File to write. For a block it is an H5DRM file.
-        step: Time between two values in s; a tenth of the shortest period when left out.
+        step: Time between two values in s; when left out, a fortieth of the shortest period for a block and a tenth
+            for stations. A local model joins the values by straight lines, whose corners make single elements
+            buzz when the step is long: halving the step makes that four times smaller.
         start: First time of the result in s after the rupture began; just before the first wave when left out.
         velocity: Whether to write the velocity too. Femora does not need it.
         opensees: Whether to turn the vertical motion around, as OpenSees expects it in an H5DRM file.
@@ -167,14 +169,14 @@ def simulate(
     """
     where = receivers.north_east_down
     fstop = 1.25 * fmax
-    step = 0.1 / fmax if step is None else float(step)
+    is_block = isinstance(receivers, Block)
+    step = (0.025 if is_block else 0.1) / fmax if step is None else float(step)
     first, last = _arrivals(crust, rupture, where)
     if start is None:
         start = max(0.0, np.floor((first - 2 / (fstop - fmax) - 0.2) / step) * step)
     if start + duration < last:
         raise ValueError(f"The last shear wave arrives {last:.1f} s after the rupture begins; {start:.1f} s + {duration:g} s is too short.")
     points = where
-    is_block = isinstance(receivers, Block)
     if is_block:
         points = np.vstack([where, [*receivers.center[:2], 0.0]])
     axes = receivers.axes.copy()

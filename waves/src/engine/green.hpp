@@ -10,6 +10,8 @@ class Green {
 
   // Device memory of a part, bytes.
   static double bytes(const Part& p, int receiver_depths, bool below);
+  // Makes the memory for the largest of the parts: making it anew for each part costs more than the waves on a host.
+  void reserve(const std::vector<Part>& parts);
   // Whether some receiver lies below some of the source depths.
   bool below(const Part& p) const { return plan_.receiver_depth.back() > plan_.source_depth[p.depth0]; }
 
@@ -27,8 +29,7 @@ class Green {
   const MatMul& product_;
   TableStore<double> sums_, waves_;
   TableStore<float> table_;
-  Kokkos::View<double***, Mem> rd_, above_;  // (iteration, value, item) in the order of the device
-  Kokkos::View<double****, Mem> below_;
+  V1<double> rd_, above_, below_;  // work space of the passes through the layers
   V1<Plane> plane_;
   V1<Medium> media_;
   V1<double> cut_, soft_, most_;

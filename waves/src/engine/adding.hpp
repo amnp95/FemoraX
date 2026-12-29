@@ -21,10 +21,15 @@ class Sources {
   double unit = 1;
 };
 
+// Receivers [first, first + count) in an order of their own: by depth, then in small patches of neighbours, which read
+// the same rows of the distance table.
 struct Receivers {
   Receivers(const Job& job, const Plan& plan, int first, int count);
+  static constexpr int kPatch = 16;
   V1<double> place;  // north, east
   V1<int> depth;
+  V1<int> column;    // number of the receiver among [first, first + count)
+  V1<int> patch;     // first receiver of every patch, and the end; the receivers of a patch have one depth
 };
 
 // `spectra`: (frequency, then its imaginary part; receiver and component north, east, down).

@@ -1,6 +1,7 @@
 // Types and small helpers of the parallel part.
 #pragma once
 #include <array>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -37,16 +38,17 @@ class TableStore {
     if (table.data) Kokkos::fence(), Kokkos::kokkos_free<Mem>(table.data);
     table = {}, capacity_ = 0;
   }
-  // New extents; the memory is kept when it is large enough. The contents are undefined.
-  const Table<T>& shape(const char* name, std::array<long, 6> n) {
+  void reserve(const char* name, size_t count) {
+    if (count <= capacity_) return;
+    release();
+    capacity_ = count;
+    table.data = static_cast<T*>(Kokkos::kokkos_malloc<Mem>(name, count * sizeof(T)));
+  }
+  // New extents, within what was reserved. The contents are undefined.
+  const Table<T>& shape(std::array<long, 6> n) {
     size_t all = 1;
     for (int i = 0; i < 6; ++i) table.extent[i] = n[i], table.stride[i] = long(all), all *= size_t(n[i]);
-    if (all > capacity_) {
-      const Table<T> t = table;
-      release();
-      table = t, capacity_ = all;
-      table.data = static_cast<T*>(Kokkos::kokkos_malloc<Mem>(name, all * sizeof(T)));
-    }
+    if (all > capacity_) throw std::logic_error("a table is larger than planned");
     return table;
   }
   Table<T> table;

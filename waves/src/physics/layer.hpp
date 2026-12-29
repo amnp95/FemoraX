@@ -28,45 +28,53 @@ FW_HD Medium medium_at(const Material& m, Cplx w, double w_ref) {
   return {p * p, s * s, m.rho * (vs * vs), m.rho * (vp * vp)};
 }
 
-struct Waves {
-  double k;
-  Cplx g, n, chi, mu, ig, in, ikb2;  // ig, in, ikb2: one over g, n and (w/vs)^2
+template <class R>
+struct WavesT {
+  R k;
+  CplxT<R> g, n, chi, mu, ig, in, ikb2;  // ig, in, ikb2: one over g, n and (w/vs)^2
 };
 
-FW_HD Waves waves(const Medium& m, double k) {
-  Waves w;
+template <class R>
+FW_HD WavesT<R> waves(const Medium& m, R k) {
+  using C = CplxT<R>;
+  WavesT<R> w;
   w.k = k;
-  w.g = sqrt(Cplx(k * k) - m.ka2);
-  w.n = sqrt(Cplx(k * k) - m.kb2);
-  w.chi = Cplx(2.0 * k * k) - m.kb2;
+  w.g = sqrt(C(k * k) - C(m.ka2));
+  w.n = sqrt(C(k * k) - C(m.kb2));
+  w.chi = C(2.0 * k * k) - C(m.kb2);
   w.mu = m.mu;
   w.ig = inv(w.g);
   w.in = inv(w.n);
-  w.ikb2 = inv(m.kb2);
+  w.ikb2 = C(inv(m.kb2));
   return w;
 }
 
 // Up- and down-going amplitudes (P, SV) and their sum and difference: s = down + up, d = up - down.
-struct Pair {
-  Cplx p, s;
+template <class R>
+struct PairT {
+  CplxT<R> p, s;
 };
-FW_HD Pair sum_of(const Waves& w, Cplx X, Cplx N) {
+template <class R>
+FW_HD PairT<R> sum_of(const WavesT<R>& w, CplxT<R> X, CplxT<R> N) {
   return {(2.0 * w.k * X - N) * w.ikb2, (w.k * N - w.chi * X) * w.in * w.ikb2};
 }
-FW_HD Pair difference_of(const Waves& w, Cplx Z, Cplx T) {
+template <class R>
+FW_HD PairT<R> difference_of(const WavesT<R>& w, CplxT<R> Z, CplxT<R> T) {
   return {(w.k * T - w.chi * Z) * w.ig * w.ikb2, (2.0 * w.k * Z - T) * w.ikb2};
 }
 
 // Crossing an interface from material `from` into `to`. On the `from` side the waves are s = S a, d = D a for the two
 // amplitudes a = (P, SV); on return s and d hold the same on the `to` side.
-FW_HD void cross(const Waves& from, const Waves& to, Mat2& S, Mat2& D) {
-  const Cplx q = from.mu / to.mu;
-  const Cplx gk2 = 2.0 * from.k * from.g, nk2 = 2.0 * from.k * from.n;
-  const Cplx X1 = from.k * S.a + from.n * S.c, X2 = from.k * S.b + from.n * S.d;
-  const Cplx N1 = q * (from.chi * S.a + nk2 * S.c), N2 = q * (from.chi * S.b + nk2 * S.d);
-  const Cplx Z1 = from.g * D.a + from.k * D.c, Z2 = from.g * D.b + from.k * D.d;
-  const Cplx T1 = q * (gk2 * D.a + from.chi * D.c), T2 = q * (gk2 * D.b + from.chi * D.d);
-  const Pair s1 = sum_of(to, X1, N1), s2 = sum_of(to, X2, N2), d1 = difference_of(to, Z1, T1), d2 = difference_of(to, Z2, T2);
+template <class R>
+FW_HD void cross(const WavesT<R>& from, const WavesT<R>& to, Mat2T<R>& S, Mat2T<R>& D) {
+  using C = CplxT<R>;
+  const C q = from.mu / to.mu;
+  const C gk2 = 2.0 * from.k * from.g, nk2 = 2.0 * from.k * from.n;
+  const C X1 = from.k * S.a + from.n * S.c, X2 = from.k * S.b + from.n * S.d;
+  const C N1 = q * (from.chi * S.a + nk2 * S.c), N2 = q * (from.chi * S.b + nk2 * S.d);
+  const C Z1 = from.g * D.a + from.k * D.c, Z2 = from.g * D.b + from.k * D.d;
+  const C T1 = q * (gk2 * D.a + from.chi * D.c), T2 = q * (gk2 * D.b + from.chi * D.d);
+  const PairT<R> s1 = sum_of(to, X1, N1), s2 = sum_of(to, X2, N2), d1 = difference_of(to, Z1, T1), d2 = difference_of(to, Z2, T2);
   S = {s1.p, s2.p, s1.s, s2.s};
   D = {d1.p, d2.p, d1.s, d2.s};
 }

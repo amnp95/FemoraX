@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "physics/bessel.hpp"
+#include "physics/pack.hpp"
 
 namespace fwaves {
 namespace {
@@ -13,22 +14,32 @@ constexpr int kBlock = 256;  // wavenumbers per block
 // k, k^3 and k^5, which is how all functions start: 1 + d_j with sum of d_j (j + 1/2)^p = -zeta(-p, 1/2).
 KOKKOS_INLINE_FUNCTION double start_weight(int j) { return j == 0 ? 0.8913731812169312 : j == 1 ? 1.0096953538359787 : j == 2 ? 0.9992414847883598 : 1.0; }
 
-// Reflections kept in a work array: ten numbers per item.
-template <class W>
+using Real = std::conditional_t<kDevice, double, Pack>;  // hosts: eight wavenumbers side by side
+constexpr int kSide = kDevice ? 1 : kPack;
+
+// Reflections of a number of items kept in a work array: ten numbers each. On a device the iterations lie side by side,
+// on a host each thread's numbers together.
+struct Work {
+  double* data;
+  long iteration, value, item;
+  KOKKOS_FUNCTION double* at(int it, long i) const { return data + it * iteration + i * item; }
+};
+Work work(V1<double>& store, const char* name, int slots, long items) {
+  if (long(store.extent(0)) < 10L * kSide * slots * items) store = V1<double>(), store = V1<double>(Kokkos::view_alloc(std::string(name), Kokkos::WithoutInitializing), 10L * kSide * slots * items);
+  if (kDevice) return {store.data(), 1, slots, 10L * slots};
+  return {store.data(), 10L * kSide * items, kSide, 10L * kSide};
+}
 struct Kept {
-  const W& w;
-  int it, a, b;
-  KOKKOS_FUNCTION double& at(int i) const {
-    if constexpr (W::rank == 3) return w(it, i, a);
-    else return w(it, i, a, b);
-  }
-  KOKKOS_FUNCTION operator Refl() const { return {{{at(0), at(1)}, {at(2), at(3)}, {at(4), at(5)}, {at(6), at(7)}}, {at(8), at(9)}}; }
-  KOKKOS_FUNCTION const Kept& operator=(const Refl& r) const {
-    at(0) = r.m.a.re, at(1) = r.m.a.im, at(2) = r.m.b.re, at(3) = r.m.b.im, at(4) = r.m.c.re, at(5) = r.m.c.im, at(6) = r.m.d.re, at(7) = r.m.d.im;
-    at(8) = r.h.re, at(9) = r.h.im;
+  double* p;
+  long step;
+  KOKKOS_FUNCTION CplxT<Real> get(int i) const { return {load(p + 2 * i * step, Real()), load(p + (2 * i + 1) * step, Real())}; }
+  KOKKOS_FUNCTION void set(int i, const CplxT<Real>& v) const { store(p + 2 * i * step, v.re), store(p + (2 * i + 1) * step, v.im); }
+  KOKKOS_FUNCTION operator ReflT<Real>() const { return {{get(0), get(1), get(2), get(3)}, get(4)}; }
+  KOKKOS_FUNCTION const Kept& operator=(const ReflT<Real>& r) const {
+    set(0, r.m.a), set(1, r.m.b), set(2, r.m.c), set(3, r.m.d), set(4, r.h);
     return *this;
   }
-  KOKKOS_FUNCTION const Kept& operator=(const Kept& o) const { return *this = Refl(o); }
+  KOKKOS_FUNCTION const Kept& operator=(const Kept& o) const { return *this = ReflT<Real>(o); }
 };
 
 double bessel_i0(double x) {
@@ -61,36 +72,55 @@ double Green::bytes(const Part& p, int nir, bool below) {
   return columns * (8.0 * p.coarse + 4.0 * p.fine + 8.0 * kBlock) + 80.0 * sweep * (p.depths + nir + (below ? double(p.depths) * nir : 0)) + 32.0 * kBlock * p.coarse;
 }
 
+void Green::reserve(const std::vector<Part>& parts) {
+  size_t sums = 0, waves = 0, table = 0;
+  for (const Part& p : parts) {
+    const size_t columns = size_t(2) * p.n * plan_.receiver_depth.size() * p.depths * kFunctions;
+    sums = std::max(sums, columns * p.coarse), waves = std::max(waves, columns * kBlock), table = std::max(table, columns * p.fine);
+  }
+  sums_.reserve("sums", sums), waves_.reserve("waves", waves), table_.reserve("table", table);
+}
+
 void Green::sweep_block(const Part& p, int k0, int nk) {
   const int n = p.n, nis = p.depths, nir = int(plan_.receiver_depth.size()), nm = int(job_.material.size()), np = int(plane_.extent(0));
   const auto plane = plane_;
   const auto media = media_;
   const auto dcut = cut_, dsoft = soft_, dmost = most_;
   const auto X = waves_.table;
-  const auto rd = rd_, above = above_;
-  const auto below = below_;
+  const int slots = kDevice ? kBlock * n : Exec().concurrency();
+  const Work rd = work(rd_, "reflections", slots, nis), above = work(above_, "receivers", slots, nir);
+  const Work below = this->below(p) ? work(below_, "receivers below", slots, long(nis) * nir) : Work{};
   const double dk = p.dk, scale = dk / (2 * kPi);
-  Kokkos::parallel_for("sweep", Kokkos::RangePolicy<Exec, Kokkos::Schedule<Kokkos::Dynamic>>(0, nk * n).set_chunk_size(4), KOKKOS_LAMBDA(int i) {
-    const int ik = i % nk, iw = i / nk, it = work_slot(i);
-    const double k = (k0 + ik + 0.5) * dk;
-    const double weight = start_weight(k0 + ik) * scale * k;
+  const int packs = (nk + kSide - 1) / kSide;
+  Kokkos::parallel_for("sweep", Kokkos::RangePolicy<Exec, Kokkos::Schedule<Kokkos::Dynamic>>(0, packs * n).set_chunk_size(kDevice ? 4 : 1), KOKKOS_LAMBDA(int i) {
+    const int ik = i % packs * kSide, iw = i / packs, it = work_slot(i);
+    const double first = (k0 + ik + 0.5) * dk;  // the smallest of the wavenumbers side by side
+    const Real k = count(first, dk, Real());
+    const Real weight = each(k, [&](double x, int q) { return start_weight(k0 + ik + q) * scale * x; });
     double largest = 0;
     for (int s = 0; s < nis; ++s) {
       largest = Kokkos::max(largest, dmost(iw * nis + s));
-      if (k > dmost(iw * nis + s))
+      if (first > dmost(iw * nis + s))
         for (int c = 0; c < kFunctions; ++c)
-          for (int r = 0; r < nir; ++r) X(ik, 0, iw, r, s, c) = X(ik, 1, iw, r, s, c) = 0;
+          for (int r = 0; r < nir; ++r) store(&X(ik, 0, iw, r, s, c), Real(0.0)), store(&X(ik, 1, iw, r, s, c), Real(0.0));
     }
-    if (k > largest) return;
+    if (first > largest) return;
+    int pair = -1;  // the source and receiver depth that `f` belongs to
+    Real f = 0.0;
     sweep([&](int q) -> const Plane& { return plane(q); }, np, [&](int m) -> const Medium& { return media(iw * nm + m); }, k, nir,
-          [&](int s) { return Kept<Kokkos::View<double***, Mem>>{rd, it, s, 0}; }, [&](int s, int r) { return Kept<Kokkos::View<double****, Mem>>{below, it, s, r}; },
-          [&](int r) { return Kept<Kokkos::View<double***, Mem>>{above, it, r, 0}; }, [&](int s) { return k <= dmost(iw * nis + s); },
-          [&](int s, int r, int c, Cplx v) {
-            const double c0 = dsoft((iw * nis + s) * nir + r), c1 = dcut((iw * nis + s) * nir + r);
-            double f = k > c1 ? 0.0 : weight;
-            if (k > c0 && k < c1) f *= 0.5 * ::erfc(4.3 * (2 * k - c0 - c1) / (c1 - c0));
-            X(ik, 0, iw, r, s, c) = f * v.re;
-            X(ik, 1, iw, r, s, c) = f * v.im;
+          [&](int s) { return Kept{rd.at(it, s), rd.value}; }, [&](int s, int r) { return Kept{below.at(it, long(s) * nir + r), below.value}; },
+          [&](int r) { return Kept{above.at(it, r), above.value}; }, [&](int s) { return first <= dmost(iw * nis + s); },
+          [&](int s, int r, int c, CplxT<Real> v) {
+            if (pair != s * nir + r) {
+              pair = s * nir + r;
+              const double c0 = dsoft((iw * nis + s) * nir + r), c1 = dcut((iw * nis + s) * nir + r);
+              f = each(weight, [&](double w, int q) {
+                const double x = first + q * dk;
+                return x > c1 ? 0.0 : x > c0 && x < c1 ? w * 0.5 * ::erfc(4.3 * (2 * x - c0 - c1) / (c1 - c0)) : w;
+              });
+            }
+            store(&X(ik, 0, iw, r, s, c), f * v.re);
+            store(&X(ik, 1, iw, r, s, c), f * v.im);
           });
   });
 }
@@ -99,17 +129,10 @@ const Table<float>& Green::table(const Part& p) {
   Clock clock;
   using Kokkos::view_alloc, Kokkos::WithoutInitializing;
   const int n = p.n, nis = p.depths, nir = int(plan_.receiver_depth.size()), coarse = p.coarse, fine = p.fine;
-  const auto G = sums_.shape("sums", {coarse, 2, n, nir, nis, kFunctions});
-  const auto X = waves_.shape("waves", {kBlock, 2, n, nir, nis, kFunctions});
-  const auto T = table_.shape("table", {n, 2, kFunctions, fine, nir, nis});
+  const auto G = sums_.shape({coarse, 2, n, nir, nis, kFunctions});
+  const auto X = waves_.shape({kBlock, 2, n, nir, nis, kFunctions});
+  const auto T = table_.shape({n, 2, kFunctions, fine, nir, nis});
   Kokkos::parallel_for("empty", Kokkos::RangePolicy<Exec, Kokkos::IndexType<long>>(0, G.stride[5] * kFunctions), KOKKOS_LAMBDA(long i) { G.data[i] = 0; });
-  const int slots = kDevice ? kBlock * n : Exec().concurrency();
-  if (rd_.extent_int(0) < slots || rd_.extent_int(2) < nis) {
-    rd_ = above_ = {}, rd_ = Kokkos::View<double***, Mem>(view_alloc("reflections", WithoutInitializing), slots, 10, nis);
-    above_ = Kokkos::View<double***, Mem>(view_alloc("receivers", WithoutInitializing), slots, 10, nir);
-  }
-  if (below(p) && (below_.extent_int(0) < slots || below_.extent_int(2) < nis))
-    below_ = {}, below_ = Kokkos::View<double****, Mem>(view_alloc("receivers below", WithoutInitializing), slots, 10, nis, nir);
 
   // The materials at the frequencies and the wavenumber limits of this part.
   std::vector<Medium> medium;

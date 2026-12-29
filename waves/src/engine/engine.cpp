@@ -142,28 +142,31 @@ Report simulate(const Job& job, const Plan& plan, const Sink& sink, bool progres
   const double budget = 0.8 * free_bytes(), each = 48.0 * nf;  // bytes of a receiver's spectra
   const int groups = std::max(1, int(std::ceil(each * job.receivers() / (0.5 * budget)))), group = (job.receivers() + groups - 1) / groups;
   const Parts parts(job, plan, budget - each * group);
+  // All parts beforehand: groups of frequencies, each with its groups of source depths.
+  std::vector<Part> all;
+  for (int first = 0, n = 0; first < nf; first += n) {
+    n = std::min(first < Plan::kSlow ? Plan::kSlow : lanes, nf - first);
+    for (int d = 0; d < nis; d += all.back().depths) all.push_back(parts.next(first, n, d));
+  }
+  green.reserve(all);
   Kokkos::Timer since;
   for (int start = 0, count = 0; start < job.receivers(); start += count) {
     count = std::min(group, job.receivers() - start);
     const V2<double> spectra("spectra", 2 * nf, 3 * size_t(count));
     const Receivers receivers(job, plan, start, count);
-    for (int first = 0, n = 0; first < nf; first += n) {
-      n = std::min(first < Plan::kSlow ? Plan::kSlow : lanes, nf - first);
+    for (const Part& p : all) {
       clock.lap();
-      sources.spectra(job, plan, product, first, n);
+      if (p.depth0 == 0) sources.spectra(job, plan, product, p.first, p.n);
       report.seconds_adding += clock.lap();
-      for (int d = 0; d < nis;) {
-        const Part p = parts.next(first, n, d);
-        const Table<float>& table = green.table(p);
-        clock.lap();
-        add_sources(p, sources, receivers, table, spectra);
-        report.seconds_adding += clock.lap();
-        d += p.depths;
-        ++report.parts;
-        report.distances = std::max(report.distances, p.fine);
-        report.bytes = std::max(report.bytes, Green::bytes(p, nir, green.below(p)) + each * count);
-      }
-      if (progress && (since.seconds() > 2 || first + n == nf)) std::printf("  points %d of %d, frequencies %d of %d\n", start + count, job.receivers(), first + n, nf), std::fflush(stdout), since.reset();
+      const Table<float>& table = green.table(p);
+      clock.lap();
+      add_sources(p, sources, receivers, table, spectra);
+      report.seconds_adding += clock.lap();
+      ++report.parts;
+      report.distances = std::max(report.distances, p.fine);
+      report.bytes = std::max(report.bytes, Green::bytes(p, nir, green.below(p)) + each * count);
+      const int done = p.depth0 + p.depths == nis ? p.first + p.n : p.first;
+      if (progress && (since.seconds() > 2 || done == nf)) std::printf("  points %d of %d, frequencies %d of %d\n", start + count, job.receivers(), done, nf), std::fflush(stdout), since.reset();
     }
     to_time(job, plan, product, spectra, start, count, sink, report);
   }
