@@ -75,7 +75,8 @@ def simulate(
         crust: The layers between the earthquake and the points.
         quake: The earthquake. It is cut into points as small as `fmax` needs; give a
             [Rupture][femora_waves.Rupture] to choose the points yourself.
-        receivers: [Stations][femora_waves.Stations] or a [Block][femora_waves.Block], or a list of them.
+        receivers: [Stations][femora_waves.Stations], a [Block][femora_waves.Block] or a site of Femora, or a list
+            of them. A site gets the motion along its sides and its bottom, and its own soil lies on the crust.
         fmax: Highest frequency in Hz. Above it the motion fades out and ends at 1.25 times this frequency.
         duration: Length of the result in s.
         output: File to write. For a block it is an H5DRM file. For a list of receivers the name gets their number:
@@ -101,6 +102,8 @@ def simulate(
         ValueError: If the time is too short for the slowest shear wave.
         RuntimeError: If the program fails.
     """
+    if hasattr(receivers, "wave_points"):
+        crust, receivers = _of_site(crust, receivers)
     if not isinstance(receivers, Receivers):
         output, options = Path(output), dict(fmax=fmax, duration=duration, step=step, start=start, velocity=velocity, opensees=opensees, device=device, devices=devices, launcher=launcher, threads=threads, accuracy=accuracy, verbose=verbose)
         return [simulate(crust, quake, x, output=output.with_stem(f"{output.stem}_{i + 1}"), **options) for i, x in enumerate(receivers)]
@@ -145,6 +148,21 @@ def simulate(
     with h5py.File(output, "a") as f:
         f["DRM_Metadata" if is_block else "Metadata"].attrs["fmax"] = fmax
     return Motion(output)
+
+
+def _of_site(crust: Crust, site) -> tuple[Crust, Block]:
+    """Return the ground under a site of Femora, and the places at its edges.
+
+    Args:
+        crust: The layers between the earthquake and the site, unless the site brings its own.
+        site: The site.
+
+    Returns:
+        The crust with the soil of the site on top, and the block.
+    """
+    points, inner, soil = site.wave_points()
+    crust = getattr(site, "crust", None) or crust
+    return crust.with_soil(soil), Block.from_nodes(points, inner, center=site.center, heading=site.heading)
 
 
 def _tile(points: int, times: int) -> int:
