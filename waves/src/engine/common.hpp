@@ -1,5 +1,6 @@
 // Types and small helpers of the parallel part.
 #pragma once
+#include <array>
 #include <string>
 #include <vector>
 
@@ -15,8 +16,44 @@ template <class T>
 using V2 = Kokkos::View<T**, Left, Mem>;
 template <class T>
 using V3 = Kokkos::View<T***, Left, Mem>;
+
+// A table of six indices, the first one fastest. Kokkos counts the places inside a view in 32 bits on NVIDIA; these
+// tables grow beyond that.
 template <class T>
-using V6 = Kokkos::View<T******, Left, Mem>;
+struct Table {
+  T* data = nullptr;
+  long extent[6] = {}, stride[6] = {};
+  KOKKOS_FUNCTION T& operator()(long a, long b, long c, long d, long e, long f) const { return data[a + b * stride[1] + c * stride[2] + d * stride[3] + e * stride[4] + f * stride[5]]; }
+};
+
+template <class T>
+class TableStore {
+ public:
+  TableStore() = default;
+  ~TableStore() { release(); }
+  TableStore(const TableStore&) = delete;
+  TableStore& operator=(const TableStore&) = delete;
+  void release() {
+    if (table.data) Kokkos::fence(), Kokkos::kokkos_free<Mem>(table.data);
+    table = {}, capacity_ = 0;
+  }
+  // New extents; the memory is kept when it is large enough. The contents are undefined.
+  const Table<T>& shape(const char* name, std::array<long, 6> n) {
+    size_t all = 1;
+    for (int i = 0; i < 6; ++i) table.extent[i] = n[i], table.stride[i] = long(all), all *= size_t(n[i]);
+    if (all > capacity_) {
+      const Table<T> t = table;
+      release();
+      table = t, capacity_ = all;
+      table.data = static_cast<T*>(Kokkos::kokkos_malloc<Mem>(name, all * sizeof(T)));
+    }
+    return table;
+  }
+  Table<T> table;
+
+ private:
+  size_t capacity_ = 0;
+};
 
 template <class T>
 V1<T> to_device(const std::vector<T>& x, const std::string& name) {

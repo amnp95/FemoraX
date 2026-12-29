@@ -66,7 +66,7 @@ void Green::sweep_block(const Part& p, int k0, int nk) {
   const auto plane = plane_;
   const auto media = media_;
   const auto dcut = cut_, dsoft = soft_, dmost = most_;
-  const auto X = waves_;
+  const auto X = waves_.table;
   const auto rd = rd_, above = above_;
   const auto below = below_;
   const double dk = p.dk, scale = dk / (2 * kPi);
@@ -95,16 +95,14 @@ void Green::sweep_block(const Part& p, int k0, int nk) {
   });
 }
 
-const V6<float>& Green::table(const Part& p) {
+const Table<float>& Green::table(const Part& p) {
   Clock clock;
   using Kokkos::view_alloc, Kokkos::WithoutInitializing;
   const int n = p.n, nis = p.depths, nir = int(plan_.receiver_depth.size()), coarse = p.coarse, fine = p.fine;
-  if (sums_.extent_int(0) < coarse || sums_.extent_int(2) != n || sums_.extent_int(4) < nis)
-    sums_ = V6<double>(), sums_ = V6<double>(view_alloc("sums", WithoutInitializing), coarse, 2, n, nir, nis, kFunctions);
-  if (waves_.extent_int(2) != n || waves_.extent_int(4) < nis) waves_ = V6<double>(), waves_ = V6<double>(view_alloc("waves", WithoutInitializing), kBlock, 2, n, nir, nis, kFunctions);
-  if (table_.extent_int(3) < fine || table_.extent_int(0) != n || table_.extent_int(5) < nis)
-    table_ = V6<float>(), table_ = V6<float>(view_alloc("table", WithoutInitializing), n, 2, kFunctions, fine, nir, nis);
-  Kokkos::deep_copy(sums_, 0.0);
+  const auto G = sums_.shape("sums", {coarse, 2, n, nir, nis, kFunctions});
+  const auto X = waves_.shape("waves", {kBlock, 2, n, nir, nis, kFunctions});
+  const auto T = table_.shape("table", {n, 2, kFunctions, fine, nir, nis});
+  Kokkos::parallel_for("empty", Kokkos::RangePolicy<Exec, Kokkos::IndexType<long>>(0, G.stride[5] * kFunctions), KOKKOS_LAMBDA(long i) { G.data[i] = 0; });
   const int slots = kDevice ? kBlock * n : Exec().concurrency();
   if (rd_.extent_int(0) < slots || rd_.extent_int(2) < nis) {
     rd_ = above_ = {}, rd_ = Kokkos::View<double***, Mem>(view_alloc("reflections", WithoutInitializing), slots, 10, nis);
@@ -158,16 +156,13 @@ const V6<float>& Green::table(const Part& p) {
       if (most[i] >= (k0 + 0.5) * dk) s0 = std::min(s0, int(i) % nis), s1 = std::max(s1, int(i) % nis + 1);
     const long columns = 2L * n * nir * std::max(0, s1 - s0);
     for (int c = 0; c < kFunctions && s1 > s0; ++c)
-      product_.add(coarse, columns, nk, J.data() + kBesselOf[c] * kBlock * J.stride(1), J.stride(1), waves_.data() + s0 * waves_.stride(4) + c * waves_.stride(5), kBlock,
-                   sums_.data() + s0 * sums_.stride(4) + c * sums_.stride(5), sums_.stride(1));
+      product_.add(coarse, columns, nk, J.data() + kBesselOf[c] * kBlock * J.stride(1), J.stride(1), &X(0, 0, 0, 0, s0, c), kBlock, &G(0, 0, 0, 0, s0, c), coarse);
     seconds_products += clock.lap();
     wavenumbers += (long long)(nk) * n;
   }
 
   // From the coarse to the fine nodes, all frequencies of a node side by side; then in place to the coefficients of a cubic
   // spline (its recursive filter), which needs fewer nodes than interpolation between the values.
-  const auto G = sums_;
-  const auto T = table_;
   const auto weight = to_device(filter(), "filter");
   Kokkos::parallel_for("finer", Kokkos::RangePolicy<Exec, Kokkos::IndexType<long>>(0, long(fine) * nir * nis * (kDevice ? n : 1)), KOKKOS_LAMBDA(long t) {
     const int w0 = kDevice ? int(t % n) : 0, w1 = kDevice ? w0 + 1 : n;
@@ -187,7 +182,7 @@ const V6<float>& Green::table(const Part& p) {
     if (kDevice) t /= n;
     const int z = int(t % 2), c = int(t / 2 % kFunctions), r = int(t / 2 / kFunctions % nir), s = int(t / 2 / kFunctions / nir);
     constexpr float pole = -0.26794919243112270647f;
-    const long up = T.stride(3);
+    const long up = T.stride[3];
     float* v = &T(0, z, c, 0, r, s);
     for (int iw = w0; iw < w1; ++iw) v[iw] *= 6.0f / (1.0f - pole);
     for (int q = 1; q < fine; ++q)
@@ -197,7 +192,7 @@ const V6<float>& Green::table(const Part& p) {
       for (int iw = w0; iw < w1; ++iw) v[q * up + iw] = pole * (v[(q + 1) * up + iw] - v[q * up + iw]);
   });
   seconds_products += clock.lap();
-  return table_;
+  return table_.table;
 }
 
 }  // namespace fwaves

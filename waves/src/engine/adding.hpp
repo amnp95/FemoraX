@@ -22,12 +22,12 @@ class Sources {
 };
 
 struct Receivers {
-  Receivers(const Job& job, const Plan& plan);
+  Receivers(const Job& job, const Plan& plan, int first, int count);
   V1<double> place;  // north, east
   V1<int> depth;
 };
 
 // `spectra`: (frequency, then its imaginary part; receiver and component north, east, down).
-void add_sources(const Part& part, const Sources& sources, const Receivers& receivers, const V6<float>& table, const V2<double>& spectra);
+void add_sources(const Part& part, const Sources& sources, const Receivers& receivers, const Table<float>& table, const V2<double>& spectra);
 
 }  // namespace fwaves

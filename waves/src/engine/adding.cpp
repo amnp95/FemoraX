@@ -105,16 +105,17 @@ void Sources::spectra(const Job& job, const Plan& plan, const MatMul& product, i
   });
 }
 
-Receivers::Receivers(const Job& job, const Plan& plan) {
-  std::vector<double> r(2 * size_t(job.receivers()));
-  for (int i = 0; i < job.receivers(); ++i) r[2 * i] = job.receiver[3 * i], r[2 * i + 1] = job.receiver[3 * i + 1];
-  place = to_device(r, "receiver places"), depth = to_device(plan.depth_of_receiver, "receiver depths");
+Receivers::Receivers(const Job& job, const Plan& plan, int first, int count) {
+  std::vector<double> r(2 * size_t(count));
+  for (int i = 0; i < count; ++i) r[2 * i] = job.receiver[3 * (first + i)], r[2 * i + 1] = job.receiver[3 * (first + i) + 1];
+  const auto d = plan.depth_of_receiver.begin() + first;
+  place = to_device(r, "receiver places"), depth = to_device(std::vector<int>(d, d + count), "receiver depths");
 }
 
-void add_sources(const Part& part, const Sources& sources, const Receivers& receivers, const V6<float>& table, const V2<double>& spectra) {
+void add_sources(const Part& part, const Sources& sources, const Receivers& receivers, const Table<float>& table, const V2<double>& spectra) {
   const int n = part.n, first = part.first, nf = int(spectra.extent(0) / 2), nr = int(receivers.depth.extent(0));
   const int s0 = sources.first_of_depth[part.depth0], s1 = sources.first_of_depth[part.depth0 + part.depths];
-  const auto T = table;
+  const Table<float> T = table;
   const auto Q = spectra;
   const auto S = sources.spectrum;
   const auto dr = receivers.depth;
@@ -124,7 +125,7 @@ void add_sources(const Part& part, const Sources& sources, const Receivers& rece
     // One thread per receiver and frequency; the frequencies of a receiver run side by side.
     Kokkos::parallel_for("add", Kokkos::RangePolicy<Exec, Kokkos::IndexType<long>>(0, long(nr) * n), KOKKOS_LAMBDA(long t) {
       const int iw = int(t % n), j = int(t / n), ir = dr(j);
-      const long up = T.stride(3);
+      const long up = T.stride[3];
       double sum[6] = {};
       for (int s = s0; s < s1; ++s) {
         const Shared p = pair(j, s);
@@ -160,7 +161,7 @@ void add_sources(const Part& part, const Sources& sources, const Receivers& rece
         for (int q = 0; q < 2; ++q) {
           float g[10][kLanes];
           for (int c = 0; c < 10; ++c) {
-            const float *f0 = &T(0, q, c, p.node, ir, p.depth), *f1 = f0 + T.stride(3), *f2 = f1 + T.stride(3), *f3 = f2 + T.stride(3);
+            const float *f0 = &T(0, q, c, p.node, ir, p.depth), *f1 = f0 + T.stride[3], *f2 = f1 + T.stride[3], *f3 = f2 + T.stride[3];
             FW_SIMD
             for (int i = 0; i < n; ++i) g[c][i] = p.w[0] * f0[i] + p.w[1] * f1[i] + p.w[2] * f2[i] + p.w[3] * f3[i];
           }

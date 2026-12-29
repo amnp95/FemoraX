@@ -80,10 +80,10 @@ class Parts {
   double budget_, per_radian_, near_;
 };
 
-// Back to time, a block of receivers after the other: displacement, velocity, acceleration.
-void to_time(const Job& job, const Plan& plan, const MatMul& product, const V2<double>& spectra, const Sink& sink, Report& report) {
+// Back to time for receivers [start, start + nr), a block after the other: displacement, velocity, acceleration.
+void to_time(const Job& job, const Plan& plan, const MatMul& product, const V2<double>& spectra, int start, int nr, const Sink& sink, Report& report) {
   Clock clock;
-  const int nr = job.receivers(), nf = plan.frequencies, nt = int(std::floor(job.duration / job.dt + 1e-6)) + 1;
+  const int nf = plan.frequencies, nt = int(std::floor(job.duration / job.dt + 1e-6)) + 1;
   const int block = std::max(1, std::min(nr, int(1.5e9 / (24.0 * nt))));
   V2<double> back[3];
   const double f0 = job.fmax, f1 = job.fstop, period = plan.period, sigma = plan.sigma, dt = job.dt;
@@ -113,7 +113,7 @@ void to_time(const Job& job, const Plan& plan, const MatMul& product, const V2<d
       Kokkos::parallel_for("single", Kokkos::RangePolicy<Exec, Kokkos::IndexType<long>>(0, 3L * count * nt), KOKKOS_LAMBDA(long t) { F(t % nt, t / nt) = float(H(t % nt, t / nt)); });
       Kokkos::deep_copy(host, F);
       report.seconds_time += clock.lap();
-      sink(field, first, count, nt, host.data());
+      sink(field, start + first, count, nt, host.data());
       report.seconds_file += clock.lap();
     }
   }
@@ -125,15 +125,18 @@ Report simulate(const Job& job, const Plan& plan, const Sink& sink, bool progres
   Report report;
   Clock total, clock;
   const MatMul product;
-  const int nf = plan.frequencies, nis = int(plan.source_depth.size());
-  const V2<double> spectra("spectra", 2 * nf, 3 * size_t(job.receivers()));
+  const int nf = plan.frequencies, nis = int(plan.source_depth.size()), nir = int(plan.receiver_depth.size()), lanes = kDevice ? kLanes : kLanes / 2;
   Sources sources(job, plan);
-  const Receivers receivers(job, plan);
-  const Parts parts(job, plan, 0.7 * free_bytes());
-  {
-    Green green(job, plan, product);
-    const int lanes = kDevice ? kLanes : kLanes / 2;
-    Kokkos::Timer since;
+  Green green(job, plan, product);
+  // The spectra of all receivers may not fit: then a group of receivers after the other, each with the tables made anew.
+  const double budget = 0.8 * free_bytes(), each = 48.0 * nf;  // bytes of a receiver's spectra
+  const int groups = std::max(1, int(std::ceil(each * job.receivers() / (0.5 * budget)))), group = (job.receivers() + groups - 1) / groups;
+  const Parts parts(job, plan, budget - each * group);
+  Kokkos::Timer since;
+  for (int start = 0, count = 0; start < job.receivers(); start += count) {
+    count = std::min(group, job.receivers() - start);
+    const V2<double> spectra("spectra", 2 * nf, 3 * size_t(count));
+    const Receivers receivers(job, plan, start, count);
     for (int first = 0, n = 0; first < nf; first += n) {
       n = std::min(first < Plan::kSlow ? Plan::kSlow : lanes, nf - first);
       clock.lap();
@@ -141,21 +144,20 @@ Report simulate(const Job& job, const Plan& plan, const Sink& sink, bool progres
       report.seconds_adding += clock.lap();
       for (int d = 0; d < nis;) {
         const Part p = parts.next(first, n, d);
-        const auto& table = green.table(p);
+        const Table<float>& table = green.table(p);
         clock.lap();
         add_sources(p, sources, receivers, table, spectra);
         report.seconds_adding += clock.lap();
         d += p.depths;
         ++report.parts;
         report.distances = std::max(report.distances, p.fine);
-        report.bytes = std::max(report.bytes, Green::bytes(p, int(plan.receiver_depth.size()), green.below(p)));
+        report.bytes = std::max(report.bytes, Green::bytes(p, nir, green.below(p)) + each * count);
       }
-      if (progress && (since.seconds() > 2 || first + n == nf)) std::printf("  frequencies %d of %d\n", first + n, nf), std::fflush(stdout), since.reset();
+      if (progress && (since.seconds() > 2 || first + n == nf)) std::printf("  points %d of %d, frequencies %d of %d\n", start + count, job.receivers(), first + n, nf), std::fflush(stdout), since.reset();
     }
-    report.seconds_waves = green.seconds_waves, report.seconds_products = green.seconds_products, report.wavenumbers = green.wavenumbers;
-    report.bytes += 16.0 * nf * 3 * job.receivers();
+    to_time(job, plan, product, spectra, start, count, sink, report);
   }
-  to_time(job, plan, product, spectra, sink, report);
+  report.seconds_waves = green.seconds_waves, report.seconds_products = green.seconds_products, report.wavenumbers = green.wavenumbers;
   report.seconds_total = total.lap();
   return report;
 }
