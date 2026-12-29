@@ -1,0 +1,80 @@
+# Results
+
+All runs of 2026-12-29 on TACC's Vista: one NVIDIA H200 (GH200 node) or 144 Grace cores (two chips), single programs.
+
+## Speed
+
+The case has the size of the one in ShakerMaker's guide (33c0aac, `docs/web/guides/performance.md`): 8,178 points,
+32,768 pieces of a fault at 128 depths, points at 14 depths, four layers, 60 s. The places are ours; the guide does not
+give them. Times are for the whole job with the file, in seconds.
+
+| | H200, 25 Hz | 144 cores, 25 Hz | 144 cores, 5 Hz |
+|---|---|---|---|
+| first version | 52.7 | | 45.6 |
+| now | 32.4 | 218.5 | 17.9 |
+| of that: waves through the layers | 2.0 | 25.7 | 5.0 |
+| sums over wavenumbers | 10.2 | 147.2 | 3.8 |
+| adding the sources | 18.4 | 40.9 | 6.8 |
+
+ShakerMaker's guide gives 6.79 h for its first stage (an estimate for one computer, a lower bound) and 13,300 s for the
+second stage on four nodes. Another computer, so this is no exact comparison.
+
+What made it faster, each measured on this case:
+
+- points in small patches of neighbours: adding 25.8 to 18.2 s (H200), 21.9 to 6.9 s (144 cores)
+- steps of the wavenumber that grow: half as many wavenumbers, sums 21.1 to 18.4 s (H200)
+- the sums stored with the distances last, for the filter: 18.4 to 10.2 s (H200)
+- memory made once and not for every part: waves 13.4 to 7.4 s (144 cores)
+- eight wavenumbers side by side: waves 15.9 to 13.4 s (144 cores)
+
+Tried and left out: NVIDIA's math library for the matrix products on Grace (3.68 against 3.75 s at 5 Hz, no gain).
+
+The Alameda example (`examples/`): magnitude 6.8, 10,368 pieces, 11 layers, 2.5 Hz, 45 s.
+
+| Block | Points | Whole job | of that: file |
+|---|---|---|---|
+| 200 m x 200 m x 24 m, 4 m elements | 7,162 | 1.7 s | 0.05 s |
+| the same, 2 m elements | 29,114 | 4.5 s | |
+| 2 km x 2 km x 24 m, 4 m elements | 521,962 | 81 s | 46 s for 56 GB |
+
+The disk takes 1.3 to 1.5 GB/s, whatever the program does. A map of the Bay Area with 14,641 stations up to 1 Hz: 0.8 s.
+
+## Correctness
+
+- Exact solution without layers (`tests/test_waves.py`, six points, one at the source's own depth 3.6 km away, one 100 m
+  away): within 0.006 % of the peak. At points 72 to 155 m from the source up to 0.06 %.
+- A second program written only for the tests: within 0.1 % of the peak.
+- Processors against H200: within 0.002 % (300 points of the case above).
+- ShakerMaker's stored exact results (its example 17, 597 points in six cases, 2 Hz): median difference 0.10 to 0.13 % of
+  the peak. Points at the source's own depth differ by up to 140 %. There SW4's stored results are 5 to 8 % from this
+  program and 7 to 109 % from ShakerMaker (crust LOH.1), 8, 23 and 48 % against 62, 58 and 86 % (the layered crust).
+- SW4's stored results, 0.1 to 2 Hz: median correlation 0.9997 to 0.9999 (LOH.1), 0.996, 0.92 and 0.95 (layered crust, where
+  ShakerMaker differs from SW4 by as much: the soft top layer is coarse in SW4's grid).
+
+## In Femora
+
+Flat ground inside a block has to move as this program says for the same place. Largest difference at six places, in % of
+the peak there; absorbing layers with mass damping, uniform damping 2.5 % in the soil, FemoraX on the H200.
+
+| Block | Elements | Displacement |
+|---|---|---|
+| two stiff layers, 200 m x 160 m x 40 m, 4 Hz | 5 m | 0.02 to 0.06 |
+| the same | 2.5 m | 0.02 to 0.08 |
+| Alameda, 200 m, 2.5 Hz | 4 m | 0.5 to 1.2 |
+| the same | 2 m | 0.12 to 0.27 |
+| Alameda, 2 km, 2.5 Hz | 4 m | 0.4 to 1.3 |
+
+The 2 km block has 4.3 million elements; its 45 s of shaking took 384 s on one H200 (21,470 steps).
+
+The difference falls with the square of the element size: it is the local model's mesh.
+
+## Found in FemoraX on the way (nothing changed there)
+
+1. PML elements became unstable beside the soft layered soil of Alameda: with vp = 1450 m/s in a mud of vs = 100 m/s the
+   motion grows 30 to 60 times per second, with 400 m/s about 1.7 times per second. The same with half the step and
+   without the soil's damping. Files: `/scratch/08189/amnp95/waves/alameda/try`.
+2. The motions of an H5DRM file are joined by straight lines. The corners excite single elements: the recorded
+   acceleration shows a buzz that falls with the square of the file's time step. A cubic interpolation would remove it, and
+   the file could have 5 to 8 times fewer time steps.
+3. A file with every record in one piece is read very slowly for large blocks (a window of 10 time steps of 1.5 million
+   rows): 100 minutes for the 2 km block, 6 minutes with the tiles this program writes now. The reading uses one thread.
