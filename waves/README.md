@@ -8,7 +8,7 @@ layer where the waves come in (Domain Reduction Method, DRM). FemoraWaves comput
 crust of flat layers and writes the H5DRM file that Femora reads.
 
 ```python
-import femora_waves as fw
+from femora import waves as fw
 
 crust = fw.Crust.bay_area().with_soil([(12.0, 400.0, 150.0, 1700.0, 20.0, 20.0)], name="My site")
 
@@ -43,11 +43,12 @@ It needs CMake, a C++20 compiler, HDF5 and, for a graphics card, CUDA. Kokkos co
 ```
 cmake --preset cpu      # or vista-cpu, vista-cuda on TACC's Vista: scripts/build.sh vista-cuda
 cmake --build --preset cpu
-pip install -e .        # the Python part
-python -m pytest tests
+FEMORA_SRC=../../Femora/src python -m pytest tests
 ```
 
-`femora_waves` finds the program in `build/`; `FEMORA_WAVES_PROGRAM` names another one.
+The Python part, which describes the earthquake and reads the results, belongs to Femora: `femora.waves`. It finds this
+program where Femora's solver is installed, or in the folder `waves/build` of a FemoraX clone beside Femora's;
+`FEMORA_WAVES_PROGRAM` names another one, or another build folder.
 
 ## Speed
 

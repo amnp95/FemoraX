@@ -8,13 +8,12 @@ What is taken from publications:
     and 55 to 130 m of stiff clay and sand over rock (U.S. Geological Survey, Open-File Report 92-287)
 What is assumed:
   - a straight, vertical fault through Berkeley and Fremont, read from a map, from 3 to 15 km deep
-  - the wave speeds, densities and damping of the soil layers. Water would make vp about 1500 m/s; the absorbing
-    layers of the local model become unstable with such soil under a soft mud (tested: vp / vs = 14.5), so vp is smaller
+  - the wave speeds, densities and damping of the soil layers. Water would make vp about 1500 m/s
 """
 
 import sys
 
-import femora_waves as fw
+from femora import waves as fw
 
 size = float(sys.argv[1])  # length of the block's sides in m
 folder = sys.argv[2]

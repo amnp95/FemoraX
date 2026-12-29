@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from scipy.special import iv
 
-import femora_waves as fw
+from femora import waves as fw
 
 LAYERS = [(200, 1320, 750, 2400, 60, 30), (800, 2750, 1570, 2500, 200, 100), (0, 5500, 3140, 2500, 600, 300)]
 MOMENT = layered.moment_tensor(30, 60, 45) * 1e16 + np.diag([2e15, -1e15, 3e15])  # a fault and an uneven blast
@@ -53,6 +53,12 @@ def in_time(spectrum, rupture, fmax, fstop, duration, step):
         s = (rate * np.exp(-1j * w * h * np.arange(len(rate)))).sum() * h * np.sinc(w * h / 2 / np.pi) ** 2 * np.exp(-1j * w * rupture.times[0]) / (1j * w)
         u = u + ((1 if i == 0 else 2) / period * fade * (spectrum(w) * s)[:, None] * np.exp(1j * w * t)).real
     return u
+
+
+def test_moment_tensor():
+    for s, d, r in ((30, 60, 45), (325, 90, 180), (200, 25, -80)):
+        m = layered.moment_tensor(s, d, r)
+        assert np.allclose(fw.moment_tensor(s, d, r), [m[0, 0], m[1, 1], m[2, 2], m[0, 1], m[0, 2], m[1, 2]])
 
 
 def test_exact_without_layers(simulate):

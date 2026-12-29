@@ -8,7 +8,7 @@ import sys
 
 import numpy as np
 
-import femora_waves as fw
+from femora import waves as fw
 
 D = sys.argv[1]
 os.makedirs(D, exist_ok=True)

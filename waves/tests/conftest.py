@@ -8,16 +8,18 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(ROOT / "python"), str(ROOT / "tests" / "reference")]
+FEMORA = os.environ.get("FEMORA_SRC", str(ROOT.parent.parent / "Femora" / "src"))  # writes the program's input
+sys.path[:0] = [FEMORA, str(ROOT / "tests" / "reference")]
+os.environ["FEMORA_WAVES_PROGRAM"] = str(ROOT / "build")
 
 
 def devices():
-    import femora_waves
+    from femora import waves
 
     found = []
     for d in ("cpu", "gpu"):
         try:
-            femora_waves.find_program(d)
+            waves.find_program(d)
         except FileNotFoundError:
             continue
         if d == "gpu" and not (shutil.which("nvidia-smi") and subprocess.run(["nvidia-smi", "-L"], capture_output=True).returncode == 0):
@@ -28,15 +30,15 @@ def devices():
 
 @pytest.fixture(params=devices())
 def simulate(request, tmp_path):
-    """femora_waves.simulate on one device, quietly, writing into the test's folder."""
-    import femora_waves
+    """femora.waves.simulate on one device, quietly, writing into the test's folder."""
+    from femora import waves
 
     count = [0]
 
     def run(*args, **options):
         count[0] += 1
         threads = int(os.environ.get("FW_TEST_THREADS", 16))
-        return femora_waves.simulate(*args, output=tmp_path / f"{count[0]}.h5", device=request.param, threads=threads, verbose=False, **options)
+        return waves.simulate(*args, output=tmp_path / f"{count[0]}.h5", device=request.param, threads=threads, verbose=False, **options)
 
     run.device = request.param
     return run

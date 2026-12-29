@@ -3,7 +3,7 @@ import h5py
 import numpy as np
 import pytest
 
-import femora_waves as fw
+from femora import waves as fw
 
 CRUST = fw.Crust([(1000, 3200, 1500, 2280, 600, 300), (0, 6210, 3400, 2680, 600, 300)])
 QUAKE = fw.Rupture.point((0, 0, 6000), 4.0, 30, 70, 110, rise=0.5)
