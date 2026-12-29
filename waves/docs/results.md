@@ -59,6 +59,25 @@ The disk takes 1.3 to 1.5 GB/s, whatever the program does. A map of the Bay Area
   program and 7 to 109 % from ShakerMaker (crust LOH.1), 8, 23 and 48 % against 62, 58 and 86 % (the layered crust).
 - SW4's stored results, 0.1 to 2 Hz: median correlation 0.9997 to 0.9999 (LOH.1), 0.996, 0.92 and 0.95 (layered crust, where
   ShakerMaker differs from SW4 by as much: the soft top layer is coarse in SW4's grid).
+  Settled on 2026-12-29 with 3D bricks (below): they converge to this program in that crust too. Moving SW4's upper layer
+  border down by half a cell halves its difference.
+- Published records, 2026-12-29. LOH.1 and LOH.3 (Day and others 2001): correlation 0.9989 to 0.9995 and 0.9998 to 0.9999.
+  The LOH.3 file is 3 to 4 % smaller than this program; SW4's own LOH.3 result agrees with this program's size (0.999).
+- A whole fault, SCEC Broadband Platform's test case (Whittier Narrows, M 5.9, 2,500 pieces, 15 layers, damping; five
+  stations 31 to 80 km away, 0.05 to 0.8 Hz): correlation 0.9986 to 0.9998, no time shift beyond 0.012 s, size 0.99 to 1.04 (their
+  program takes the nearest entry of a table). UCSB's record for another rupture, one station, below 0.5 Hz: correlation 0.993 to
+  0.998, size 1.02 to 1.05, after a shift of 1.1 s (their start of time).
+- Permanent movement, Okada's (1985) formula, three faults, 441 points each: at most 0.11 % of the largest movement.
+- 3D bricks (FemoraX), the source inside the mesh, differences in rms of the displacement; second order, so the last column is the
+  limit of ever smaller bricks (Richardson):
+
+| Crust | Bricks | Coarsest | Finest | Limit |
+|---|---|---|---|---|
+| Bay Area, source 2 km deep, 7 points | 100, 50, 33 m (37 million) | up to 11.5 % | 0.17 to 1.12 % | 0.08 to 0.11 % |
+| 12 m of soil of 150 m/s on it, source 400 m deep, 6 points | 20, 10 m (69 million) | 0.27 to 2.0 % | 0.15 to 0.50 % | 0.07 to 0.11 % |
+| the crust of the SW4 comparison, 7 points | 100, 50, 33 m (41 million) | 1.6 to 19 % | 0.21 to 2.3 % | 0.11 to 0.31 % |
+
+- Source and receiver exchanged (Betti), seven random pairs in the Bay Area crust: 0.01 to 0.12 % of the peak.
 
 ## Against real earthquakes
 
@@ -82,6 +101,19 @@ pygmm 0.8.0) for Vs30 = 500 m/s. Median of simulated over model:
 Nothing was adjusted. The scatter (0.35 to 0.6 in ln) is a little below that of the records (0.7). Beyond about 45 km the motion
 is too strong: in perfectly flat layers the waves lose less than in the real crust. PGV holds only what lies below 2 Hz.
 Scripts: `examples/records`.
+
+Recorded time histories (2026-12-29). Nine Bay Area earthquakes, M 4.2 to 6.0, with the source that Berkeley publishes for each, its
+crust GIL7, its stations and its band (20 to 50 or 20 to 100 s), a time shift per station as Berkeley does: this program explains
+80 to 95 % of the recorded motion, Berkeley's own 76 to 93 %. At the 40 stations whose score Berkeley prints the two differ by 1.5 points
+in the median, by at most 5 at 35. Berkeley fitted the source to these records, so this is no prediction: it shows equal records.
+
+A prediction: South Napa 2014 (M 6.0) from the slip that the USGS found with GPS and satellites, rupture speed 2.8 km/s and 1 s of slip
+assumed. 42 stations within 45 km, 5 to 20 s: the median of the peak speeds is 1.01 of the recorded, two thirds lie between 0.72 and 1.59;
+from 2 s on the curves no longer follow.
+
+How fast a wave flat layers can follow, four of the earthquakes, stations up to 120 km, median correlation: 20 to 50 s 0.92 to 0.94, 10
+to 20 s 0.84 to 0.86, 5 to 10 s 0.34 to 0.68, 3 to 5 s 0.20 to 0.50, 1 to 3 s 0.07 to 0.35. The size stays between 0.7 and 2.1. So a
+computed motion is a realistic one of the right strength, not the record of a certain place.
 
 ## In Femora
 
