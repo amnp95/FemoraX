@@ -42,8 +42,14 @@ The disk takes 1.3 to 1.5 GB/s, whatever the program does. A map of the Bay Area
 ## Correctness
 
 - Exact solution without layers (`tests/test_waves.py`, six points, one at the source's own depth 3.6 km away, one 100 m
-  away): within 0.006 % of the peak. At points 72 to 155 m from the source up to 0.06 %.
-- A second program written only for the tests: within 0.1 % of the peak.
+  away): within 0.003 % of the peak.
+- A second program written only for the tests: 24 points in 9 random crusts (2 to 5 layers, sources also at a layer border):
+  median 0.005 %, largest 0.024 % of the peak.
+- Digits (`tests/digits.cpp`, against four times as many digits): the pass through the layers is right to 1.5e-13 or better in
+  16,324 random cases, with wavenumbers up to 100,000 times larger than those of the waves. The first version, which
+  worked with P and SV amplitudes, lost all digits there: at low frequencies and close to a source that gave errors of 1 %
+  and more for single wavenumbers, and in one case no number at all.
+- The length of the record: 60 s against 240 s differ by 0.02 % of the peak at most.
 - Processors against H200: within 0.002 % (300 points of the case above).
 - ShakerMaker's stored exact results (its example 17, 597 points in six cases, 2 Hz): median difference 0.10 to 0.13 % of
   the peak. Points at the source's own depth differ by up to 140 %. There SW4's stored results are 5 to 8 % from this

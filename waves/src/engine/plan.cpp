@@ -10,6 +10,7 @@ namespace fwaves {
 namespace {
 
 constexpr double kSame = 1e-3;  // depths closer than a millimetre are one
+constexpr double kBump = 4 * kPi;  // shape of the low-pass filter: it rings for kBump / (pi (fstop - fmax)) before and after
 
 std::vector<double> levels(const std::vector<double>& x, std::vector<int>& index) {
   std::vector<double> z;
@@ -110,24 +111,29 @@ Plan make_plan(const Job& job) {
   // axis, made smaller by exp(-sigma period). What lies before the start comes back at the end, made larger by as much:
   // the low-pass filter rings before the first wave, for a time of a few times 1 / (its width).
   p.origin = job.tstart;
-  p.period = job.duration + std::max(0.1 * job.duration, job.fstop > job.fmax ? 3.0 / (job.fstop - job.fmax) : 0.0);
+  p.period = job.duration + std::max(0.1 * job.duration, job.fstop > job.fmax ? kBump / kPi / (job.fstop - job.fmax) : 0.0);
   p.sigma = std::log(1000.0) / p.period;
   p.frequencies = int(std::ceil(job.fstop * p.period)) + 1;
 
-  // The low-pass filter from fmax to fstop: the running sum of a Kaiser bump, whose ringing is over after the time that
-  // the axis has to spare.
-  p.fade.assign(p.frequencies, 1.0);
+  // The low-pass filter from fmax to fstop: the running sum of the bump r^2 I2(b r), r^2 = 1 - x^2, which starts and ends
+  // smoothly. Its ringing is over after the time that the axis has to spare. The frequencies are damped, f - i e, so the filter is needed there too: H - i e H' - e^2 / 2 H''.
+  // Without that the motion between fmax and fstop would depend on the length of the record.
+  p.fade.assign(p.frequencies, Cplx(1.0));
   if (job.fstop > job.fmax) {
     constexpr int n = 2000;
     std::vector<double> sum(n + 1, 0.0);
     for (int i = 0; i < n; ++i) {
       const double x = (2.0 * i + 1.0 - n) / n;
-      sum[i + 1] = sum[i] + std::cyl_bessel_i(0.0, 3.0 * kPi * std::sqrt(1.0 - x * x));
+      sum[i + 1] = sum[i] + (1 - x * x) * std::cyl_bessel_i(2.0, kBump * std::sqrt(1 - x * x));
     }
     for (int i = 0; i < p.frequencies; ++i) {
       const double x = std::clamp((i / p.period - job.fmax) / (job.fstop - job.fmax), 0.0, 1.0) * n;
       const int j = std::min(int(x), n - 1);
-      p.fade[i] = 1.0 - (sum[j] + (x - j) * (sum[j + 1] - sum[j])) / sum[n];
+      p.fade[i] = Cplx(1.0 - (sum[j] + (x - j) * (sum[j + 1] - sum[j])) / sum[n]);
+      const double y = 2 * x / n - 1, q = 1 - y * y;  // the bump over -1 .. 1
+      if (q <= 0) continue;
+      const double e = p.sigma / (2 * kPi) * 2 / (job.fstop - job.fmax), r = std::sqrt(q), unit = 0.5 * n / sum[n];
+      p.fade[i] = p.fade[i] + unit * Cplx{-0.5 * e * e * kBump * y * r * std::cyl_bessel_i(1.0, kBump * r), e * q * std::cyl_bessel_i(2.0, kBump * r)};
     }
   }
 

@@ -21,7 +21,7 @@ struct Plan {
   double sigma = 0;      // small damping of the frequencies, removed at the end; keeps later waves out
   double origin = 0;     // time of the first sample of the time axis
   int frequencies = 0;   // 0 .. frequencies - 1, times 1 / period
-  std::vector<double> fade;  // [frequency] the low-pass filter
+  std::vector<Cplx> fade;  // [frequency] the low-pass filter, at the damped frequencies
   // The wavenumbers k(j + 1/2), j = 0, 1, ..., the same for the frequencies up to number `last`: 2 pi times the steps per
   // wavenumber is rmax + a / sqrt(k^2 + b^2), and past the slowest wave (k = c) it goes over to rmax + a / b within a few
   // d (docs/method.md, "The steps of the wavenumber"). The slowest frequencies take finer steps.

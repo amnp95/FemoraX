@@ -1,7 +1,11 @@
 """The motion of the ground against exact solutions and against a slow, plain program."""
+import subprocess
+from pathlib import Path
+
 import layered
 import numpy as np
 import pytest
+from scipy.special import iv
 
 import femora_waves as fw
 
@@ -31,15 +35,21 @@ def ned(u):
 
 def in_time(spectrum, rupture, fmax, fstop, duration, step):
     """Displacement over time from spectrum(w) for a unit step of the moment, with the program's own band and damping."""
-    period = duration + max(0.1 * duration, 3 / (fstop - fmax))
+    period = duration + max(0.1 * duration, 4 / (fstop - fmax))
     sigma, t, u = np.log(1000) / period, np.arange(int(round(duration / step)) + 1) * step, 0.0
     h, rate = rupture.rate_step, rupture.rates[0]
     edge = np.linspace(0, 1, 2001)
-    bump = np.concatenate([[0], np.cumsum(np.i0(3 * np.pi * np.sqrt(1 - (2 * edge[:-1] + 1 / 2000 - 1) ** 2)))])
+    r = np.sqrt(1 - (2 * edge[:-1] + 1 / 2000 - 1) ** 2)
+    bump = np.concatenate([[0], np.cumsum(r**2 * iv(2, 4 * np.pi * r))])
+    low = 1 - bump / bump[-1]
+    slope = np.gradient(low, edge)
     for i in range(int(np.ceil(fstop * period)) + 1):
         f = i / period
         w = 2 * np.pi * f - 1j * sigma
-        fade = 1 - np.interp((f - fmax) / (fstop - fmax), edge, bump / bump[-1])
+        # the filter at the damped frequency f - i e, from its slope and curvature
+        e = sigma / 2 / np.pi / (fstop - fmax)
+        fade = [np.interp((f - fmax) / (fstop - fmax), edge, c, left, 0) for c, left in ((low, 1), (slope, 0), (np.gradient(slope, edge), 0))]
+        fade = fade[0] - 1j * e * fade[1] - e**2 / 2 * fade[2]
         s = (rate * np.exp(-1j * w * h * np.arange(len(rate)))).sum() * h * np.sinc(w * h / 2 / np.pi) ** 2 * np.exp(-1j * w * rupture.times[0]) / (1j * w)
         u = u + ((1 if i == 0 else 2) / period * fade * (spectrum(w) * s)[:, None] * np.exp(1j * w * t)).real
     return u
@@ -126,3 +136,32 @@ def test_later_waves_do_not_come_back(simulate):
     points, rupture = stations([(3000, 2000, 0)]), fw.Rupture.point((0, 0, 2000), 4.0, 30, 60, 45, rise=3.0, shape="gauss")
     short, long = (simulate(fw.Crust(LAYERS), rupture, points, fmax=2.0, duration=d, step=0.02, start=0.0).read("velocity", 0) for d in (6.0, 40.0))
     assert np.abs(short - long[:, : short.shape[1]]).max() < 1e-3 * np.abs(long).max()
+
+
+def test_the_length_of_the_record_changes_nothing(simulate):
+    """The start of a long record is the short record, up to the highest frequency."""
+    crust = fw.Crust.bay_area()
+    rupture = fw.Rupture.point((0, 0, 3000.0), 5.0, 30, 70, 110, 0.6)
+    where = stations([[6000, 4000, 0], [900, 300, 0], [6000, 4000, 24]])
+    short, long = (simulate(crust, rupture, where, fmax=2.5, duration=d, step=0.02, start=0.0).read("velocity") for d in (40.0, 120.0))
+    for a, b in zip(short, long):
+        assert np.abs(a - b[:, : a.shape[1]]).max() < 3e-4 * np.abs(b).max()
+
+
+def test_low_frequencies_and_short_distances(simulate):
+    """Two points close to a shallow source and a long record: wavenumbers a thousand times larger than those of the waves,
+    where P and S waves are nearly the same. One wavenumber of this case once gave no number."""
+    crust = fw.Crust.bay_area()
+    rupture = fw.Rupture.point((0, 0, 60.0), 5.0, 30, 70, 110, 0.6)
+    where = stations([[6000, 4000, 0], [900, 300, 0]])
+    short, long = (simulate(crust, rupture, where, fmax=2.5, duration=d, step=0.02, start=0.0).read("velocity") for d in (60.0, 240.0))
+    for a, b in zip(short, long):
+        assert np.abs(a - b[:, : a.shape[1]]).max() < 3e-4 * np.abs(b).max()
+
+
+def test_digits():
+    """The pass through the layers keeps twelve digits at all wavenumbers (tests/digits.cpp, against a finer number type)."""
+    programs = sorted((Path(__file__).resolve().parent.parent / "build").glob("*/digits"))
+    if not programs:
+        pytest.skip("not built")
+    assert subprocess.run([programs[0]]).returncode == 0

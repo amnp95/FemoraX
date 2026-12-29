@@ -27,8 +27,8 @@ inline constexpr int kBesselOf[kFunctions] = {0, 0, 0, 1, 1, 1, 1, 2, 2, 3};
 inline constexpr int kFirstOf[5] = {0, 3, 7, 9, 10};
 
 template <class R>
-FW_HD ReflT<R> through(const ReflT<R>& r, CplxT<R> ep, CplxT<R> es) {  // reflection seen from the other side of a layer
-  return {{ep * ep * r.m.a, ep * es * r.m.b, ep * es * r.m.c, es * es * r.m.d}, es * es * r.h};
+FW_HD ReflT<R> through(const ReflT<R>& r, const PassT<R>& t) {  // reflection seen from the other side of a layer
+  return {t * (r.m * t), t.s * t.s * r.h};
 }
 
 // `rd(is)`: reflection from below at each source depth; `below(is, ir)`: motion at receiver ir under source is per unit
@@ -50,7 +50,7 @@ FW_HD void sweep(const Planes& plane, int np, const Media& medium, Real k, int n
     if (p.receiver >= 0) {
       lowest = p.receiver;
       const Mat S{1.0 + R.m.a, R.m.b, R.m.c, 1.0 + R.m.d}, D{R.m.a - 1.0, R.m.b, R.m.c, R.m.d - 1.0};
-      above(p.receiver) = Reflection{{w.k * S.a + w.n * S.c, w.k * S.b + w.n * S.d, w.g * D.a + w.k * D.c, w.g * D.b + w.k * D.d}, 1.0 + R.h};
+      above(p.receiver) = Reflection{motion(w, S, D), 1.0 + R.h};
     }
     if (p.source >= 0) {
       rd(p.source) = R;
@@ -72,23 +72,23 @@ FW_HD void sweep(const Planes& plane, int np, const Media& medium, Real k, int n
       R.h = (u - s) * f;
       w = v;
     }
-    const C ep = exp(-(p.h * w.g)), es = exp(-(p.h * w.n));
+    const PassT<Real> over = pass(medium(p.above), w, p.h);
     for (int ir = lowest; ir < nr; ++ir) {  // below plane b + everything: now per unit wave at the plane above
       Reflection v = above(ir);
       if (p.above != p.below) {
         v.m = v.m * t.m;
         v.h = v.h * t.h;
       }
-      above(ir) = Reflection{{v.m.a * ep, v.m.b * es, v.m.c * ep, v.m.d * es}, v.h * es};
+      above(ir) = Reflection{v.m * over, v.h * over.s};
     }
-    R = through(R, ep, es);
+    R = through(R, over);
   }
 
   // Down: from the free surface. `w` is the first layer.
   {
-    // No stress at the surface: T = 2 k g dP + chi dS = 0, N = chi sP + 2 k n sS = 0 for down = R up.
-    const C a = w.chi, gk2 = 2.0 * k * w.g, nk2 = 2.0 * k * w.n;
-    const Mat dn{-gk2, -a, a, nk2}, up{gk2, a, a, nk2};  // stress of the waves going down and up
+    // No stress at the surface: T = 2 k g d1 + t2 d2 = 0, N = chi s1 + n2 s2 = 0 for down = R up.
+    const C gk2 = 2.0 * k * w.g;
+    const Mat dn{-gk2, -w.t2, w.chi, w.n2}, up{gk2, w.t2, w.chi, w.n2};  // stress of the waves going down and up
     const Mat m = inv(dn) * up;
     R = Reflection{{-m.a, -m.b, -m.c, -m.d}, 1.0};
   }
@@ -96,8 +96,8 @@ FW_HD void sweep(const Planes& plane, int np, const Media& medium, Real k, int n
   for (int b = 0; b < np; ++b) {
     const Plane p = plane(b);
     if (b > 0) {
-      const C ep = exp(-(p.h * w.g)), es = exp(-(p.h * w.n));
-      R = through(R, ep, es);
+      const PassT<Real> over = pass(medium(p.above), w, p.h);
+      R = through(R, over);
       Reflection t{{1.0, 0.0, 0.0, 1.0}, 1.0};
       if (p.above != p.below) {
         const W v = waves(medium(p.below), k);
@@ -114,8 +114,8 @@ FW_HD void sweep(const Planes& plane, int np, const Media& medium, Real k, int n
       }
       for (int ir = 0; ir < passed; ++ir) {
         Reflection v = above(ir);
-        v.m = Mat{v.m.a * ep, v.m.b * es, v.m.c * ep, v.m.d * es};
-        v.h = v.h * es;
+        v.m = v.m * over;
+        v.h = v.h * over.s;
         if (p.above != p.below) {
           v.m = v.m * t.m;
           v.h = v.h * t.h;
@@ -126,7 +126,7 @@ FW_HD void sweep(const Planes& plane, int np, const Media& medium, Real k, int n
     if (p.receiver >= 0) {
       passed = p.receiver + 1;
       const Mat S{1.0 + R.m.a, R.m.b, R.m.c, 1.0 + R.m.d}, D{1.0 - R.m.a, -R.m.b, -R.m.c, 1.0 - R.m.d};
-      above(p.receiver) = Reflection{{w.k * S.a + w.n * S.c, w.k * S.b + w.n * S.d, w.g * D.a + w.k * D.c, w.g * D.b + w.k * D.d}, 1.0 + R.h};
+      above(p.receiver) = Reflection{motion(w, S, D), 1.0 + R.h};
     }
     if (p.source < 0 || !active(p.source)) continue;
 
@@ -136,8 +136,8 @@ FW_HD void sweep(const Planes& plane, int np, const Media& medium, Real k, int n
     const C imu = inv(m.mu), il = inv(m.lam2mu), lam = 1.0 - 2.0 * (C(m.mu) * il);
     const PairT<Real> da = difference_of(w, C(0.0), k * imu), db = difference_of(w, il, -(k * lam * imu)), sc = sum_of(w, imu, C(0.0));
     // down = (s - d) / 2, up = (s + d) / 2: jumps of the two going waves
-    const C jd[3][2] = {{-0.5 * da.p, -0.5 * da.s}, {-0.5 * db.p, -0.5 * db.s}, {0.5 * sc.p, 0.5 * sc.s}};
-    const C ju[3][2] = {{0.5 * da.p, 0.5 * da.s}, {0.5 * db.p, 0.5 * db.s}, {0.5 * sc.p, 0.5 * sc.s}};
+    const C jd[3][2] = {{-0.5 * da.first, -0.5 * da.second}, {-0.5 * db.first, -0.5 * db.second}, {0.5 * sc.first, 0.5 * sc.second}};
+    const C ju[3][2] = {{0.5 * da.first, 0.5 * da.second}, {0.5 * db.first, 0.5 * db.second}, {0.5 * sc.first, 0.5 * sc.second}};
     const C he = 0.5 * k * imu * w.in, hd = 0.5 * imu;  // SH: d: u = 1/mu; e: stress k
     const Reflection B = rd(p.source);
     const Mat up = inv(one_minus(B.m * R.m)), dn = inv(one_minus(R.m * B.m));

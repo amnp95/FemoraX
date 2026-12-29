@@ -23,6 +23,12 @@ At a border between two materials, the motion and the stress on both sides are e
 of the P and SV waves split into two pairs: one pair needs only the sum of the up and down going waves, the other only their
 difference. `layer.hpp` uses this: crossing a border is two products with 2 x 2 matrices.
 
+At low frequencies and large wavenumbers, k much larger than w/vs, the P and the SV wave become the same shape. A program
+that works with their two amplitudes then loses all digits. This one works with two other shapes: the P wave, and the
+difference SV - P divided by (w/vs)^2. They stay different down to frequency zero, where they are the two static solutions of
+the layer. With them the pass through the layers keeps 13 digits or more, up to wavenumbers 100,000 times larger than those
+of the waves (`tests/digits.cpp`).
+
 ## All depths in two passes
 
 For one frequency and one k, `sweep.hpp` goes through all layers twice.
@@ -48,7 +54,8 @@ two with J2 and one with J3. Sources with the same depth share the ten functions
 ## How many frequencies and wavenumbers
 
 - Frequencies: the time axis is the wanted length plus some room, and the frequencies are one over that length apart. The
-  room is needed because the low-pass filter rings before the first wave. The filter is 1 up to `fmax` and 0 from `fstop` on.
+  room is needed because the low-pass filter rings before the first wave. The filter is 1 up to `fmax` and 0 from `fstop` on. It is
+  evaluated at the damped frequency, so that the motion does not depend on the length of the time axis.
 - The imaginary part s of the frequency makes a wave at the end of the axis 1000 times smaller.
 - Wavenumbers: between two depths a wave with k > w / vs fades. The sum ends where it has faded below the wanted accuracy.
 - When a point lies at the depth of a source, nothing fades. The sum is then faded out smoothly behind the slowest wave.
