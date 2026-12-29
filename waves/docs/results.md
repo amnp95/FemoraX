@@ -115,6 +115,27 @@ How fast a wave flat layers can follow, four of the earthquakes, stations up to 
 to 20 s 0.84 to 0.86, 5 to 10 s 0.34 to 0.68, 3 to 5 s 0.20 to 0.50, 1 to 3 s 0.07 to 0.35. The size stays between 0.7 and 2.1. So a
 computed motion is a realistic one of the right strength, not the record of a certain place.
 
+## A great earthquake: San Andreas 1906
+
+The two sources of USGS Data Series 413 (Aagaard and others 2009; 468 km, slip and start times read from its figure 14, its slip
+curve) against the records of four of its teams, who computed them in the 3D model of the Bay Area (2026-12-29). Crust: Franciscan
+rock after Brocher (2005, USGS Open-File Report 2005-1317), 1,200 m/s in the top 100 m. 24,000 pieces of 500 m, 124 stations, 200 s, up to
+1.2 Hz: 4 s on one H200. Waves slower than 2 s, the 40 stations nearest to the Golden Gate Bridge, median correlation:
+
+| Source | this program with a team | the teams with each other | time shift |
+|---|---|---|---|
+| Song, M 7.9 | 0.89 to 0.92 | 0.84 to 0.91 | 0.15 to 0.35 s |
+| SongMod, M 7.8 | 0.83 to 0.89 | 0.87 to 0.91 | up to 0.15 s |
+
+Peak horizontal speed (SongMod) at the 21 stations within 20 km of the bridge: 1.13 times the teams' mean in the median, the strongest
+team also 1.13. What mattered: the crust (with GIL7 the waves came 1 s late), and for SongMod the report's equation 6 (the break
+comes up to 1 s earlier where the slip is large): without it the waves add up too neatly (1.19 in place of 1.13, 0.6 s late).
+
+A record for the bridge up to 5 Hz (347,000 pieces, 42 s a run): below 1 Hz the report's source, above it the detail and slip-rate
+curve of Graves and Pitarka (2016). Against the broadband records of Graves at 40 stations, median: PGA 0.77, PGV 1.04, response
+spectrum 0.45 at 0.2 s, 0.56 at 0.3 s, 0.9 to 1.3 at 0.5 to 1 s. Scripts, records and sources:
+`/work/08189/amnp95/femorax_logs/san_andreas_1906_20261229`. A scenario, not a forecast.
+
 ## In Femora
 
 Flat ground inside a block has to move as this program says for the same place. Largest difference at six places, in % of
