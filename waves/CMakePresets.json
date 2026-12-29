@@ -1,0 +1,17 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {"name": "cpu", "displayName": "CPU (OpenMP)", "generator": "Ninja", "binaryDir": "${sourceDir}/build/${presetName}", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release"}},
+    {"name": "vista-cpu", "inherits": "cpu", "displayName": "TACC Vista: Grace CPU", "cacheVariables": {"Kokkos_ARCH_NATIVE": "ON"}},
+    {"name": "vista-cuda", "inherits": "cpu", "displayName": "TACC Vista: H200 (Hopper 9.0)", "cacheVariables": {"CMAKE_CXX_COMPILER": "$env{FW_KOKKOS_SOURCE}/bin/nvcc_wrapper", "FETCHCONTENT_SOURCE_DIR_KOKKOS": "$env{FW_KOKKOS_SOURCE}", "Kokkos_ENABLE_CUDA": "ON", "Kokkos_ARCH_HOPPER90": "ON"}},
+    {"name": "vista-cpu-check", "inherits": "vista-cpu", "displayName": "Vista CPU, every index checked", "cacheVariables": {"Kokkos_ENABLE_DEBUG_BOUNDS_CHECK": "ON", "CMAKE_CXX_FLAGS": "-D_GLIBCXX_ASSERTIONS -g1"}},
+    {"name": "vista-cuda-check", "inherits": "vista-cuda", "displayName": "Vista H200, every index checked", "cacheVariables": {"Kokkos_ENABLE_DEBUG_BOUNDS_CHECK": "ON", "CMAKE_CXX_FLAGS": "-D_GLIBCXX_ASSERTIONS -g1"}}
+  ],
+  "buildPresets": [
+    {"name": "cpu", "configurePreset": "cpu"},
+    {"name": "vista-cpu", "configurePreset": "vista-cpu"},
+    {"name": "vista-cuda", "configurePreset": "vista-cuda"},
+    {"name": "vista-cpu-check", "configurePreset": "vista-cpu-check"},
+    {"name": "vista-cuda-check", "configurePreset": "vista-cuda-check"}
+  ]
+}

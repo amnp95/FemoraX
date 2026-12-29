@@ -95,6 +95,8 @@ FemoraX/
     system/    Femora example comparisons (OpenSees vs FemoraX)
   benchmarks/  harness, per-kernel benchmarks, check.py, per-machine baselines;
                kernels/ (STREAM, FP64 peak, timing): benchmark-only Kokkos code
+  waves/       FemoraWaves: a program of its own (own CMake project, tests, license) that writes H5DRM files from an
+               earthquake on a fault; shares nothing with src/ but the pinned Kokkos
 ```
 
 ## Build and test

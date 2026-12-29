@@ -24,6 +24,9 @@ WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABI
 PURPOSE. THE SOFTWARE AND ACCOMPANYING DOCUMENTATION, IF ANY, PROVIDED HEREUNDER IS PROVIDED "AS IS". THE FEMORAX
 AUTHORS HAVE NO OBLIGATION TO PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 
+The folder waves/ (FemoraWaves) is a program of its own. It contains nothing derived from OpenSees and has its own license,
+waves/LICENSE (Apache License 2.0).
+
 
 Parts derived from OpenSees
 ---------------------------
