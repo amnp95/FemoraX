@@ -14,6 +14,7 @@ import numpy as np
 
 from .crust import Crust
 from .earthquake import Earthquake
+from .motion import Motion
 from .place import Place
 from .receivers import Block, Receivers
 from .rupture import Rupture
@@ -50,85 +51,6 @@ def find_program(device: str = "auto") -> Path:
     raise FileNotFoundError(f"No femora-waves program for device '{device}' was found.")
 
 
-class Motions:
-    """The motion that a run wrote: a file, read piece by piece.
-
-    For a [Block][femora_waves.Block] the file is an H5DRM file, ready for Femora's DRM pattern.
-
-    Example:
-        ```python
-        from femora_waves import Motions
-
-        motions = Motions("site.h5drm")
-        print(motions.time[-1], motions.points.shape)
-        acceleration = motions.read("acceleration", 0)
-        ```
-    """
-
-    def __init__(self, path: str | Path):
-        """Open a result file.
-
-        Args:
-            path: File written by `simulate`.
-        """
-        self.path = Path(path)
-        with h5py.File(self.path) as f:
-            self.is_block = "DRM_Data" in f
-            self._group = "DRM_Data" if self.is_block else "Stations"
-            meta = f["DRM_Metadata" if self.is_block else "Metadata"]
-            self.step, start = float(meta["dt"][()]), float(meta["tstart"][()])
-            self.points = f[self._group]["xyz"][:]
-            self.time = start + np.arange(f[self._group]["displacement"].shape[1]) * self.step
-            self.after_rupture = float(meta["start_after_rupture"][()])
-            self.inner = f[self._group]["internal"][:].astype(bool) if self.is_block else None
-
-    def read(self, name: str, points: int | slice | Sequence[int] | None = None) -> np.ndarray:
-        """Read the motion of some points.
-
-        Args:
-            name: `"displacement"`, `"velocity"` or `"acceleration"`.
-            points: Number of a point, several numbers, a slice, or all points when left out.
-
-        Returns:
-            Values in m, m/s or m/s²: points, then x, y, z, then time; without the first part for a single point.
-        """
-        with h5py.File(self.path) as f:
-            data = f[self._group][name]
-            n = len(self.points)
-            if points is None or isinstance(points, slice):
-                a, b, c = (points or slice(None)).indices(n)
-                return data[3 * a : 3 * b].reshape(-1, 3, data.shape[1])[:: c or 1]
-            if np.ndim(points) == 0:
-                i = int(points) % n
-                return data[3 * i : 3 * i + 3]
-            return np.stack([data[3 * int(i) : 3 * int(i) + 3] for i in points])
-
-    def center(self, name: str) -> np.ndarray:
-        """Read the motion at the middle of a block's surface, where there is no point of the block itself.
-
-        Args:
-            name: `"displacement"`, `"velocity"` or `"acceleration"`.
-
-        Returns:
-            Rows x, y, z over time.
-
-        Raises:
-            ValueError: If the run was not made for a block.
-        """
-        if not self.is_block:
-            raise ValueError("Only the results of a block have a middle.")
-        with h5py.File(self.path) as f:
-            return f["DRM_QA_Data"][name][:]
-
-    def pattern(self) -> dict:
-        """Return the arguments of Femora's `model.pattern.h5drm` for a local model in the block's own frame.
-
-        Returns:
-            The keyword arguments.
-        """
-        return dict(filepath=str(self.path.resolve()), factor=1.0, crd_scale=1.0, distance_tolerance=0.01, do_coordinate_transformation=0, transform_matrix=[1, 0, 0, 0, 1, 0, 0, 0, 1], origin=[0, 0, 0])
-
-
 def simulate(
     crust: Crust,
     quake: Earthquake | Rupture,
@@ -146,7 +68,7 @@ def simulate(
     threads: int | None = None,
     accuracy: float = 1e-5,
     verbose: bool = True,
-) -> Motions | list[Motions]:
+) -> Motion | list[Motion]:
     """Compute the motion of the ground at stations or around a block.
 
     Args:
@@ -220,7 +142,9 @@ def simulate(
             run["velocity"], run["opensees"] = int(velocity), int(opensees)
             run["tile"] = _tile(len(points), int(duration / step) + 1) if is_block else 0
         _start(find_program(device), job, output, devices, launcher, threads or len(os.sched_getaffinity(0)), verbose)
-    return Motions(output)
+    with h5py.File(output, "a") as f:
+        f["DRM_Metadata" if is_block else "Metadata"].attrs["fmax"] = fmax
+    return Motion(output)
 
 
 def _tile(points: int, times: int) -> int:

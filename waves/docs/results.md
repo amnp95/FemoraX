@@ -145,6 +145,12 @@ takes 38 s on one H200. Checks (2026-12-29):
 First scripts, records and sources:
 `/work/08189/amnp95/femorax_logs/san_andreas_1906_20261229`. A scenario, not a forecast.
 
+## A real record
+
+The abutment of the Golden Gate Bridge in 1989 (Loma Prieta, USGS station 1678), read by `Motion.from_record` from the three files with
+the acceleration: the velocity is within 0.2 % of the peak of the USGS's own velocity files, the displacement within 1 % (horizontal)
+and 3 % (vertical). The files say that nothing slower than 4 s is left in the record; `spectrum` warns when a period is longer.
+
 ## In Femora
 
 Flat ground inside a block has to move as this program says for the same place. Largest difference at six places, in % of

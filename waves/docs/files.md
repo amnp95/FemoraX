@@ -23,7 +23,7 @@ Axes of the job are x north, y east, z down, with z = 0 at the ground.
 
 ## The result for a block: an H5DRM file
 
-Femora's pattern `model.pattern.h5drm` reads it as it is. `Motions.pattern()` gives the arguments.
+Femora's pattern `model.pattern.h5drm` reads it as it is. `Motion.pattern()` gives the arguments.
 
 | Name | Shape | Meaning |
 |---|---|---|

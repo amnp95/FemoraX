@@ -30,6 +30,9 @@ What it takes:
   (`Earthquake.from_srf`), or your own pieces (`Rupture`)
 - where the motion is wanted: `Block` for a local model, `Stations` for single points, or a list of them
 
+The result is a `Motion`: `read`, `turned` (other directions), `filtered`, `scaled` and `spectrum` work on it.
+`Motion.from_record` reads a real record (USGS `.smc`, PEER `.at2`, or two columns) into the same kind of object.
+
 Earthquakes can be added, `first + second.delayed(8.0)`, and `SanAndreas1906()` is ready to use. All places are latitude and
 longitude, or m north and east with `in_meters=True`. The software chooses how fine the fault is cut.
 
