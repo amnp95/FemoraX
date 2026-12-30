@@ -1035,7 +1035,8 @@ weights negative, undamped, turned with Uniform damping, and Rayleigh: the box f
 `DrmSetup.AMixOfHistoriesIsReadAndNarrowedToWhatTheModelNeeds` (the rows, the terms, what is refused). On the Alameda
 test window (a wave from the Hayward fault, 5 Hz, a place every 32 m, every 4 m in depth) mixed motions differ from the
 computed ones by at most 1.3e-5 of the peak displacement and 1.4e-4 of the peak acceleration at 300 random stations.
-**Not yet.** The H200 check.
+**On the H200** (2026-12-30): the DRM, embedded-node, partition, memory-contract and relaxation tests pass (44, the two new ones
+included). The full check is owed.
 
 ## Time integration and algorithms
 
