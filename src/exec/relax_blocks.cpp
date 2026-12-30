@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <numeric>
 #include <vector>
 
@@ -153,12 +154,15 @@ RelaxBlocks::Summary RelaxBlocks::build(const compile::Compiled& c, const Vec& d
       groups[static_cast<std::size_t>(g)].push_back(q);
     }
   }
+  // A developer switch: FEMORAX_RELAX_BLOCK_LIMIT, a smaller limit than kMaxBlock (0: no blocks).
+  int limit = kMaxBlock;
+  if (const char* e = std::getenv("FEMORAX_RELAX_BLOCK_LIMIT"); e && *e) limit = std::min(kMaxBlock, std::max(0, std::atoi(e)));
   std::vector<std::vector<std::int32_t>> blocks;
   for (auto& g : groups) {
     std::sort(g.begin(), g.end());
     g.erase(std::unique(g.begin(), g.end()), g.end());
     if (g.size() < 2) continue;
-    if (static_cast<int>(g.size()) > kMaxBlock) {
+    if (static_cast<int>(g.size()) > limit) {
       ++sum.too_large;
       continue;
     }
