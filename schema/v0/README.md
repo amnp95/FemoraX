@@ -1,6 +1,6 @@
-# FemoraX model file, schema version 1.26
+# FemoraX model file, schema version 1.27
 
-Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04; 1.18 approved 2026-12-11; 1.19 approved 2026-12-18; 1.20 and 1.21 approved 2026-12-19; 1.22 approved 2026-12-23; 1.23 and 1.24 approved 2026-12-24; 1.25 approved 2026-12-25; 1.26 approved 2026-12-27**. Every change bumps the version (CLAUDE.md rule 9); see
+Status: **0.0, 0.1 and 0.2 approved 2026-11-05; 0.3 approved 2026-11-06; 0.4 approved 2026-11-07; 0.5 and 0.6 approved 2026-11-09; 1.1 and 1.2 approved 2026-11-20; 1.3 approved 2026-11-21; 1.4 to 1.8 approved 2026-11-22; 1.9 approved 2026-11-23; 1.10 approved 2026-11-23; 1.11 approved 2026-11-23; 1.12 approved 2026-11-27; 1.13, 1.14 and 1.15 approved 2026-11-30; 1.16 approved 2026-12-02; 1.17 approved 2026-12-04; 1.18 approved 2026-12-11; 1.19 approved 2026-12-18; 1.20 and 1.21 approved 2026-12-19; 1.22 approved 2026-12-23; 1.23 and 1.24 approved 2026-12-24; 1.25 approved 2026-12-25; 1.26 and 1.27 approved 2026-12-27**. Every change bumps the version (CLAUDE.md rule 9); see
 "Versioning".
 
 Scope: what milestone 1 needs to run Femora's layered elastic soil column

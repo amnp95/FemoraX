@@ -1,4 +1,16 @@
-# Handoff: where FemoraX stands (updated 2026-12-28)
+# Handoff: where FemoraX stands (updated 2026-12-29)
+
+## Everything in master and main (asked by the user, 2026-12-29)
+
+`master` now holds the branches of the three sections below (`elem/cable-link-steel` was there before; `contact/solved-in-step` and
+`feat/pml-gravity` came with `feat/many-gpus`) and `feat/waves`: FemoraWaves, the program in `waves/` with its own CMake project, tests and
+license. Femora's `main` (1e6be32fb) holds its side: bridges, sites (`femora.tools.sites`), `femora.waves`, cables, links, contacts. Where the
+sections below say "not pushed", that is over. No release and no tag: PyPI still has 0.4.0 of both.
+Femora states in a model file only the version the model needs (1.25; 1.26 with cables, links or yielding steel plates, 1.27 with contacts
+solved in the step), so femorax 0.4.0 runs every model without the new parts. A new schema version therefore needs `out.needs(major, minor)`
+in the exporter of the part that uses it, not a higher number for every file.
+The whole test suites on the merge (2026-12-29, Vista): vista-cpu-release 736, debug 720, ubsan 720, the H200 724, all passed. The parallel tests
+were not repeated: `src/`, `tests/` and `waves/` are those of the two branches, unchanged by the merge.
 
 ## Piles, embedded nodes, contacts and absorbing layers on several processes (asked by the user, 2026-12-27; branch `feat/many-gpus`, not pushed)
 
