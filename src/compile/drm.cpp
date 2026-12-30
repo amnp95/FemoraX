@@ -6,6 +6,7 @@
 #include <limits>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "compile/registry.hpp"
@@ -58,8 +59,24 @@ DrmSetup setup_drm(const io::H5DrmPattern& p, const io::DrmFile& f, const Compil
     return Key{static_cast<std::int64_t>(std::floor(x[0] / h)), static_cast<std::int64_t>(std::floor(x[1] / h)),
                static_cast<std::int64_t>(std::floor(x[2] / h))};
   };
+  // Only the stations near this model's nodes: a piece of a large model holds few of them.
+  double lo[3], hi[3];
+  for (int d = 0; d < 3; ++d) {
+    lo[d] = std::numeric_limits<double>::infinity();
+    hi[d] = -lo[d];
+    for (std::int32_t n = 0; n < N; ++n) {
+      const double v = c.coords[static_cast<std::size_t>(d) * static_cast<std::size_t>(N) + static_cast<std::size_t>(n)];
+      lo[d] = std::min(lo[d], v);
+      hi[d] = std::max(hi[d], v);
+    }
+  }
   std::unordered_map<Key, std::vector<std::int32_t>, KeyHash> grid;
-  for (std::int32_t st = 0; st < S; ++st) grid[key(&s.station_xyz[3 * static_cast<std::size_t>(st)])].push_back(st);
+  for (std::int32_t st = 0; st < S; ++st) {
+    const double* y = &s.station_xyz[3 * static_cast<std::size_t>(st)];
+    bool near = true;
+    for (int d = 0; d < 3; ++d) near = near && y[d] >= lo[d] - h && y[d] <= hi[d] + h;
+    if (near) grid[key(y)].push_back(st);
+  }
   s.node_slot.assign(static_cast<std::size_t>(N), -1);
   std::vector<std::uint8_t> station_used(static_cast<std::size_t>(S), 0);
   for (std::int32_t n = 0; n < N; ++n) {
@@ -87,12 +104,37 @@ DrmSetup setup_drm(const io::H5DrmPattern& p, const io::DrmFile& f, const Compil
     s.node_slot[static_cast<std::size_t>(n)] = static_cast<std::int32_t>(s.node.size());
     s.node.push_back(n);
     s.station.push_back(best);
-    s.row.push_back(f.data_location[static_cast<std::size_t>(best)]);
+    if (!f.mixed()) s.row.push_back(f.data_location[static_cast<std::size_t>(best)]);
     s.boundary.push_back(static_cast<std::uint8_t>(f.internal[static_cast<std::size_t>(best)]));
     s.max_match_distance = std::max(s.max_match_distance, dmin);
     station_used[static_cast<std::size_t>(best)] = 1;
   }
   for (const auto u : station_used) s.stations_matched += u;
+  if (f.mixed()) {
+    const auto terms = [&](std::size_t i) {
+      const auto st = static_cast<std::size_t>(s.station[i]);
+      return std::pair<std::size_t, std::size_t>(static_cast<std::size_t>(f.mix_start[st]), static_cast<std::size_t>(f.mix_start[st + 1]));
+    };
+    for (std::size_t i = 0; i < s.station.size(); ++i) {
+      const auto [a, b] = terms(i);
+      s.row.insert(s.row.end(), f.mix_row.begin() + static_cast<std::ptrdiff_t>(a), f.mix_row.begin() + static_cast<std::ptrdiff_t>(b));
+      if ((i & 0xffff) == 0xffff) {  // keep the list short: a history serves many nodes
+        std::sort(s.row.begin(), s.row.end());
+        s.row.erase(std::unique(s.row.begin(), s.row.end()), s.row.end());
+      }
+    }
+    std::sort(s.row.begin(), s.row.end());
+    s.row.erase(std::unique(s.row.begin(), s.row.end()), s.row.end());
+    s.mix_start.push_back(0);
+    for (std::size_t i = 0; i < s.station.size(); ++i) {
+      const auto [a, b] = terms(i);
+      for (std::size_t k = a; k < b; ++k) {
+        s.mix_history.push_back(static_cast<std::int32_t>(std::lower_bound(s.row.begin(), s.row.end(), f.mix_row[k]) - s.row.begin()));
+        s.mix_weight.push_back(f.mix_weight[k]);
+      }
+      s.mix_start.push_back(static_cast<std::int64_t>(s.mix_history.size()));
+    }
+  }
 
   // DRM elements: all nodes matched. Those with both kinds of node receive forces.
   for (std::size_t bi = 0; bi < c.batches.size(); ++bi) {

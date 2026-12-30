@@ -8,6 +8,8 @@
 //   1. the free-field motion of every matched node is interpolated linearly between the
 //      two samples around t (drm_direct_read: i1 = floor((t - tstart) / dt), the file's z
 //      components negated, d1 (1 - dtau) + d2 dtau);
+//      When the file gives its stations as mixtures of a few histories (io/drm_file.hpp, DRM_Data/mix), the histories
+//      are interpolated in time first and then added up for every node;
 //   2. each DRM element with boundary and exterior nodes gets its effective forces from
 //      its own operator (kernels::launch_drm_forces), written to element slots;
 //   3. the slots are summed per equation in a fixed order (deterministic) and the forces
@@ -48,9 +50,10 @@ class DrmLoad {
   ~DrmLoad();
   DrmLoad(const DrmLoad&) = delete;
   DrmLoad& operator=(const DrmLoad&) = delete;
-  // W for a pattern: requested if positive, else as many samples as fit in 256 MB for both
-  // histories; at least 2 and at most the file's samples.
-  static std::int64_t window_samples(std::int64_t nodes, std::int64_t samples, std::int64_t requested = 0);
+  // W for a pattern that needs this many histories (one for each matched node, or the mixture's): requested if
+  // positive, else as many samples as fit in 256 MB for displacements and accelerations; at least 2 and at most
+  // the file's samples.
+  static std::int64_t window_samples(std::int64_t histories, std::int64_t samples, std::int64_t requested = 0);
   std::int64_t window() const { return W_; }
   std::int32_t tag() const { return pattern_.tag; }
   // f -= the DRM forces at time t.
@@ -59,14 +62,13 @@ class DrmLoad {
   void commit();
   const compile::DrmSetup& setup() const { return setup_; }
   const io::DrmFile& file() const { return file_; }
-  // Device bytes of a pattern with this many matched nodes, DRM element DOFs and history
-  // samples (for the run's memory estimate).
-  static std::int64_t device_bytes(std::int64_t nodes, std::int64_t element_dofs, std::int64_t samples,
+  // Device bytes of a pattern with this setup, DRM element DOFs and history samples (for the run's memory estimate).
+  static std::int64_t device_bytes(const compile::DrmSetup& s, std::int64_t element_dofs, std::int64_t samples,
                                    std::int32_t equations);
 
  private:
   void ensure(std::int64_t k1, std::int64_t k2);  // samples k1 and k2 in the window
-  // Samples [s0, s0 + W) (those that exist) of every matched node into hu, ha, laid out as
+  // Samples [s0, s0 + W) (those that exist) of every history into hu, ha, laid out as
   // the device window.
   void read_window(std::int64_t s0, std::vector<double>& hu, std::vector<double>& ha) const;
   io::H5DrmPattern pattern_;
@@ -89,9 +91,20 @@ class DrmLoad {
   Vec du_, da_;            // the free-field motion of the matched nodes, [3 * nodes]
   Vec dv_;                 // and its velocity, when a DRM element has Rayleigh damping
   bool damped_ = false;    // some DRM element has Rayleigh damping (docs/design.md, "Damped DRM layer")
-  Vec hist_u_, hist_a_;    // the window: [(3 * slot + c) * W + (k - s0)]
+  // A mixture: the histories' motion at t, [3 * histories], and each node's terms over them (compile/drm.hpp).
+  Vec su_, sa_, sv_;
+  Kokkos::View<std::int64_t*, Space> mix_start_;
+  Kokkos::View<std::int32_t*, Space> mix_history_;
+  Vec mix_weight_;
+  Vec hist_u_, hist_a_;    // the window: [(3 * history + c) * W + (k - s0)]
   std::int64_t W_ = 0, s0_ = -1;
-  std::int64_t row_min_ = 0, row_count_ = 0;  // the file rows the matched nodes span
+  // The file rows to read, in blocks: the histories by their row, neighbours read together when little lies between.
+  struct Block {
+    std::int64_t row, rows;
+    std::size_t first, last;  // of by_row_
+  };
+  std::vector<std::size_t> by_row_;  // the histories, by their row
+  std::vector<Block> blocks_;
   std::unique_ptr<io::DrmReader> reader_;
   std::vector<double> win_u_, win_a_;  // host copies of the window being loaded
   std::vector<double> pf_u_, pf_a_;    // the window read ahead

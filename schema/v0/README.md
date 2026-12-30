@@ -867,7 +867,7 @@ stepping.
 | Item | Shape, type | Meaning |
 |---|---|---|
 | attr `type` | string | `"H5DRM"` |
-| attr `file` | string | the DRM file (OpenSees' H5DRM layout: `DRM_Data/xyz`, `internal`, `data_location`, `displacement`, `acceleration`, `DRM_Metadata/dt`, `tstart`, `tend`, optional `drmbox_x0` (the origin when absent) and `drmbox_*min`/`max` (the stations' bounding box when absent)); a relative path is relative to the model file's folder. It must exist when the model is read |
+| attr `file` | string | the DRM file (OpenSees' H5DRM layout: `DRM_Data/xyz`, `internal`, `data_location`, `displacement`, `acceleration`, `DRM_Metadata/dt`, `tstart`, `tend`, optional `drmbox_x0` (the origin when absent) and `drmbox_*min`/`max` (the stations' bounding box when absent)); FemoraX also reads `DRM_Data/mix` in place of `data_location`, below; a relative path is relative to the model file's folder. It must exist when the model is read |
 | attr `factor` | float64 | `<factor>` |
 | attr `crd_scale` | float64 | `<crdScale>`, finite and non-zero |
 | attr `distance_tolerance` | float64 | `<distanceTolerance>`, positive: a mesh node matches the nearest DRM station closer than this |
@@ -887,6 +887,18 @@ one with both boundary (`internal`) and exterior nodes receives the effective fo
 motion interpolated linearly in time between the file's samples (OpenSees
 `H5DRMLoadPattern::CalculateBoundaryForces`). The DRM layer must stay linear: FemoraX refuses
 DRM elements whose material has history state.
+
+**`DRM_Data/mix`** *(optional, FemoraX only, in the DRM file)*: the motions of a few places, from which every station's
+motion is mixed. A large model has millions of stations and its waves need far fewer (docs/design.md, "DRM motions from
+a few places"). `displacement` and `acceleration` (and `velocity`) then have any number of rows, three (x, y, z) for each
+place, and the motion of station s is the sum over its terms k = `start[s]` .. `start[s + 1]` - 1 of `weight[k]` times the
+rows `row[k]`, `row[k]` + 1, `row[k]` + 2. A file has `mix` or `data_location`; with both, `mix` is used.
+
+| Item | Shape, type | Meaning |
+|---|---|---|
+| `mix/start` | `[S + 1]` int64 | the first term of each of the S stations, rising; every station has at least one |
+| `mix/row` | `[K]` int32 | the first row of the term's place |
+| `mix/weight` | `[K]` float64 | its weight, finite |
 
 ### 3.10 `/recorders/<name>` *(optional)*
 

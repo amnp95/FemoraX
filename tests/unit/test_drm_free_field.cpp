@@ -134,7 +134,8 @@ void damp_uniform(io::Model& m) {
 // embedded: a node (3 DOFs, no mass, no element) embedded at the centre of a brick inside the
 // box (docs/design.md, "Exact constraints u = T q"): the box is unchanged, and the node's
 // recorded displacement, velocity and acceleration are the mean of its host's eight corners.
-double free_field_box(Damping damping, bool implicit = false, bool rotated = false, bool embedded = false) {
+// mixed: the file holds three histories for each level and every station's motion as a weighted sum of them (DRM_Data/mix).
+double free_field_box(Damping damping, bool implicit = false, bool rotated = false, bool embedded = false, bool mixed = false) {
 
   // 1. The free field: a 1 x 1 x 8 laminar column, base pulse in x.
   femorax::testing::ColumnSpec cs;
@@ -277,6 +278,47 @@ double free_field_box(Damping damping, bool implicit = false, bool rotated = fal
           for (int c = 0; c < 3; ++c) (*h)[at(c)] = v[c];
         }
     }
+  }
+  // Every station of a level has the level's motion u. The file holds u + q, u - q and 3 u + 2 q for it, q another
+  // level's motion, from the top level down and with rows nobody uses between; a station takes half and half of
+  // them or a sum of all three, in turn.
+  if (mixed) {
+    std::vector<std::size_t> of(kNz + 1);
+    std::vector<int> k_of;
+    for (int k = 0; k <= kNz; ++k)
+      for (int j = 0; j <= kBox; ++j)
+        for (int i = 0; i <= kBox; ++i)
+          if (!(i >= 2 && i <= kBox - 2 && j >= 2 && j <= kBox - 2 && k >= 2)) {
+            of[static_cast<std::size_t>(k)] = k_of.size();
+            k_of.push_back(k);
+          }
+    const auto T = static_cast<std::size_t>(d.samples);
+    const std::size_t block = 9 + 4000;  // rows of a level: three histories, then unused ones
+    femorax::testing::DrmData x = d;
+    for (auto [from, to] : {std::pair{&d.disp, &x.disp}, std::pair{&d.acc, &x.acc}}) {
+      to->assign(block * (kNz + 1) * T, 1e30);
+      for (int k = 0; k <= kNz; ++k)
+        for (std::size_t r = 0; r < 3 * T; ++r) {
+          const double u = (*from)[3 * T * of[static_cast<std::size_t>(k)] + r], q = (*from)[3 * T * of[static_cast<std::size_t>((k + 3) % (kNz + 1))] + r];
+          double* row = to->data() + block * static_cast<std::size_t>(kNz - k) * T + r;
+          row[0] = u + q;
+          row[3 * T] = u - q;
+          row[6 * T] = 3 * u + 2 * q;
+        }
+    }
+    x.mix_start = {0};
+    for (std::size_t s = 0; s < S; ++s) {
+      const auto row = static_cast<std::int32_t>(block * static_cast<std::size_t>(kNz - k_of[s]));
+      if (s % 2 == 0) {  // u = (u + q) / 2 + (u - q) / 2
+        x.mix_row.insert(x.mix_row.end(), {row, row + 3});
+        x.mix_weight.insert(x.mix_weight.end(), {0.5, 0.5});
+      } else {  // u = (3 u + 2 q) / 4 + (u - q) / 2 - (u + 0 q) / 4, the last from both others
+        x.mix_row.insert(x.mix_row.end(), {row + 6, row + 3, row, row + 3});
+        x.mix_weight.insert(x.mix_weight.end(), {0.25, 0.5, -0.125, -0.125});
+      }
+      x.mix_start.push_back(static_cast<std::int64_t>(x.mix_row.size()));
+    }
+    d = x;
   }
   const std::string drm = temp_file("free_field.h5drm");
   femorax::testing::write_drm_file(drm, d);
@@ -424,6 +466,14 @@ TEST(DrmFreeField, AUniformDampedFileInATurnedFrameMovesAsTheFreeField) {
 TEST(DrmFreeField, ARayleighDampedFileInATurnedFrameMatchesTheUnturnedOne) {
   const double plain = free_field_box(Damping::Rayleigh), turned = free_field_box(Damping::Rayleigh, false, true);
   EXPECT_NEAR(turned, plain, 1e-9);
+}
+
+// The stations' motions as mixtures of a few histories (docs/design.md, "DRM motions on a coarse grid"): the box follows
+// the free field as with one history for every station, undamped, damped, turned, and with every history window.
+TEST(DrmFreeField, MixedMotionsMoveTheBoxAsTheFreeField) {
+  EXPECT_LE(free_field_box(Damping::None, false, false, false, true), 1e-10);
+  EXPECT_LE(free_field_box(Damping::Uniform, false, true, false, true), 1e-10);
+  EXPECT_NEAR(free_field_box(Damping::Rayleigh, false, false, false, true), free_field_box(Damping::Rayleigh), 1e-9);
 }
 
 // A node embedded in a brick inside the box (exact constraints, docs/design.md): the DRM forces

@@ -1019,6 +1019,24 @@ Uniform-damped box inside a Uniform-damped layer follows the free field within 1
 filters follow the stress history, so no velocity estimate enters). A file's velocity
 dataset: still for later (the Rayleigh terms use central differences).
 
+## DRM motions from a few places (2026-12-30)
+
+**Why.** An H5DRM file holds a motion for every node of the DRM layer. The island of Alameda (11 x 3.5 km, a layer of 4 m
+bricks) has about 6 million of them: 40 s at 200 values a second are 1.2 TB, for waves whose lengths need a point every 30 m or more.
+**What.** The file may hold the motions of a few places and, for every station, which of them make its motion and with what
+weights (`DRM_Data/mix`, schema/v0/README.md 3.9). Where the places lie and which weights suit is the writer's choice (cubic
+between neighbouring lines, for example); FemoraX only mixes. A file without it is read as before, bit for bit.
+**How.** `compile::setup_drm` finds the rows its matched nodes need, each once (`DrmSetup::row`), and every node's terms over
+them; on several processes each keeps the stations near its own nodes only. `exec::DrmLoad` streams these rows in windows as
+before, finds their values at the step's time, and one kernel (`drm_mix`) sums every node's terms into the arrays that
+the force kernels read. Rows that lie close together in the file are read in one piece.
+**Tests.** `DrmFreeField.MixedMotionsMoveTheBoxAsTheFreeField` (the free-field box from three histories a level, some
+weights negative, undamped, turned with Uniform damping, and Rayleigh: the box follows the free field as before),
+`DrmSetup.AMixOfHistoriesIsReadAndNarrowedToWhatTheModelNeeds` (the rows, the terms, what is refused). On the Alameda
+test window (a wave from the Hayward fault, 5 Hz, a place every 32 m, every 4 m in depth) mixed motions differ from the
+computed ones by at most 1.3e-5 of the peak displacement and 1.4e-4 of the peak acceleration at 300 random stations.
+**Not yet.** The H200 check.
+
 ## Time integration and algorithms
 
 - Explicit: ExplicitDifference and CentralDifference (lumped mass), no solver.

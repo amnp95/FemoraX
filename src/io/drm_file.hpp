@@ -9,6 +9,11 @@
 //   DRM_Data/data_location  [S]    int       the station's first row in the histories
 //   DRM_Data/displacement   [R, T] float64   rows data_location + 0, 1, 2: x, y, z
 //   DRM_Data/acceleration   [R, T] float64   (time along the rows)
+//   DRM_Data/mix            (optional, FemoraX's own: docs/design.md, "DRM motions on a coarse grid") each station's
+//                           motion as a weighted sum of a few histories, in place of data_location:
+//     start                 [S + 1] int64    station s has the terms start[s] <= k < start[s + 1]
+//     row                   [K]    int       the term's first history row (rows row + 0, 1, 2: x, y, z)
+//     weight                [K]    float64   and its weight
 //   DRM_Metadata/dt, tstart, tend            scalars
 //   DRM_Metadata/drmbox_x0  [3]              the reference point of the coordinate transform
 //   DRM_Metadata/drmbox_{x,y,z}{min,max}     the DRM box
@@ -25,7 +30,12 @@ namespace femorax::io {
 struct DrmFile {
   std::string path;
   std::vector<double> xyz;  // [3 * S], station by station
-  std::vector<std::int32_t> internal, data_location;
+  std::vector<std::int32_t> internal, data_location;  // data_location: empty when the file has a mix
+  // The mix: station s's motion is the sum of mix_weight[k] * (rows mix_row[k] + 0, 1, 2) over its terms.
+  std::vector<std::int64_t> mix_start;
+  std::vector<std::int32_t> mix_row;
+  std::vector<double> mix_weight;
+  bool mixed() const { return !mix_start.empty(); }
   double dt = 0.0, tstart = 0.0, tend = 0.0;
   double x0[3] = {0, 0, 0};
   double box_min[3] = {0, 0, 0}, box_max[3] = {0, 0, 0};
@@ -33,8 +43,8 @@ struct DrmFile {
   std::int32_t stations() const { return static_cast<std::int32_t>(internal.size()); }
 };
 
-// Reads everything but the histories; checks the shapes (every station's three rows exist,
-// the two histories have the same shape, dt > 0, tend >= tstart). Throws ModelError naming
+// Reads everything but the histories; checks the shapes (every station's three rows exist, or with a
+// mix every term's; the two histories have the same shape, dt > 0, tend >= tstart). Throws ModelError naming
 // the file and the dataset.
 DrmFile read_drm_header(const std::string& path);
 

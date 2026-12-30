@@ -3,6 +3,7 @@
 #include <hdf5.h>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <string>
 #include <vector>
@@ -80,8 +81,23 @@ DrmFile read_drm_header(const std::string& path) {
   const auto S = static_cast<std::size_t>(dims[0]);
   f.internal = read_all<std::int32_t>(file.id, path, "DRM_Data/internal", H5T_NATIVE_INT32, dims);
   if (f.internal.size() != S) fail(path, "DRM_Data/internal must have one value per station");
-  f.data_location = read_all<std::int32_t>(file.id, path, "DRM_Data/data_location", H5T_NATIVE_INT32, dims);
-  if (f.data_location.size() != S) fail(path, "DRM_Data/data_location must have one value per station");
+  if (H5Lexists(file.id, "DRM_Data/mix", H5P_DEFAULT) > 0) {
+    f.mix_start = read_all<std::int64_t>(file.id, path, "DRM_Data/mix/start", H5T_NATIVE_INT64, dims);
+    f.mix_row = read_all<std::int32_t>(file.id, path, "DRM_Data/mix/row", H5T_NATIVE_INT32, dims);
+    f.mix_weight = read_all<double>(file.id, path, "DRM_Data/mix/weight", H5T_NATIVE_DOUBLE, dims);
+    const auto K = static_cast<std::int64_t>(f.mix_row.size());
+    if (f.mix_start.size() != S + 1 || f.mix_start.front() != 0 || f.mix_start.back() != K || f.mix_weight.size() != f.mix_row.size())
+      fail(path, "DRM_Data/mix: start must have one value per station and one more, from 0 to the number of terms, and "
+                 "row and weight one value per term");
+    for (std::size_t s = 0; s < S; ++s)
+      if (f.mix_start[s + 1] <= f.mix_start[s])
+        fail(path, "DRM_Data/mix: station " + std::to_string(s) + " has no term");
+    for (const double w : f.mix_weight)
+      if (!std::isfinite(w)) fail(path, "DRM_Data/mix/weight must be finite");
+  } else {
+    f.data_location = read_all<std::int32_t>(file.id, path, "DRM_Data/data_location", H5T_NATIVE_INT32, dims);
+    if (f.data_location.size() != S) fail(path, "DRM_Data/data_location must have one value per station");
+  }
   for (const auto v : f.internal)
     if (v != 0 && v != 1) fail(path, "DRM_Data/internal must be 0 or 1");
   f.dt = scalar(file.id, path, "DRM_Metadata/dt");
@@ -121,7 +137,11 @@ DrmFile read_drm_header(const std::string& path) {
   if (dd != da) fail(path, "DRM_Data/displacement and DRM_Data/acceleration must have the same shape");
   f.rows = static_cast<std::int64_t>(dd[0]);
   f.samples = static_cast<std::int64_t>(dd[1]);
-  for (std::size_t s = 0; s < S; ++s) {
+  for (std::size_t k = 0; k < f.mix_row.size(); ++k)
+    if (f.mix_row[k] < 0 || static_cast<std::int64_t>(f.mix_row[k]) + 3 > f.rows)
+      fail(path, "DRM_Data/mix: the row " + std::to_string(f.mix_row[k]) + " of term " + std::to_string(k) +
+                     " is outside the histories' " + std::to_string(f.rows) + " rows");
+  for (std::size_t s = 0; s < f.data_location.size(); ++s) {
     const auto r = f.data_location[s];
     if (r < 0 || static_cast<std::int64_t>(r) + 3 > f.rows) {
       fail(path, "station " + std::to_string(s) + "'s data_location " + std::to_string(r) +

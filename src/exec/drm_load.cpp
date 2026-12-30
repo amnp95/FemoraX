@@ -3,9 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <future>
-#include <limits>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <utility>
 #include <vector>
 
@@ -32,10 +32,13 @@ Kokkos::View<T*, Space> upload(const char* label, const std::vector<T>& h) {
 }
 }  // namespace
 
-std::int64_t DrmLoad::device_bytes(std::int64_t nodes, std::int64_t element_dofs, std::int64_t samples,
+std::int64_t DrmLoad::device_bytes(const compile::DrmSetup& s, std::int64_t element_dofs, std::int64_t samples,
                                    std::int32_t equations) {
-  return 2 * 3 * nodes * samples * 8 +           // histories
-         2 * 3 * nodes * 8 +                     // the motion at t
+  const auto nodes = static_cast<std::int64_t>(s.node.size()), histories = static_cast<std::int64_t>(s.row.size());
+  const auto terms = static_cast<std::int64_t>(s.mix_history.size());
+  return 2 * 3 * histories * samples * 8 +       // histories
+         3 * 3 * nodes * 8 +                     // the motion at t
+         (terms > 0 ? 3 * 3 * histories * 8 + (nodes + 1) * 8 + terms * (8 + 4) : 0) +  // a mixture
          element_dofs * 8 + element_dofs * 8 +   // slots, gather list
          (static_cast<std::int64_t>(equations) + 1) * 8 + static_cast<std::int64_t>(equations) * 8;
 }
@@ -87,24 +90,35 @@ DrmLoad::DrmLoad(const io::H5DrmPattern& p, const compile::Compiled& c, Internal
   du_ = Vec("drm_u", static_cast<std::size_t>(3 * nodes));
   da_ = Vec("drm_a", static_cast<std::size_t>(3 * nodes));
   if (damped_) dv_ = Vec("drm_v", static_cast<std::size_t>(3 * nodes));
+  const auto histories = static_cast<std::int64_t>(setup_.row.size());
+  if (!setup_.mix_start.empty()) {
+    su_ = Vec("drm_history_u_now", static_cast<std::size_t>(3 * histories));
+    sa_ = Vec("drm_history_a_now", static_cast<std::size_t>(3 * histories));
+    if (damped_) sv_ = Vec("drm_history_v_now", static_cast<std::size_t>(3 * histories));
+    mix_start_ = upload("drm_mix_start", setup_.mix_start);
+    mix_history_ = upload("drm_mix_history", setup_.mix_history);
+    mix_weight_ = upload("drm_mix_weight", setup_.mix_weight);
+  }
 
   // The history window (streamed: the class comment in drm_load.hpp).
   const std::int64_t T = file_.samples;
-  W_ = window_samples(nodes, T, window_samples_requested);
+  W_ = window_samples(histories, T, window_samples_requested);
   // The velocity's central differences need a sample on each side of the two interpolated.
   if (damped_) W_ = std::min<std::int64_t>(std::max<std::int64_t>(W_, 4), T);
-  row_min_ = std::numeric_limits<std::int64_t>::max();
-  std::int64_t row_end = 0;
-  for (const auto r : setup_.row) {
-    row_min_ = std::min<std::int64_t>(row_min_, r);
-    row_end = std::max<std::int64_t>(row_end, r + 3);
+  by_row_.resize(setup_.row.size());
+  std::iota(by_row_.begin(), by_row_.end(), std::size_t{0});
+  std::stable_sort(by_row_.begin(), by_row_.end(), [&](std::size_t a, std::size_t b) { return setup_.row[a] < setup_.row[b]; });
+  constexpr std::int64_t gap = 3000;  // rows read for nothing rather than starting another read
+  for (std::size_t i = 0; i < by_row_.size(); ++i) {
+    const std::int64_t r = setup_.row[by_row_[i]];
+    if (blocks_.empty() || r > blocks_.back().row + blocks_.back().rows + gap) blocks_.push_back({r, 3, i, i});
+    blocks_.back().rows = std::max(blocks_.back().rows, r + 3 - blocks_.back().row);
+    blocks_.back().last = i + 1;
   }
-  if (nodes == 0) row_min_ = 0;
-  row_count_ = row_end - row_min_;
   reader_ = std::make_unique<io::DrmReader>(file_.path);
   async_ = W_ < T && io::hdf5_thread_safe();
-  hist_u_ = Vec("drm_history_u", static_cast<std::size_t>(3 * nodes * W_));
-  hist_a_ = Vec("drm_history_a", static_cast<std::size_t>(3 * nodes * W_));
+  hist_u_ = Vec("drm_history_u", static_cast<std::size_t>(3 * histories * W_));
+  hist_a_ = Vec("drm_history_a", static_cast<std::size_t>(3 * histories * W_));
 }
 
 void DrmLoad::commit() {
@@ -116,29 +130,30 @@ DrmLoad::~DrmLoad() {
   if (prefetch_.valid()) prefetch_.wait();
 }
 
-std::int64_t DrmLoad::window_samples(std::int64_t nodes, std::int64_t samples, std::int64_t requested) {
+std::int64_t DrmLoad::window_samples(std::int64_t histories, std::int64_t samples, std::int64_t requested) {
   std::int64_t w = requested;
   if (w <= 0) {
     constexpr std::int64_t budget = std::int64_t{256} << 20;  // bytes for both histories
-    w = nodes > 0 ? budget / (2 * 3 * nodes * 8) : samples;
+    w = histories > 0 ? budget / (2 * 3 * histories * 8) : samples;
   }
   return std::max<std::int64_t>(std::min<std::int64_t>(w, samples), std::min<std::int64_t>(2, samples));
 }
 
 void DrmLoad::read_window(std::int64_t s0, std::vector<double>& hu, std::vector<double>& ha) const {
-  const std::int64_t T = file_.samples, nodes = static_cast<std::int64_t>(setup_.node.size());
-  const std::int64_t n = std::min(W_, T - s0);
-  hu.assign(static_cast<std::size_t>(3 * nodes * W_), 0.0);
+  const std::int64_t n = std::min(W_, file_.samples - s0);
+  hu.assign(3 * setup_.row.size() * static_cast<std::size_t>(W_), 0.0);  // empty: a piece of a multi-node run without DRM nodes
   ha.assign(hu.size(), 0.0);
-  if (nodes == 0) return;  // a piece of a multi-node run without DRM nodes
-  std::vector<double> block;
+  std::vector<double> values;
   for (int h = 0; h < 2; ++h) {
-    reader_->read(h == 0 ? "displacement" : "acceleration", row_min_, row_count_, s0, n, block);
     std::vector<double>& out = h == 0 ? hu : ha;
-    for (std::int64_t sl = 0; sl < nodes; ++sl) {
-      const std::int64_t row = setup_.row[static_cast<std::size_t>(sl)] - row_min_;
-      for (int c = 0; c < 3; ++c)
-        std::copy_n(block.begin() + (row + c) * n, n, out.begin() + (3 * sl + c) * W_);
+    for (const auto& b : blocks_) {
+      reader_->read(h == 0 ? "displacement" : "acceleration", b.row, b.rows, s0, n, values);
+      for (std::size_t i = b.first; i < b.last; ++i) {
+        const auto q = static_cast<std::int64_t>(by_row_[i]);
+        const std::int64_t row = setup_.row[by_row_[i]] - b.row;
+        for (int c = 0; c < 3; ++c)
+          std::copy_n(values.begin() + (row + c) * n, n, out.begin() + (3 * q + c) * W_);
+      }
     }
   }
 }
@@ -198,8 +213,9 @@ void DrmLoad::apply(double t, const Vec& f) {
   const std::int64_t W = W_, s0 = s0_;
   const bool damped = damped_;
   const double inv_dt = 1.0 / dt;
-  const auto hu = hist_u_, ha = hist_a_, du = du_, da = da_, dv = dv_;
-  const auto nodes = static_cast<Index>(du_.extent(0) / 3);
+  const bool mixed = mix_start_.extent(0) > 0;
+  const auto hu = hist_u_, ha = hist_a_, du = mixed ? su_ : du_, da = mixed ? sa_ : da_, dv = mixed ? sv_ : dv_;
+  const auto histories = static_cast<Index>(du.extent(0) / 3);
   // The file's motions are in the file's frame, like its stations: with a coordinate
   // transformation, they turn with the stations (u_model = T u_file; docs/deviations.md,
   // "H5DRM: the file's frame"). OpenSees instead flips the z motion and never turns it.
@@ -208,7 +224,7 @@ void DrmLoad::apply(double t, const Vec& f) {
   for (int i = 0; i < 3; ++i)
     for (int j = 0; j < 3; ++j) R.m[i][j] = pattern_.T[i][j];
   Kokkos::parallel_for(
-      "drm_motion", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, nodes), KOKKOS_LAMBDA(const Index sl) {
+      "drm_motion", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, histories), KOKKOS_LAMBDA(const Index sl) {
         double u[3], acc[3], vel3[3] = {0.0, 0.0, 0.0};
         for (int c = 0; c < 3; ++c) {
           const std::int64_t r = (3 * static_cast<std::int64_t>(sl) + c) * W - s0;
@@ -239,6 +255,31 @@ void DrmLoad::apply(double t, const Vec& f) {
           }
         }
       });
+  if (mixed) {
+    const auto nu = du_, na = da_, nv = dv_, weight = mix_weight_;
+    const auto start = mix_start_;
+    const auto history = mix_history_;
+    Kokkos::parallel_for(
+        "drm_mix", Kokkos::RangePolicy<Space, Kokkos::IndexType<Index>>(0, static_cast<Index>(du_.extent(0) / 3)),
+        KOKKOS_LAMBDA(const Index i) {
+          double u[3] = {0.0, 0.0, 0.0}, acc[3] = {0.0, 0.0, 0.0}, vel[3] = {0.0, 0.0, 0.0};
+          for (std::int64_t k = start(i); k < start(i + 1); ++k) {
+            const double w = weight(k);
+            const std::int64_t o = 3 * static_cast<std::int64_t>(history(k));
+            for (int c = 0; c < 3; ++c) {
+              u[c] += w * du(o + c);
+              acc[c] += w * da(o + c);
+              if (damped) vel[c] += w * dv(o + c);
+            }
+          }
+          const std::int64_t o = 3 * static_cast<std::int64_t>(i);
+          for (int c = 0; c < 3; ++c) {
+            nu(o + c) = u[c];
+            na(o + c) = acc[c];
+            if (damped) nv(o + c) = vel[c];
+          }
+        });
+  }
   for (const auto& l : lists_)
     force_.drm_forces(l.batch, l.elems, l.masks, node_slot_, du_, da_, dv_, damped_, l.state[l.current],
                       l.state[1 - l.current], gather_.slots(), l.base);

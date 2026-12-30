@@ -21,9 +21,16 @@ namespace femorax::compile {
 
 struct DrmSetup {
   std::int32_t pattern = 0;  // the pattern's tag
-  // Matched nodes (internal node indices), in node order, with their station, the station's
-  // first history row and whether it is a boundary (1) or exterior (0) station.
-  std::vector<std::int32_t> node, station, row;
+  // Matched nodes (internal node indices), in node order, with their station and whether it is a
+  // boundary (1) or exterior (0) station.
+  std::vector<std::int32_t> node, station;
+  // The histories needed, by their first row: one for each matched node, in node order; or, when the
+  // file has a mix, the different ones, rising, and each node's terms over them:
+  // node i's motion = sum over mix_start[i] <= k < mix_start[i + 1] of mix_weight[k] * (history mix_history[k]).
+  std::vector<std::int32_t> row;
+  std::vector<std::int64_t> mix_start;
+  std::vector<std::int32_t> mix_history;
+  std::vector<double> mix_weight;
   std::vector<std::uint8_t> boundary;
   // node_slot[n]: the position of internal node n in `node`, or -1.
   std::vector<std::int32_t> node_slot;

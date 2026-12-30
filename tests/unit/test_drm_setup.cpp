@@ -165,6 +165,60 @@ TEST(DrmSetup, TheFirstOfTwoEqualStationsIsTaken) {
   for (std::size_t k = 0; k < s.node.size(); ++k) EXPECT_NE(s.station[k], static_cast<std::int32_t>(d.internal.size() - 1));
 }
 
+TEST(DrmSetup, AMixOfHistoriesIsReadAndNarrowedToWhatTheModelNeeds) {
+  const io::Model m = column();
+  const auto c = compiled(m);
+  auto d = ring_stations(m);
+  const auto S = static_cast<std::int32_t>(d.internal.size());
+  d.xyz.insert(d.xyz.end(), {1e4, 0.0, 0.0});  // a station far from the model, with a history of its own
+  d.internal.push_back(0);
+  d.mix_start = {0};
+  for (std::int32_t s = 0; s <= S; ++s) {  // rows 0, 30, 60, 90; the far station: row 300
+    if (s == S) {
+      d.mix_row.push_back(300);
+      d.mix_weight.push_back(1.0);
+    } else {
+      d.mix_row.insert(d.mix_row.end(), {30 * (3 - s % 4), 30 * (s % 4)});
+      d.mix_weight.insert(d.mix_weight.end(), {0.25, 0.75 + s});
+    }
+    d.mix_start.push_back(static_cast<std::int64_t>(d.mix_row.size()));
+  }
+  d.disp.assign(static_cast<std::size_t>(303 * d.samples), 0.0);
+  d.acc = d.disp;
+  const std::string path = temp_file("ring_mix.h5drm");
+  femorax::testing::write_drm_file(path, d);
+  const io::DrmFile f = io::read_drm_header(path);
+  EXPECT_TRUE(f.mixed());
+  const auto s = compile::setup_drm(pattern(path), f, c);
+  ASSERT_EQ(s.node.size(), static_cast<std::size_t>(S));
+  EXPECT_EQ(s.row, (std::vector<std::int32_t>{0, 30, 60, 90}));
+  ASSERT_EQ(s.mix_start.size(), s.node.size() + 1);
+  for (std::size_t i = 0; i < s.node.size(); ++i) {
+    const std::int32_t st = s.station[i];
+    ASSERT_EQ(s.mix_start[i + 1] - s.mix_start[i], 2);
+    const auto k = static_cast<std::size_t>(s.mix_start[i]);
+    EXPECT_EQ(s.mix_history[k], 3 - st % 4);
+    EXPECT_EQ(s.mix_history[k + 1], st % 4);
+    EXPECT_EQ(s.mix_weight[k], 0.25);
+    EXPECT_EQ(s.mix_weight[k + 1], 0.75 + st);
+  }
+  const auto refused = [&](auto change, const char* text) {
+    auto bad = d;
+    change(bad);
+    femorax::testing::write_drm_file(path, bad);
+    try {
+      io::read_drm_header(path);
+      ADD_FAILURE() << "expected an error: " << text;
+    } catch (const io::ModelError& e) {
+      EXPECT_NE(std::string(e.what()).find(text), std::string::npos) << e.what();
+    }
+  };
+  refused([](auto& b) { b.mix_row[5] = 301; }, "the row 301 of term 5");
+  refused([](auto& b) { b.mix_start[3] = b.mix_start[4]; }, "station 3 has no term");
+  refused([](auto& b) { b.mix_weight[2] = std::nan(""); }, "must be finite");
+  refused([](auto& b) { b.mix_weight.pop_back(); }, "one value per term");
+}
+
 TEST(DrmSetup, UniformDampingInTheLayerIsAccepted) {
   // Damped elastic soil stays linear: its DRM elements are found as for elastic soil (the DRM
   // forces carry the damping, exec/drm_load.hpp).

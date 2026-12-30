@@ -729,11 +729,9 @@ std::int64_t estimate_device_bytes(const io::Model& model, const compile::Compil
     const compile::DrmSetup s = compile::setup_drm(p, f, c);
     std::int64_t dofs = 0;
     for (const auto& e : s.elements) dofs += c.batches[static_cast<std::size_t>(e.batch)].ndof;
-    const auto nodes = static_cast<std::int64_t>(s.node.size());
-    bytes += DrmLoad::device_bytes(nodes, dofs, DrmLoad::window_samples(nodes, f.samples), c.dofs.num_equations);
+    bytes += DrmLoad::device_bytes(s, dofs, DrmLoad::window_samples(static_cast<std::int64_t>(s.row.size()), f.samples), c.dofs.num_equations);
     // The DRM elements' own states (Uniform-damped elastic): both sides, both buffers.
     for (const auto& e : s.elements) bytes += 2 * 2 * static_cast<std::int64_t>(c.batches[static_cast<std::size_t>(e.batch)].nstate) * 8;
-    bytes += 3 * nodes * 8;  // the free field's velocity
   }
   return bytes;
 }
