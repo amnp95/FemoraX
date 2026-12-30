@@ -121,6 +121,24 @@ TEST(LinearConstraints, EmbeddedNodeInABrickReproducesLinearFields) {
   std::array<double, 3> far{3.0, 3.0, 3.0}, xi2{};
   EXPECT_FALSE(femorax::compile::hex8_natural_coordinates(xe, far, xi2));
 
+  // Kilometres from the origin the same bricks and points are found, the middle of an edge of a 2 m brick included (its
+  // coordinates round to 2e-12 there; before 2026-12-30 the search refused it).
+  for (int e = 0; e < 200; ++e) {
+    const double at[3] = {9018.0 + 7.3 * e, 720.0 + 11.7 * e, -9.18886164 + 0.013 * e};
+    double xf[8][3];
+    for (int i = 0; i < 8; ++i) {
+      xf[i][0] = at[0] + 2.0 * ((i % 4 == 1 || i % 4 == 2) ? 1.0 : 0.0);
+      xf[i][1] = at[1] + 2.0 * ((i % 4 >= 2) ? 1.0 : 0.0);
+      xf[i][2] = at[2] + (i >= 4 ? 1.9575 : 0.0) + 0.0043 * i;
+    }
+    const std::array<double, 3> edge{(xf[4][0] + xf[7][0]) / 2, (xf[4][1] + xf[7][1]) / 2, (xf[4][2] + xf[7][2]) / 2};
+    std::array<double, 3> xe2{};
+    ASSERT_TRUE(femorax::compile::hex8_natural_coordinates(xf, edge, xe2)) << e;
+    EXPECT_NEAR(xe2[0], -1.0, 1e-10);
+    EXPECT_NEAR(xe2[1], 0.0, 1e-10);
+    EXPECT_NEAR(xe2[2], 1.0, 1e-10);
+  }
+
   // The tie: host nodes 3 DOFs each at offsets 0, 3, ..., 21; the embedded node (6 DOFs) at 24.
   const std::int32_t host[8] = {0, 3, 6, 9, 12, 15, 18, 21};
   std::vector<LinearConstraint> c;

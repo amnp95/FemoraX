@@ -129,18 +129,24 @@ double jacobian(const double (&xe)[8][3], const double dN[8][3], double Jinv[3][
 bool hex8_natural_coordinates(const double (&xe)[8][3], const std::array<double, 3>& x, std::array<double, 3>& xi,
                               double tol) {
   xi = {0.0, 0.0, 0.0};
-  double scale = 0.0;
+  // Everything relative to the brick's first node: far from the origin (kilometres) the residual of the coordinates
+  // themselves rounds to more than tol * scale, and a node inside the brick was refused.
+  double scale = 0.0, x0[3], xr[8][3];
+  for (int j = 0; j < 3; ++j) x0[j] = x[static_cast<std::size_t>(j)] - xe[0][j];
   for (int i = 0; i < 8; ++i)
-    for (int j = 0; j < 3; ++j) scale = std::max(scale, std::abs(xe[i][j] - xe[0][j]));
+    for (int j = 0; j < 3; ++j) {
+      xr[i][j] = xe[i][j] - xe[0][j];
+      scale = std::max(scale, std::abs(xr[i][j]));
+    }
   for (int it = 0; it < 50; ++it) {
     double N[8], dN[8][3], Jinv[3][3];
     hex8_shape(xi, N, dN);
-    double r[3] = {x[0], x[1], x[2]};
+    double r[3] = {x0[0], x0[1], x0[2]};
     for (int i = 0; i < 8; ++i)
-      for (int j = 0; j < 3; ++j) r[j] -= N[i] * xe[i][j];
+      for (int j = 0; j < 3; ++j) r[j] -= N[i] * xr[i][j];
     if (std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]) <= tol * scale)
       return std::abs(xi[0]) <= 1.0 + 1e-10 && std::abs(xi[1]) <= 1.0 + 1e-10 && std::abs(xi[2]) <= 1.0 + 1e-10;
-    if (!(jacobian(xe, dN, Jinv) > 0.0)) return false;
+    if (!(jacobian(xr, dN, Jinv) > 0.0)) return false;
     for (int k = 0; k < 3; ++k) xi[static_cast<std::size_t>(k)] += Jinv[k][0] * r[0] + Jinv[k][1] * r[1] + Jinv[k][2] * r[2];
   }
   return false;
