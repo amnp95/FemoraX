@@ -37,6 +37,7 @@ def test_block_file(simulate):
         assert meta["drmbox_xmin"] == -20 and meta["drmbox_ymax"] == 15 and meta["drmbox_zmin"] == -20 and meta["drmbox_zmax"] == 0
         assert meta["tstart"] == 0 and np.isclose(meta["tend"], 12.0) and meta["dt"] == 0.02
         assert f["DRM_QA_Data/displacement"].shape == (3, 601)
+        assert not f["DRM_Data/displacement"][:, 0].any()  # from rest, so that a local model feels no blow at its start
     i = [0, n // 2, n - 1]
     alone = run(simulate, fw.Stations(np.vstack([block.points[i], [[0, 0, 0]]]), center=(5000, 3000), in_meters=True, heading=90))
     assert np.abs(m.read("acceleration", i) - alone.read("acceleration", slice(0, 3))).max() < 1e-4 * np.abs(alone.read("acceleration")).max()
@@ -65,7 +66,7 @@ def test_first_motion_points_away_or_towards():
 
 
 def test_wrong_input(simulate, tmp_path):
-    with pytest.raises(ValueError, match="too short"):
+    with pytest.raises(ValueError, match="duration must be at least"):
         simulate(CRUST, QUAKE, fw.Stations([(0, 0, 0)], center=(90000, 0), in_meters=True), fmax=1.0, duration=5.0, start=0.0)
     with pytest.raises(ValueError, match="whole number"):
         fw.Block((41, 30, 20), 5)

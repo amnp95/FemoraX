@@ -120,7 +120,10 @@ void to_time(const Job& job, const Plan& plan, const MatMul& product, const V2<d
       if (field == 1 && !job.velocity) continue;
       Kokkos::deep_copy(H, 0.0);
       product.add(nt, 3L * count, 2 * nf, back[field].data(), back[field].stride(1), spectra.data() + 3 * size_t(first) * spectra.stride(1), spectra.stride(1), H.data(), H.stride(1));
-      Kokkos::parallel_for("single", Kokkos::RangePolicy<Exec, Kokkos::IndexType<long>>(0, 3L * count * nt), KOKKOS_LAMBDA(long t) { F(t % nt, t / nt) = float(H(t % nt, t / nt)); });
+      // A block starts from rest. The sum over the frequencies leaves a few parts in ten thousand of the final displacement
+      // before the first wave, and a local model would feel them as a blow.
+      const double rest = field == 0 && !job.internal.empty() ? 1.0 : 0.0;
+      Kokkos::parallel_for("single", Kokkos::RangePolicy<Exec, Kokkos::IndexType<long>>(0, 3L * count * nt), KOKKOS_LAMBDA(long t) { F(t % nt, t / nt) = float(H(t % nt, t / nt) - rest * H(0, t / nt)); });
       Kokkos::deep_copy(host, F);
       report.seconds_time += clock.lap();
       sink(field, start + first, count, nt, host.data());
